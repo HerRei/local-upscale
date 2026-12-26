@@ -15,7 +15,7 @@
 //! another program later turns into a link grants the link's new target on the next
 //! reconcile or restart.
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::ErrorKind,
     path::{Component, Path, PathBuf},
@@ -62,6 +62,10 @@ struct RegistryState {
     persisted_models: HashSet<PathBuf>,
     export_files: HashSet<PathBuf>,
     engine_manifests: HashSet<PathBuf>,
+    /// Model files a queued job names, kept for that job alone after the settings stop
+    /// naming them (EQ-5): file -> ids of the jobs. Made in this session when the job was
+    /// queued or retried, from files with an active individual grant.
+    held_models: HashMap<PathBuf, HashSet<String>>,
 }
 
 impl GrantRegistry {
@@ -144,6 +148,7 @@ impl GrantRegistry {
         for path in paths {
             if path.is_dir() {
                 self.grant_media_folder(path);
+                self.grant_results_folder(path, &path.join("LocalSR Results"));
             } else {
                 self.grant_media_file(path);
             }
@@ -234,6 +239,62 @@ impl GrantRegistry {
         };
         if let Ok(mut state) = self.inner.lock() {
             state.model_files.insert(resolved);
+        }
+    }
+
+    /// Keeps the model files `paths` usable for job `job_id` alone, for as long as it waits
+    /// or runs (EQ-5): your own model or upscaler changed in the settings while the job waits
+    /// would otherwise lose its grant before the job's turn. Only a file granted now is held;
+    /// called with newly admitted requests, including CPU retries validated against active grants.
+    pub fn hold_models_for_job(&self, job_id: &str, paths: &[PathBuf]) {
+        let Ok(mut state) = self.inner.lock() else {
+            return;
+        };
+        for path in paths {
+            let Ok(resolved) = resolve_path(path) else {
+                continue;
+            };
+            if state.model_files.contains(&resolved) {
+                state
+                    .held_models
+                    .entry(resolved)
+                    .or_default()
+                    .insert(job_id.to_owned());
+            }
+        }
+    }
+
+    /// Lets go of the held files of every job not in `waiting_or_running`.
+    pub fn release_model_holds(&self, waiting_or_running: &HashSet<String>) {
+        if let Ok(mut state) = self.inner.lock() {
+            state.held_models.retain(|_, jobs| {
+                jobs.retain(|job| waiting_or_running.contains(job));
+                !jobs.is_empty()
+            });
+        }
+    }
+
+    /// A model file or folder queued job `job_id` names: what `check_model_path` allows, or a
+    /// file held for that job (`hold_models_for_job`).
+    pub fn check_queued_model_path(&self, path: &Path, job_id: &str) -> AppResult<PathBuf> {
+        if let Ok(resolved) = self.check_model_path(path) {
+            return Ok(resolved);
+        }
+        let resolved = self.resolve_requested(path, MODEL_REFUSAL)?;
+        let held = self
+            .inner
+            .lock()
+            .map(|state| {
+                state
+                    .held_models
+                    .get(&resolved)
+                    .is_some_and(|jobs| jobs.contains(job_id))
+            })
+            .unwrap_or(false);
+        if held {
+            Ok(resolved)
+        } else {
+            Err(AppError::Validation(MODEL_REFUSAL.into()))
         }
     }
 
@@ -330,12 +391,18 @@ impl GrantRegistry {
 
     pub fn check_media_input(&self, path: &Path) -> AppResult<PathBuf> {
         let resolved = self.resolve_requested(path, MEDIA_REFUSAL)?;
+        self.check_resolved_media_input(&resolved)?;
+        Ok(resolved)
+    }
+
+    /// Check the canonical path of an already-open verified file without resolving it again.
+    pub fn check_resolved_media_input(&self, resolved: &Path) -> AppResult<()> {
         let allowed = self
             .inner
             .lock()
             .map(|state| {
-                !state.revoked_media.contains(&resolved)
-                    && (state.media_files.contains(&resolved)
+                !state.revoked_media.contains(resolved)
+                    && (state.media_files.contains(resolved)
                         || state
                             .media_folders
                             .iter()
@@ -343,10 +410,26 @@ impl GrantRegistry {
             })
             .unwrap_or(false);
         if allowed {
-            Ok(resolved)
+            Ok(())
         } else {
             Err(AppError::Validation(MEDIA_REFUSAL.into()))
         }
+    }
+
+    /// Return the one folder a Beside job on this admitted source may use. A
+    /// sequence is represented by its folder or by its first frame. Either way
+    /// its result is a sibling of the folder.
+    /// This does not grant the folder to any other command.
+    pub(crate) fn beside_output_parent(
+        &self,
+        source: &Path,
+        image_sequence: bool,
+    ) -> AppResult<PathBuf> {
+        let source = self.check_media_input(source)?;
+        beside_parent(&source, image_sequence && source.is_file())
+            .filter(|parent| self.lexically_allowed(parent))
+            .map(Path::to_path_buf)
+            .ok_or_else(|| AppError::Validation(OUTPUT_REFUSAL.into()))
     }
 
     pub fn check_media_folder(&self, path: &Path) -> AppResult<PathBuf> {
@@ -463,6 +546,7 @@ impl GrantRegistry {
                     .chain(&state.model_files)
                     .chain(&state.export_files)
                     .chain(&state.engine_manifests)
+                    .chain(state.held_models.keys())
                     .map(|root| root.to_string_lossy().into_owned());
                 local_or_on_share_of(&path.to_string_lossy(), roots)
             })
@@ -483,6 +567,16 @@ impl GrantRegistry {
                         .any(|root| resolved.starts_with(root))
             })
             .unwrap_or(false))
+    }
+}
+
+/// Shared destination rule for a canonical input whose sequence form is already known.
+pub(crate) fn beside_parent(source: &Path, sequence_frame: bool) -> Option<&Path> {
+    let parent = source.parent();
+    if sequence_frame {
+        parent.and_then(Path::parent)
+    } else {
+        parent
     }
 }
 
@@ -889,6 +983,41 @@ mod tests {
             registry.grant_results_folder(&album, &link);
             assert!(registry.check_output_folder(&link).is_err());
             assert!(registry.check_output_folder(&private).is_err());
+        }
+    }
+
+    #[test]
+    fn dropped_folder_grants_internal_results_folder_and_refuses_escaping_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = test_registry(dir.path());
+        let dropped_dir = dir.path().join("dropped_album");
+        let dropped_file = dir.path().join("single.jpg");
+        fs::create_dir_all(&dropped_dir).unwrap();
+        fs::write(&dropped_file, b"jpg").unwrap();
+
+        registry.grant_dropped_media(&[dropped_dir.clone(), dropped_file.clone()]);
+        assert!(registry.check_media_folder(&dropped_dir).is_ok());
+        assert!(registry
+            .check_output_folder(&dropped_dir.join("LocalSR Results"))
+            .is_ok());
+        assert!(registry.check_output_folder(&dropped_dir).is_err());
+        assert!(registry.check_media_input(&dropped_file).is_ok());
+        assert!(registry.check_media_folder(&dropped_file).is_err());
+        assert!(registry
+            .check_output_folder(&dir.path().join("LocalSR Results"))
+            .is_err());
+
+        #[cfg(unix)]
+        {
+            let escaped = dir.path().join("escaped_album");
+            let outside = dir.path().join("outside");
+            fs::create_dir_all(&escaped).unwrap();
+            fs::create_dir_all(&outside).unwrap();
+            let link = escaped.join("LocalSR Results");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            registry.grant_dropped_media(&[escaped]);
+            assert!(registry.check_output_folder(&link).is_err());
+            assert!(registry.check_output_folder(&outside).is_err());
         }
     }
 

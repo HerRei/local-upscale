@@ -1299,6 +1299,18 @@ def test_stopped_subtitle_packet_is_cut_at_both_ends():
     assert packet.duration == 1000
 
 
+def test_trimmed_packet_excludes_packet_at_float_rounded_end_boundary():
+    from localsr.core.video_io import _next_trimmed_packet
+
+    # 0.16 + 0.56 == 0.7200000000000001 in IEEE-754 float, which must not admit a packet
+    # starting at the exact 0.720 s clip end.
+    packet = av.Packet(b"audio")
+    packet.time_base = Fraction(1, 1000)
+    packet.pts = packet.dts = 720
+    packet.duration = 96
+    assert _next_trimmed_packet(iter([packet]), 0.16, 0.16 + 0.56) is None
+
+
 def test_trimmed_video_shortens_straddling_subtitle_duration(tmp_path):
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
@@ -2419,3 +2431,593 @@ def test_1080p_4x_streamed_hevc_does_not_count_lossless_master(tmp_path, monkeyp
     trimmed_cfg = replace(base_cfg, start_frame=0, end_frame=6510)
     with pytest.raises(disk_space.DiskFullError, match="Not enough free disk space"):
         video_pipeline._run_video_job(trimmed_cfg, engine, threading.Event(), **no_cbs)
+
+
+def test_system_stream_export_keeps_subtitles_without_duplicating_audio_when_keep_partial_false(
+    tmp_path,
+):
+    """ENG-25: streamed system export with keep_partial=False (e.g. automation CLI) preserves
+    subtitles without duplicating the audio track encoded by the system helper."""
+    import io
+
+    from localsr.core.media_bridge import MediaBridge
+    from localsr.core.media_codecs import encoder_available
+    from localsr.core.system_codecs import SystemCodecs
+    from localsr.core.video_io import TimedVideoFrame, encode_video
+
+    def write_source_mkv(path):
+        srt = (
+            b"1\n00:00:00,000 --> 00:00:00,400\nFirst caption\n\n"
+            b"2\n00:00:00,500 --> 00:00:00,900\nSecond caption\n"
+        )
+        with (
+            av.open(io.BytesIO(srt), format="srt") as sub_in,
+            av.open(str(path), mode="w", format="matroska") as out,
+        ):
+            v_stream = out.add_stream("libvpx-vp9", rate=10)
+            v_stream.width = v_stream.height = 64
+            v_stream.pix_fmt = "yuv420p"
+            s_in = sub_in.streams.subtitles[0]
+            s_out = out.add_stream_from_template(s_in)
+            s_out.metadata["language"] = "eng"
+            a_stream = out.add_stream("pcm_s16le", rate=48000)
+            a_stream.layout = "mono"
+            for idx in range(12):
+                frame = av.VideoFrame.from_ndarray(
+                    np.full((64, 64, 3), 40, dtype=np.uint8), format="rgb24"
+                )
+                frame.pts = idx
+                for pkt in v_stream.encode(frame):
+                    out.mux(pkt)
+            for pkt in v_stream.encode():
+                out.mux(pkt)
+            for pkt in sub_in.demux(s_in):
+                if pkt.pts is not None or pkt.dts is not None:
+                    pkt.stream = s_out
+                    out.mux(pkt)
+            for start in range(0, 48000 * 12 // 10, 1024):
+                count = min(1024, 48000 * 12 // 10 - start)
+                t = np.arange(start, start + count, dtype=np.float32) / 48000
+                wave = (0.2 * np.sin(2 * np.pi * 440.0 * t) * 32767).astype(np.int16)[None, :]
+                af = av.AudioFrame.from_ndarray(wave, format="s16", layout="mono")
+                af.sample_rate = 48000
+                af.pts = start
+                af.time_base = Fraction(1, 48000)
+                for pkt in a_stream.encode(af):
+                    out.mux(pkt)
+            for pkt in a_stream.encode():
+                out.mux(pkt)
+
+    def write_cleaned_flac_mkv(path):
+        with av.open(str(path), mode="w", format="matroska") as out:
+            streams = []
+            for _idx in range(2):
+                stream = out.add_stream("flac", rate=48000)
+                stream.layout = "mono"
+                streams.append(stream)
+            for start in range(0, 48000 * 12 // 10, 1024):
+                count = min(1024, 48000 * 12 // 10 - start)
+                wave = np.zeros((1, count), dtype=np.int16)
+                for stream in streams:
+                    af = av.AudioFrame.from_ndarray(wave, format="s16", layout="mono")
+                    af.sample_rate = 48000
+                    af.pts = start
+                    af.time_base = Fraction(1, 48000)
+                    for pkt in stream.encode(af):
+                        out.mux(pkt)
+            for stream in streams:
+                for pkt in stream.encode():
+                    out.mux(pkt)
+
+    mp4_system_audio_codec = "aac" if encoder_available("aac") else "libopus"
+    expected_mp4_audio_name = "aac" if mp4_system_audio_codec == "aac" else "opus"
+    received_audio_counts: list[int] = []
+
+    class FakeSystem:
+        def encoder_for(self, codec, *, container="mp4", **_kw):
+            if (codec, container) in {("hevc", "mp4"), ("hevc", "mov")}:
+                return "stub"
+            raise RuntimeError(f"unsupported {(codec, container)}")
+
+        def source_audio(self, source, wav, cancel_event):
+            paths = SystemCodecs._master_audios(source, wav, cancel_event)
+            if not paths:
+                return None
+            return paths[0] if len(paths) == 1 else paths
+
+        def encode_frames(self, frames, final, *, container, audio=None, **_kw):
+            items = list(frames)
+            wav_paths = (
+                []
+                if audio is None
+                else [Path(audio)]
+                if isinstance(audio, (str, Path))
+                else [Path(p) for p in audio]
+            )
+            received_audio_counts.append(len(wav_paths))
+            fmt = "mov" if container == "mov" else "mp4"
+            audio_codec = "pcm_s16le" if container == "mov" else mp4_system_audio_codec
+            with av.open(str(final), mode="w", format=fmt) as out:
+                v_out = out.add_stream("mpeg4", rate=10)
+                v_out.width = v_out.height = 64
+                v_out.pix_fmt = "yuv420p"
+                a_outs = []
+                for wav_path in wav_paths:
+                    with av.open(str(wav_path)) as w_in:
+                        in_a = w_in.streams.audio[0]
+                        a_out = out.add_stream(audio_codec, rate=int(in_a.rate or 48000))
+                        a_out.layout = "mono" if in_a.channels == 1 else "stereo"
+                        if audio_codec == "aac":
+                            a_out.format = "fltp"
+                        elif audio_codec == "libopus":
+                            a_out.format = "flt"
+                        else:
+                            a_out.format = "s16"
+                        a_outs.append((wav_path, a_out))
+                origin = items[0].timestamp
+                for item in items:
+                    vf = av.VideoFrame.from_ndarray(item.rgb, format="rgb24")
+                    vf.pts = int(round((item.timestamp - origin) * 10))
+                    vf.time_base = Fraction(1, 10)
+                    for pkt in v_out.encode(vf):
+                        out.mux(pkt)
+                for pkt in v_out.encode():
+                    out.mux(pkt)
+                for wav_path, a_out in a_outs:
+                    with av.open(str(wav_path)) as w_in:
+                        resampler = av.AudioResampler(
+                            format=a_out.format.name,
+                            layout=a_out.layout.name,
+                            rate=a_out.rate,
+                        )
+                        for frame in w_in.decode(audio=0):
+                            for resampled in resampler.resample(frame):
+                                for pkt in a_out.encode(resampled):
+                                    out.mux(pkt)
+                        for resampled in resampler.resample(None):
+                            for pkt in a_out.encode(resampled):
+                                out.mux(pkt)
+                        for pkt in a_out.encode():
+                            out.mux(pkt)
+            return len(items)
+
+    def make_frames(start_index: int = 0, count: int = 12):
+        rgb = np.full((64, 64, 3), 90, dtype=np.uint8)
+        return [
+            TimedVideoFrame(i, rgb, Fraction(start_index + i, 10), Fraction(1, 10), Fraction(1, 10))
+            for i in range(count)
+        ]
+
+    def read_captions(path):
+        with av.open(str(path)) as c:
+            sub = c.streams.subtitles[0]
+            out = []
+            for pkt in c.demux(sub):
+                if pkt.pts is None and pkt.dts is None:
+                    continue
+                pts = float(pkt.pts * pkt.time_base) if pkt.pts is not None else 0.0
+                for item in pkt.decode():
+                    dialogue = getattr(item, "dialogue", b"")
+                    if dialogue:
+                        out.append((pts, dialogue.decode("utf-8", errors="ignore")))
+            return out
+
+    source = tmp_path / "source_with_sub.mkv"
+    cleaned = tmp_path / "cleaned_two_flac.mkv"
+    write_source_mkv(source)
+    write_cleaned_flac_mkv(cleaned)
+    bridge = MediaBridge(system=FakeSystem())
+
+    # 1. Automation-style single source (keep_partial=False, subtitle_source=None) into MP4:
+    #    must keep subtitles as mov_text AND keep exactly 1 system-encoded audio track.
+    out_mp4 = tmp_path / "auto.mp4"
+    encode_video(
+        iter(make_frames()),
+        str(out_mp4),
+        fps=10.0,
+        width=64,
+        height=64,
+        video_codec="hevc",
+        container_format="mp4",
+        audio_source=str(source),
+        external_ffmpeg=bridge,
+        stream_to_system=True,
+        keep_partial=False,
+    )
+    assert received_audio_counts[-1] == 1
+    with av.open(str(out_mp4)) as out:
+        assert len(out.streams.video) == 1
+        assert [s.codec_context.name for s in out.streams.audio] == [expected_mp4_audio_name]
+        assert len(out.streams.subtitles) == 1
+        assert out.streams.subtitles[0].codec_context.name == "mov_text"
+        assert out.streams.subtitles[0].metadata.get("language") == "eng"
+    assert [text for _, text in read_captions(out_mp4)] == ["First caption", "Second caption"]
+
+    # 2. Non-zero start timestamp (0.5s) with keep_partial=False:
+    #    subtitle cues align to the shifted video origin.
+    out_offset = tmp_path / "auto_offset.mp4"
+    encode_video(
+        iter(make_frames(start_index=5, count=7)),
+        str(out_offset),
+        fps=10.0,
+        width=64,
+        height=64,
+        video_codec="hevc",
+        container_format="mp4",
+        audio_source=str(source),
+        external_ffmpeg=bridge,
+        stream_to_system=True,
+        keep_partial=False,
+    )
+    offset_cues = read_captions(out_offset)
+    assert [text for _, text in offset_cues] == ["Second caption"]
+    assert abs(offset_cues[0][0] - 0.0) < 0.05
+
+    # 3. Cleaned 2-track FLAC + separate original subtitle source with keep_partial=False:
+    #    must preserve exactly 2 system-encoded audio tracks (never 3 or 4, never raw FLAC)
+    #    and convert the index-1 subtitle to mov_text.
+    out_cleaned = tmp_path / "auto_cleaned.mp4"
+    encode_video(
+        iter(make_frames()),
+        str(out_cleaned),
+        fps=10.0,
+        width=64,
+        height=64,
+        video_codec="hevc",
+        container_format="mp4",
+        audio_source=str(cleaned),
+        subtitle_source=str(source),
+        reencode_audio=True,
+        external_ffmpeg=bridge,
+        stream_to_system=True,
+        keep_partial=False,
+    )
+    assert received_audio_counts[-1] == 2
+    with av.open(str(out_cleaned)) as out:
+        assert len(out.streams.video) == 1
+        assert [s.codec_context.name for s in out.streams.audio] == [
+            expected_mp4_audio_name,
+            expected_mp4_audio_name,
+        ]
+        assert len(out.streams.subtitles) == 1
+        assert out.streams.subtitles[0].codec_context.name == "mov_text"
+    assert [text for _, text in read_captions(out_cleaned)] == ["First caption", "Second caption"]
+
+    # 4. MOV container with keep_partial=False and native MOV PCM audio: copies PCM
+    #    losslessly via remux (without decoding/re-encoding through encode_frames) and
+    #    converts SRT subtitle to mov_text without duplicating audio.
+    out_mov = tmp_path / "auto.mov"
+    encode_video(
+        iter(make_frames()),
+        str(out_mov),
+        fps=10.0,
+        width=64,
+        height=64,
+        video_codec="hevc",
+        container_format="mov",
+        audio_source=str(source),
+        external_ffmpeg=bridge,
+        stream_to_system=True,
+        keep_partial=False,
+    )
+    assert received_audio_counts[-1] == 0
+    with av.open(str(out_mov)) as out:
+        assert len(out.streams.video) == 1
+        assert [s.codec_context.name for s in out.streams.audio] == ["pcm_s16le"]
+        assert len(out.streams.subtitles) == 1
+        assert out.streams.subtitles[0].codec_context.name == "mov_text"
+    assert [text for _, text in read_captions(out_mov)] == ["First caption", "Second caption"]
+
+    # 5. MOV container with keep_partial=False and non-native FLAC audio: passes WAVs to
+    #    encode_frames without duplicating audio when remuxing subtitles.
+    out_mov_flac = tmp_path / "auto_flac.mov"
+    encode_video(
+        iter(make_frames()),
+        str(out_mov_flac),
+        fps=10.0,
+        width=64,
+        height=64,
+        video_codec="hevc",
+        container_format="mov",
+        audio_source=str(cleaned),
+        subtitle_source=str(source),
+        external_ffmpeg=bridge,
+        stream_to_system=True,
+        keep_partial=False,
+    )
+    assert received_audio_counts[-1] == 2
+    with av.open(str(out_mov_flac)) as out:
+        assert len(out.streams.video) == 1
+        assert [s.codec_context.name for s in out.streams.audio] == ["pcm_s16le", "pcm_s16le"]
+        assert len(out.streams.subtitles) == 1
+        assert out.streams.subtitles[0].codec_context.name == "mov_text"
+    assert [text for _, text in read_captions(out_mov_flac)] == ["First caption", "Second caption"]
+
+
+@pytest.mark.parametrize(
+    ("primary_path", "primary_scale"),
+    [
+        ("", None),
+        ("primary_2x.pth", 2),
+    ],
+)
+def test_faces_loads_independently_of_skipped_primary_and_across_sleep_rebuild(
+    synthetic_video, tmp_path, monkeypatch, primary_path, primary_scale
+):
+    """Cold-cache SDR video with Faces and skipped primary SR must load Faces on start and rebuild."""
+    from localsr.core import sleep_recovery
+    from localsr.core.video_pipeline import VideoFacesConfig
+
+    loaded_paths: list[str] = []
+
+    class RecordingAdapter(DummyAdapter):
+        def load(self, path, device, precision):
+            loaded_paths.append(path)
+            if path != "face.pth":
+                raise AssertionError(f"Primary SR should not be loaded, got {path!r}")
+            return DummyModel(1).to(device).to(precision), None
+
+    class FakeClock:
+        def __init__(self) -> None:
+            self.continuous = 100.0
+            self.awake = 100.0
+
+        def advance(self, *, awake: float, sleep: float = 0.0) -> None:
+            self.awake += awake
+            self.continuous += awake + sleep
+
+    clock = FakeClock()
+    detector = sleep_recovery.SleepDetector(
+        continuous_clock=lambda: clock.continuous,
+        awake_clock=lambda: clock.awake,
+        platform_name="darwin",
+    )
+    monkeypatch.setattr(sleep_recovery, "get_sleep_detector", lambda: detector)
+    monkeypatch.setattr(sleep_recovery, "reset_gpu_after_sleep", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        sleep_recovery,
+        "is_sleep_gpu_error",
+        lambda err, *_a, **_kw: "sleep" in str(err).lower(),
+    )
+
+    class RebuildTriggerLandmarker:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.triggered_rebuild = False
+
+        def detect(self, rgb, *, min_face=32.0, threshold=0.5, refine=True):
+            self.calls += 1
+            if self.calls == 2 and not self.triggered_rebuild:
+                self.triggered_rebuild = True
+                clock.advance(awake=0.1, sleep=20.0)
+                raise RuntimeError("simulated GPU sleep error")
+            clock.advance(awake=0.1)
+            return []
+
+        def mesh_at(self, rgb, crop_to_photo):
+            return None
+
+    face_info = DummyAdapter(1).model_info
+    primary_info = DummyAdapter(primary_scale).model_info if primary_scale is not None else None
+    engine = InferenceEngine(RecordingAdapter(1))
+    landmarker = RebuildTriggerLandmarker()
+    output = tmp_path / "faces_only.mp4"
+    config = VideoJobConfig(
+        video_path=str(synthetic_video),
+        model_path=primary_path,
+        output_video_path=str(output),
+        model_info=primary_info,
+        device_str="cpu",
+        precision_str="fp32",
+        tile_size=64,
+        halo=4,
+        safe_memory=False,
+        output_scale=1,
+        face_model_path="companion_face.pth",
+        face_model_info=primary_info,
+        faces=VideoFacesConfig(
+            model_path="face.pth",
+            model_info=face_info,
+            detect_every=1,
+            landmarker=landmarker,
+        ),
+    )
+
+    result = run_video_job(config=config, engine=engine, cancel_event=threading.Event())
+    assert result.frames_processed == FRAME_COUNT
+    assert output.is_file()
+    assert len(decode_frames(str(output))) == FRAME_COUNT
+    assert landmarker.triggered_rebuild is True
+    assert loaded_paths == ["face.pth", "face.pth"]
+
+
+def test_video_model_preload_order_with_primary_faces_and_face_aware(
+    synthetic_video, tmp_path, monkeypatch
+):
+    """Preload order stays fix -> primary -> Faces -> face-aware companion when all are active."""
+    from localsr.core import video_pipeline
+    from localsr.core.face_detection import FaceMask
+    from localsr.core.video_pipeline import VideoFacesConfig, VideoFixStage
+
+    loaded_paths: list[str] = []
+
+    class RecordingAdapter(DummyAdapter):
+        def load(self, path, device, precision):
+            loaded_paths.append(path)
+            scale = 2 if path in {"general.pth", "companion.pth"} else 1
+            return DummyModel(scale).to(device).to(precision), None
+
+    class EmptyLandmarker:
+        def detect(self, rgb, *, min_face=32.0, threshold=0.5, refine=True):
+            return []
+
+        def mesh_at(self, rgb, crop_to_photo):
+            return None
+
+    monkeypatch.setattr(
+        video_pipeline,
+        "detect_faces",
+        lambda rgb, cancel_event=None: FaceMask(mask=np.zeros(rgb.shape[:2], dtype=bool), boxes=()),
+    )
+
+    scale_1_info = DummyAdapter(1).model_info
+    scale_2_info = DummyAdapter(2).model_info
+    engine = InferenceEngine(RecordingAdapter(2))
+    output = tmp_path / "preload_order.mp4"
+    config = VideoJobConfig(
+        video_path=str(synthetic_video),
+        model_path="general.pth",
+        output_video_path=str(output),
+        model_info=scale_2_info,
+        device_str="cpu",
+        precision_str="fp32",
+        tile_size=64,
+        halo=4,
+        safe_memory=False,
+        output_scale=2,
+        preprocess_stages=(
+            VideoFixStage(model_path="fix.pth", model_info=scale_1_info, step_id="noise"),
+        ),
+        face_model_path="companion.pth",
+        face_model_info=scale_2_info,
+        face_detection_interval=0,
+        faces=VideoFacesConfig(
+            model_path="faces_step.pth",
+            model_info=scale_1_info,
+            detect_every=1,
+            landmarker=EmptyLandmarker(),
+        ),
+    )
+
+    result = run_video_job(config=config, engine=engine, cancel_event=threading.Event())
+    assert result.frames_processed == FRAME_COUNT
+    assert loaded_paths == ["fix.pth", "general.pth", "faces_step.pth", "companion.pth"]
+
+
+@pytest.mark.parametrize("container_format", ["webm", "matroska"])
+def test_a_whole_variable_rate_webm_is_not_called_damaged(tmp_path, container_format):
+    """Bug hunt V4: Matroska stores no frame count, so the count is duration x average
+    rate; a healthy screen recording (bursts, then still stretches) has far fewer frames
+    and was reported as "ended early ... may be damaged"."""
+    source = tmp_path / ("vfr.webm" if container_format == "webm" else "vfr.mkv")
+    stamps = []
+    for second in range(3):
+        base = second * 2000
+        stamps += [base + i * 33 for i in range(15)]  # a 0.5 s burst at 30 fps
+        stamps += [base + 500 + i * 500 for i in range(3)]  # then a frame every 0.5 s
+    with av.open(str(source), mode="w", format=container_format) as container:
+        stream = container.add_stream("libvpx-vp9", rate=30)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        stream.codec_context.time_base = Fraction(1, 1000)
+        for index, stamp in enumerate(stamps):
+            rgb = np.full((48, 64, 3), (index * 9) % 250, dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            frame.pts = stamp
+            frame.time_base = Fraction(1, 1000)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    probe = probe_video(str(source))
+    assert probe.frame_count_estimated and probe.frame_count > len(stamps) * 1.5
+
+    adapter = DummyAdapter(1)
+    engine = InferenceEngine(adapter)
+    warnings: list[str] = []
+    result = run_video_job(
+        VideoJobConfig(
+            video_path=str(source),
+            model_path="dummy",
+            output_video_path=str(tmp_path / "out.mkv"),
+            model_info=adapter.model_info,
+            device_str="cpu",
+            precision_str="fp32",
+            tile_size=64,
+            halo=4,
+            safe_memory=False,
+            output_scale=1,
+            container="mkv",
+            video_codec="av1",
+        ),
+        engine,
+        threading.Event(),
+        warning_callback=warnings.append,
+    )
+    assert result.frames_processed == len(stamps)
+    assert result.output_duration_seconds > 5.4
+    notes = engine.take_notes()
+    assert not [note for note in notes + warnings if "ended early" in note], notes + warnings
+
+
+def test_a_webm_cut_off_mid_file_says_how_many_frames_it_had(tmp_path):
+    """R2-01: a VP9 WebM cut off with `head -c` (9 of 24 frames) finished as Complete with no
+    word. The job must say that the source ended early, frames done against frames expected."""
+    full = tmp_path / "s160_vp9.webm"
+    with av.open(str(full), mode="w", format="webm") as container:
+        stream = container.add_stream("libvpx-vp9", rate=12)
+        stream.width, stream.height, stream.pix_fmt = 160, 90, "yuv420p"
+        stream.bit_rate = 1_000_000
+        rng = np.random.default_rng(7)
+        for index in range(24):
+            rgb = rng.integers(0, 255, (90, 160, 3), dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            frame.pts = index
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    truncated = tmp_path / "truncated.webm"
+    raw = full.read_bytes()
+    truncated.write_bytes(raw[: int(len(raw) * 0.45)])
+
+    adapter = DummyAdapter(1)
+    engine = InferenceEngine(adapter)
+    result = run_video_job(
+        VideoJobConfig(
+            video_path=str(truncated),
+            model_path="dummy",
+            output_video_path=str(tmp_path / "out.webm"),
+            model_info=adapter.model_info,
+            device_str="cpu",
+            precision_str="fp32",
+            tile_size=64,
+            halo=4,
+            safe_memory=False,
+            output_scale=1,
+            container="webm",
+            video_codec="vp9",
+        ),
+        engine,
+        threading.Event(),
+    )
+    notes = engine.take_notes()
+    assert 0 < result.frames_processed < 24
+    assert any(
+        "ended early" in note and f"{result.frames_processed} of 24 frames" in note
+        for note in notes
+    ), notes
+
+
+def test_a_whole_job_is_not_partial_when_its_output_path_is_spelled_unnormalised(tmp_path):
+    # Bug hunt V11: the encoders return a normalised path and the request's spelling was
+    # compared as a string, so a finished job was reported as a kept part.
+    source = _make_synthetic_video_with_audio(tmp_path / "source.mp4", frames=8, fps=8)
+    adapter = DummyAdapter(2)
+    config = VideoJobConfig(
+        video_path=str(source),
+        model_path="dummy",
+        output_video_path=str(tmp_path) + "//output.mp4",
+        model_info=adapter.model_info,
+        device_str="cpu",
+        precision_str="fp32",
+        tile_size=64,
+        halo=4,
+        safe_memory=False,
+    )
+    result = run_video_job(config, InferenceEngine(adapter), threading.Event())
+    assert not result.partial
+    assert result.kept_frames == 0
+    from localsr.core.video_io import is_partial_output
+
+    assert is_partial_output(str(tmp_path / "o_partial_0m02s.mp4"), str(tmp_path / "o.mp4"))
+    assert not is_partial_output(None, str(tmp_path / "o.mp4"))

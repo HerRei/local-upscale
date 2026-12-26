@@ -55,7 +55,7 @@ import time
 import warnings
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -64,6 +64,7 @@ from localsr.core.image_formats import (
     is_raw_input,
     is_system_decoded,
     is_video_input,
+    oriented_pillow_size,
     require_ordinary_source,
 )
 from localsr.core.pixel_budget import TOO_LARGE_MESSAGE, require_pixel_budget
@@ -93,6 +94,9 @@ PHOTO_DEFECT_KEYS = (
     "faces",
     "upscale",
     "content",
+    "monochrome",
+    "marks_found",
+    "glass",
 )
 VIDEO_DEFECT_KEYS = (
     "noise",
@@ -448,7 +452,7 @@ def _open(path: str, stop: Callable[[], None]) -> _Photo:
             orientation, iso = 1, None
         if orientation not in range(1, 9):
             orientation = 1
-        shown_w, shown_h = measures.oriented_size(width, height, orientation)
+        shown_w, shown_h = oriented_pillow_size(image, orientation)
         if min(shown_w, shown_h) < MIN_SIDE:
             raise DiagnosisUnsupported(
                 "unsupported", f"Pictures smaller than {MIN_SIDE} pixels are not checked."
@@ -460,6 +464,15 @@ def _open(path: str, stop: Callable[[], None]) -> _Photo:
             raise DiagnosisUnsupported("unsupported", TOO_LARGE_MESSAGE) from error
         except (OSError, SyntaxError, ValueError, EOFError) as error:
             raise DiagnosisUnsupported("unreadable", _unreadable_message(path)) from error
+        # Pillow's TIFF decoder applies tag 274 in place during load() and clears it from EXIF;
+        # re-read orientation so _maps, _view_rgb and _cut never apply it a second time.
+        try:
+            orientation = int(image.getexif().get(274, 1) or 1)
+        except (OSError, SyntaxError, TypeError, ValueError):
+            orientation = 1
+        if orientation not in range(1, 9):
+            orientation = 1
+        shown_w, shown_h = measures.oriented_size(*image.size, orientation)
     stop()
     return _Photo(image, orientation, shown_w, shown_h, identity, iso, quality, profile)
 
@@ -573,12 +586,14 @@ class _Reading:
     texture: list[float] | None = None  # rules only
     variance: dict[str, list[float]] | None = None  # network only
     rules_jpeg: list[float] | None = None  # grid step for hybrid (network noise + rules JPEG)
+    shadow_noise: list[float] | None = None  # gamma-amplified dark-block pixel noise (photos)
     ext_severity: tuple[float, float, float, float] | None = (
         None  # v3: blur, lowlight, halos, prior_upscale
     )
     content_probs: tuple[float, float, float, float] | None = (
         None  # v3: photo, illustration, film, old_video
     )
+    glass_score: float | None = None  # optional reflection classifier score (0..1)
 
 
 def _grid_steps(
@@ -604,18 +619,22 @@ def _rules(crops: list[np.ndarray], places: list[measures.Crop], threads: int) -
         # Boundary of phase p lies before photo column c with c % 8 == p.
         return ((phase[0] - place.x) % 8, (phase[1] - place.y) % 8)
 
+    offsets = [offset(place) for place in places]
+
     def noise(index: int) -> measures.NoiseReading:
-        return measures.noise_sigma(crops[index], offset(places[index]))
+        return measures.noise_sigma(crops[index], offsets[index])
 
     if threads > 1 and len(crops) > 1:
         with ThreadPoolExecutor(max_workers=threads, thread_name_prefix="diagnosis") as pool:
             readings = list(pool.map(noise, range(len(crops))))
     else:
         readings = [noise(i) for i in range(len(crops))]
+    shadow_noise = measures.shadow_noise_reading(crops, offsets)
     return _Reading(
         noise=[r.mean_sigma for r in readings],
         jpeg=jpeg,
         texture=[r.texture_ratio for r in readings],
+        shadow_noise=shadow_noise,
     )
 
 
@@ -697,7 +716,13 @@ def _network(crops: list[np.ndarray], model_path: str, sha256: str, threads: int
     if "severity" not in names:
         raise DiagnosisUnsupported("model", "The check's model has no severity output.")
     wanted = ["severity"]
-    for optional in ("log_variance", "extended_severity", "content_logits"):
+    for optional in (
+        "log_variance",
+        "extended_severity",
+        "content_logits",
+        "reflection_score",
+        "glass_score",
+    ):
         if optional in names:
             wanted.append(optional)
     feed = _network_input(crops, inputs[0].shape[0])
@@ -735,12 +760,20 @@ def _network(crops: list[np.ndarray], model_path: str, sha256: str, threads: int
             shifted = np.exp(np.clip(logits - np.max(logits), -40.0, 0.0))
             probs = shifted / max(float(shifted.sum()), 1e-12)
             content_probs = tuple(float(v) for v in probs)
+    glass_score = None
+    for glass_key in ("reflection_score", "glass_score"):
+        if glass_key in by_name:
+            raw_glass = np.asarray(by_name[glass_key], dtype=np.float64).reshape(-1)
+            if raw_glass.size > 0 and np.isfinite(raw_glass[:n]).all():
+                glass_score = float(np.clip(np.median(raw_glass[:n]), 0.0, 1.0))
+                break
     return _Reading(
         noise=[float(v) for v in severity[:n, 0]],
         jpeg=[float(v) for v in severity[:n, 1]],
         variance=variance,
         ext_severity=ext_sev,
         content_probs=content_probs,
+        glass_score=glass_score,
     )
 
 
@@ -810,6 +843,39 @@ def _defects(
             sure = sure and float(np.median(reading.texture)) <= calibration.sure["texture_ratio"]
         if reading.variance is not None and variance_max is not None and name in variance_max:
             sure = sure and float(np.median(reading.variance[name])) <= variance_max[name]
+        if name == "noise" and reading.shadow_noise is not None:
+            shadow_active_raw = [raw for raw in reading.shadow_noise if raw > 0.0]
+            # Past the last knot of the noise curve the reading is outside the calibrated range of
+            # sensor noise: on the ladder it comes only from pixel-scale weave (fabric-madras, about
+            # 20 levels), while the shadow noise this path is for reads 6 to 8. Heavy real noise is
+            # still read by the pixels or the network themselves.
+            ceiling = calibration.curves["noise"][-1][0]
+            if shadow_active_raw and float(np.median(shadow_active_raw)) > ceiling:
+                shadow_active_raw = []
+            if shadow_active_raw:
+                shadow_pixels = [
+                    calibration.severity("noise", raw) if raw > 0.0 else 0.0
+                    for raw in reading.shadow_noise
+                ]
+                shadow_active_sev = [
+                    p
+                    for raw, p in zip(reading.shadow_noise, shadow_pixels, strict=True)
+                    if raw > 0.0
+                ]
+                shadow_sev = calibration.severity("noise", float(np.median(shadow_active_raw)))
+                shadow_sure = (
+                    not _near_boundary(calibration, shadow_sev)
+                    and _spread(shadow_active_sev) <= calibration.sure["noise_spread"]
+                )
+                if shadow_sev > severity or (shadow_sev >= boundary and not sure and shadow_sure):
+                    pixels = [max(p, sp) for p, sp in zip(pixels, shadow_pixels, strict=True)]
+                    per_crop[name] = pixels
+                    if shadow_sev >= severity:
+                        severity = shadow_sev
+                        level = calibration.level(severity)
+                        sure = bool(shadow_sure)
+                    else:
+                        sure = bool(sure or shadow_sure)
         over = sum(1 for p in pixels if p >= boundary)
         evidence = (
             {"iso": iso, "crops_over": over}
@@ -840,12 +906,14 @@ class _SceneSignals:
     face_count: int
     min_face_px: int
     max_face_px: int
-    face_detector_ran: bool
+    face_detector_source: str
     lowlight: Any = None
     text: Any = None
     scan: dict[str, Any] | None = None
     flicker: Any = None
     shake: dict[str, Any] | None = None
+    marks_found: dict[str, Any] | None = None
+    glass: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -873,38 +941,58 @@ def _model_store():
         return _MODEL_STORE
 
 
-def _haar_cascade():
+def _haar_cascade(filename: str = "haarcascade_frontalface_alt2.xml"):
     import cv2
 
-    cascade = getattr(_HAAR_LOCAL, "frontal", None)
-    if cascade is None:
-        xml = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+    cache = getattr(_HAAR_LOCAL, "cascades", None)
+    if cache is None:
+        cache = {}
+        _HAAR_LOCAL.cascades = cache
+    if filename in cache:
+        return cache[filename]
+    for candidate in (filename, "haarcascade_frontalface_default.xml"):
+        xml = os.path.join(cv2.data.haarcascades, candidate)
         if not os.path.isfile(xml):
-            return None
+            continue
         loaded = cv2.CascadeClassifier(xml)
-        if loaded.empty():
-            return None
-        _HAAR_LOCAL.frontal = loaded
-        cascade = loaded
-    return cascade
+        if not loaded.empty():
+            cache[filename] = loaded
+            return loaded
+    cache[filename] = None
+    return None
+
+
+def _haar_face_sizes(cascade: Any, gray: np.ndarray, scale_back: float, min_px: int) -> list[int]:
+    rects = cascade.detectMultiScale(
+        gray,
+        scaleFactor=1.10,
+        minNeighbors=6,
+        minSize=(min_px, min_px),
+    )
+    sizes: list[int] = []
+    for rx, ry, rw, rh in rects:
+        patch = gray[ry : ry + rh, rx : rx + rw]
+        if patch.size > 0 and float(patch.std()) >= 16.0:
+            sizes.append(max(1, int(round(max(rw, rh) * scale_back))))
+    return sizes
 
 
 def _detect_faces_readonly(
     views: list[np.ndarray], full_width: int, full_height: int
-) -> tuple[int, int, int, bool]:
+) -> tuple[int, int, int, str]:
     """Read-only CPU face count and pixel sizes across 1..3 representative views; opens no socket."""
     try:
         import cv2
         import numpy as np
     except ImportError:
-        return 0, 0, 0, False
+        return 0, 0, 0, "none"
 
     from localsr.core.model_catalog import FACE_DETECTOR_MODEL
 
     store = _model_store()
     use_landmarker = store.is_installed(FACE_DETECTOR_MODEL)
     best_sizes: list[int] = []
-    ran = False
+    sources: set[str] = set()
 
     for view in views:
         vh, vw = view.shape[:2]
@@ -925,36 +1013,31 @@ def _detect_faces_readonly(
                     min_face=max(24.0, 0.035 * max(vh, vw)),
                     refine=False,
                 )
-                ran = True
+                sources.add("landmarker")
                 sizes = [max(1, int(round(max(f.box[2], f.box[3]) * scale_back))) for f in faces]
-            except (ImportError, OSError, RuntimeError, ValueError):
+            except (ImportError, OSError, RuntimeError, ValueError, cv2.error):
                 use_landmarker = False
 
         if not use_landmarker:
             cascade = _haar_cascade()
             if cascade is not None:
-                ran = True
+                sources.add("haar")
                 gray = cv2.cvtColor(
                     np.ascontiguousarray(view[:, :, :3], dtype=np.uint8), cv2.COLOR_RGB2GRAY
                 )
-                min_px = max(32, int(round(0.05 * min(vh, vw))))
-                rects = cascade.detectMultiScale(
-                    gray,
-                    scaleFactor=1.12,
-                    minNeighbors=7,
-                    minSize=(min_px, min_px),
-                )
-                for rx, ry, rw, rh in rects:
-                    patch = gray[ry : ry + rh, rx : rx + rw]
-                    if patch.size > 0 and float(patch.std()) >= 16.0:
-                        sizes.append(max(1, int(round(max(rw, rh) * scale_back))))
+                min_px = max(24, int(round(0.04 * min(vh, vw))))
+                sizes = _haar_face_sizes(cascade, gray, scale_back, min_px)
+                if not sizes:
+                    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+                    sizes = _haar_face_sizes(cascade, clahe.apply(gray), scale_back, min_px)
 
         if len(sizes) > len(best_sizes):
             best_sizes = sizes
 
+    source = "mixed" if len(sources) > 1 else next(iter(sources), "none")
     if not best_sizes:
-        return 0, 0, 0, ran
-    return len(best_sizes), min(best_sizes), max(best_sizes), True
+        return 0, 0, 0, source
+    return len(best_sizes), min(best_sizes), max(best_sizes), source
 
 
 def _detect_text_readonly(view_rgb: np.ndarray) -> Any:
@@ -999,6 +1082,83 @@ def _detect_text_readonly(view_rgb: np.ndarray) -> Any:
         except (ImportError, OSError, RuntimeError, ValueError):
             return measures.text_stroke_reading(view_rgb)
     return measures.text_stroke_reading(view_rgb)
+
+
+def _measure_marks_on_crops(crops: list[np.ndarray], stop: Callable[[], None]) -> dict[str, Any]:
+    """Lightweight dust/scratch check on the checked crops for Suggest's `marks_found` offer."""
+    try:
+        from localsr.core import dust_detect
+    except ImportError:
+        return {
+            "severity": 0.0,
+            "level": "none",
+            "sure": False,
+            "evidence": {
+                "count": 0,
+                "crops_with_marks": 0,
+                "marks_per_megapixel": 0.0,
+                "many": False,
+            },
+        }
+
+    total_marks = 0
+    crops_with_marks = 0
+    checked_pixels = 0
+    for crop in crops:
+        stop()
+        if min(crop.shape[:2]) < dust_detect.MEDIAN:
+            continue
+        checked_pixels += int(crop.shape[0]) * int(crop.shape[1])
+        detection = dust_detect.detect_marks(
+            crop, dust_detect.DEFAULT_SENSITIVITY, check_cancelled=stop
+        )
+        if detection.count > 0:
+            total_marks += int(detection.count)
+            crops_with_marks += 1
+
+    checked_mp = checked_pixels / 1_000_000.0
+    marks_per_mp = total_marks / max(checked_mp, 1e-6) if checked_pixels > 0 else 0.0
+    many = total_marks >= 40 and marks_per_mp > 200.0
+    if total_marks < 3:
+        severity, level, sure = 0.0, "none", True
+    elif total_marks < 6:
+        severity, level, sure = 0.30, "slight", not many
+    elif total_marks < 12:
+        severity, level, sure = 0.55, "clear", not many
+    else:
+        severity, level, sure = 0.80, "strong", not many
+    return {
+        "severity": severity,
+        "level": level,
+        "sure": bool(sure),
+        "evidence": {
+            "count": int(total_marks),
+            "crops_with_marks": int(crops_with_marks),
+            "marks_per_megapixel": round(float(marks_per_mp), 1),
+            "many": bool(many),
+        },
+    }
+
+
+def _measure_glass_signal(glass_score: float | None) -> dict[str, Any]:
+    """Reflection indicator from a diagnosis classifier head when available."""
+    from localsr.core import diagnosis_measures as measures
+
+    if glass_score is None:
+        return {
+            "severity": 0.0,
+            "level": "none",
+            "sure": False,
+            "evidence": {"score": 0.0, "available": False},
+        }
+    score = float(min(max(glass_score, 0.0), 1.0))
+    level = measures.level_for(score)
+    return {
+        "severity": round(score, 3),
+        "level": level,
+        "sure": bool(measures._away_from_boundary(score)),
+        "evidence": {"score": round(score, 4), "available": True},
+    }
 
 
 def _stopper(cancel: Any) -> Callable[[], None]:
@@ -1136,7 +1296,7 @@ def _measure_video(
 
     stop()
     try:
-        container = av.open(path)
+        container = av.open(path, options={"protocol_whitelist": "file"})
     except (av.FFmpegError, OSError, ValueError, EOFError) as error:
         raise DiagnosisUnsupported("unreadable", _unreadable_video_message(path)) from error
 
@@ -1301,14 +1461,14 @@ def _measure_video(
 
     rules_reading = _rules(crops, places, threads)
     if model_path is None:
-        reading = rules_reading
+        reading = replace(rules_reading, shadow_noise=None)
         sha256 = model_id = None
     else:
         sha256 = str(model_sha256).lower()
         try:
             net = _network(crops, os.fspath(model_path), sha256, threads)
         except _NetworkRuntimeUnavailable:
-            reading = rules_reading
+            reading = replace(rules_reading, shadow_noise=None)
             sha256 = model_id = None
         else:
             reading = _Reading(
@@ -1318,6 +1478,7 @@ def _measure_video(
                 rules_jpeg=rules_reading.jpeg,
                 ext_severity=net.ext_severity,
                 content_probs=net.content_probs,
+                glass_score=net.glass_score,
             )
             model_id = Path(model_path).stem
     stop()
@@ -1359,7 +1520,7 @@ def _measure_video(
         content=content,
         scan_kind=scan_info.kind,
     )
-    face_count, min_face_px, max_face_px, face_ran = _detect_faces_readonly(
+    face_count, min_face_px, max_face_px, face_source = _detect_faces_readonly(
         sampled_views, shown_w, shown_h
     )
     flicker = measures.flicker_reading(small_lumas)
@@ -1394,7 +1555,7 @@ def _measure_video(
         face_count=face_count,
         min_face_px=min_face_px,
         max_face_px=max_face_px,
-        face_detector_ran=face_ran,
+        face_detector_source=face_source,
         scan=scan_defect,
         flicker=(flicker, bit_depth),
         shake=shake,
@@ -1463,6 +1624,7 @@ def measure_photo(
                 rules_jpeg=rules_reading.jpeg,
                 ext_severity=net.ext_severity,
                 content_probs=net.content_probs,
+                glass_score=net.glass_score,
             )
             model_id = Path(model_path).stem
     stop()
@@ -1475,7 +1637,6 @@ def measure_photo(
             strict=False,
         )
     ]
-    blur = measures.blur_reading(crops, rules_reading.noise)
     lowlight = measures.lowlight_reading(luma_map)
     halos = measures.halo_reading(crops, rules_reading.noise)
     upscale = measures.upscale_reading(
@@ -1491,6 +1652,11 @@ def measure_photo(
         width=photo.width,
         height=photo.height,
     )
+    shadow_noise = rules_reading.shadow_noise if content.kind == "photo" else None
+    reading = replace(reading, shadow_noise=shadow_noise)
+    textures = rules_reading.texture or [1.0] * len(crops)
+    quad_noise = [shadow_noise is not None or t <= 0.80 for t in textures]
+    blur = measures.blur_reading(crops, rules_reading.noise, quadrature_noise=quad_noise)
     blur, lowlight, halos, upscale, content = _fuse_network_signals(
         reading,
         is_video=False,
@@ -1503,9 +1669,11 @@ def measure_photo(
         content=content,
     )
     text = _detect_text_readonly(view_rgb)
-    face_count, min_face_px, max_face_px, face_ran = _detect_faces_readonly(
+    face_count, min_face_px, max_face_px, face_source = _detect_faces_readonly(
         [view_rgb], photo.width, photo.height
     )
+    marks_found = _measure_marks_on_crops(crops, stop)
+    glass = _measure_glass_signal(reading.glass_score)
     signals = _SceneSignals(
         is_video=False,
         width=photo.width,
@@ -1517,9 +1685,11 @@ def measure_photo(
         face_count=face_count,
         min_face_px=min_face_px,
         max_face_px=max_face_px,
-        face_detector_ran=face_ran,
+        face_detector_source=face_source,
         lowlight=lowlight,
         text=text,
+        marks_found=marks_found,
+        glass=glass,
     )
     return Measurement(
         path,
@@ -1654,7 +1824,9 @@ def _attach_scene_signals(
             "already_upscaled": signals.upscale.already_upscaled,
             "width": signals.width,
             "height": signals.height,
+            "long_side": max(signals.width, signals.height),
             "megapixels": signals.upscale.megapixels,
+            "hf_ratio": signals.upscale.hf_ratio,
         },
     }
     defects["content"] = {
@@ -1675,12 +1847,13 @@ def _attach_scene_signals(
         defects["faces"] = {
             "severity": 0.0,
             "level": "none",
-            "sure": bool(signals.face_detector_ran),
+            "sure": signals.face_detector_source != "none",
             "evidence": {
                 "count": 0,
                 "min_face_px": 0,
                 "max_face_px": 0,
                 "needs_restore": False,
+                "source": signals.face_detector_source,
             },
         }
     else:
@@ -1708,6 +1881,7 @@ def _attach_scene_signals(
                 "min_face_px": signals.min_face_px,
                 "max_face_px": signals.max_face_px,
                 "needs_restore": bool(needs_restore),
+                "source": signals.face_detector_source,
             },
         }
 
@@ -1748,6 +1922,20 @@ def _attach_scene_signals(
                     "source": signals.text.source,
                 },
             }
+        is_mono = bool(signals.content.monochrome)
+        defects["monochrome"] = {
+            "severity": (0.9 if signals.content.tone == "bw" else 0.75) if is_mono else 0.0,
+            "level": "strong" if is_mono else "none",
+            "sure": True,
+            "evidence": {
+                "monochrome": is_mono,
+                "tone": signals.content.tone,
+            },
+        }
+        if signals.marks_found is not None:
+            defects["marks_found"] = signals.marks_found
+        if signals.glass is not None:
+            defects["glass"] = signals.glass
 
 
 def assess(measurement: Measurement, calibration: Calibration) -> dict[str, Any]:

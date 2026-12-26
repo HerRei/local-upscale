@@ -15,14 +15,18 @@
 
 <!-- The two parts are separate boxes, which screen readers would read as two words, so
      they hear the name in one piece from a hidden copy instead. -->
-<span class="file-name" dir="auto" title={title || name}
-  >{#if tail}<span class="file-name-text">{name}</span><span
+<span class="file-name" dir="auto" title={title || name}>
+  {#if tail}<span class="file-name-text">{name}</span><span
       class="file-name-head"
-      aria-hidden="true">{head}</span
-    ><span class="file-name-tail" aria-hidden="true">{tail}</span>{:else}<span
-      class="file-name-head">{head}</span
-    >{/if}</span
->
+      aria-hidden="true"
+    >
+      {head}
+    </span><span class="file-name-tail" aria-hidden="true">{tail}</span>{:else}<span
+      class="file-name-head"
+    >
+      {head}
+    </span>{/if}
+</span>
 
 <style>
   /* Rules for spans in the surrounding row (secondary colour, smaller size) must not reach

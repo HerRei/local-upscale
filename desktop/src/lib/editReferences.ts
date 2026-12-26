@@ -1,4 +1,5 @@
 import { editFamilyLabel } from './editing';
+import { formatNumber, translate, type Translator } from './i18n';
 import type { EditModel, EditReference } from './types';
 
 export interface ComposerNote {
@@ -19,30 +20,35 @@ export function overLimit(references: readonly EditReference[], limit: number): 
   return references.slice(kept);
 }
 
-function modelShortName(model: Pick<EditModel, 'model_id' | 'name' | 'family'>): string {
-  if (model.model_id === '__custom__') return 'Your own model';
+function modelShortName(
+  model: Pick<EditModel, 'model_id' | 'name' | 'family'>,
+  tr: Translator,
+): string {
+  if (model.model_id === '__custom__') return tr('enhance.panel.edit.yourOwnModel');
   return editFamilyLabel(model.family) || model.name.split(' · ')[0];
 }
 
-function countPhrase(limit: number): string {
-  if (limit <= 0) return 'no references';
-  return `${limit} ${limit === 1 ? 'reference' : 'references'}`;
+function countPhrase(limit: number, tr: Translator): string {
+  if (limit <= 0) return tr('edit.references.none');
+  return tr('edit.references.count', { count: limit });
 }
 
 export function referenceNote(
   references: readonly EditReference[],
   limit: number,
+  tr: Translator = translate,
 ): ComposerNote | null {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   const extras = overLimit(references, limit);
   if (extras.length > 0) {
     const action =
       limit <= 0
-        ? 'Remove them'
+        ? tr('edit.references.actionRemoveThem')
         : extras.length === 1
-          ? `Remove image ${limit + 2}`
-          : `Remove the extra ${extras.length}`;
+          ? tr('edit.references.actionRemoveImage', { number: fmtInt(limit + 2) })
+          : tr('edit.references.actionRemoveExtra', { count: fmtInt(extras.length) });
     return {
-      text: `This model takes ${countPhrase(limit)}.`,
+      text: tr('edit.references.thisModelTakes', { phrase: countPhrase(limit, tr) }),
       action,
       ids: extras.map((ref) => ref.id),
     };
@@ -50,8 +56,8 @@ export function referenceNote(
   const failedIndex = references.findIndex((ref) => ref.status === 'failed');
   if (failedIndex >= 0) {
     return {
-      text: `Image ${failedIndex + 2} could not be read.`,
-      action: 'Remove it',
+      text: tr('edit.references.failedText', { number: fmtInt(failedIndex + 2) }),
+      action: tr('edit.references.actionRemoveIt'),
       ids: [references[failedIndex].id],
     };
   }
@@ -62,27 +68,35 @@ export function referenceToolTip(
   model: Pick<EditModel, 'model_id' | 'name' | 'family'> | undefined,
   references: readonly EditReference[],
   limit: number,
+  tr: Translator = translate,
 ): string {
-  if (!model) return 'Add a reference image';
-  if (model.model_id === '__custom__') return 'Your own model takes no reference images.';
-  const name = modelShortName(model);
-  if (limit <= 0) return `${name} takes no reference images.`;
-  if (references.length >= limit) return `${name} takes ${countPhrase(limit)}.`;
-  return 'Add a reference image';
+  if (!model) return tr('edit.references.addTooltip');
+  if (model.model_id === '__custom__') return tr('edit.references.customNoRefs');
+  const name = modelShortName(model, tr);
+  if (limit <= 0) return tr('edit.references.modelNoRefs', { name });
+  if (references.length >= limit) {
+    return tr('edit.references.modelTakes', { name, phrase: countPhrase(limit, tr) });
+  }
+  return tr('edit.references.addTooltip');
 }
 
-export function referenceBlockReason(references: readonly EditReference[], limit: number): string {
+export function referenceBlockReason(
+  references: readonly EditReference[],
+  limit: number,
+  tr: Translator = translate,
+): string {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   const extras = overLimit(references, limit);
   if (extras.length > 0) {
-    if (limit <= 0) return 'This model takes no references. Remove them first.';
-    return `This model takes ${countPhrase(limit)}. Remove one first.`;
+    if (limit <= 0) return tr('edit.references.blockNoRefs');
+    return tr('edit.references.blockOverLimit', { phrase: countPhrase(limit, tr) });
   }
   const failedIndex = references.findIndex((ref) => ref.status === 'failed');
   if (failedIndex >= 0) {
-    return `Image ${failedIndex + 2} could not be read. Remove it first.`;
+    return tr('edit.references.blockFailed', { number: fmtInt(failedIndex + 2) });
   }
   if (references.some((ref) => ref.status === 'pending')) {
-    return 'A reference is still loading.';
+    return tr('edit.references.blockPending');
   }
   return '';
 }

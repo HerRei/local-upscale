@@ -7,7 +7,6 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from localsr.core import text_recovery
 from localsr.protocol.messages import TextDetected, TextDetectFailed
 from localsr.worker.dust_find import BackgroundSearches, photo_pixels
 
@@ -21,6 +20,8 @@ def find_text(
     cancel_event: threading.Event | Any = None,
     check_cancelled: Callable[[], None] = lambda: None,
 ) -> TextDetected:
+    from localsr.core import text_recovery
+
     if not text_recovery.has_onnxruntime():
         raise text_recovery.TextDetectionUnavailable("Text detection requires ONNX Runtime.")
     pixels = photo_pixels(data["image_path"])

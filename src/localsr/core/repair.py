@@ -31,12 +31,18 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
-
-from localsr.core.live_preview import RegionReport
 from localsr.core.model_catalog import INPAINT_MODEL, verify_file_checksum
+
+if TYPE_CHECKING:
+    import numpy as np
+
+    from localsr.core.live_preview import RegionReport
+
+    WindowFill = Callable[[np.ndarray, np.ndarray], np.ndarray]
+else:
+    WindowFill = Any
 
 # Telea reads this many pixels around each painted pixel.
 TELEA_RADIUS = 3
@@ -65,9 +71,6 @@ SECONDS_PER_WINDOW = 0.25
 # CPU threads for the model; more gained nothing on an M1 Pro under load.
 MODEL_THREADS = 4
 
-WindowFill = Callable[[np.ndarray, np.ndarray], np.ndarray]
-"""Fills ``hole`` (bool, height x width) in ``window`` (uint8, height x width x 3)."""
-
 
 @dataclass(frozen=True, slots=True)
 class Window:
@@ -93,6 +96,7 @@ class RepairResult:
 def mark_widths(painted: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The paint's marks: their labels (0 is unpainted) and the width of each, index = label."""
     import cv2
+    import numpy as np
 
     count, labels = cv2.connectedComponents(painted.astype(np.uint8), connectivity=8)
     widths = np.zeros(count, dtype=np.float64)
@@ -119,6 +123,7 @@ def wide_marks(painted: np.ndarray) -> np.ndarray:
 def plan_windows(wide: np.ndarray) -> tuple[Window, ...]:
     """One window per group of nearby wide marks, or per cell of a long group, top to bottom."""
     import cv2
+    import numpy as np
 
     height, width = wide.shape
     if not wide.any():
@@ -153,8 +158,8 @@ def _window_around(
 ) -> tuple[int, int, int, int]:
     x0, y0, x1, y1 = marks
     size = SMALL_WINDOW if max(x1 - x0, y1 - y0) <= SMALL_GROUP else LARGE_WINDOW
-    left = int(np.clip((x0 + x1) // 2 - size // 2, 0, max(width - size, 0)))
-    top = int(np.clip((y0 + y1) // 2 - size // 2, 0, max(height - size, 0)))
+    left = max(0, min((x0 + x1) // 2 - size // 2, max(width - size, 0)))
+    top = max(0, min((y0 + y1) // 2 - size // 2, max(height - size, 0)))
     return left, top, min(left + size, width), min(top + size, height)
 
 
@@ -180,6 +185,8 @@ def fill_windows(
     runs: its box (left, top, right, bottom) when the model begins on it, and again with a
     function that returns the window's finished 8-bit pixels (height x width x 3) when it is
     done. Nothing in the result depends on it."""
+    import numpy as np
+
     out = picture.copy()
     todo = plan.wide.copy()
     total = len(plan.windows)
@@ -219,6 +226,7 @@ class MiganFill:
 
     def __call__(self, window: np.ndarray, hole: np.ndarray) -> np.ndarray:
         import cv2
+        import numpy as np
 
         grown = cv2.dilate(hole.astype(np.uint8), np.ones((2 * GROW + 1, 2 * GROW + 1), np.uint8))
         image = np.ascontiguousarray(window.transpose(2, 0, 1)[None])
@@ -249,10 +257,12 @@ def has_onnxruntime() -> bool:
 def stage_model(model_id: str, model_path: str) -> Callable[[], WindowFill] | None:
     """What opens the model a repair stage names, after checking it is the catalog's
     inpainting model, intact; None for a stage without a model (every mark gets Telea)."""
-    if not model_path:
+    if model_id == "standard" or (not model_id and not model_path):
         return None
     if model_id != INPAINT_MODEL.model_id:
         raise ValueError(f"The repair stage cannot use the model {model_id or model_path!r}.")
+    if not model_path:
+        raise ValueError(f"The repair stage requires a model path for {model_id!r}.")
     if not has_onnxruntime():
         raise RuntimeError(
             "This engine cannot run the Dust & scratches model: ONNX Runtime is missing."
@@ -280,6 +290,7 @@ def repair_picture(
     ``open_model`` opens the inpainting model; it is called only when there are wide marks.
     """
     import cv2
+    import numpy as np
 
     channels = int(pixels.shape[0])
     mask = painted.astype(np.uint8) * 255

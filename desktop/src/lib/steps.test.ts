@@ -25,7 +25,7 @@ import type { FixKind, RecipeStage, StageKind } from './types';
 describe('step registry', () => {
   it('derives fix ordering, labels, stage kinds and feature gates from steps.json', () => {
     expect(PHASES.length).toBeGreaterThan(0);
-    expect(DEFAULT_FIX_ORDER).toEqual(['blur', 'jpeg', 'noise', 'colour']);
+    expect(DEFAULT_FIX_ORDER).toEqual(['jpeg', 'noise', 'blur', 'colour']);
     expect(FIX_LABELS).toEqual({
       noise: 'Noise',
       jpeg: 'JPEG artifacts',
@@ -123,13 +123,22 @@ describe('step registry', () => {
     expect(grain.supports_mask).toBe(true);
     expect(grain.required_feature).toBe('film_grain');
     expect(STEPS.filter((step) => step.dev_only)).toEqual([]);
-    // grain, temporal denoise, deinterlace, stabilise, remove, repair, dereflect, lowlight,
-    // remove_background, dehalo, sharpen, sdr_to_hdr, text and faces.
-    expect(STEP_LIMITS.max_step_stages).toBe(14);
+    // grain, temporal denoise, deinterlace, stabilise, raw_denoise, remove, repair, dereflect,
+    // lowlight, remove_background, dehalo, sharpen, sdr_to_hdr, text and faces.
+    expect(STEP_LIMITS.max_step_stages).toBe(15);
     expect(stepStage('temporal_denoise')!.placement).toBe('before_fixes');
     expect(stepStage('temporal_denoise')!.step.media).toEqual(['video']);
     for (const id of ['upscale', 'noise', 'face_restore', 'deflicker', 'edit', 'missing']) {
       expect(stepStage(id)).toBeUndefined();
+    }
+    // RAW denoise runs before every other step stage, brings its own model task and takes an ISO.
+    const raw = stepStage('raw_denoise')!;
+    expect(raw.placement).toBe('before_fixes');
+    expect(raw.step.model_task).toBe('rawdenoise');
+    expect(raw.step.required_feature).toBe('image_raw_denoise');
+    expect(validateStageParams('raw_denoise', { iso: 6400 })).toBeNull();
+    for (const bad of [{ iso: 0 }, { iso: 1_000_001 }, { iso: 2.5 }, { gain: 1 }]) {
+      expect(validateStageParams('raw_denoise', bad)).not.toBeNull();
     }
     expect(validateStageParams('grain', { strength: 100, seed: 2147483647 })).toBeNull();
     expect(validateStageParams('grain', { size: 8, colour: true })).toBeNull();

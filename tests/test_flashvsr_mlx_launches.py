@@ -299,3 +299,117 @@ def test_dit_block_ffn_split_over_tokens_is_identical(monkeypatch, dim, ffn_dim,
     reference = blk.gate(x, gate, blk.ffn(blk.norm2(x) * (1 + scale) + shift))
     mx.eval(reference)
     assert bool(mx.array_equal(whole, reference).item())
+
+
+def test_staging_preserves_random_pipeline_output(tmp_path):
+    import weakref
+
+    _require_mlx()
+    import mlx.core as mx
+    import numpy as np
+    import torch
+    from mlx.utils import tree_flatten
+
+    from localsr.video_models.flashvsr.mlx_flashvsr.convert import load_torch_state_dict
+    from localsr.video_models.flashvsr.mlx_flashvsr.lq_proj import Causal_LQ4x_Proj
+    from localsr.video_models.flashvsr.mlx_flashvsr.model import WanModel
+    from localsr.video_models.flashvsr.mlx_flashvsr.pipeline import FlashVSRTinyPipeline
+    from localsr.video_models.flashvsr.mlx_flashvsr.tcdecoder import build_tcdecoder
+
+    mx.random.seed(54)
+    dit = WanModel(dim=128, num_heads=1, num_layers=2, ffn_dim=256, text_dim=128)
+    dit.set_dtype(mx.bfloat16)
+    dit.fuse_qkv_projections()
+    projector = Causal_LQ4x_Proj(in_dim=3, out_dim=128, layer_num=1)
+    projector.set_dtype(mx.bfloat16)
+    decoder = build_tcdecoder(
+        new_channels=(32, 16, 16, 16), dtype=mx.float16, new_latent_channels=16 + 768
+    )
+    ctx = mx.random.normal((1, 8, 128), dtype=mx.bfloat16)
+    video = mx.random.uniform(-1, 1, (1, 3, 33, 128, 128), dtype=mx.bfloat16)
+    args = dict(height=128, width=128, num_frames=33, seed=8, LQ_video=video, if_buffer=True)
+
+    dit.LQ_proj_in = projector
+    resident = FlashVSRTinyPipeline(dit=dit, tcdecoder=decoder)
+    resident.init_cross_kv(context_tensor=ctx)
+    expected = resident(**args)
+    del dit["LQ_proj_in"]
+
+    def save_checkpoint(module, path):
+        state = {}
+        for name, value in tree_flatten(module.parameters()):
+            array = np.array(value.astype(mx.float32))
+            if array.ndim in (4, 5):
+                array = np.moveaxis(array, -1, 1)
+            state[name] = torch.from_numpy(np.ascontiguousarray(array))
+        torch.save(state, path)
+
+    projector_path = tmp_path / "projector.ckpt"
+    decoder_path = tmp_path / "decoder.ckpt"
+    save_checkpoint(projector, projector_path)
+    save_checkpoint(decoder, decoder_path)
+
+    projector_ref = None
+    decoder_ref = None
+
+    def load_projector():
+        nonlocal projector_ref
+        stage = Causal_LQ4x_Proj(in_dim=3, out_dim=128, layer_num=1)
+        load_torch_state_dict(stage, projector_path, dtype=mx.bfloat16, mmap=True)
+        projector_ref = weakref.ref(stage)
+        return stage
+
+    def load_decoder():
+        nonlocal decoder_ref
+        assert projector_ref is not None and projector_ref() is None
+        stage = build_tcdecoder(
+            new_channels=(32, 16, 16, 16), dtype=mx.float16, new_latent_channels=16 + 768
+        )
+        load_torch_state_dict(stage, decoder_path, dtype=mx.float16, mmap=True)
+        decoder_ref = weakref.ref(stage)
+        return stage
+
+    staged = FlashVSRTinyPipeline(dit=dit, load_projector=load_projector, load_decoder=load_decoder)
+    staged.init_cross_kv(context_tensor=ctx)
+    actual = staged(**args)
+
+    assert expected.shape == actual.shape == (3, 29, 128, 128)
+    assert bool(mx.array_equal(actual, expected).item())
+    assert decoder_ref is not None and decoder_ref() is None
+    assert staged.TCDecoder is None
+    assert "LQ_proj_in" not in staged.dit
+
+
+@pytest.mark.parametrize("requested", [1, 8, 13, 21])
+def test_compact_pipeline_decodes_only_requested_prefix(requested, monkeypatch):
+    _require_mlx()
+    import mlx.core as mx
+
+    from localsr.video_models.flashvsr.mlx_flashvsr.model import WanModel
+    from localsr.video_models.flashvsr.mlx_flashvsr.pipeline import FlashVSRTinyPipeline
+    from localsr.video_models.flashvsr.mlx_flashvsr.tcdecoder import build_tcdecoder
+
+    mx.random.seed(32)
+    dit = WanModel(dim=128, num_heads=1, num_layers=1, ffn_dim=256, text_dim=128)
+    dit.set_dtype(mx.bfloat16)
+    decoder = build_tcdecoder(
+        new_channels=(16, 16, 16, 16), dtype=mx.float16, new_latent_channels=16 + 768
+    )
+    pipe = FlashVSRTinyPipeline(dit=dit, tcdecoder=decoder)
+    pipe.init_cross_kv(context_tensor=mx.random.normal((1, 8, 128), dtype=mx.bfloat16))
+    video = mx.random.uniform(-1, 1, (1, 3, 25, 128, 128), dtype=mx.bfloat16)
+    args = dict(height=128, width=128, num_frames=25, seed=8, LQ_video=video, if_buffer=True)
+    expected = pipe(**args)
+    calls = []
+    original = decoder.decode_video
+
+    def record(latents, **kwargs):
+        calls.append((latents.shape[1], kwargs["cond"].shape[2]))
+        return original(latents, **kwargs)
+
+    monkeypatch.setattr(decoder, "decode_video", record)
+    actual = pipe(**args, output_frames=requested)
+    needed = (requested + 6) // 4
+    assert calls == [(needed, 4 * needed - 3)]
+    assert actual.shape == (3, requested, 128, 128)
+    assert bool(mx.array_equal(expected[:, :requested], actual).item())

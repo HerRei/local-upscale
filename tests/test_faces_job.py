@@ -306,3 +306,20 @@ def test_a_face_model_that_gives_nan_in_half_precision_is_run_again_in_full_prec
             {}, stage, 0, {"device": "cpu", "precision": "fp32"}, None, []
         )
     assert calls == ["fp32"]
+
+
+def test_torch_restorer_passes_contiguous_nchw_crops_on_cpu():
+    import torch
+
+    from localsr.core.faces.model import torch_restorer
+
+    seen_contiguous: list[bool] = []
+
+    def module(block: torch.Tensor) -> torch.Tensor:
+        seen_contiguous.append(block.is_contiguous())
+        return block
+
+    crops = np.zeros((2, 16, 16, 3), dtype=np.float32)
+    restored = torch_restorer(module, torch.device("cpu"), torch.float32)(crops)
+    assert seen_contiguous == [True]
+    assert restored.shape == crops.shape

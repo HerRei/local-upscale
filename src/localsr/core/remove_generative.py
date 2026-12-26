@@ -23,11 +23,12 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-
-import numpy as np
-from PIL import Image
+from typing import TYPE_CHECKING
 
 from localsr.core.edit_memory import GIB, MAC_TIERS, EditMemory, EditPlan, reserve_for
+
+if TYPE_CHECKING:
+    import numpy as np
 
 TASK = "remove"
 # A neutral description of what should be there instead; the hole tells the model where.
@@ -90,6 +91,8 @@ def build_command(
     seed: int,
     plan: EditPlan,
     gpu: str,
+    *,
+    cond_file: Path | None = None,
 ) -> list[str]:
     """The sd-cli command that fills one window (``size`` = width, height of the files)."""
     settings = FAMILIES[family]
@@ -103,7 +106,10 @@ def build_command(
     if family == "flex2":
         command += ["--t5xxl", str(files["t5xxl"]), "--clip_l", str(files["clip_l"])]
     elif family == "flux2-klein-4b":
-        command += ["--llm", str(files["text_encoder"])]
+        if cond_file is not None:
+            command += ["--cond-file", str(cond_file)]
+        else:
+            command += ["--llm", str(files["text_encoder"])]
     command += [
         "-i",
         str(window_in),
@@ -132,6 +138,8 @@ def build_command(
         command += ["-n", NEGATIVE_PROMPT]
     if settings["guidance"] is not None:
         command += ["--guidance", f"{settings['guidance']:g}"]
+    from localsr.core.image_edit import vae_tile_overlap
+
     command += [
         *(["--offload-to-cpu"] if plan.offload else []),
         "--mmap",
@@ -139,6 +147,8 @@ def build_command(
         "--vae-tiling",
         "--vae-tile-size",
         "256",
+        "--vae-tile-overlap",
+        vae_tile_overlap(),
         "--disable-image-metadata",
         "--backend",
         f"diffusion={gpu},te=cpu,vae={vae_backend}",
@@ -178,7 +188,7 @@ def plan_fill(model: dict, memory: EditMemory) -> EditPlan:
             raise MemoryError(
                 f"Generative fill needs about {required / GIB:.1f} GB of free memory, and "
                 f"{max(0, memory.free_ram - reserve) / GIB:.1f} GB is free now. Close other "
-                "apps and start again, or choose Classic or GAN."
+                "apps and start again, or choose Classic or MI-GAN."
             )
         budget = min(required, int(memory.total_ram * 0.60), memory.free_ram - reserve)
         process_limit = max(required, int(total * 1.1))
@@ -220,16 +230,16 @@ def feature_available() -> bool:
     check, and on a Mac some bundle has been measured."""
     import sys
 
-    from localsr.core.dereflect import bundled_runtime
-    from localsr.core.image_edit import check_runtime, supports_mask
-
     if sys.platform == "darwin" and not runs_on_unified_memory():
         return False
-    if not bundles():
-        return False
+    from localsr.core.dereflect import bundled_runtime
+
     runtime = bundled_runtime()
-    if runtime is None:
+    if runtime is None or not bundles():
         return False
+
+    from localsr.core.image_edit import check_runtime, supports_mask
+
     try:
         runtime = check_runtime(str(runtime))
     except (OSError, ValueError):
@@ -239,6 +249,9 @@ def feature_available() -> bool:
 
 def write_inputs(window: np.ndarray, hole: np.ndarray, size, window_in: Path, mask_in: Path):
     """The window reduced to ``size`` as 8-bit RGB and the hole as a white-on-black mask."""
+    import numpy as np
+    from PIL import Image
+
     from localsr.core.remove_objects import resize
 
     width, height = size
@@ -252,6 +265,9 @@ def write_inputs(window: np.ndarray, hole: np.ndarray, size, window_in: Path, ma
 
 
 def read_output(path: Path, size: tuple[int, int]) -> np.ndarray:
+    import numpy as np
+    from PIL import Image
+
     if not path.is_file():
         raise RuntimeError("The editing runtime returned no picture for a window.")
     with Image.open(path, formats=("PNG",)) as image:
@@ -293,6 +309,7 @@ class GenerativeFill:
         window_in, mask_in = self.work / "window.png", self.work / "mask.png"
         out = self.work / "window-out.png"
         write_inputs(window, hole, size, window_in, mask_in)
+        cond_for_run = self._resolve_cond_file()
         started = time.monotonic()
         try:
             run_guarded(
@@ -307,6 +324,7 @@ class GenerativeFill:
                     seed,
                     self.plan,
                     self.gpu,
+                    cond_file=cond_for_run,
                 ),
                 self.plan,
                 self.memory,
@@ -328,6 +346,74 @@ class GenerativeFill:
         if window.shape[2] == 1:
             filled = filled.mean(axis=2, keepdims=True)
         return resize(filled, width, height)
+
+    def _resolve_cond_file(self) -> Path | None:
+        from localsr.core.edit_conditioning_cache import (
+            build_dgl_encode_command,
+            can_use_conditioning_cache,
+            make_cache_key,
+            session_conditioning_cache,
+            stage_cond_file,
+        )
+        from localsr.core.image_edit import run_guarded, supports_cond_file
+        from localsr.core.memory_errors import DeviceOutOfMemoryError, EditMemoryStop
+
+        settings = FAMILIES[self.bundle.family]
+        if not can_use_conditioning_cache(
+            self.runtime,
+            self.bundle.entry,
+            self.bundle.files,
+            float(settings["cfg"]),
+            runtime_supports_cond_file=supports_cond_file(self.runtime),
+        ):
+            return None
+        te_backend = self.gpu if self.plan.text_encoder == "gpu" else "cpu"
+        try:
+            cache_key = make_cache_key(
+                family=self.bundle.family,
+                text_encoder=self.bundle.files["text_encoder"],
+                runtime=self.runtime,
+                te_backend=te_backend,
+                offload=bool(self.plan.offload),
+                prompt=PROMPT,
+            )
+            cache = session_conditioning_cache()
+            cached = cache.get(cache_key)
+            if cached is not None:
+                return stage_cond_file(cached, self.work / "fill-cond.sdcond")
+            cond_npy = self.work / "fill-cond.npy"
+            dgl_cmd = build_dgl_encode_command(
+                self.runtime,
+                family=self.bundle.family,
+                text_encoder=self.bundle.files["text_encoder"],
+                prompt=PROMPT,
+                te_backend=te_backend,
+                plan=self.plan,
+                work=self.work,
+                out_npy=cond_npy,
+            )
+            run_guarded(
+                dgl_cmd,
+                self.plan,
+                self.memory,
+                self.work,
+                self.cancel,
+                on_line=lambda _line: None,
+                on_wait=self.on_wait,
+                step=TASK,
+                what="Removing objects",
+                log=self.log,
+                deadline_seconds=WINDOW_DEADLINE_SECONDS,
+            )
+            if cond_npy.is_file():
+                stored = cache.put_from_npy(cache_key, cond_npy)
+                cond_npy.unlink(missing_ok=True)
+                return stage_cond_file(stored, self.work / "fill-cond.sdcond")
+            return None
+        except (InterruptedError, EditMemoryStop, DeviceOutOfMemoryError):
+            raise
+        except (OSError, ValueError, RuntimeError):
+            return None
 
 
 def open_fill(

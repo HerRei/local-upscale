@@ -59,14 +59,14 @@ anything.
 - Compare the original and the result with a slider, or hold M to see the original.
 - Enhance video frame by frame, with the source timing, rotation and audio kept.
 - Process a whole folder or a queue, and save a setup as a recipe.
-- Edit with a prompt, with FLUX.2 klein, Mage-Flow-Edit-Turbo or Qwen Image Edit.
-  This is experimental. [About editing](docs/image-editing.md).
+- Edit with a prompt, with FLUX.2 klein, Mage-Flow-Edit-Turbo or Qwen Image Edit, the whole
+  photo or only a painted area. [About editing](docs/image-editing.md).
 
 It opens JPEG, PNG, WebP, TIFF, AVIF, GIF, JPEG 2000 and camera RAW files, and on
 the Mac also HEIC and JPEG XL. It saves PNG, JPEG, TIFF or WebP, on the Mac also
-HEIC, and a camera RAW photo also as a DNG that Lightroom, Capture One or darktable
-keep editing. Videos can be MP4, MOV, MKV, WebM and other common formats, and are
-saved as AV1, VP9 or FFV1, or on the Mac also as HEVC or ProRes.
+HEIC, and a camera RAW photo also as a DNG for your RAW editor. Videos can be MP4,
+MOV, MKV, WebM and other common formats, and are saved as AV1, VP9 or FFV1, or on
+the Mac also as HEVC or ProRes.
 [Video support](docs/video-support.md).
 
 Quick uses LocalSR Photo S, my own model, or Photo M on graphics cards with 6 GB
@@ -75,6 +75,25 @@ LocalSR runs on the processor alone. The library also has SPAN NomosUni, HAT,
 Real-ESRGAN, SwinIR, NAFNet, SCUNet, FBCNN and DDColor, and each model shows its
 size, licence and source before you download it. The
 [model guide](docs/models/README.md) describes them.
+
+<!-- release-candidate -->
+v0.8.0-beta is in preparation; the downloads below are still v0.7.4-beta.
+[Draft release notes](docs/releases/v0.8.0-beta.md).
+<!-- /release-candidate -->
+
+## Runs on
+
+- **Mac:** Apple Silicon (M1 or newer) with macOS 14 or later. Models run on the Neural
+  Engine and the GPU. From v0.8.0-beta, Intel Macs with macOS 14 or later get the Intel
+  Mac edition, a Labs build that runs on the processor only and leaves out some features.
+- **NVIDIA:** RTX 20 series cards and newer with CUDA, on Windows and Linux, with driver
+  580 or newer. Older NVIDIA cards run with DirectML on Windows.
+- **AMD:** ROCm on Linux and DirectML on Windows.
+- **Intel graphics:** DirectML on Windows and OpenVINO on Windows and Linux.
+- **Any computer:** every download also runs on the processor alone.
+
+On Windows and Linux, LocalSR checks your graphics card when it first starts and offers the
+engine for it. [Platforms and hardware](docs/platforms.md) has the details.
 
 ## Download
 
@@ -88,10 +107,7 @@ The [download page](https://localsr.com/download/) and
 - **Linux v0.7.4-beta:** an x86-64 AppImage, or a .deb for Ubuntu 22.04+ and
   Debian 12+.
 
-On Windows and Linux, LocalSR checks your graphics card when it first starts and
-offers the faster engine for it (NVIDIA CUDA, DirectML for AMD and Intel graphics
-on Windows, AMD ROCm on Linux). On a Mac you can also install it with
-[Homebrew](https://brew.sh/):
+On a Mac you can also install it with [Homebrew](https://brew.sh/):
 
 ```bash
 brew install --cask herrei/tap/localsr
@@ -125,28 +141,35 @@ More on the [phone app page](https://localsr.com/phone/). The source is in
 - Large images and long videos can take hours. Try a small one first.
 - On Windows and Linux, phone videos (H.264, HEVC, AAC) need an FFmpeg you install
   yourself. On the Mac they open through the system.
+- The Windows installer is not code-signed, so SmartScreen warns before it runs.
 
-The full list is in [Known limitations](KNOWN_LIMITATIONS.md).
+[Known limitations](KNOWN_LIMITATIONS.md) lists the rest on one page, Labs features included.
 
 ## What leaves your computer
 
 There is no account, and your images and videos are never uploaded.
 
 A fresh install starts with a short setup, and nothing goes over the network before
-you finish it. Its first page has three switches: automatic update checks, an
-anonymous update count and crash reports. All three are on by default, and you can
-switch each one off there or later in Settings.
+you finish it. Its first page presents three enabled-by-default switches: automatic
+update checks, an anonymous update count and crash reports. You can switch each one
+off there before finishing setup, or later in Settings.
 
 - **Update check:** at launch, LocalSR reads its update feed (for the beta,
   `localsr.com/updates/beta.json`). Updates come from GitHub Releases, and the app
   checks their signature before it replaces anything.
-- **Anonymous count:** after a check, at most once a day, the app sends its version,
+- **Anonymous count:** after a check, the app sends at most one successful count per UTC day with its version,
   platform and channel to my Mac mini at `macmini-ci.tail34a4e0.ts.net`, without an
-  install ID or cookies.
+  install ID or cookies (failed attempts may retry on a later check that day).
 - **Crash reports:** stored only on your computer and never sent by themselves. A
   report holds the app and system versions, the device kind, the running task and
   model, and redacted error details. You can read it and choose to open a GitHub
   issue with it.
+- **Benchmark leaderboard:** only in builds that have one. Nothing is sent until you load
+  the public board or choose *Share result* in the Benchmark panel; after you have loaded
+  it once, it loads again when you open the panel. Sharing sends that run's benchmark
+  result (scores, times, device, preset and model speeds) without your IP address. The
+  server writes no persistent IP address, cookie or request log, holding IPv4 addresses or
+  IPv6 network prefixes only in memory (1-hour window) to rate-limit abuse.
 
 The Microsoft Store edition neither checks for updates nor sends the count. Models
 download from their authors on GitHub or Hugging Face when you choose them, and the
@@ -193,9 +216,10 @@ plugins in [integrations/](integrations/LICENSE).
 
 Models are not part of LocalSR and keep their authors' licences, which the app
 shows before each download. Most are under Apache-2.0, MIT, BSD-3-Clause or
-CC BY 4.0. LocalSR Faces and Photo Check are under the PolyForm Shield License
-1.0.0: you can use what they make from your photos and videos freely, but not the
-models themselves in a competing app or to train another model. FLUX.3 Image Klein is under the FLUX Kommunity License,
+CC BY 4.0. LocalSR Faces, Photo Check and Live ×2 are under the PolyForm Shield
+License 1.0.0: you can use what they make from your photos and videos freely, but
+not the models themselves in a competing app or to train another model. Live ×2 was
+trained on frames from REDS (Nah et al., CC BY 4.0) and public-domain NTIA and NASA video. FLUX.3 Image Klein is under the FLUX Kommunity License,
 which the app asks you to accept before it downloads it.
 [Model licences](docs/model-licenses.md) lists each one.
 

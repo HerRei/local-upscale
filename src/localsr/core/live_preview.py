@@ -26,6 +26,14 @@ RegionReport = Callable[
     [str, tuple[int, int, int, int], Callable[[], np.ndarray] | None, int, int], None
 ]
 
+# Video previews show a strided proxy at most this many pixels on its longer side.
+VIDEO_PROXY_SIDE = 640
+
+
+def video_proxy_stride(height: int, width: int) -> int:
+    """The stride that bounds a video preview of ``height`` x ``width`` to VIDEO_PROXY_SIDE."""
+    return max(1, -(-max(height, width) // VIDEO_PROXY_SIDE))
+
 
 @dataclass(frozen=True)
 class PreviewPacket:

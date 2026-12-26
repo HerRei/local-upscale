@@ -141,4 +141,46 @@ test.describe('main preview zoom detail', () => {
       .toBe(2);
     await expect(page.locator('.image-stage .region-image')).toHaveCount(1);
   });
+
+  test('find a date stamp, paint over it, preview the fill', async ({ page }) => {
+    await page.setViewportSize({ width: 1380, height: 860 });
+    await openApp(page, {
+      ...ready,
+      photos: 1,
+      features: [
+        'image_multi_fix',
+        'stage_params_and_masks',
+        'image_remove_objects',
+        'image_remove_objects_model',
+        'text_detect',
+        'remove_find',
+        'patch_preview',
+        'patch_remove',
+      ],
+      stamps: {
+        regions: [{ kind: 'date', corners: [120, 920, 280, 920, 280, 960, 120, 960] }],
+      },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('checkbox', { name: 'Remove objects', exact: true }).check();
+    const bar = page.getByRole('toolbar', { name: 'Remove objects' });
+    await expect(bar).toBeVisible();
+
+    await bar.getByRole('button', { name: 'Find…' }).click();
+    const pop = page.getByRole('group', { name: 'Find on this photo' });
+    await expect(pop).toBeVisible();
+    await pop.getByRole('button', { name: /^(Download .+ and find|Find)$/ }).click();
+
+    await expect(pop.getByText('1 date stamp')).toBeVisible();
+    await expect(page.locator('.found-region-outline')).toHaveCount(1);
+
+    await pop.getByRole('button', { name: 'Paint over these' }).click();
+    await expect(pop).toHaveCount(0);
+    await expect(page.locator('.found-region-outline')).toHaveCount(0);
+    await expect(page.locator('svg.mask-paint mask path')).toHaveCount(1);
+
+    await bar.getByRole('button', { name: 'Preview' }).click();
+    await expect(bar).toHaveCount(0);
+    await expect(page.locator('.patch-frame')).toBeVisible();
+  });
 });

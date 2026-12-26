@@ -720,6 +720,99 @@ pub fn remove_step_masks_except(root: &Path, step: &str, media_id: &str, keep: &
     }
 }
 
+/// Default maximum share of photo pixels a single connected painted object may cover for
+/// Remove objects' Generative fill (15%, C12 / W-15).
+pub const REMOVE_GENERATIVE_LIMIT: f64 = 0.15;
+
+/// Cap rasterization for connected-component measurement so 50+ MP photos finish in milliseconds
+/// while preserving share accuracy.
+const SHARE_MAX_PIXELS: u64 = 2_000_000;
+
+/// Largest 4-connected painted object's share of the photo's pixels (`0.0..=1.0`).
+pub fn largest_component_share(strokes: &[RepairStroke], width: u32, height: u32) -> f64 {
+    if width == 0 || height == 0 || strokes.is_empty() {
+        return 0.0;
+    }
+    let total_src = u64::from(width) * u64::from(height);
+    let (w, h, mut pixels) = if total_src <= SHARE_MAX_PIXELS {
+        let w = width as usize;
+        let h = height as usize;
+        let pixels = draw_mask_over(None, strokes, width, height);
+        (w, h, pixels)
+    } else {
+        let scale = (SHARE_MAX_PIXELS as f64 / total_src as f64).sqrt();
+        let sw = ((f64::from(width) * scale).round() as u32).max(1);
+        let sh = ((f64::from(height) * scale).round() as u32).max(1);
+        let sx = f64::from(sw) / f64::from(width);
+        let sy = f64::from(sh) / f64::from(height);
+        let size_scale = sx.min(sy);
+        let scaled: Vec<RepairStroke> = strokes
+            .iter()
+            .map(|stroke| RepairStroke {
+                mode: stroke.mode,
+                size: (stroke.size * size_scale).max(1.0),
+                points: stroke
+                    .points
+                    .chunks_exact(2)
+                    .flat_map(|pair| [pair[0] * sx, pair[1] * sy])
+                    .collect(),
+            })
+            .collect();
+        let pixels = draw_mask_over(None, &scaled, sw, sh);
+        (sw as usize, sh as usize, pixels)
+    };
+    let mut largest = 0_usize;
+    let mut stack = Vec::new();
+    for start in 0..pixels.len() {
+        if pixels[start] == 0 {
+            continue;
+        }
+        pixels[start] = 0;
+        stack.push(start);
+        let mut count = 0_usize;
+        while let Some(idx) = stack.pop() {
+            count += 1;
+            let x = idx % w;
+            let y = idx / w;
+            if x > 0 && pixels[idx - 1] != 0 {
+                pixels[idx - 1] = 0;
+                stack.push(idx - 1);
+            }
+            if x + 1 < w && pixels[idx + 1] != 0 {
+                pixels[idx + 1] = 0;
+                stack.push(idx + 1);
+            }
+            if y > 0 && pixels[idx - w] != 0 {
+                pixels[idx - w] = 0;
+                stack.push(idx - w);
+            }
+            if y + 1 < h && pixels[idx + w] != 0 {
+                pixels[idx + w] = 0;
+                stack.push(idx + w);
+            }
+        }
+        if count > largest {
+            largest = count;
+        }
+    }
+    largest as f64 / (w * h) as f64
+}
+
+/// Returns `Some({ share, limit })` when `strokes` contain a single connected painted object
+/// covering more than `REMOVE_GENERATIVE_LIMIT` of the photo, else `None` (C12).
+#[cfg(test)]
+pub fn remove_generative_limit(
+    strokes: &[RepairStroke],
+    width: u32,
+    height: u32,
+) -> Option<crate::types::RemoveGenerativeLimit> {
+    let share = largest_component_share(strokes, width, height);
+    (share > REMOVE_GENERATIVE_LIMIT).then_some(crate::types::RemoveGenerativeLimit {
+        share,
+        limit: REMOVE_GENERATIVE_LIMIT,
+    })
+}
+
 /// Deletes every drawn mask.
 pub fn remove_all_masks(root: &Path) {
     let _ = fs::remove_dir_all(root);

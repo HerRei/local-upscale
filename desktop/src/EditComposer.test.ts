@@ -316,4 +316,33 @@ describe('EditComposer', () => {
       'Drop to add 2 references',
     );
   });
+
+  it('with several photos the Painted area tool says how many are painted', async () => {
+    const { rerender } = render(EditComposer, {
+      value: '',
+      features: ['edit_mask'],
+      photo,
+      several: true,
+      masked: true,
+      batchCount: 3,
+      paintedCount: 1,
+    });
+    const paintedBtn = screen.getByRole('button', { name: 'Painted area' });
+    expect(paintedBtn.getAttribute('title')).toBe(
+      'Painted on 1 of 3 photos. Each of those changes only inside its paint; the others are edited whole.',
+    );
+
+    await rerender({
+      value: '',
+      features: ['edit_mask'],
+      photo,
+      several: true,
+      masked: true,
+      batchCount: 5,
+      paintedCount: 2,
+    });
+    expect(screen.getByRole('button', { name: 'Painted area' }).getAttribute('title')).toBe(
+      'Painted on 2 of 5 photos. Each of those changes only inside its paint; the others are edited whole.',
+    );
+  });
 });

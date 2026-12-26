@@ -7,7 +7,7 @@ import { portableStick } from './fixtures';
 // the update notice and a paragraph in the update window, all from the host's `portable`.
 
 const LINE =
-  'A portable copy is updated by hand: download the new zip and move LocalSR-Data into it.';
+  'A portable copy is updated by hand: unpack the new zip, quit LocalSR, and move LocalSR-Data into the new folder.';
 const PARAGRAPH =
   'This is a portable copy, so LocalSR does not replace it by itself. To update: download the new zip, unpack it, quit LocalSR, and move the folder LocalSR-Data from this folder into the new one. Your settings, recipes, queue, models and engines are in LocalSR-Data. LocalSR backs up your profile on the first launch of the new version.';
 
@@ -107,7 +107,7 @@ test.describe('portable copy', () => {
     expect(Math.abs(own.width - other.width)).toBeLessThanOrEqual(0.5);
     expect(Math.abs(own.x - other.x)).toBeLessThanOrEqual(0.5);
 
-    await dialog.getByRole('button', { name: 'Show the data folder in Explorer' }).click();
+    await dialog.getByRole('button', { name: 'Show the data folder in File Explorer' }).click();
     await expect.poll(async () => (await hostCalls(page, 'reveal_data_folder')).length).toBe(1);
   });
 
@@ -139,12 +139,12 @@ test.describe('portable copy', () => {
     await emit(page, 'native-menu-action', 'app.settings');
     const dialog = page.getByRole('dialog', { name: 'Settings' });
     await dialog.getByRole('tab', { name: 'General' }).focus();
-    for (let step = 0; step < 4; step++) await page.keyboard.press('ArrowDown');
+    for (let step = 0; step < 5; step++) await page.keyboard.press('ArrowDown');
     await expect(dialog.getByRole('tab', { name: 'Storage' })).toHaveAttribute(
       'aria-selected',
       'true',
     );
-    const reveal = dialog.getByRole('button', { name: 'Show the data folder in Explorer' });
+    const reveal = dialog.getByRole('button', { name: 'Show the data folder in File Explorer' });
     let reached = false;
     for (let press = 0; press < 12 && !reached; press++) {
       await page.keyboard.press(tabKey(browserName));

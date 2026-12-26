@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Measure MPS FP16 vs FP32 accuracy and speed for installed catalog image models."""
+"""Measure FP16 vs FP32 accuracy and speed of installed catalog image models on one GPU backend.
+
+The results go into src/localsr/core/fp16_gate.json under the backend's name
+(``localsr.core.inference.fp16_backend_key``: ``mps-apple``, ``rocm-gfx1200``,
+``cuda-sm89``); other backends' entries in the file stay as they are. Run it on the
+machine that owns the GPU, for example:
+
+    python scripts/fp16_gate.py --device cuda --models-dir <dir with the checkpoints>
+"""
 
 from __future__ import annotations
 
@@ -18,13 +26,19 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw
 
-from localsr.core.inference import InferenceEngine
+from localsr.core.inference import (
+    FP16_PASS_MAX_ABS_ERROR,
+    FP16_PASS_PSNR_DB,
+    FP16_PASS_SPEEDUP,
+    InferenceEngine,
+    UnstableRestorationError,
+    fp16_backend_key,
+)
 from localsr.core.model_adapter import ModelAdapter
 
-PASS_PSNR_DB = 45.0
-PASS_SPEEDUP = 1.15
-# PSNR averages a few badly wrong pixels away; no output value may move further than this.
-PASS_MAX_ABS_ERROR = 16
+PASS_PSNR_DB = FP16_PASS_PSNR_DB
+PASS_SPEEDUP = FP16_PASS_SPEEDUP
+PASS_MAX_ABS_ERROR = FP16_PASS_MAX_ABS_ERROR
 IMAGE_SIDE = 512
 TILED_TILE_SIZE = 256
 TILED_HALO = 32
@@ -34,6 +48,26 @@ TIMED_PASSES = 3
 DEFAULT_MODELS_DIR = Path.home() / "Library" / "Application Support" / "LocalSR" / "models"
 DEFAULT_OUTPUT = Path(__file__).resolve().parents[1] / "src" / "localsr" / "core" / "fp16_gate.json"
 CHECKPOINT_SUFFIXES = {".pth", ".pt", ".ckpt", ".safetensors"}
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}
+
+
+def load_real_images(images_dir: Path, *, max_side: int = 1024) -> dict[str, torch.Tensor]:
+    """Load real RGB photos from ``images_dir`` as CHW float32 [0, 1] tensors."""
+    if not images_dir.is_dir():
+        raise FileNotFoundError(f"Images directory does not exist: {images_dir}")
+    loaded: dict[str, torch.Tensor] = {}
+    for path in sorted(images_dir.iterdir(), key=lambda p: p.name.lower()):
+        if not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
+            continue
+        with Image.open(path) as img:
+            rgb = img.convert("RGB")
+            if max(rgb.size) > max_side:
+                rgb.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+            arr = np.asarray(rgb, dtype=np.float32).transpose(2, 0, 1) / 255.0
+            loaded[f"real:{path.stem}"] = torch.from_numpy(arr.copy())
+    if not loaded:
+        raise FileNotFoundError(f"No readable images found in {images_dir}")
+    return loaded
 
 
 class _GateAdapter(ModelAdapter):
@@ -139,7 +173,9 @@ def _psnr_uint8(reference: np.ndarray, candidate: np.ndarray) -> float:
     return math.inf if mse == 0.0 else 10.0 * math.log10((255.0**2) / mse)
 
 
-def _chip_name() -> str:
+def _chip_name(device: str = "mps") -> str:
+    if device == "cuda":
+        return torch.cuda.get_device_name(torch.cuda.current_device())
     try:
         out = subprocess.check_output(
             ["sysctl", "-n", "machdep.cpu.brand_string"], text=True, stderr=subprocess.DEVNULL
@@ -173,12 +209,13 @@ def _run_mode(
     *,
     tile_size: int,
     halo: int,
+    device: str,
 ) -> np.ndarray:
     writer = engine.process_image(
         {"tensor": tensor},
         model_info,
         model_path,
-        "mps",
+        device,
         precision_str,
         tile_size,
         halo,
@@ -192,15 +229,23 @@ def _run_mode(
         writer.cleanup()
 
 
+def _synchronize(device: str) -> None:
+    if device == "mps":
+        torch.mps.synchronize()
+    elif device == "cuda":
+        torch.cuda.synchronize()
+
+
 def _benchmark_timing(
     engine: InferenceEngine,
     model_path: str,
     model_info,
     images: list[torch.Tensor],
     precision_str: str,
+    device: str,
 ) -> float:
     # Load once and time in-memory frame inference (whole-frame and tiled) without disk memmaps.
-    engine.load_model(model_path, "mps", precision_str, model_info, safe_memory=False)
+    engine.load_model(model_path, device, precision_str, model_info, safe_memory=False)
     cancel = threading.Event()
     noop = lambda *_args: None  # noqa: E731
     for mode_tile, mode_halo in ((max(images[0].shape[-2:]), 0), (TILED_TILE_SIZE, TILED_HALO)):
@@ -209,11 +254,11 @@ def _benchmark_timing(
                 images[0], model_info, mode_tile, mode_halo, cancel, noop, safe_memory=False
             )
             del out
-        torch.mps.synchronize()
+        _synchronize(device)
 
     elapsed_runs: list[float] = []
     for _ in range(TIMED_PASSES):
-        torch.mps.synchronize()
+        _synchronize(device)
         started = time.perf_counter()
         for tensor in images:
             for mode_tile, mode_halo in (
@@ -224,12 +269,20 @@ def _benchmark_timing(
                     tensor, model_info, mode_tile, mode_halo, cancel, noop, safe_memory=False
                 )
                 del out
-        torch.mps.synchronize()
+        _synchronize(device)
         elapsed_runs.append(time.perf_counter() - started)
     return float(np.median(elapsed_runs))
 
 
-def measure_model(model_path: Path, images: dict[str, torch.Tensor]) -> dict:
+def measure_model(
+    model_path: Path,
+    images: dict[str, torch.Tensor],
+    device: str,
+    *,
+    min_psnr_db: float = PASS_PSNR_DB,
+    max_abs_error_limit: int = PASS_MAX_ABS_ERROR,
+    min_speedup: float = PASS_SPEEDUP,
+) -> dict:
     adapter = _GateAdapter(allow_unverified_checkpoints=True)
     engine = InferenceEngine(adapter)
     engine.neural_engine_enabled = False
@@ -255,6 +308,7 @@ def measure_model(model_path: Path, images: dict[str, torch.Tensor]) -> dict:
                 "fp32",
                 tile_size=tile_size,
                 halo=halo,
+                device=device,
             )
 
     engine.release_all()
@@ -272,7 +326,11 @@ def measure_model(model_path: Path, images: dict[str, torch.Tensor]) -> dict:
                     "fp16",
                     tile_size=tile_size,
                     halo=halo,
+                    device=device,
                 )
+            except UnstableRestorationError:
+                nan_inf = True
+                continue
             except ValueError as error:
                 if "NaN or Infinity" in str(error):
                     nan_inf = True
@@ -290,11 +348,16 @@ def measure_model(model_path: Path, images: dict[str, torch.Tensor]) -> dict:
         fp32_s = 0.0
         speedup = 0.0
     else:
-        fp32_s = _benchmark_timing(engine, str(model_path), info, timing_tensors, "fp32")
+        fp32_s = _benchmark_timing(engine, str(model_path), info, timing_tensors, "fp32", device)
         engine.release_all()
         try:
-            fp16_s = _benchmark_timing(engine, str(model_path), forced_info, timing_tensors, "fp16")
+            fp16_s = _benchmark_timing(
+                engine, str(model_path), forced_info, timing_tensors, "fp16", device
+            )
             speedup = fp32_s / fp16_s if fp16_s > 0 else 0.0
+        except UnstableRestorationError:
+            nan_inf = True
+            speedup = 0.0
         except ValueError as error:
             if "NaN or Infinity" in str(error):
                 nan_inf = True
@@ -305,9 +368,9 @@ def measure_model(model_path: Path, images: dict[str, torch.Tensor]) -> dict:
 
     passed = (
         (not nan_inf)
-        and min_psnr >= PASS_PSNR_DB
-        and max_abs_err <= PASS_MAX_ABS_ERROR
-        and speedup >= PASS_SPEEDUP
+        and min_psnr >= min_psnr_db
+        and max_abs_err <= max_abs_error_limit
+        and speedup >= min_speedup
     )
     return {
         "model": model_path.name,
@@ -347,8 +410,8 @@ def aggregate_by_architecture(results: list[dict], measured_on: str, today: str)
     return gate
 
 
-def print_table(results: list[dict], gate: dict[str, dict]) -> None:
-    print("\nPer-model measurements (MPS, Neural Engine off, 6 images x whole + tiled):")
+def print_table(results: list[dict], gate: dict[str, dict], device: str) -> None:
+    print(f"\nPer-model measurements ({device}, Neural Engine off, 6 images x whole + tiled):")
     print(
         f"{'Model':42} {'Arch':8} {'Half':5} {'PSNR(dB)':9} {'MaxErr':7} {'NaN/Inf':8} {'Speedup':8} {'Pass'}"
     )
@@ -370,25 +433,88 @@ def print_table(results: list[dict], gate: dict[str, dict]) -> None:
         )
 
 
+def merge_backend_entry(existing: object, backend: str, gate: dict[str, dict]) -> dict:
+    """The whole table with ``backend``'s entry replaced and every other backend kept."""
+    table = (
+        {k: v for k, v in existing.items() if isinstance(v, dict)}
+        if isinstance(existing, dict)
+        else {}
+    )
+    table[backend] = gate
+    return dict(sorted(table.items()))
+
+
+def require_device(device: str) -> None:
+    if device == "mps" and not torch.backends.mps.is_available():
+        raise RuntimeError("MPS is required to run the Apple GPU FP16 gate.")
+    if device == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("A CUDA or ROCm GPU is required for --device cuda.")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models-dir", type=Path, default=DEFAULT_MODELS_DIR)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument(
+        "--device",
+        choices=("mps", "cuda", "cpu"),
+        default="mps",
+        help="cuda also covers AMD ROCm; cpu always runs FP32 and only smoke-tests the script",
+    )
+    parser.add_argument(
+        "--images-dir",
+        type=Path,
+        default=None,
+        help="Optional directory of real photos added to the 6 deterministic gate images",
+    )
+    parser.add_argument(
+        "--min-psnr",
+        type=float,
+        default=PASS_PSNR_DB,
+        help=f"Minimum PSNR (dB) required to pass (default {PASS_PSNR_DB})",
+    )
+    parser.add_argument(
+        "--models",
+        type=str,
+        default=None,
+        help="Optional comma-separated substring filter on checkpoint filenames",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print results without updating --output",
+    )
     args = parser.parse_args()
+    device = args.device
 
-    if not torch.backends.mps.is_available():
-        raise RuntimeError("MPS is required to run the Apple GPU FP16 gate.")
+    require_device(device)
+    backend = "cpu" if device == "cpu" else fp16_backend_key(device)
+    if backend is None:
+        raise RuntimeError(f"Could not name the {device} backend (no usable GPU properties).")
 
     models = _discover_models(args.models_dir)
+    if args.models:
+        tokens = [tok.strip().lower() for tok in args.models.split(",") if tok.strip()]
+        models = [p for p in models if any(tok in p.name.lower() for tok in tokens)]
+        if not models:
+            raise FileNotFoundError(f"No checkpoints matched --models={args.models!r}")
     images = build_test_images()
-    measured_on = _chip_name()
+    if args.images_dir is not None:
+        images.update(load_real_images(args.images_dir))
+    measured_on = _chip_name(device)
     today = dt.date.today().isoformat()
 
-    results = [measure_model(path, images) for path in models]
+    results = [measure_model(path, images, device, min_psnr_db=args.min_psnr) for path in models]
     gate = aggregate_by_architecture(results, measured_on=measured_on, today=today)
-    args.output.write_text(json.dumps(gate, indent=2) + "\n", encoding="utf-8")
-    print_table(results, gate)
-    print(f"\nWrote {args.output}")
+    print(f"Backend: {backend} ({measured_on})")
+    print_table(results, gate, device)
+    if not args.dry_run:
+        existing = (
+            json.loads(args.output.read_text(encoding="utf-8")) if args.output.is_file() else {}
+        )
+        table = merge_backend_entry(existing, backend, gate)
+        args.output.write_text(json.dumps(table, indent=2) + "\n", encoding="utf-8")
+        print(f"\nWrote {args.output}")
     return 0
 
 

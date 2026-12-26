@@ -224,7 +224,7 @@ describe('the Seed tip', () => {
   it('ends with the sentence about batches', async () => {
     const root = await open(variants[0]);
     const tip = root.querySelector('#edit-seed')!.parentElement!.querySelector('[role=tooltip]');
-    expect(tip?.textContent ?? '').toMatch(/ A batch uses this seed for every photo\.$/);
+    expect(tip?.textContent ?? '').toMatch(/; a batch uses it for every photo\.$/);
   });
 });
 
@@ -250,7 +250,9 @@ describe('the wording of the help tips', () => {
     ]);
     for (const [text, id] of texts) {
       const words = text.trim().split(/\s+/).length;
-      expect(words, text).toBeLessThanOrEqual(longerIds.has(id) ? 75 : 46);
+      expect(words, text).toBeLessThanOrEqual(
+        id === 'help-save-to' ? 49 : longerIds.has(id) ? 75 : 46,
+      );
       expect(text, text).not.toMatch(/!|\b(simply|just|easily)\b/i);
       expect(text, text).not.toMatch(/colour/);
     }

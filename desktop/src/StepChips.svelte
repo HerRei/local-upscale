@@ -8,9 +8,9 @@
 </script>
 
 <div class="step-chips" role="group" aria-label={ariaLabel || label || undefined}>
-  {#if label}<span class="step-chips-label" aria-hidden={Boolean(ariaLabel) || undefined}
-      >{label}</span
-    >{/if}
+  {#if label}<span class="step-chips-label" aria-hidden={Boolean(ariaLabel) || undefined}>
+      {label}
+    </span>{/if}
   <div class="step-chips-row">
     {#each chips as chip (chip.id)}
       <button

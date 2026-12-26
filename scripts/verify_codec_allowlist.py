@@ -118,6 +118,8 @@ def load_policy(path: Path) -> dict:
 def allowed_codec_names(policy: dict) -> set[str]:
     """Policy decoder/encoder names plus their runtime spellings (e.g. libvpx-vp9)."""
     names = set(policy["decoders"]) | set(policy["encoders"])
+    for kind in ("decoders", "encoders"):
+        names.update(policy.get("optional_hardware_codecs", {}).get(kind, []))
     runtime = policy.get("runtime_codec_names", {})
     return names | {runtime[name] for name in names if name in runtime}
 

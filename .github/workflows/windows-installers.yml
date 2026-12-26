@@ -1,13 +1,16 @@
 name: Windows installers
 
-# Builds the Windows CPU, DirectML and NVIDIA CUDA NSIS installers on GitHub-hosted
-# runners with the licensing-clean media runtime: packaging/ffmpeg/build_lgpl_media.py
-# builds FFmpeg and its royalty-free codec libraries with MSYS2's UCRT64 toolchain and
-# PyAV with MSVC, OpenCV is built without FFmpeg, and build_tauri_preview.py refuses
-# anything outside packaging/ffmpeg/codec-policy.json; this workflow never passes
-# --private-preview-media. The CUDA engine is too large for one installer, so it ships
-# as verified parts that sit next to it, and it must pass the NVIDIA redistribution
-# policy. DirectML and CUDA have not been tested on those GPUs (docs/platforms.md).
+# Builds the Windows x86_64 (CPU, DirectML, NVIDIA CUDA) NSIS installers on GitHub-hosted
+# runners with the licensing-clean media runtime, and the Labs editions of the registry's Tier B
+# Windows targets (the AMD ROCm and Intel XPU editions; the Windows ARM64 QNN Labs job below is
+# withheld in 0.8.0; see ci/tauri-targets.json and docs/licensing-media.md):
+# packaging/ffmpeg/build_lgpl_media.py builds FFmpeg and its royalty-free codec libraries
+# with MSYS2's UCRT64 (x64) toolchain (CLANGARM64 for the withheld ARM64 job) and PyAV with MSVC,
+# OpenCV is built without FFmpeg, and build_tauri_preview.py refuses anything outside
+# packaging/ffmpeg/codec-policy.json; this workflow never passes --private-preview-media.
+# The CUDA, ROCm and Intel XPU engines are too large for one installer, so they ship as verified parts
+# that sit next to it, and the CUDA engine must pass the NVIDIA redistribution policy. DirectML and CUDA have
+# not been tested on physical hardware (docs/platforms.md).
 # Each installer gets its corresponding source bundle. The installers are not
 # Authenticode-signed. Every installer carries its update identity (updater public key,
 # backend, kind, engine id), so it checks its own feed entry; the installer is its own
@@ -24,6 +27,15 @@ on:
         description: Existing GitHub release to attach the installers to (empty keeps them as artifacts)
         required: false
         default: ""
+      labs:
+        description: Build optional B-tier (Labs) targets (set false for hotfixes)
+        type: boolean
+        required: false
+        default: true
+      labs_target:
+        description: Build only these Labs target ids, comma-separated (skips the Tier A installers); empty builds all
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -35,10 +47,11 @@ concurrency:
 jobs:
   installer:
     name: Build Windows x86_64 ${{ matrix.backend }} installer
+    if: ${{ inputs.labs_target == '' }}
     # windows-2025 ships only Visual Studio 2026, which scikit-build 0.18 (OpenCV's
     # build) does not recognise; windows-2022 has Visual Studio 2022.
     runs-on: windows-2022
-    timeout-minutes: 330
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -60,8 +73,17 @@ jobs:
         shell: pwsh
     env:
       PIP_VERSION: "26.2.1"
+      # The public benchmark leaderboard is compiled in only when this repository variable
+      # holds its https address (docs/releasing.md); unset, the app has no board.
+      LOCALSR_LEADERBOARD_URL: ${{ vars.LOCALSR_LEADERBOARD_URL }}
       LSR: C:\lsr
     steps:
+      - name: Require the leaderboard address for a release
+        if: ${{ inputs.release_tag != '' && vars.LOCALSR_LEADERBOARD_URL == '' }}
+        run: |
+          echo "Set the LOCALSR_LEADERBOARD_URL repository variable before building a release."
+          exit 1
+
       - name: Enable Win32 long paths
         run: Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled' -Value 1
 
@@ -141,6 +163,18 @@ jobs:
           python packaging/ffmpeg/install_media_runtime.py --work-dir C:\lm --source-cache C:\lm\sources --jobs 4
           python scripts/verify_opencv_api.py --python-env "$env:LSR\venv\Scripts\python.exe" --output "$env:LSR\out\opencv-api.json"
 
+      - name: Verify Windows system media codecs
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --disable-pip-version-check "pytest==9.1.1" "pytest-timeout==2.4.0"
+          if (Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue) {
+            $mf = Get-WindowsFeature Server-Media-Foundation
+            if ($mf -and -not $mf.Installed) {
+              Install-WindowsFeature Server-Media-Foundation -ErrorAction Stop
+            }
+          }
+          python -m pytest tests/test_windows_media_helper_protocol.py tests/test_windows_media_helper.py -q
+
       - name: Build, verify and smoke-test the installer
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -149,7 +183,9 @@ jobs:
           $artifact = Join-Path "$env:LSR\out" $name
           $buildArgs = @('--skip-checks', '--bundles', 'nsis')
           # Hosted runners have no GPU; the installed-package smoke test still probes the backend.
-          if ("${{ matrix.backend }}" -eq "DirectML") { $env:LOCALSR_SKIP_DIRECTML_PROBE = "1" }
+          # The DirectML leg runs the real adapter probe (DXGI and ONNX Runtime's DirectML
+          # provider; the runner has only WARP, which the probe leaves out), so a probe that
+          # hangs or fails without a GPU fails here within the smoke test's timeout.
           if ("${{ matrix.backend }}" -eq "CUDA") {
             $buildArgs += @('--external-engine-prefix', "$([IO.Path]::GetFileNameWithoutExtension($name)).engine.tar.gz")
           }
@@ -167,8 +203,10 @@ jobs:
               Copy-Item -Destination "$env:LSR\out"
           }
           python scripts/verify_codec_allowlist.py --tree build/tauri-preview/worker-dist --output "$artifact.codec-policy.json"
-          python scripts/verify_nvidia_redistributables.py build/tauri-preview/worker-dist |
-            Out-File -FilePath "$artifact.nvidia.json" -Encoding utf8
+          python scripts/verify_nvidia_redistributables.py build/tauri-preview/worker-dist --output "$artifact.nvidia.json"
+          $binariesArgs = @('build/tauri-preview/worker-dist', 'desktop/src-tauri/target/release/localsr-next.exe', '--platform', 'windows', '--previous-files', 'packaging/windows/previous-engine-files.txt', '--check-notices')
+          if ('${{ inputs.release_tag }}' -eq '') { $binariesArgs += '--preview' }
+          python scripts/verify_shipped_binaries.py @binariesArgs --output "$artifact.shipped-binaries.json"
           python scripts/smoke_tauri_installer.py --backend "${{ matrix.backend }}" --timeout 1800 `
             --artifact-glob $artifact --report "$artifact.smoke.json" `
             --update-target "${{ matrix.id }}" --commit $env:GITHUB_SHA
@@ -203,7 +241,7 @@ jobs:
           # clients reuse unchanged chunks from their installed engine instead of redownloading
           # the whole archive.
           $stem = [IO.Path]::GetFileNameWithoutExtension($name)
-          cargo build --manifest-path desktop/src-tauri/Cargo.toml --release --bin engine-chunks
+          cargo build --manifest-path desktop/src-tauri/Cargo.toml --release --features release-tools --bin engine-chunks
           & desktop/src-tauri/target/release/engine-chunks.exe build `
             --engine-dir build/tauri-preview/worker-dist/engine `
             --engine-files "$env:LSR\out\$stem.engine-files.json" `
@@ -220,58 +258,84 @@ jobs:
             --output "$env:LSR\source" --commit $env:GITHUB_SHA `
             --media-source C:\lm\dist\corresponding-source --opencv-source C:\lm\opencv\corresponding-source `
             @extra | Out-File -FilePath "$env:LSR\out\$sourceName.json" -Encoding utf8
+          # Every copyleft entry the gate matched needs its source in this bundle.
+          python scripts/verify_shipped_binaries.py @binariesArgs --source-report "$env:LSR\source\manifest.json" --output "$artifact.shipped-binaries.json"
           tar -C $env:LSR -czf "$env:LSR\out\$sourceName" source
           Get-ChildItem "$env:LSR\out"
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: ${{ matrix.id }}
-          path: C:\lsr\out\*
-          if-no-files-found: error
-          retention-days: 14
-          compression-level: 0
-      # The reports alone, a few MB: signing takes the packages from the draft release
-      # (scripts/fetch_release_platforms.py, #180).
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: reports-${{ matrix.id }}
-          path: |
-            C:\lsr\out\*.json
-            C:\lsr\out\*.png
-            C:\lsr\out\*.sha256
-          if-no-files-found: error
-          retention-days: 14
 
       # The 0.5.2 incident (docs/postmortems/2026-11-23-updates-from-0.5.0.md): the updaters
       # of older releases, built from their tags, must accept this release's engine package,
       # and this host must record and start the engine they install. CUDA has no bundled
-      # engine to fall back on, so it is the edition where that matters most.
+      # engine to fall back on, so it is the edition where that matters most; the CPU leg runs
+      # the same check for every release in upgrade_check.older_releases_for(), as the Linux CPU
+      # AppImage does; DirectML shares the CPU leg's updater code.
       # The 0.7.0 uninstall: an update writes the new engine over the old one and leaves the
       # files only the old engine had, and the per-user uninstall of an updated CPU or
       # DirectML copy stopped with exit 2. Those editions install the published installers of
       # older releases for one user, update them to this one as the in-app updater does, and
-      # uninstall: exit 0, and only the user's own files are left. Add each new release here.
-      # (CUDA's installers need their engine parts of several GB beside them, and its
-      # uninstaller removes the whole engine folder.)
+      # uninstall: exit 0, and only the user's own files are left. The newest of those comes from
+      # OLDER_RELEASES, so adding a release there adds it here.
+      # (CUDA's installers need their engine parts of several GB beside them; its uninstaller
+      # uses the generated release list just like CPU and DirectML.)
+      - name: Compute older-release upgrade probe cache key
+        if: matrix.backend == 'CUDA' || matrix.backend == 'CPU'
+        id: upgrade-cache-key
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -c "import hashlib, pathlib, sys; sys.path.insert(0, 'scripts'); import upgrade_check; rels = upgrade_check.older_releases_for('${{ matrix.id }}'); tags = ','.join(rels); tag_hash = hashlib.sha256(tags.encode()).hexdigest()[:16]; probe_bytes = pathlib.Path('scripts/upgrade_check/old_release_probe.rs').read_bytes() + pathlib.Path('scripts/upgrade_check/delta_release_probe.rs').read_bytes(); probe_hash = hashlib.sha256(probe_bytes).hexdigest()[:12]; last_tag = rels[-1]; print(f'key=upgrade-probes-windows-2022-x64-{last_tag}-{tag_hash}-{probe_hash}'); print('restore=upgrade-probes-windows-2022-x64-')" |
+            Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      # Restore and save are separate steps so the probes survive a failed or timed-out check:
+      # compiling all older releases from source takes about 4.5 hours on a hosted runner, and
+      # with a single cache step nothing was saved when the job ran out of time (0.8.0 RC2).
+      # A partial set is saved under <key>-partial-<run> and picked up by the next run.
+      - name: Restore compiled older-release upgrade probes
+        if: matrix.backend == 'CUDA' || matrix.backend == 'CPU'
+        id: upgrade-probe-restore
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: D:\lsr-upgrade\probe-cache
+          key: ${{ steps.upgrade-cache-key.outputs.key }}
+          restore-keys: |
+            ${{ steps.upgrade-cache-key.outputs.key }}-partial-
+            ${{ steps.upgrade-cache-key.outputs.restore }}
+
       - name: Update from older releases with their own update code
+        id: upgrade-check
+        # Leaves time for the probe cache save and the uploads within the job's limit.
+        timeout-minutes: 265
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ("${{ matrix.backend }}" -eq "CUDA") {
-            # On D:, the runner's larger drive: C: (82 GB free) filled up in 0.7.1 once the
-            # chunked update from 0.7.0 joined the plain updates; the re-check on D: used ~32 GB.
+          if ("${{ matrix.backend }}" -ne "DirectML") {
+            # On D:, the runner's larger drive: C: (82 GB free) filled up in 0.7.1, and D:
+            # (157 GB free) filled up in 0.7.4 after 12 tags accumulated old-host cargo targets
+            # and unpacked profiles. --prune-cargo-target keeps disk usage bounded across tags.
+            # Given no tags, the check takes upgrade_check.older_releases_for(<target>): every
+            # release in OLDER_RELEASES, less the withdrawn pre-0.7 CUDA ones.
+            Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
             python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload "$env:LSR\out" `
               --work "D:\lsr-upgrade\upgrade-check" --cargo-target "D:\lsr-upgrade\cargo-old" `
-              --fetch-delta-seed
-            if ($LASTEXITCODE -ne 0) { throw "An older release cannot update to this one" }
-          } else {
+              --probe-cache "D:\lsr-upgrade\probe-cache" --fetch-delta-seed --prune-cargo-target
+            $code = $LASTEXITCODE
+            Remove-Item -LiteralPath "D:\lsr-upgrade\upgrade-check", "D:\lsr-upgrade\cargo-old" -Recurse -Force -ErrorAction SilentlyContinue
+            Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+            if ($code -ne 0) { throw "An older release cannot update to this one" }
+          }
+          if ("${{ matrix.backend }}" -ne "CUDA") {
             $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
             $artifact = Join-Path "$env:LSR\out" "LocalSR-v$version-${{ matrix.suffix }}"
+            # The newest older release comes from the same list as upgrade_check, so a new
+            # release added to OLDER_RELEASES is also installed over here.
+            $latest = python -c "import sys; sys.path.insert(0, 'scripts'); import upgrade_check; print(upgrade_check.older_releases_for('${{ matrix.id }}')[-1])"
+            if ($LASTEXITCODE -ne 0 -or -not $latest) { throw "Could not read the newest older release" }
+            "Newest older release: $latest"
             $older = "$env:LSR\older-installers"
             New-Item -ItemType Directory -Force -Path $older | Out-Null
             $installers = @{}
-            foreach ($tag in @("v0.6.4-beta", "v0.7.0-beta", "v0.7.1-beta")) {
+            foreach ($tag in (@("v0.6.4-beta", "v0.7.0-beta", "v0.7.1-beta", $latest) | Select-Object -Unique)) {
               $name = "LocalSR-$tag-${{ matrix.suffix }}"
               gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $name --dir $older --clobber
               if ($LASTEXITCODE -ne 0) { throw "Could not download $name" }
@@ -287,25 +351,28 @@ jobs:
             python scripts/smoke_tauri_installer.py --artifact-glob $artifact --timeout 1800 `
               --update-from $installers["v0.7.1-beta"]
             if ($LASTEXITCODE -ne 0) { throw "A copy updated from 0.7.1 does not uninstall cleanly" }
+            python scripts/smoke_tauri_installer.py --artifact-glob $artifact --timeout 1800 `
+              --update-from $installers[$latest]
+            if ($LASTEXITCODE -ne 0) { throw "A copy updated from $latest does not uninstall cleanly" }
           }
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: failure()
+      - name: Save compiled older-release upgrade probes
+        if: >-
+          always() && (matrix.backend == 'CUDA' || matrix.backend == 'CPU')
+          && steps.upgrade-cache-key.outputs.key != ''
+          && steps.upgrade-probe-restore.outputs.cache-hit != 'true'
+          && (steps.upgrade-check.outcome == 'success' || steps.upgrade-check.outcome == 'failure')
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          name: logs-${{ matrix.id }}
-          path: |
-            C:\lm\work\logs\*
-            C:\lm\opencv\build.log
-            C:\lm\opencv\build-report.json
-          if-no-files-found: ignore
-          retention-days: 14
+          path: D:\lsr-upgrade\probe-cache
+          key: ${{ steps.upgrade-cache-key.outputs.key }}${{ steps.upgrade-check.outcome != 'success' && format('-partial-{0}-{1}', github.run_id, github.run_attempt) || '' }}
 
       # The smoke test above runs as the runner's administrator. "Just me" must also install
       # for a standard user without administrator rights, and asking for "Everyone" without
-      # them must not install anything into Program Files.
+      # them must not install anything into Program Files. Every edition: CUDA's installer
+      # takes its engine parts from its own folder, which the standard user reads as well.
       - name: Install as a standard user without administrator rights
-        if: matrix.backend == 'CPU'
-        timeout-minutes: 20
+        timeout-minutes: ${{ matrix.backend == 'CUDA' && 45 || 20 }}
         run: |
           $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
           $artifact = Join-Path "$env:LSR\out" "LocalSR-v$version-${{ matrix.suffix }}"
@@ -412,18 +479,265 @@ jobs:
           if ($cleanup.ExitCode -ne 0) { throw "The administrator could not uninstall the all-users install" }
           Remove-LocalUser -Name $user
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ matrix.id }}
+          path: C:\lsr\out\*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+      # The reports alone, a few MB: signing takes the packages from the draft release
+      # (scripts/fetch_release_platforms.py, #180).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: reports-${{ matrix.id }}
+          path: |
+            C:\lsr\out\*.json
+            C:\lsr\out\*.png
+            C:\lsr\out\*.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: failure()
+        with:
+          name: logs-${{ matrix.id }}
+          path: |
+            C:\lm\work\logs\*
+            C:\lm\opencv\build.log
+            C:\lm\opencv\build-report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Withheld in 0.8.0 (ci/tauri-targets.json withheld_targets, docs/licensing-media.md):
+  # Qualcomm's QTI AI Stack License and ArmPL terms are unresolved. Remove `if: false`
+  # and add `installer-arm64` back to `attach.needs` when restoring the target.
+  installer-arm64:
+    if: false
+    name: Build Windows ARM64 QNN (Labs) installer
+    runs-on: windows-11-arm
+    timeout-minutes: 330
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PIP_VERSION: "26.2.1"
+      # The public benchmark leaderboard is compiled in only when this repository variable
+      # holds its https address (docs/releasing.md); unset, the app has no board.
+      LOCALSR_LEADERBOARD_URL: ${{ vars.LOCALSR_LEADERBOARD_URL }}
+      LSR: C:\lsr
+      TARGET_ID: windows-arm64-qnn
+      TARGET_SUFFIX: Windows-QNN-arm64.exe
+      TARGET_SOURCE: Windows-QNN-arm64-source-and-notices.tar.gz
+    steps:
+      - name: Require the leaderboard address for a release
+        if: ${{ inputs.release_tag != '' && vars.LOCALSR_LEADERBOARD_URL == '' }}
+        run: |
+          echo "Set the LOCALSR_LEADERBOARD_URL repository variable before building a release."
+          exit 1
+
+      - name: Enable Win32 long paths
+        run: Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled' -Value 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+          architecture: arm64
+
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: stable
+          targets: aarch64-pc-windows-msvc
+
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: arm64
+
+      - name: Install the MSYS2 CLANGARM64 toolchain for the media libraries
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+          C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed make diffutils perl mingw-w64-clang-aarch64-clang mingw-w64-clang-aarch64-lld mingw-w64-clang-aarch64-llvm mingw-w64-clang-aarch64-meson mingw-w64-clang-aarch64-ninja mingw-w64-clang-aarch64-cmake mingw-w64-clang-aarch64-pkgconf mingw-w64-clang-aarch64-zlib"
+
+      - name: Verify or install NSIS and ARM64 VC++ runtime
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue)) { choco install -y nsis }
+          if (Test-Path "C:\Program Files (x86)\NSIS") {
+            "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+          }
+          makensis.exe /VERSION
+          ./scripts/ensure_windows_vc_runtime.ps1 -Arch arm64
+
+      - name: Create the build environment
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force -Path $env:LSR, "$env:LSR\out" | Out-Null
+          python -m venv "$env:LSR\venv"
+          "$env:LSR\venv\Scripts" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Validate release identity
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/check_release_version.py
+          python scripts/check_desktop_architecture.py
+          python scripts/export_desktop_catalog.py --check
+
+      - name: Give the build its update and Labs identity
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/release_targets.py --update-env "$env:TARGET_ID" --commit $env:GITHUB_SHA |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install the locked QNN backend
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --disable-pip-version-check "pip==$env:PIP_VERSION"
+          python scripts/backend_wheelhouse.py --target "$env:TARGET_ID" `
+            --cache-root "$env:LSR\wheelhouses" --report "$env:LSR\out\dependency-wheelhouse.json"
+          python -m pip check
+          npm ci --prefix desktop
+
+      - name: Run QNN backend validation probe
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -c "import json; from localsr.core.backend_validation import probe; print(json.dumps(probe('qnn'), indent=2))" |
+            Out-File -FilePath "$env:LSR\out\backend-validation-qnn.json" -Encoding utf8
+
+      - name: Replace PyPI media wheels with the licensing-clean runtime
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python packaging/ffmpeg/install_media_runtime.py --work-dir C:\lm --source-cache C:\lm\sources --jobs 4
+          python scripts/verify_opencv_api.py --python-env "$env:LSR\venv\Scripts\python.exe" --output "$env:LSR\out\opencv-api.json"
+
+      - name: Verify Windows system media codecs
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --disable-pip-version-check "pytest==9.1.1" "pytest-timeout==2.4.0"
+          if (Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue) {
+            $mf = Get-WindowsFeature Server-Media-Foundation
+            if ($mf -and -not $mf.Installed) {
+              Install-WindowsFeature Server-Media-Foundation -ErrorAction Stop
+            }
+          }
+          python -m pytest tests/test_windows_media_helper_protocol.py tests/test_windows_media_helper.py -q
+
+      - name: Build, verify and smoke-test the ARM64 installer and portable zip
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
+          $name = "LocalSR-v$version-$env:TARGET_SUFFIX"
+          $artifact = Join-Path "$env:LSR\out" $name
+          python scripts/build_tauri_preview.py --skip-checks --target aarch64-pc-windows-msvc --bundles nsis
+          $bundle = "desktop/src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis"
+          $sources = @(Get-ChildItem -Path $bundle -Filter '*.exe' -File)
+          if ($sources.Count -ne 1) { throw "Expected 1 NSIS installer, found $($sources.Count)" }
+          Move-Item -LiteralPath $sources[0].FullName -Destination $artifact
+          python scripts/verify_codec_allowlist.py --tree build/tauri-preview/worker-dist --output "$artifact.codec-policy.json"
+          python scripts/verify_nvidia_redistributables.py build/tauri-preview/worker-dist --output "$artifact.nvidia.json"
+          $binariesArgs = @('build/tauri-preview/worker-dist', 'desktop/src-tauri/target/aarch64-pc-windows-msvc/release/localsr-next.exe', '--platform', 'windows', '--previous-files', 'packaging/windows/previous-engine-files.txt', '--check-notices')
+          if ('${{ inputs.release_tag }}' -eq '') { $binariesArgs += '--preview' }
+          python scripts/verify_shipped_binaries.py @binariesArgs --output "$artifact.shipped-binaries.json"
+          python scripts/smoke_tauri_installer.py --backend QNN --timeout 1800 `
+            --artifact-glob $artifact --report "$artifact.smoke.json" `
+            --update-target "$env:TARGET_ID" --commit $env:GITHUB_SHA
+          python scripts/verify_tauri_release_package.py $artifact `
+            --platform windows --architecture arm64 --smoke-report "$artifact.smoke.json" `
+            --report "$artifact.architecture.json"
+          $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Out-File -FilePath "$artifact.sha256" -Encoding ascii
+          python scripts/make_portable_zip.py build --target "$env:TARGET_ID" --out "$env:LSR\out" `
+            --host "desktop/src-tauri/target/aarch64-pc-windows-msvc/release/localsr-next.exe" `
+            --engine "build/tauri-preview/worker-dist/engine"
+          $portable = Join-Path "$env:LSR\out" ("LocalSR-v$version-" +
+            [IO.Path]::GetFileNameWithoutExtension("$env:TARGET_SUFFIX") + "-portable.zip")
+          python scripts/make_portable_zip.py smoke $portable --report "$portable.smoke.json"
+          python scripts/prepare_engine_payload.py --target "$env:TARGET_ID" --output "$env:LSR\out" `
+            --engine build\tauri-preview\worker-dist\engine
+          $stem = [IO.Path]::GetFileNameWithoutExtension($name)
+          cargo build --manifest-path desktop/src-tauri/Cargo.toml --target aarch64-pc-windows-msvc --release --bin engine-chunks
+          & desktop/src-tauri/target/aarch64-pc-windows-msvc/release/engine-chunks.exe build `
+            --engine-dir build/tauri-preview/worker-dist/engine `
+            --engine-files "$env:LSR\out\$stem.engine-files.json" `
+            --out-dir "$env:LSR\out" --stem "$stem" |
+            Out-File -FilePath "$env:LSR\out\$stem.engine-chunks.report.json" -Encoding utf8
+          & desktop/src-tauri/target/aarch64-pc-windows-msvc/release/engine-chunks.exe verify `
+            --index "$env:LSR\out\$stem.engine-chunks.json.zst" `
+            --engine-files "$env:LSR\out\$stem.engine-files.json" `
+            --packs-dir "$env:LSR\out"
+          $extra = @(python scripts/fetch_extra_sources.py --platform windows-arm64 --destination "$env:LSR\extra-sources")
+          $sourceName = "LocalSR-v$version-$env:TARGET_SOURCE"
+          python scripts/build_source_bundle.py --inventory build/tauri-preview/worker-dist `
+            --output "$env:LSR\source" --commit $env:GITHUB_SHA `
+            --media-source C:\lm\dist\corresponding-source --opencv-source C:\lm\opencv\corresponding-source `
+            @extra | Out-File -FilePath "$env:LSR\out\$sourceName.json" -Encoding utf8
+          # Every copyleft entry the gate matched needs its source in this bundle.
+          python scripts/verify_shipped_binaries.py @binariesArgs --source-report "$env:LSR\source\manifest.json" --output "$artifact.shipped-binaries.json"
+          tar -C $env:LSR -czf "$env:LSR\out\$sourceName" source
+          Get-ChildItem "$env:LSR\out"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-arm64-qnn
+          path: C:\lsr\out\*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: reports-windows-arm64-qnn
+          path: |
+            C:\lsr\out\*.json
+            C:\lsr\out\*.png
+            C:\lsr\out\*.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: failure()
+        with:
+          name: logs-windows-arm64-qnn
+          path: |
+            C:\lm\work\logs\*
+            C:\lm\opencv\build.log
+            C:\lm\opencv\build-report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
   attach:
     name: Attach verified installers to the release
-    needs: installer
-    if: ${{ !cancelled() && inputs.release_tag != '' }}
+    needs: [installer]
+    if: ${{ success() && inputs.release_tag != '' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # The combined Windows artifacts can exceed the runner's spare root-disk space.
+      - name: Keep the download on the large disk
+        run: |
+          sudo mkdir -p /mnt/assets
+          sudo chown "$(id -u):$(id -g)" /mnt/assets
+          ln -s /mnt/assets assets
+          df -h / /mnt
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           path: assets
-          pattern: windows-x86_64-*
+          pattern: windows-*
           merge-multiple: true
       - name: Upload the installers and their checksums
         env:
@@ -442,4 +756,340 @@ jobs:
             assets/*.engine-chunks.json.zst assets/*.engine-chunks.pack-* \
             assets/*-source-and-notices.tar.gz)
           test "${#files[@]}" -gt 0
-          gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          python3 scripts/upload_release_assets.py "$GITHUB_REPOSITORY" "$RELEASE_TAG" "${files[@]}"
+
+  # B-tier (Labs) Windows targets: built and attached independently so a Labs failure never
+  # blocks Tier A releases or hotfixes (set labs=false for hotfixes). Licence, codec, smoke
+  # and source-bundle gates still apply; a failed gate fails the leg so nothing is uploaded.
+  plan-labs:
+    name: Plan Windows B-tier (Labs) targets
+    if: ${{ inputs.labs != false }}
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has_targets: ${{ steps.plan.outputs.has_targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Read Windows B-tier targets from registry
+        id: plan
+        env:
+          LABS_TARGET: ${{ inputs.labs_target }}
+        run: |
+          MATRIX=$(python3 scripts/release_targets.py --platform windows --tier B)
+          if [ -n "$LABS_TARGET" ]; then
+            MATRIX=$(python3 -c 'import json, sys; m = json.loads(sys.argv[1]); ids = sys.argv[2].replace(",", " ").split(); m["include"] = [t for t in m.get("include", []) if t["id"] in ids]; print(json.dumps(m))' "$MATRIX" "$LABS_TARGET")
+          fi
+          HAS=$(python3 -c 'import json, sys; print("true" if json.loads(sys.argv[1]).get("include") else "false")' "$MATRIX")
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          echo "has_targets=$HAS" >> "$GITHUB_OUTPUT"
+
+  installer-labs:
+    name: Build Windows ${{ matrix.architecture }} ${{ matrix.backend }} (Labs) installer
+    needs: plan-labs
+    if: ${{ inputs.labs != false && needs.plan-labs.outputs.has_targets == 'true' }}
+    continue-on-error: true
+    runs-on: ${{ matrix.architecture == 'arm64' && 'windows-11-arm' || 'windows-2022' }}
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan-labs.outputs.matrix) }}
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PIP_VERSION: "26.2.1"
+      LOCALSR_LEADERBOARD_URL: ${{ vars.LOCALSR_LEADERBOARD_URL }}
+      LSR: C:\lsr
+    steps:
+      - name: Require the leaderboard address for a release
+        if: ${{ inputs.release_tag != '' && vars.LOCALSR_LEADERBOARD_URL == '' }}
+        run: |
+          echo "Set the LOCALSR_LEADERBOARD_URL repository variable before building a release."
+          exit 1
+
+      - name: Enable Win32 long paths
+        run: Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled' -Value 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+          architecture: ${{ matrix.architecture == 'arm64' && 'arm64' || 'x64' }}
+
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: stable
+          targets: ${{ matrix.architecture == 'arm64' && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
+
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: ${{ matrix.architecture == 'arm64' && 'arm64' || 'x64' }}
+
+      - name: Install the MSYS2 toolchain for the media libraries
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ("${{ matrix.architecture }}" -eq "arm64") {
+            C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed make diffutils perl mingw-w64-clang-aarch64-clang mingw-w64-clang-aarch64-lld mingw-w64-clang-aarch64-llvm mingw-w64-clang-aarch64-meson mingw-w64-clang-aarch64-ninja mingw-w64-clang-aarch64-cmake mingw-w64-clang-aarch64-pkgconf mingw-w64-clang-aarch64-zlib"
+          } else {
+            C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed make diffutils perl mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-binutils mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-zlib"
+          }
+
+      - name: Verify or install NSIS and VC++ runtime
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue)) { choco install -y nsis }
+          if (Test-Path "C:\Program Files (x86)\NSIS") {
+            "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+          }
+          makensis.exe /VERSION
+          if ("${{ matrix.architecture }}" -eq "arm64") {
+            ./scripts/ensure_windows_vc_runtime.ps1 -Arch arm64
+          } else {
+            ./scripts/ensure_windows_vc_runtime.ps1
+          }
+
+      - name: Create the build environment
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force -Path $env:LSR, "$env:LSR\out" | Out-Null
+          python -m venv "$env:LSR\venv"
+          "$env:LSR\venv\Scripts" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Validate release identity
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/check_release_version.py
+          python scripts/check_desktop_architecture.py
+          python scripts/export_desktop_catalog.py --check
+
+      - name: Give the build its update and Labs identity
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/release_targets.py --update-env "${{ matrix.id }}" --commit $env:GITHUB_SHA |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install the locked backend
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --disable-pip-version-check "pip==$env:PIP_VERSION"
+          python scripts/backend_wheelhouse.py --target "${{ matrix.id }}" `
+            --cache-root "$env:LSR\wheelhouses" --report "$env:LSR\out\dependency-wheelhouse.json"
+          python -m pip check
+          npm ci --prefix desktop
+
+      - name: Replace PyPI media wheels with the licensing-clean runtime
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python packaging/ffmpeg/install_media_runtime.py --work-dir C:\lm --source-cache C:\lm\sources --jobs 4
+          python scripts/verify_opencv_api.py --python-env "$env:LSR\venv\Scripts\python.exe" --output "$env:LSR\out\opencv-api.json"
+
+      - name: Verify Windows system media codecs
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --disable-pip-version-check "pytest==9.1.1" "pytest-timeout==2.4.0"
+          if (Get-Command Get-WindowsFeature -ErrorAction SilentlyContinue) {
+            $mf = Get-WindowsFeature Server-Media-Foundation
+            if ($mf -and -not $mf.Installed) {
+              Install-WindowsFeature Server-Media-Foundation -ErrorAction Stop
+            }
+          }
+          python -m pytest tests/test_windows_media_helper_protocol.py tests/test_windows_media_helper.py -q
+
+      - name: Build, verify and smoke-test the Labs installer
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
+          $name = "LocalSR-v$version-${{ matrix.suffix }}"
+          $artifact = Join-Path "$env:LSR\out" $name
+          $isArm = "${{ matrix.architecture }}" -eq "arm64"
+          $rustTarget = if ($isArm) { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
+          $buildArgs = @('--skip-checks', '--bundles', 'nsis')
+          if ($isArm) { $buildArgs += @('--target', $rustTarget) }
+          # An engine over NSIS's size limit (ROCm) ships as verified parts beside the installer.
+          $external = "${{ matrix.external_engine }}" -eq "true"
+          if ($external) {
+            $buildArgs += @('--external-engine-prefix', "$([IO.Path]::GetFileNameWithoutExtension($name)).engine.tar.gz")
+          }
+          # Hosted runners have no GPU; the installed-package smoke test still probes the backend.
+          if ("${{ matrix.backend }}" -eq "AMD-ROCm") { $env:LOCALSR_SKIP_DIRECTML_PROBE = "1" }
+          python scripts/build_tauri_preview.py @buildArgs
+          if ("${{ matrix.backend }}" -eq "AMD-ROCm") {
+            # Both runtimes of the edition load in the frozen engine: HIP Torch with its ROCm
+            # libraries and device kernels, and ONNX Runtime's DirectML fallback.
+            & build/tauri-preview/worker-dist/engine/localsr-worker.exe --check-windows-rocm
+            if ($LASTEXITCODE -ne 0) { throw "The ROCm engine does not load its runtimes" }
+            $engineBytes = (Get-ChildItem -LiteralPath build/tauri-preview/worker-dist/engine -Recurse -File | Measure-Object -Sum Length).Sum
+            "Engine folder: $([math]::Round($engineBytes / 1GB, 2)) GiB"
+          }
+          $bundle = if ($isArm) { "desktop/src-tauri/target/$rustTarget/release/bundle/nsis" } else { "desktop/src-tauri/target/release/bundle/nsis" }
+          $sources = @(Get-ChildItem -Path $bundle -Filter '*.exe' -File)
+          if ($sources.Count -ne 1) { throw "Expected 1 NSIS installer, found $($sources.Count)" }
+          Move-Item -LiteralPath $sources[0].FullName -Destination $artifact
+          if ($external) {
+            # The installer finds its engine parts in its own folder.
+            Get-ChildItem -LiteralPath build\tauri-preview\engine-payload -Filter '*.part-*' -File |
+              Copy-Item -Destination "$env:LSR\out"
+          }
+          $hostExe = if ($isArm) { "desktop/src-tauri/target/$rustTarget/release/localsr-next.exe" } else { "desktop/src-tauri/target/release/localsr-next.exe" }
+          python scripts/verify_codec_allowlist.py --tree build/tauri-preview/worker-dist --output "$artifact.codec-policy.json"
+          python scripts/verify_nvidia_redistributables.py build/tauri-preview/worker-dist --output "$artifact.nvidia.json"
+          $binariesArgs = @('build/tauri-preview/worker-dist', $hostExe, '--platform', 'windows', '--previous-files', 'packaging/windows/previous-engine-files.txt', '--check-notices')
+          if ('${{ inputs.release_tag }}' -eq '') { $binariesArgs += '--preview' }
+          python scripts/verify_shipped_binaries.py @binariesArgs --output "$artifact.shipped-binaries.json"
+          python scripts/smoke_tauri_installer.py --backend "${{ matrix.backend }}" --timeout 1800 `
+            --artifact-glob $artifact --report "$artifact.smoke.json" `
+            --update-target "${{ matrix.id }}" --commit $env:GITHUB_SHA
+          python scripts/verify_tauri_release_package.py $artifact `
+            --platform windows --architecture "${{ matrix.architecture }}" --smoke-report "$artifact.smoke.json" `
+            --report "$artifact.architecture.json"
+          $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Out-File -FilePath "$artifact.sha256" -Encoding ascii
+          if ("${{ matrix.portable_zip }}" -eq "true") {
+            # An external engine is over GitHub's 2 GB per file: that zip holds the app alone,
+            # and the copy downloads or imports its engine.
+            $portableArgs = @('build', '--target', "${{ matrix.id }}", '--out', "$env:LSR\out", '--host', $hostExe)
+            $portableSmoke = @()
+            if ($external) { $portableSmoke += '--no-engine' }
+            else { $portableArgs += @('--engine', 'build/tauri-preview/worker-dist/engine') }
+            python scripts/make_portable_zip.py @portableArgs
+            $portable = Join-Path "$env:LSR\out" ("LocalSR-v$version-" +
+              [IO.Path]::GetFileNameWithoutExtension("${{ matrix.suffix }}") + "-portable.zip")
+            python scripts/make_portable_zip.py smoke $portable --report "$portable.smoke.json" @portableSmoke
+            "Portable zip: $([math]::Round((Get-Item -LiteralPath $portable).Length / 1MB, 1)) MiB"
+          }
+          # The updater's engine package: an external engine's installer parts already are one.
+          if ($external) {
+            python scripts/prepare_engine_payload.py --target "${{ matrix.id }}" --output "$env:LSR\out" `
+              --reuse build\tauri-preview\engine-payload\engine-payload.json
+          } else {
+            python scripts/prepare_engine_payload.py --target "${{ matrix.id }}" --output "$env:LSR\out" `
+              --engine build\tauri-preview\worker-dist\engine
+          }
+          $stem = [IO.Path]::GetFileNameWithoutExtension($name)
+          if ($isArm) {
+            cargo build --manifest-path desktop/src-tauri/Cargo.toml --target $rustTarget --release --features release-tools --bin engine-chunks
+            $chunksBin = "desktop/src-tauri/target/$rustTarget/release/engine-chunks.exe"
+          } else {
+            cargo build --manifest-path desktop/src-tauri/Cargo.toml --release --features release-tools --bin engine-chunks
+            $chunksBin = "desktop/src-tauri/target/release/engine-chunks.exe"
+          }
+          & $chunksBin build `
+            --engine-dir build/tauri-preview/worker-dist/engine `
+            --engine-files "$env:LSR\out\$stem.engine-files.json" `
+            --out-dir "$env:LSR\out" --stem "$stem" |
+            Out-File -FilePath "$env:LSR\out\$stem.engine-chunks.report.json" -Encoding utf8
+          & $chunksBin verify `
+            --index "$env:LSR\out\$stem.engine-chunks.json.zst" `
+            --engine-files "$env:LSR\out\$stem.engine-files.json" `
+            --packs-dir "$env:LSR\out"
+          $extra = @(python scripts/fetch_extra_sources.py --platform "windows-${{ matrix.architecture }}" --destination "$env:LSR\extra-sources")
+          $sourceName = "$stem-source-and-notices.tar.gz"
+          python scripts/build_source_bundle.py --inventory build/tauri-preview/worker-dist `
+            --output "$env:LSR\source" --commit $env:GITHUB_SHA `
+            --media-source C:\lm\dist\corresponding-source --opencv-source C:\lm\opencv\corresponding-source `
+            @extra | Out-File -FilePath "$env:LSR\out\$sourceName.json" -Encoding utf8
+          # Every copyleft entry the gate matched needs its source in this bundle.
+          python scripts/verify_shipped_binaries.py @binariesArgs --source-report "$env:LSR\source\manifest.json" --output "$artifact.shipped-binaries.json"
+          tar -C $env:LSR -czf "$env:LSR\out\$sourceName" source
+          Get-ChildItem "$env:LSR\out"
+
+      # The Intel XPU edition: the installed engine's probe (smoke report) must show the
+      # bundled oneAPI runtime checked against its wheel hashes, DirectML loaded beside XPU,
+      # and, on this runner without an Intel GPU, a device list that ends in DirectML or the
+      # CPU (core/gpu_fallback.py). The frozen engine is probed a second time here.
+      - name: Check the Intel XPU engine and its DirectML fallback
+        if: matrix.backend == 'Intel-XPU'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
+          $artifact = Join-Path "$env:LSR\out" "LocalSR-v$version-${{ matrix.suffix }}"
+          $engine = "build/tauri-preview/worker-dist/engine"
+          & "$engine/localsr-worker.exe" --backend-probe Intel-XPU --output "$artifact.engine-probe.json"
+          python scripts/check_xpu_edition.py --smoke-report "$artifact.smoke.json" `
+            --engine-probe "$artifact.engine-probe.json" --engine $engine --installer $artifact `
+            --portable-glob "$env:LSR\out\*-portable.zip" --parts-glob "$env:LSR\out\*.engine.tar.gz.part-*" `
+            --report "$artifact.xpu-edition.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: labs-${{ matrix.id }}
+          path: C:\lsr\out\*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: reports-${{ matrix.id }}
+          path: |
+            C:\lsr\out\*.json
+            C:\lsr\out\*.png
+            C:\lsr\out\*.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: failure()
+        with:
+          name: logs-${{ matrix.id }}
+          path: |
+            C:\lm\work\logs\*
+            C:\lm\opencv\build.log
+            C:\lm\opencv\build-report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  attach-labs:
+    name: Attach verified Labs installers to the release
+    needs: [plan-labs, installer-labs]
+    if: ${{ success() && inputs.release_tag != '' && inputs.labs != false && needs.plan-labs.outputs.has_targets == 'true' }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Keep the download on the large disk
+        run: |
+          sudo mkdir -p /mnt/assets
+          sudo chown "$(id -u):$(id -g)" /mnt/assets
+          ln -s /mnt/assets assets
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          path: assets
+          pattern: labs-windows-*
+          merge-multiple: true
+      - name: Upload verified Labs installers and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          shopt -s nullglob
+          files=()
+          for installer in assets/*.exe assets/*-portable.zip; do
+            if [ -f "$installer.sha256" ] && [ -f "$installer.smoke.json" ]; then
+              files+=("$installer" "$installer.sha256")
+            fi
+          done
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No verified B-tier (Labs) installer artifacts to attach."
+            exit 0
+          fi
+          files+=(assets/*.engine.tar.gz.part-* assets/*.engine-payload.json assets/*.engine-update.json assets/*.engine-files.json \
+            assets/*.engine-chunks.json.zst assets/*.engine-chunks.pack-* \
+            assets/*-source-and-notices.tar.gz)
+          python3 scripts/upload_release_assets.py "$GITHUB_REPOSITORY" "$RELEASE_TAG" "${files[@]}"

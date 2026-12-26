@@ -436,16 +436,24 @@ def _grey_profile(gamma: float) -> bytes:
 
 
 def test_sixteen_bit_grey_scans_keep_their_grey_levels(tmp_path):
-    # Scanners write 16-bit grey PNG and TIFF. Pillow clips those to 8 bits instead of
-    # scaling them, which turned every grey above 0.4 % into white (issue #97).
+    # Scanners write 16-bit grey PNG and TIFF (and 32-bit unsigned TIFF opens in Pillow
+    # as mode "I"). Pillow clips those to 8 bits instead of scaling them, which turned
+    # every grey above 0.4 % into white (issue #97).
+    import tifffile
+
     levels = np.tile(np.arange(256, dtype=np.uint16), (4, 1))
     for name, array in (
         ("scan.png", levels * 257),
         ("scan.tif", levels * 257),
-        ("scan-int32.tif", (levels * 257).astype(np.int32)),
+        ("scan-uint32.tif", levels.astype(np.uint32) * 16843009),
     ):
         path = tmp_path / name
-        Image.fromarray(array).save(path)
+        if array.dtype == np.uint32:
+            tifffile.imwrite(path, array, photometric="minisblack")
+            with Image.open(path) as opened:
+                assert opened.mode == "I"
+        else:
+            Image.fromarray(array).save(path)
         data = ImageManager().load(str(path))
         pixels = data["tensor"].mul(255).round().numpy()
         assert np.abs(pixels - levels).max() <= 1, name
@@ -1443,3 +1451,312 @@ def test_an_opaque_alpha_channel_does_not_change_a_jpeg(tmp_path):
     with Image.open(out) as saved:
         assert abs(int(np.asarray(saved).mean()) - 40) <= 2
     assert not any("transparent" in note for note in manager.notes)
+
+
+@pytest.mark.parametrize("width", [4, 9])
+def test_planar_rgb_16bit_tiff_preserves_geometry_and_channels_at_both_depths_and_preview(
+    tmp_path, width
+):
+    import base64
+
+    import tifffile
+
+    from localsr.core.image_io import load_preview
+    from localsr.worker.result_preview import PreviewReady, render_result_preview
+
+    height = 5
+    # Distinct values per plane and column so axis swaps or 8-bit byte garbling fail immediately.
+    planes = np.zeros((3, height, width), dtype=np.uint16)
+    planes[0] = np.linspace(12000, 60000, width, dtype=np.uint16)[None, :]
+    planes[1] = np.linspace(30000, 50000, height, dtype=np.uint16)[:, None]
+    planes[2] = 10000
+    expected_hwc = np.moveaxis(planes, 0, -1).astype(np.float32) / 65535.0
+    expected_chw = planes.astype(np.float32) / 65535.0
+    expected_u8 = np.rint(expected_hwc * 255.0)
+
+    path = tmp_path / f"planar_rgb_{width}.tif"
+    tifffile.imwrite(path, planes, photometric="rgb", planarconfig="separate")
+
+    for bit_depth, atol in ((16, 1e-4), (8, 1.0 / 255.0 + 1e-3)):
+        loaded = ImageManager().load(str(path), bit_depth=bit_depth)
+        assert loaded["alpha_image"] is None
+        tensor = loaded["tensor"].numpy()
+        assert tensor.shape == (3, height, width)
+        np.testing.assert_allclose(tensor, expected_chw, atol=atol)
+
+    preview, pw, ph = load_preview(str(path), 256)
+    assert (pw, ph) == (width, height)
+    assert preview.shape == (height, width, 3)
+    np.testing.assert_allclose(preview.astype(np.float32), expected_u8, atol=1.0)
+
+    result_preview = render_result_preview({"image_path": str(path), "max_dimension": 256})
+    assert isinstance(result_preview, PreviewReady)
+    assert (result_preview.width, result_preview.height) == (width, height)
+    with Image.open(io.BytesIO(base64.b64decode(result_preview.jpeg_base64))) as rendered:
+        rendered_arr = np.asarray(rendered.convert("RGB"), dtype=np.float32)
+    ref_jpeg = io.BytesIO()
+    Image.fromarray(expected_u8.astype(np.uint8), "RGB").save(ref_jpeg, format="JPEG", quality=82)
+    with Image.open(io.BytesIO(ref_jpeg.getvalue())) as ref_img:
+        ref_arr = np.asarray(ref_img.convert("RGB"), dtype=np.float32)
+    assert rendered_arr.shape == (height, width, 3)
+    np.testing.assert_allclose(rendered_arr, ref_arr, atol=1.0)
+
+
+def test_planar_rgba_16bit_tiff_preserves_associated_alpha_and_orientation(tmp_path):
+    import tifffile
+
+    from localsr.core.image_io_16bit import apply_exif_orientation
+
+    # Upright 4×6 RGBA with premultiplied 50% alpha on the right half, stored rotated for tag 6.
+    upright = np.zeros((4, 6, 4), dtype=np.uint16)
+    upright[:, :3, :3] = (50000, 15000, 8000)
+    upright[:, :3, 3] = 65535
+    upright[:, 3:, :3] = (25000, 7500, 4000)
+    upright[:, 3:, 3] = 32768
+    stored_hwc = apply_exif_orientation(upright, 8)
+    stored_planar = np.ascontiguousarray(np.moveaxis(stored_hwc, -1, 0))
+
+    path = tmp_path / "planar_rgba_assoc_rot6.tif"
+    tifffile.imwrite(
+        path,
+        stored_planar,
+        photometric="rgb",
+        planarconfig="separate",
+        extrasamples=["assocalpha"],
+        extratags=[(274, "H", 1, 6, False)],
+    )
+
+    expected_rgb = np.array([50000, 15000, 8000], dtype=np.float32) / 65535.0
+    for bit_depth, atol in ((16, 2e-3), (8, 2.0 / 255.0)):
+        loaded = ImageManager().load(str(path), bit_depth=bit_depth)
+        tensor = loaded["tensor"].numpy()
+        assert tensor.shape == (3, 4, 6)
+        assert loaded["alpha_image"] is not None
+        np.testing.assert_allclose(tensor[:, 1, 1], expected_rgb, atol=atol)
+        np.testing.assert_allclose(tensor[:, 1, 4], expected_rgb, atol=atol)
+        alpha = np.asarray(loaded["alpha_image"], dtype=np.float32)
+        alpha_max = 65535.0 if bit_depth == 16 else 255.0
+        assert alpha.shape == (4, 6)
+        assert alpha[:, :3].mean() / alpha_max > 0.99
+        assert abs(alpha[:, 3:].mean() / alpha_max - 0.5) < 0.02
+
+
+def test_uint32_grayscale_tiff_scales_full_range_at_both_depths_and_preview(tmp_path):
+    import base64
+
+    import tifffile
+
+    from localsr.core.image_io import load_preview
+    from localsr.worker.result_preview import PreviewReady, render_result_preview
+
+    ramp = np.tile(np.array([[0, 1 << 31, (1 << 32) - 1]], dtype=np.uint32), (4, 1))
+    path = tmp_path / "uint32_gray.tif"
+    tifffile.imwrite(path, ramp, photometric="minisblack")
+
+    expected = np.array([0.0, 0.5, 1.0], dtype=np.float32)
+    for bit_depth, atol in ((16, 1e-3), (8, 1.0 / 255.0 + 1e-3)):
+        loaded = ImageManager().load(str(path), bit_depth=bit_depth)
+        tensor = loaded["tensor"].numpy()
+        assert loaded["grayscale"] is True
+        assert tensor.shape == (3, 4, 3)
+        np.testing.assert_allclose(tensor[0, 0], expected, atol=atol)
+        np.testing.assert_array_equal(tensor[0], tensor[1])
+        np.testing.assert_array_equal(tensor[1], tensor[2])
+
+    preview, pw, ph = load_preview(str(path), 256)
+    assert (pw, ph) == (3, 4)
+    assert preview.shape == (4, 3, 3)
+    np.testing.assert_allclose(preview[0, :, 0].astype(np.float32), [0.0, 128.0, 255.0], atol=1.0)
+
+    result_preview = render_result_preview({"image_path": str(path), "max_dimension": 256})
+    assert isinstance(result_preview, PreviewReady)
+    with Image.open(io.BytesIO(base64.b64decode(result_preview.jpeg_base64))) as rendered:
+        row = np.asarray(rendered.convert("L"), dtype=np.float32)[0]
+    assert row[0] < 8.0 and 120.0 <= row[1] <= 136.0 and row[2] > 247.0
+
+
+@pytest.mark.parametrize("peak", [1.0, 255.0])
+def test_float_grayscale_tiff_honors_miniswhite_vs_minisblack_at_both_depths_and_preview(
+    tmp_path, peak
+):
+    import base64
+
+    import tifffile
+
+    from localsr.core.image_io import load_preview
+    from localsr.worker.result_preview import PreviewReady, render_result_preview
+
+    ramp = np.tile(np.array([[0.0, 0.25 * peak, peak]], dtype=np.float32), (4, 1))
+    black_path = tmp_path / f"float_minisblack_{int(peak)}.tif"
+    white_path = tmp_path / f"float_miniswhite_{int(peak)}.tif"
+    tifffile.imwrite(black_path, ramp, photometric="minisblack")
+    tifffile.imwrite(white_path, ramp, photometric="miniswhite")
+
+    expected_black = np.array([0.0, 0.25, 1.0], dtype=np.float32)
+    expected_white = np.array([1.0, 0.75, 0.0], dtype=np.float32)
+    for bit_depth, atol in ((16, 1e-3), (8, 1.0 / 255.0 + 1e-3)):
+        t_black = ImageManager().load(str(black_path), bit_depth=bit_depth)["tensor"].numpy()
+        t_white = ImageManager().load(str(white_path), bit_depth=bit_depth)["tensor"].numpy()
+        np.testing.assert_allclose(t_black[0, 0], expected_black, atol=atol)
+        np.testing.assert_allclose(t_white[0, 0], expected_white, atol=atol)
+
+    p_black, _, _ = load_preview(str(black_path), 256)
+    p_white, _, _ = load_preview(str(white_path), 256)
+    np.testing.assert_allclose(p_black[0, :, 0].astype(np.float32), [0.0, 64.0, 255.0], atol=1.0)
+    np.testing.assert_allclose(p_white[0, :, 0].astype(np.float32), [255.0, 191.0, 0.0], atol=1.0)
+
+    r_white = render_result_preview({"image_path": str(white_path), "max_dimension": 256})
+    assert isinstance(r_white, PreviewReady)
+    with Image.open(io.BytesIO(base64.b64decode(r_white.jpeg_base64))) as rendered:
+        row = np.asarray(rendered.convert("L"), dtype=np.float32)[0]
+    assert row[0] > 247.0 and 183.0 <= row[1] <= 199.0 and row[2] < 8.0
+
+
+@pytest.mark.parametrize(
+    ("dtype", "channels"),
+    [(np.int16, 1), (np.int32, 1), (np.int16, 3)],
+)
+def test_signed_integer_tiff_is_explicitly_rejected(tmp_path, dtype, channels):
+    import tifffile
+
+    from localsr.core.image_io import UnreadableImageError, load_preview
+    from localsr.core.image_io_16bit import read_tiff_16
+    from localsr.worker.result_preview import PreviewFailed, render_result_preview
+
+    path = tmp_path / f"signed_{np.dtype(dtype).name}_{channels}ch.tif"
+    if channels == 1:
+        data = np.array([[-1000, 0, 1000], [-500, 250, 500]], dtype=dtype)
+        tifffile.imwrite(path, data, photometric="minisblack")
+    else:
+        data = np.full((4, 5, 3), -100, dtype=dtype)
+        tifffile.imwrite(path, data, photometric="rgb")
+
+    with pytest.raises(OSError, match="(?i)signed"):
+        read_tiff_16(path)
+    for bit_depth in (8, 16):
+        with pytest.raises(UnreadableImageError, match="(?i)signed"):
+            ImageManager().load(str(path), bit_depth=bit_depth)
+    with pytest.raises(UnreadableImageError, match="(?i)signed"):
+        load_preview(str(path), 256)
+    res = render_result_preview({"image_path": str(path), "max_dimension": 256})
+    assert isinstance(res, PreviewFailed)
+
+
+@pytest.mark.parametrize(("ext", "expected_format"), [(".heic", "heic"), (".jxl", "jxl")])
+@pytest.mark.parametrize("source_bits", [8, 16])
+def test_system_decoded_opaque_tiff_preserves_probe_bits_auto_depth_and_precision(
+    tmp_path, monkeypatch, ext, expected_format, source_bits
+):
+    import tifffile
+
+    from localsr.core import image_formats, image_io
+    from localsr.core.image_io import (
+        probe_image_preview,
+        probe_source_bits,
+        resolve_output_bit_depth,
+    )
+
+    monkeypatch.setattr(
+        image_formats,
+        "SYSTEM_IMAGE_EXTENSIONS",
+        frozenset({".heic", ".heif", ".hif", ".jxl"}),
+    )
+
+    source = tmp_path / f"sample_{source_bits}{ext}"
+    source.write_bytes(b"simulated-system-image")
+
+    def fake_sips(argv, **_kwargs):
+        out = Path(argv[argv.index("--out") + 1])
+        if source_bits == 16:
+            rgba = np.empty((6, 8, 4), dtype=np.uint16)
+            rgba[..., 0] = 12345
+            rgba[..., 1] = 23456
+            rgba[..., 2] = 54321
+            rgba[..., 3] = 65535
+        else:
+            rgba = np.empty((6, 8, 4), dtype=np.uint8)
+            rgba[..., 0] = 48
+            rgba[..., 1] = 91
+            rgba[..., 2] = 211
+            rgba[..., 3] = 255
+        tifffile.imwrite(out, rgba, photometric="rgb", extrasamples="unassalpha")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(image_io.subprocess, "run", fake_sips)
+
+    probed = probe_image_preview(str(source), 256)
+    assert probed["source_format"] == expected_format
+    assert probed["bits"] == source_bits
+    assert probed["alpha"] is None
+
+    assert probe_source_bits(source) == source_bits
+    resolved_png = resolve_output_bit_depth("png", photo_bit_depth="auto", source_path=source)
+    resolved_tiff = resolve_output_bit_depth("tiff", photo_bit_depth="auto", source_path=source)
+    resolved_jpg = resolve_output_bit_depth("jpg", photo_bit_depth="auto", source_path=source)
+    assert resolved_png == source_bits
+    assert resolved_tiff == source_bits
+    assert resolved_jpg == 8
+
+    loaded = ImageManager().load(str(source), bit_depth=resolved_png)
+    assert loaded["alpha_image"] is None
+    tensor = loaded["tensor"].numpy()
+    if source_bits == 16:
+        samples = np.rint(tensor * 65535.0).astype(np.int32)
+        assert int(samples[0, 0, 0]) == 12345
+        assert int(samples[1, 0, 0]) == 23456
+        assert int(samples[2, 0, 0]) == 54321
+    else:
+        samples = np.rint(tensor * 255.0).astype(np.int32)
+        assert int(samples[0, 0, 0]) == 48
+        assert int(samples[1, 0, 0]) == 91
+        assert int(samples[2, 0, 0]) == 211
+
+
+@pytest.mark.parametrize("ext", [".heic", ".jxl"])
+def test_system_decoded_probe_source_bits_uses_verified_source_bytes(tmp_path, monkeypatch, ext):
+    import tifffile
+
+    from localsr.core import image_formats, image_io
+    from localsr.core.image_io import probe_image_preview, probe_source_bits
+    from localsr.core.output_publish import file_identity_of_open_file
+
+    monkeypatch.setattr(
+        image_formats,
+        "SYSTEM_IMAGE_EXTENSIONS",
+        frozenset({".heic", ".heif", ".hif", ".jxl"}),
+    )
+
+    payload = b"verified-wide-payload"
+    source = tmp_path / f"verified{ext}"
+    source.write_bytes(payload)
+    # The identity the app records: dev/ino on POSIX, volume serial and file index on Windows.
+    with open(source, "rb") as handle:
+        identity = file_identity_of_open_file(handle)
+    assert identity is not None
+    seen_inputs: list[tuple[Path, bytes]] = []
+
+    def fake_sips(argv, **_kwargs):
+        in_path = Path(argv[4])
+        seen_inputs.append((in_path, in_path.read_bytes()))
+        out = Path(argv[argv.index("--out") + 1])
+        rgba = np.empty((4, 4, 4), dtype=np.uint16)
+        rgba[..., :3] = 12345
+        rgba[..., 3] = 65535
+        tifffile.imwrite(out, rgba, photometric="rgb", extrasamples="unassalpha")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(image_io.subprocess, "run", fake_sips)
+
+    assert probe_source_bits(source, expected_source_file_identity=identity) == 16
+    assert (
+        probe_image_preview(str(source), 256, expected_source_file_identity=identity)["bits"] == 16
+    )
+    assert len(seen_inputs) == 2
+    for staged_path, staged_bytes in seen_inputs:
+        assert staged_path != source.resolve()
+        assert staged_bytes == payload
+
+    other_file = dict(identity)
+    other_file["ino" if "ino" in other_file else "file_index"] += 1
+    with pytest.raises(PermissionError):
+        probe_source_bits(source, expected_source_file_identity=other_file)

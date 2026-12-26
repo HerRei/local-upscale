@@ -41,64 +41,51 @@ describe('EmptyStage', () => {
     expect(() => render(EmptyStage, { addFiles: () => undefined })).not.toThrow();
   });
 
-  it('pauses the animation loop when hidden and resumes when visible', () => {
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(mockCanvasContext());
+  it('paints one still picture and never starts a frame loop', () => {
+    const context = mockCanvasContext();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context);
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(240);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(160);
-    vi.stubGlobal('matchMedia', () => ({ matches: false }) as MediaQueryList);
-    let nextId = 1;
-    const callbacks = new Map<number, FrameRequestCallback>();
-    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
-      const id = nextId++;
-      callbacks.set(id, cb);
-      return id;
-    });
-    const caf = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
-      callbacks.delete(id);
-    });
-
-    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
-    const view = render(EmptyStage, { addFiles: () => undefined });
-    expect(raf).toHaveBeenCalledTimes(1);
-
-    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
-    document.dispatchEvent(new Event('visibilitychange'));
-    expect(caf).toHaveBeenCalledWith(1);
-    expect(callbacks.size).toBe(0);
-
-    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
-    document.dispatchEvent(new Event('visibilitychange'));
-    expect(raf).toHaveBeenCalledTimes(2);
-    const cb = callbacks.get(2)!;
-    cb(16);
-    expect(raf).toHaveBeenCalledTimes(3);
-
-    view.unmount();
-    expect(caf).toHaveBeenCalledWith(3);
-  });
-
-  it('does not animate under prefers-reduced-motion even across visibility changes', () => {
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(mockCanvasContext());
-    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(240);
-    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(160);
-    vi.stubGlobal('matchMedia', () => ({ matches: true }) as MediaQueryList);
     const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1);
 
-    render(EmptyStage, { addFiles: () => undefined });
+    const view = render(EmptyStage, { addFiles: () => undefined });
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
     document.dispatchEvent(new Event('visibilitychange'));
     Object.defineProperty(document, 'hidden', { configurable: true, value: false });
     document.dispatchEvent(new Event('visibilitychange'));
+
     expect(raf).not.toHaveBeenCalled();
+    expect(context.drawImage).toHaveBeenCalledTimes(2);
+    expect(view.container.querySelector<HTMLElement>('.divider')?.style.left).toBe('50%');
   });
 
-  it('offers the workflows as a link beside the well, not inside it', async () => {
+  it('offers the workflows and release summary as quiet links inside the unified EmptyState block', async () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     const openWorkflows = vi.fn();
-    const view = render(EmptyStage, { addFiles: () => undefined, openWorkflows });
-    const link = view.getByRole('button', { name: 'or start from a workflow…' });
-    expect(link.closest('button.well')).toBeNull();
-    link.click();
+    const openWhatsNew = vi.fn();
+    const view = render(EmptyStage, {
+      addFiles: () => undefined,
+      openWorkflows,
+      openWhatsNew,
+    });
+    const workflowLink = view.getByRole('button', { name: 'Start from a workflow…' });
+    workflowLink.click();
     expect(openWorkflows).toHaveBeenCalledTimes(1);
+
+    const whatsNewLink = view.getByRole('button', { name: "What's new in 0.8.0" });
+    whatsNewLink.click();
+    expect(openWhatsNew).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits the legacy capabilities feature strip (D74 / R1)', () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const view = render(EmptyStage, {
+      addFiles: () => undefined,
+      addFolder: () => undefined,
+      openWorkflows: () => undefined,
+    });
+    expect(view.container.querySelector('.capabilities')).toBeNull();
+    expect(view.getByRole('button', { name: 'Add files…' })).toBeTruthy();
+    expect(view.getByRole('button', { name: 'Add folder…' })).toBeTruthy();
   });
 });

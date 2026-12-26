@@ -98,14 +98,80 @@ class PixelShuffle3d(nn.Module):
         ).transpose(1, 2)
 
 
-def apply_model_with_memblocks(model, x, parallel, show_progress_bar, mem=None):
+def _unwrap_module(mod: nn.Module) -> nn.Module:
+    """Return the underlying module when wrapped by ``torch.compile`` (``_orig_mod``)."""
+    return getattr(mod, "_orig_mod", mod)
+
+
+def _apply_parallel_chunk(model, x_chunk, mem, *, channels_last: bool = False):
+    """Apply ``model`` to one temporal chunk ``(N, T_c, C, H, W)`` while carrying ``mem``."""
+    N, T, C, H, W = x_chunk.shape
+    x = x_chunk.reshape(N * T, C, H, W)
+    if channels_last:
+        x = x.contiguous(memory_format=torch.channels_last)
+    for i, b in enumerate(model):
+        orig = _unwrap_module(b)
+        if isinstance(orig, MemBlock):
+            NT, C, H, W = x.shape
+            T = NT // N
+            x_nchw = x.contiguous() if channels_last else x
+            _x = x_nchw.reshape(N, T, C, H, W)
+            if mem[i] is None:
+                prev = torch.zeros((N, 1, C, H, W), dtype=_x.dtype, device=_x.device)
+            else:
+                prev = mem[i].unsqueeze(1)
+            mem_t = torch.cat([prev, _x[:, :-1]], dim=1).reshape(NT, C, H, W)
+            if channels_last:
+                mem_t = mem_t.contiguous(memory_format=torch.channels_last)
+            mem[i] = _x[:, -1].clone()
+            x = b(x, mem_t)
+        elif isinstance(orig, TGrow):
+            # TGrow.forward does x.reshape(-1, C, H, W) assuming NCHW contiguity.
+            x_in = x.contiguous() if channels_last else x
+            x = b(x_in)
+            if channels_last:
+                x = x.contiguous(memory_format=torch.channels_last)
+        else:
+            x = b(x)
+    NT, C, H, W = x.shape
+    T = NT // N
+    if channels_last:
+        x = x.contiguous()
+    return x.view(N, T, C, H, W)
+
+
+def apply_model_with_memblocks(
+    model,
+    x,
+    parallel,
+    show_progress_bar,
+    mem=None,
+    *,
+    parallel_chunk_size: int | None = None,
+    channels_last: bool = False,
+    empty_cache_per_chunk: bool = False,
+):
     """Apply a sequential model with memblocks to an NTCHW tensor."""
     assert x.ndim == 5, f"TAEHV operates on NTCHW tensors, but got {x.ndim}-dim tensor"
     N, T, C, H, W = x.shape
+    if parallel_chunk_size is not None and parallel_chunk_size > 0:
+        del show_progress_bar
+        if mem is None:
+            mem = [None] * len(model)
+        outs = []
+        for t0 in range(0, T, parallel_chunk_size):
+            outs.append(
+                _apply_parallel_chunk(
+                    model, x[:, t0 : t0 + parallel_chunk_size], mem, channels_last=channels_last
+                )
+            )
+            if empty_cache_per_chunk and x.device.type == "cuda" and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        return torch.cat(outs, dim=1), mem
     if parallel:
         x = x.reshape(N * T, C, H, W)
         for b in model:
-            if isinstance(b, MemBlock):
+            if isinstance(_unwrap_module(b), MemBlock):
                 NT, C, H, W = x.shape
                 T = NT // N
                 _x = x.reshape(N, T, C, H, W)
@@ -119,14 +185,20 @@ def apply_model_with_memblocks(model, x, parallel, show_progress_bar, mem=None):
     else:
         del show_progress_bar
         out = []
-        work_queue = [TWorkItem(xt, 0) for xt in x.reshape(N, T * C, H, W).chunk(T, dim=1)]
+        initial_frames = x.reshape(N, T * C, H, W).chunk(T, dim=1)
+        if channels_last:
+            initial_frames = tuple(
+                frame.contiguous(memory_format=torch.channels_last) for frame in initial_frames
+            )
+        work_queue = [TWorkItem(xt, 0) for xt in initial_frames]
         while work_queue:
             xt, i = work_queue.pop(0)
             if i == len(model):
-                out.append(xt)
+                out.append(xt.contiguous() if channels_last else xt)
             else:
                 b = model[i]
-                if isinstance(b, MemBlock):
+                orig = _unwrap_module(b)
+                if isinstance(orig, MemBlock):
                     if mem[i] is None:
                         xt_new = b(xt, xt * 0)
                         mem[i] = xt
@@ -134,21 +206,36 @@ def apply_model_with_memblocks(model, x, parallel, show_progress_bar, mem=None):
                         xt_new = b(xt, mem[i])
                         mem[i].copy_(xt)
                     work_queue.insert(0, TWorkItem(xt_new, i + 1))
-                elif isinstance(b, TPool):
+                elif isinstance(orig, TPool):
                     if mem[i] is None:
                         mem[i] = []
                     mem[i].append(xt)
-                    if len(mem[i]) > b.stride:
+                    if len(mem[i]) > orig.stride:
                         raise ValueError("TPool internal state invalid.")
-                    elif len(mem[i]) == b.stride:
+                    elif len(mem[i]) == orig.stride:
                         N_, C_, H_, W_ = xt.shape
-                        xt = b(torch.cat(mem[i], 1).view(N_ * b.stride, C_, H_, W_))
+                        xt = b(torch.cat(mem[i], 1).view(N_ * orig.stride, C_, H_, W_))
+                        if channels_last:
+                            xt = xt.contiguous(memory_format=torch.channels_last)
                         mem[i] = []
                         work_queue.insert(0, TWorkItem(xt, i + 1))
-                elif isinstance(b, TGrow):
-                    xt = b(xt)
+                elif isinstance(orig, TGrow):
+                    xt_in = xt.contiguous() if channels_last and orig.stride > 1 else xt
+                    xt = b(xt_in)
                     _NT, C_, H_, W_ = xt.shape
-                    for xt_next in reversed(xt.view(N, b.stride * C_, H_, W_).chunk(b.stride, 1)):
+                    if channels_last and orig.stride == 1:
+                        xt_slices = (xt.contiguous(memory_format=torch.channels_last),)
+                    else:
+                        xt_nchw = xt.contiguous() if channels_last else xt
+                        raw_slices = xt_nchw.view(N, orig.stride * C_, H_, W_).chunk(orig.stride, 1)
+                        xt_slices = (
+                            tuple(
+                                s.contiguous(memory_format=torch.channels_last) for s in raw_slices
+                            )
+                            if channels_last
+                            else raw_slices
+                        )
+                    for xt_next in reversed(xt_slices):
                         work_queue.insert(0, TWorkItem(xt_next, i + 1))
                 else:
                     xt = b(xt)
@@ -242,7 +329,17 @@ class TAEHV(nn.Module):
                     sd[key] = sd[key][-new_sd[key].shape[0] :]
         return sd
 
-    def decode_video(self, x, parallel=True, show_progress_bar=False, cond=None):
+    def decode_video(
+        self,
+        x,
+        parallel=True,
+        show_progress_bar=False,
+        cond=None,
+        *,
+        parallel_chunk_size: int | None = None,
+        channels_last: bool = False,
+        empty_cache_per_chunk: bool = False,
+    ):
         """Decode a sequence of frames from NTCHW latents; returns NTCHW RGB in ~[0, 1]."""
         trim_flag = self.mem[-8] is None
 
@@ -250,7 +347,14 @@ class TAEHV(nn.Module):
             x = torch.cat([self.pixel_shuffle(cond), x], dim=2)
 
         x, self.mem = apply_model_with_memblocks(
-            self.decoder, x, parallel, show_progress_bar, mem=self.mem
+            self.decoder,
+            x,
+            parallel,
+            show_progress_bar,
+            mem=self.mem,
+            parallel_chunk_size=parallel_chunk_size,
+            channels_last=channels_last,
+            empty_cache_per_chunk=empty_cache_per_chunk,
         )
 
         if trim_flag:
@@ -294,10 +398,10 @@ def build_tcdecoder(
             )
             .to(device)
             .to(dtype)
-            .train()
+            .eval()
         )
     else:
-        big = TAEHV(checkpoint_path=None, channels=new_channels).to(device).to(dtype).train()
+        big = TAEHV(checkpoint_path=None, channels=new_channels).to(device).to(dtype).eval()
 
     big.clean_mem()
     return big

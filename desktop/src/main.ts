@@ -2,8 +2,11 @@ import { mount } from 'svelte';
 import App from './App.svelte';
 import './styles.css';
 import { captureFrontendErrors } from './lib/frontendErrors';
+import { devdiagRecord } from './lib/devdiagGate';
+import { playbackCodecs } from './lib/playback-codecs';
 
 captureFrontendErrors();
+devdiagRecord('startup', 'window');
 
 const target = document.getElementById('app');
 
@@ -36,6 +39,7 @@ if (!target) {
 
 try {
   target.replaceChildren();
+  playbackCodecs();
   mount(App, { target });
   // From here the app reports its own failures in a dialog. A later stray error must not
   // replace a working interface, and possibly a running job's progress, with this screen.

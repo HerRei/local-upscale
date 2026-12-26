@@ -232,6 +232,7 @@ fn sample_contract(archive_path: &Path, unpacked_size: u64) -> ReleaseContract {
         engine: None,
         app_chunks: None,
         app_packs: Vec::new(),
+        mlx_component: None,
     }
 }
 
@@ -1382,6 +1383,7 @@ fn validate_contract_rejects_half_configured_or_colliding_app_chunks() {
             signature: "sig".into(),
         }),
         app_packs: Vec::new(),
+        mlx_component: None,
     };
     assert!(!contract.has_app_delta_store());
     contract.app_packs.push(PackUrl {

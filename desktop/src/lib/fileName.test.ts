@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { splitFileName } from './fileName';
 
@@ -14,6 +14,20 @@ describe('file names cut in the middle', () => {
   it('leaves a short name whole', () => {
     expect(splitFileName('x.png')).toEqual(['x.png', '']);
     expect(splitFileName('abcdefghij')).toEqual(['abcdefghij', '']);
+  });
+
+  it('splits printable ASCII names without asking the grapheme segmenter', () => {
+    const segment = vi.spyOn(Intl.Segmenter.prototype, 'segment');
+    try {
+      expect(splitFileName('batch-114.jpg')).toEqual(['bat', 'ch-114.jpg']);
+      expect(splitFileName('notes from the trip.webmanifest')).toEqual([
+        'notes from the trip',
+        '.webmanifest',
+      ]);
+      expect(segment).not.toHaveBeenCalled();
+    } finally {
+      segment.mockRestore();
+    }
   });
 
   it('keeps a long extension whole in the tail', () => {

@@ -4,6 +4,7 @@
     servers {
         # The proxy connects from loopback and sets X-Forwarded-For.
         trusted_proxies static 127.0.0.1/32 ::1/128
+        trusted_proxies_strict
         client_ip_headers X-Forwarded-For
     }
 }

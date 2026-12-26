@@ -16,7 +16,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from localsr.core.image_formats import DNG_SOURCE_MESSAGE, is_raw_input, require_ordinary_source
+from localsr.core.image_formats import (
+    DNG_SOURCE_MESSAGE,
+    FITS_SOURCE_MESSAGE,
+    is_fits_input,
+    is_raw_input,
+    require_ordinary_source,
+)
 from localsr.core.output_publish import require_output_name
 
 
@@ -251,13 +257,18 @@ _IMAGE_JOB_SPEC = _compile_request_spec(_SCHEMA, "jobRequest")
 _VIDEO_JOB_SPEC = _compile_request_spec(_SCHEMA, "videoJobRequest")
 _EDIT_JOB_SPEC = _compile_request_spec(_SCHEMA, "editJobRequest")
 _MODEL_SPEEDS_SPEC = _compile_request_spec(_SCHEMA, "modelSpeedsRequest")
+_PHOTO_PLAN_SPEC = _compile_request_spec(_SCHEMA, "photoPlanRequest")
+_PREPARE_SPEC = _compile_request_spec(_SCHEMA, "prepareRequest")
 _SCAN_CHECK_SPEC = _compile_request_spec(_SCHEMA, "scanCheckRequest")
 _DUST_FIND_SPEC = _compile_request_spec(_SCHEMA, "dustFindRequest")
 _TEXT_DETECT_SPEC = _compile_request_spec(_SCHEMA, "textDetectRequest")
+_FIND_STAMPS_SPEC = _compile_request_spec(_SCHEMA, "findStampsRequest")
+_SEQUENCE_PROXY_SPEC = _compile_request_spec(_SCHEMA, "sequenceProxyRequest")
 _PATCH_SPEC = _compile_request_spec(_SCHEMA, "patchRequest")
 _REGION_SPEC = _compile_request_spec(_SCHEMA, "regionRequest")
 _DIAGNOSE_SPEC = _compile_request_spec(_SCHEMA, "diagnoseRequest")
 _BENCHMARK_SPEC = _compile_request_spec(_SCHEMA, "benchmarkRequest")
+_SPEED_PROBE_SPEC = _compile_request_spec(_SCHEMA, "speedProbeRequest")
 _PATCH_REGION_SPEC = _compile_object_spec(
     _SCHEMA,
     _SCHEMA["$defs"]["patchRequest"]["allOf"][1]["properties"]["data"]["properties"]["region"],
@@ -272,6 +283,7 @@ PROBE_FIELDS = (
     Field("max_dimension", "int", minimum=64, maximum=2048),
     Field("image_sequence", "bool"),
     Field("sequence_fps", "number", above=0, maximum=1000, nullable=True),
+    Field("fits_stretch", "choice", choices=("auto", "none")),
 )
 
 
@@ -432,13 +444,18 @@ def _check_stage_masks(data: dict[str, Any]) -> None:
 def _check_output_bit_depth(data: dict[str, Any]) -> None:
     output_format = str(data.get("output_format", "")).lower()
     bit_depth = data.get("output_bit_depth", 8)
+    photo_bit_depth = data.get("photo_bit_depth")
     if output_format == "dng":
         if bit_depth != 16:
             raise InvalidRequest("DNG output is always 16-bit.")
         if not is_raw_input(str(data.get("image_path", ""))):
             raise InvalidRequest(DNG_SOURCE_MESSAGE)
         return
-    if bit_depth == 16 and output_format not in ("png", "tif", "tiff"):
+    if output_format == "fits":
+        if not is_fits_input(str(data.get("image_path", ""))):
+            raise InvalidRequest(FITS_SOURCE_MESSAGE)
+        return
+    if (bit_depth == 16 or photo_bit_depth == "16") and output_format not in ("png", "tif", "tiff"):
         raise InvalidRequest("16-bit output is only supported for PNG and TIFF images.")
 
 
@@ -474,6 +491,16 @@ def validate_edit_job(data: Any) -> None:
     _check_paths(data["image_path"], data["output_path"])
     _check_mask_path(data.get("mask_path"), "edit job request")
     _check_reference_paths(data.get("reference_paths"))
+    if data.get("expand") is not None and not data.get("expand_lora_path"):
+        raise InvalidRequest(
+            'The edit job request has "expand" but no "expand_lora_path" (the Expand add-on).'
+        )
+    if data.get("expand_upscale_model_path") is not None and data.get("expand") is None:
+        raise InvalidRequest(
+            'The edit job request has "expand_upscale_model_path" but no "expand".'
+        )
+    if not data.get("prompt") and data.get("expand") is None:
+        raise InvalidRequest('The edit job request has an empty "prompt" without "expand".')
     if data.get("speed", "full") == "lightning" and "lightning_lora_path" not in data:
         raise InvalidRequest(
             'The edit job request has "speed" lightning but no "lightning_lora_path".'
@@ -486,8 +513,16 @@ def validate_edit_job(data: Any) -> None:
         )
 
 
+def validate_prepare_request(data: Any) -> None:
+    _validate_object(data, _PREPARE_SPEC, "prepare request")
+
+
 def validate_model_speeds_request(data: Any) -> None:
     _validate_object(data, _MODEL_SPEEDS_SPEC, "model speeds request")
+
+
+def validate_photo_plan_request(data: Any) -> None:
+    _validate_object(data, _PHOTO_PLAN_SPEC, "photo plan request")
 
 
 def validate_scan_check_request(data: Any) -> None:
@@ -518,6 +553,27 @@ def validate_text_detect_request(data: Any) -> None:
         raise InvalidRequest("A path holds a NUL character.")
 
 
+def validate_find_stamps_request(data: Any) -> None:
+    _validate_object(data, _FIND_STAMPS_SPEC, "find stamps request")
+    try:
+        require_ordinary_source(data["image_path"])
+    except ValueError as error:
+        raise InvalidRequest(str(error)) from None
+    if "\0" in data["image_path"]:
+        raise InvalidRequest("A path holds a NUL character.")
+
+
+def validate_sequence_proxy_request(data: Any) -> None:
+    _validate_object(data, _SEQUENCE_PROXY_SPEC, "sequence proxy request")
+    try:
+        require_ordinary_source(data["media_path"])
+        require_output_name(data["output_path"])
+    except ValueError as error:
+        raise InvalidRequest(str(error)) from None
+    if "\0" in data["media_path"] or "\0" in data["output_path"]:
+        raise InvalidRequest("A path holds a NUL character.")
+
+
 def validate_patch_request(data: Any) -> None:
     _validate_object(data, _PATCH_SPEC, "preview patch request")
     _validate_object(data["region"], _PATCH_REGION_SPEC, "preview patch region")
@@ -537,6 +593,10 @@ def validate_patch_request(data: Any) -> None:
 
 def validate_region_request(data: Any) -> None:
     _validate_object(data, _REGION_SPEC, "compare region request")
+    try:
+        require_ordinary_source(data["image_path"])
+    except ValueError as error:
+        raise InvalidRequest(str(error)) from None
 
 
 def validate_diagnose_request(data: Any) -> None:
@@ -555,6 +615,17 @@ def validate_diagnose_request(data: Any) -> None:
 
 def validate_benchmark_request(data: Any) -> None:
     _validate_object(data, _BENCHMARK_SPEC, "benchmark request")
+
+
+def validate_speed_probe_request(data: Any) -> None:
+    _validate_object(data, _SPEED_PROBE_SPEC, "speed probe request")
+    for item in data["items"]:
+        where = f"speed probe item {item['model_id']}"
+        needs = "bundle" if item["kind"] == "kandinsky" else "path"
+        if not isinstance(item.get(needs), str) or not item[needs]:
+            raise InvalidRequest(f"The {where} needs a {needs}.")
+        if any("\0" in str(item.get(key) or "") for key in ("path", "bundle", "device")):
+            raise InvalidRequest(f"The {where} holds a NUL character.")
 
 
 def validate_probe(data: Any) -> None:

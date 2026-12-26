@@ -46,13 +46,14 @@ def test_step_registry_matches_current_pipeline_and_catalog() -> None:
     )
 
     assert FIX_KINDS == frozenset({"blur", "jpeg", "noise", "colour"})
-    assert DEFAULT_FIX_ORDER == ("blur", "jpeg", "noise", "colour")
+    assert DEFAULT_FIX_ORDER == ("jpeg", "noise", "blur", "colour")
     assert fix_chip_order == ("noise", "blur", "jpeg", "colour")
     assert set(ALL_FIX_CHIPS) == {"blur", "jpeg", "noise", "colour"}
     assert MAX_FIX_STAGES == 4
     assert LIMITS.max_fix_stages == 4
     assert LIMITS.max_fix_chips == 4
     assert LIMITS.max_face_stages == 0
+    assert "face_restore" not in STEPS_BY_ID
     assert LIMITS.max_recipe_stages == 5
     assert LIMITS.max_image_pipeline_stages == 5
     assert LIMITS.max_upscale_prefix_stages == 4
@@ -83,14 +84,21 @@ def test_step_registry_matches_current_pipeline_and_catalog() -> None:
         elif model.stage_kind == "diagnosis":
             # Suggestions' own photo-check model, never an image-pipeline stage.
             assert model.model_id == "localsr_diagnosis_v2" and not model.preset_eligible
+        elif model.stage_kind == "rawdenoise":
+            # RAW denoise's TreeNet models, named by the step stage and run on ONNX Runtime.
+            assert model.model_id.startswith("rawdenoise_treenet")
+            assert STEPS_BY_ID["raw_denoise"].model_task == "rawdenoise"
         else:
             assert model.stage_kind in IMAGE_PIPELINE_STAGE_KINDS, model.model_id
         assert set(model.fixes) <= FIX_KINDS, model.model_id
 
     features = set(_engine_features())
     assert LIMITS.multi_fix_feature in features
+    from localsr.core.edition import INTEL_MAC_MISSING_FEATURES, is_intel_mac_edition
+
+    absent = set(INTEL_MAC_MISSING_FEATURES) if is_intel_mac_edition() else set()
     for feature in REQUIRED_STEP_FEATURES:
-        assert feature in features
+        assert (feature in features) is (feature not in absent), feature
 
     assert parameter_for("deflicker", "deflicker_window").minimum == 1
     assert parameter_for("deflicker", "deflicker_window").maximum == 9
@@ -271,3 +279,23 @@ def test_lowlight_is_a_photo_cleanup_step() -> None:
     ]
     # Each added step runs at most once, so the bound grows with the step.
     assert "lowlight" in STEP_STAGE_IDS and LIMITS.max_step_stages == len(STEP_STAGE_IDS)
+
+
+def test_default_fix_order_runs_jpeg_noise_blur_and_matches_desktop_export() -> None:
+    from localsr.core.pipeline import _FIX_LIST_TEXT
+    from localsr.core.steps import DEFAULT_FIX_ORDER
+
+    assert DEFAULT_FIX_ORDER == ("jpeg", "noise", "blur", "colour")
+    assert _FIX_LIST_TEXT == "jpeg, noise, blur or colour"
+
+    shipped = json.loads(
+        (ROOT / "desktop" / "src-tauri" / "resources" / "steps.json").read_text(encoding="utf-8")
+    )
+    desktop_fix_order = tuple(
+        step["fix_kind"]
+        for step in sorted(
+            (s for s in shipped["steps"] if s["is_fix_stage"] and s["fix_kind"] is not None),
+            key=lambda s: s["order"],
+        )
+    )
+    assert desktop_fix_order == DEFAULT_FIX_ORDER

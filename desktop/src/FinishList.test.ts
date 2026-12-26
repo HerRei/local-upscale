@@ -5,9 +5,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import FinishList from './FinishList.svelte';
 import { demoSnapshot } from './lib/demo';
 import { FACE_TEST_MODEL_ID, facesModel } from './lib/faceTestModel';
+import { formatBytes } from './lib/format';
+import { pendingDownloads, resolvePlan } from './lib/plan';
 import type { StepStageSelection, UiSettings } from './lib/types';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
 const FEATURES = ['image_dehalo', 'image_sharpen'];
 const WITH_GRAIN = [...FEATURES, 'film_grain'];
@@ -240,11 +245,11 @@ describe('FinishList', () => {
       const start = props('image', grain(), { features: WITH_GRAIN });
       render(FinishList, start);
       const value = screen.getByRole('button', { name: /^Film grain options/ });
-      expect(value.textContent?.trim()).toBe('25%');
+      expect(value.textContent?.trim()).toBe('25% · 1 px');
       await user.click(value);
       const slider = screen.getByRole('slider', { name: 'Amount' });
       await fireEvent.input(slider, { target: { value: '60' } });
-      expect(value.textContent?.trim()).toBe('60%');
+      expect(value.textContent?.trim()).toBe('60% · 1 px');
       expect(
         within(screen.getByRole('group', { name: 'Film grain options' })).getByText('60%'),
       ).toBeTruthy();
@@ -313,7 +318,7 @@ describe('FinishList', () => {
       await user.keyboard('{Escape}');
       expect(start.previewStepParams).toHaveBeenLastCalledWith('grain', null);
       expect(screen.getByRole('button', { name: /^Film grain options/ }).textContent?.trim()).toBe(
-        '25%',
+        '25% · 1 px',
       );
     });
 
@@ -326,6 +331,26 @@ describe('FinishList', () => {
       await view.rerender({ preservingHdr: true });
       expect(screen.queryByRole('button', { name: /^Film grain options/ })).toBeNull();
     });
+
+    it('Film grain comes back with its last amount and size', async () => {
+      const user = userEvent.setup();
+      const custom = { strength: 60, size: 2.5, colour: true };
+      const start = props('image', grain(custom), { features: WITH_GRAIN });
+      const view = render(FinishList, start);
+
+      await user.click(screen.getByRole('checkbox', { name: 'Film grain' }));
+      expect(start.updateSettings).toHaveBeenLastCalledWith({ step_stages: [] });
+      expect(JSON.parse(localStorage.getItem('localsr.stepParams.v1') ?? '{}')).toMatchObject({
+        grain: custom,
+      });
+
+      await view.rerender({ settings: { ...start.settings, step_stages: [] } });
+      await user.click(screen.getByRole('button', { name: 'More (3)' }));
+      await user.click(screen.getByRole('checkbox', { name: 'Film grain' }));
+      expect(start.updateSettings).toHaveBeenLastCalledWith({
+        step_stages: [{ step: 'grain', params: custom }],
+      });
+    });
   });
 
   describe('Text', () => {
@@ -333,12 +358,12 @@ describe('FinishList', () => {
     const text = (extra: Record<string, unknown> = {}) =>
       props('image', [], { features: FEATURE, ...extra });
 
-    it('is a tick without a value, and carries Labs', async () => {
+    it('is a tick without a value and without a Labs tag', async () => {
       const user = userEvent.setup();
       const start = text();
       const view = render(FinishList, start);
       const box = screen.getByRole('checkbox', { name: 'Text' });
-      expect(box.closest('.fix-row')?.querySelector('.fix-tag')?.textContent).toBe('Labs');
+      expect(box.closest('.fix-row')?.querySelector('.fix-tag')).toBeNull();
       expect(box.closest('.fix-row')?.getAttribute('title')).toBe(
         'Keeps lettering readable when the photo is enlarged.',
       );
@@ -394,6 +419,8 @@ describe('FinishList', () => {
       const user = userEvent.setup();
       const paintText = vi.fn();
       const baseStages: StepStageSelection[] = [{ step: 'text' }];
+      const SECTION_TIP =
+        'Last steps on the finished picture, at its final size, after fixes and enlargement. Each row has its own ?.';
 
       // Without text_mask or text_detect the value is absent.
       for (const features of [
@@ -403,9 +430,7 @@ describe('FinishList', () => {
       ]) {
         render(FinishList, props('image', baseStages, { features, paintText }));
         expect(document.querySelector('[data-paints="text"]')).toBeNull();
-        expect(document.getElementById('help-finish')?.textContent).not.toContain(
-          'Its value shows the lines',
-        );
+        expect(document.getElementById('help-finish')?.textContent).toBe(SECTION_TIP);
         cleanup();
       }
 
@@ -418,9 +443,8 @@ describe('FinishList', () => {
           paintText,
         }),
       );
-      expect(document.getElementById('help-finish')?.textContent).toContain(
-        'Its value shows the lines found on the open photo and lets you add or take out text.',
-      );
+      // The section `?` stays one sentence: the Text row explains itself.
+      expect(document.getElementById('help-finish')?.textContent).toBe(SECTION_TIP);
       const btn = document.querySelector('[data-paints="text"]') as HTMLButtonElement;
       expect(btn.textContent?.trim()).toBe('Check…');
       expect(btn.disabled).toBe(false);
@@ -519,6 +543,29 @@ describe('FinishList', () => {
       await user.click(screen.getByRole('button', { name: 'Whole photo' }));
       expect(start.clearArea).toHaveBeenCalledWith('sharpen');
     });
+
+    it('an inverted area reads Everything but the paint', async () => {
+      const user = userEvent.setup();
+      const start = areaProps(
+        'image',
+        [{ step: 'sharpen' }],
+        { sharpen: 2 },
+        {
+          areas: {
+            offered: true,
+            open: true,
+            painted: { sharpen: 2 },
+            inverted: { sharpen: true },
+          },
+        },
+      );
+      render(FinishList, start);
+      const trigger = screen.getByRole('button', { name: /^Natural sharpen options/ });
+      await user.click(trigger);
+      expect(
+        screen.getByText('Everything but the paint', { selector: '.area-value' }),
+      ).toBeTruthy();
+    });
   });
 
   describe('Faces', () => {
@@ -583,14 +630,14 @@ describe('FinishList', () => {
       const view = render(FinishList, faceProps('image', stored));
       const value = () =>
         screen.getByRole('button', { name: /^Faces options/ }).textContent?.trim();
-      // The model's 69 MB, which Start downloads; the detector (3.8 MB) comes with the first job.
-      expect(value()).toBe('70% · 69 MB');
+      // The model and its detector together match Start's download total (72 MB).
+      expect(value()).toBe('70% · 72 MB');
       expect(
         screen
           .getByRole('group', { name: 'Finish' })
           .querySelector('[data-step="faces"]')
           ?.getAttribute('title'),
-      ).toBe('Restores small or soft faces · 69 MB download, then 3.8 MB at the first job');
+      ).toBe('Restores small or soft faces · 72 MB download');
       cleanup();
       // Installed: the amount alone.
       view.unmount();
@@ -625,7 +672,7 @@ describe('FinishList', () => {
       const box = screen.getByRole('checkbox', { name: 'Faces' }) as HTMLInputElement;
       expect(box.disabled).toBe(true);
       expect(box.closest('.fix-row')?.getAttribute('title')).toBe(
-        'Not available on this Mac: Faces needs about 3.4 GB of memory.',
+        'Not available on this Mac: Faces needs about 1.6 GB of memory.',
       );
     });
 
@@ -653,6 +700,67 @@ describe('FinishList', () => {
         step_stages: [{ step: 'faces', model_id: FACE_TEST_MODEL_ID, params: { strength: 0.85 } }],
       });
     });
+
+    it('the Faces size and the Start button add up', () => {
+      const snapshot = demoSnapshot();
+      snapshot.catalog = structuredClone(snapshot.catalog);
+      for (const model of snapshot.catalog.models) {
+        model.installed = model.model_id !== FACE_TEST_MODEL_ID;
+      }
+      for (const dl of snapshot.catalog.step_downloads ?? []) {
+        dl.installed = false;
+      }
+      const stages: StepStageSelection[] = [
+        { step: 'faces', model_id: FACE_TEST_MODEL_ID, params: { strength: 0.7 } },
+      ];
+      const plan = resolvePlan(
+        snapshot,
+        { ...snapshot.settings, task: 'upscale', step_stages: stages },
+        { usingTemporalVideo: false, features: ['image_faces'] },
+      );
+      const startTotal = formatBytes(pendingDownloads(plan).bytes);
+      expect(startTotal).toBe('72 MB');
+
+      render(FinishList, {
+        ...faceProps('image', stages),
+        stepDownloads: snapshot.catalog.step_downloads,
+      });
+      const value = screen.getByRole('button', { name: /^Faces options/ }).textContent?.trim();
+      expect(value).toBe(`70% · ${startTotal}`);
+      expect(
+        screen
+          .getByRole('group', { name: 'Finish' })
+          .querySelector('[data-step="faces"]')
+          ?.getAttribute('title'),
+      ).toBe(`Restores small or soft faces · ${startTotal} download`);
+    });
+  });
+
+  it('opening a popover scrolls it clear of the panel foot', async () => {
+    // Film grain and Faces popovers must scroll clear of the sticky foot (VB, 12-12, U28).
+    const user = userEvent.setup();
+    const scroller = document.createElement('div');
+    scroller.style.overflowY = 'auto';
+    document.body.appendChild(scroller);
+    render(FinishList, {
+      target: scroller,
+      props: props('image', [{ step: 'grain', params: { strength: 25, size: 1, colour: false } }], {
+        features: WITH_GRAIN,
+      }),
+    });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this === scroller) return new DOMRect(0, 0, 300, 400);
+      if (this.classList.contains('fix-value')) return new DOMRect(0, 340, 120, 24);
+      if (this.classList.contains('pop')) return new DOMRect(0, 370, 230, 120);
+      return new DOMRect(0, 0, 0, 0);
+    });
+    await user.click(screen.getByRole('button', { name: /^Film grain options/ }));
+    expect(screen.getByRole('group', { name: 'Film grain options' })).toBeTruthy();
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+    vi.restoreAllMocks();
+    scroller.remove();
   });
 
   it('expanding More scrolls its scrollable parent to show all rows', async () => {

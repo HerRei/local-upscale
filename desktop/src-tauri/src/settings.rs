@@ -1,4 +1,8 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    io::Write,
+    path::{Component, Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -48,6 +52,7 @@ pub fn load_at_start(paths: &AppPaths) -> (UiSettings, Vec<Recipe>, Option<Strin
     let loaded = effective_document_path(paths).and_then(|path| read_document_with_notice(&path));
     if let Some((mut document, faces_notice)) = loaded {
         adopt_automatic_video_format(&mut document.ui);
+        adopt_legacy_photo_bit_depth(&mut document.ui);
         let catalog = crate::catalog::bundled_catalog().unwrap_or_else(|_| CatalogManifest {
             schema_version: 0,
             catalog_revision: String::new(),
@@ -59,6 +64,7 @@ pub fn load_at_start(paths: &AppPaths) -> (UiSettings, Vec<Recipe>, Option<Strin
             step_downloads: Vec::new(),
         });
         keep_runnable_step_stages(&mut document.ui, &catalog);
+        drop_coming_soon_models(&mut document.ui, &catalog);
         keep_valid_recipe_lists(&mut document.ui);
         keep_valid_target_sizes(&mut document.ui, &mut document.recipes);
         if !document.ui.output_name_pattern.is_empty()
@@ -76,6 +82,14 @@ pub fn load_at_start(paths: &AppPaths) -> (UiSettings, Vec<Recipe>, Option<Strin
     };
     if paths.legacy_settings.exists() || effective_document_path(paths).is_some() {
         settings.privacy_choice_made = true;
+        settings.automatic_device = false;
+    }
+    if effective_document_path(paths).is_some() {
+        // The settings file exists but cannot be read (or a newer LocalSR wrote it). Its user
+        // made the privacy choices and the setup is skipped, so the count and crash reports
+        // stay off rather than coming back on with the defaults (bug hunt F10).
+        settings.anonymous_update_count = false;
+        settings.crash_reports = false;
     }
     if !is_future_schema(paths) {
         if let Ok(contents) = fs::read_to_string(&paths.legacy_settings) {
@@ -96,6 +110,62 @@ fn adopt_automatic_video_format(settings: &mut UiSettings) {
         }
         settings.automatic_video_format = true;
     }
+}
+
+/// A 0.7 settings file has only `output_bit_depth`, and it loads with `photo_bit_depth`
+/// Automatic. `job_plan::resolve_photo_bit_depth` saves such a PNG or TIFF at 16 bits whatever
+/// the photo, while the Bit depth row reads Automatic and promises 8 for an 8-bit photo
+/// (bug hunt F2). Naming the 16 bits the file already saves at keeps every output the same and
+/// makes the row say so.
+fn adopt_legacy_photo_bit_depth(settings: &mut UiSettings) {
+    if settings.photo_bit_depth == "auto"
+        && settings.output_bit_depth == 16
+        && matches!(settings.output_format.as_str(), "png" | "tif")
+    {
+        settings.photo_bit_depth = "16".into();
+    }
+}
+
+fn is_coming_soon_model_id(catalog: &CatalogManifest, id: &str) -> bool {
+    if id.is_empty() {
+        return false;
+    }
+    catalog
+        .models
+        .iter()
+        .chain(&catalog.step_downloads)
+        .any(|model| model.is_coming_soon() && model.model_id == id)
+        || crate::catalog::bundles(catalog)
+            .any(|model| model.is_coming_soon() && model.model_id == id)
+        || crate::editing::bundled_entries().is_ok_and(|entries| {
+            entries
+                .iter()
+                .any(|model| model.is_coming_soon() && model.model_id == id)
+        })
+}
+
+/// A stored setting that names a coming-soon stand-in is treated as missing.
+fn drop_coming_soon_models(settings: &mut UiSettings, catalog: &CatalogManifest) {
+    if is_coming_soon_model_id(catalog, &settings.selected_model_id) {
+        settings.selected_model_id.clear();
+    }
+    if is_coming_soon_model_id(catalog, &settings.selected_video_model_id) {
+        settings.selected_video_model_id = "frame_by_frame".into();
+    }
+    if is_coming_soon_model_id(catalog, &settings.edit_model_id) {
+        settings.edit_model_id.clear();
+    }
+    if is_coming_soon_model_id(catalog, &settings.video_audio_model) {
+        settings.video_audio_model.clear();
+    }
+    for stage in &mut settings.fix_stages {
+        if is_coming_soon_model_id(catalog, &stage.model_id) {
+            stage.model_id.clear();
+        }
+    }
+    settings
+        .preset_pins
+        .retain(|_, model_id| !is_coming_soon_model_id(catalog, model_id));
 }
 
 /// A newer LocalSR may have saved steps, parameter values or step models this version does
@@ -240,7 +310,7 @@ fn drop_the_old_faces_step(value: &mut Value) -> Option<String> {
 
     match affected_recipes.as_slice() {
         [one] => Some(format!(
-            "Faces changed in 0.7.0 and was removed from your preset \"{one}\". Turn on Faces in Steps when you want it."
+            "Faces changed in 0.7.0 and was removed from your preset \"{one}\". Turn on Faces under Finish when you want it."
         )),
         many if !many.is_empty() => {
             let names = many
@@ -249,11 +319,11 @@ fn drop_the_old_faces_step(value: &mut Value) -> Option<String> {
                 .collect::<Vec<_>>()
                 .join(", ");
             Some(format!(
-                "Faces changed in 0.7.0 and was removed from your presets {names}. Turn on Faces in Steps when you want it."
+                "Faces changed in 0.7.0 and was removed from your presets {names}. Turn on Faces under Finish when you want it."
             ))
         }
         _ if ui_had_old_faces => Some(
-            "Faces changed in 0.7.0 and was turned off in your saved settings. Turn on Faces in Steps when you want it."
+            "Faces changed in 0.7.0 and was turned off in your saved settings. Turn on Faces under Finish when you want it."
                 .into(),
         ),
         _ => None,
@@ -311,7 +381,7 @@ const DOMAIN_CONTENT: &str = "content_domain";
 
 fn write_domain_content(value: &mut Value) {
     for holder in precision_holders(value) {
-        if let Some(domain @ ("film" | "old_video")) = holder
+        if let Some(domain @ ("film" | "old_video" | "astro" | "scan")) = holder
             .get("content")
             .and_then(Value::as_str)
             .map(str::to_owned)
@@ -326,7 +396,7 @@ fn write_domain_content(value: &mut Value) {
 fn read_domain_content(value: &mut Value) {
     for holder in precision_holders(value) {
         if let Some(Value::String(domain)) = holder.remove(DOMAIN_CONTENT) {
-            if matches!(domain.as_str(), "film" | "old_video") {
+            if matches!(domain.as_str(), "film" | "old_video" | "astro" | "scan") {
                 holder.insert("content".into(), Value::String(domain));
             }
         }
@@ -337,6 +407,8 @@ const OUTPUT_FORMAT_070: &str = "output_format_070";
 const VIDEO_CONTAINER_070: &str = "video_container_070";
 const VIDEO_CODEC_070: &str = "video_codec_070";
 const CUSTOM_EDIT_FAMILY_070: &str = "family_070";
+const INTERFACE_SCALE_080: &str = "interface_scale_080";
+const EDIT_MAX_DIMENSION_080: &str = "edit_max_dimension_080";
 
 fn v064_accepts_video_pair(container: &str, codec: &str) -> bool {
     let mac = cfg!(target_os = "macos");
@@ -354,8 +426,13 @@ fn v064_accepts_video_pair(container: &str, codec: &str) -> bool {
 
 fn write_v070_format_and_edit_shims(value: &mut Value) {
     for holder in precision_holders(value) {
-        if holder.get("output_format").and_then(Value::as_str) == Some("dng") {
-            holder.insert(OUTPUT_FORMAT_070.into(), "dng".into());
+        if let Some(fmt @ ("dng" | "fits")) = holder
+            .get("output_format")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .as_deref()
+        {
+            holder.insert(OUTPUT_FORMAT_070.into(), fmt.into());
             holder.insert("output_format".into(), "tif".into());
         }
         let container = holder
@@ -375,6 +452,19 @@ fn write_v070_format_and_edit_shims(value: &mut Value) {
             holder.insert(VIDEO_CODEC_070.into(), codec.into());
             holder.insert("video_container".into(), "mp4".into());
             holder.insert("video_codec".into(), "auto".into());
+        }
+    }
+    if let Some(ui) = value.get_mut("ui").and_then(Value::as_object_mut) {
+        if ui.get("interface_scale").and_then(Value::as_u64) == Some(150) {
+            ui.insert(INTERFACE_SCALE_080.into(), 150u64.into());
+            ui.insert("interface_scale".into(), 125u64.into());
+        }
+    }
+    // Automatic (0) is new in 0.8.0; 0.7.x refuses it in settings and in Edit recipes.
+    for holder in precision_holders(value) {
+        if holder.get("edit_max_dimension").and_then(Value::as_u64) == Some(0) {
+            holder.insert(EDIT_MAX_DIMENSION_080.into(), 0u64.into());
+            holder.insert("edit_max_dimension".into(), 512u64.into());
         }
     }
     if let Some(custom) = value
@@ -405,7 +495,7 @@ fn write_v070_format_and_edit_shims(value: &mut Value) {
 fn read_v070_format_and_edit_shims(value: &mut Value) {
     for holder in precision_holders(value) {
         if let Some(Value::String(fmt)) = holder.remove(OUTPUT_FORMAT_070) {
-            if fmt == "dng" {
+            if matches!(fmt.as_str(), "dng" | "fits") {
                 holder.insert("output_format".into(), fmt.into());
             }
         }
@@ -432,6 +522,20 @@ fn read_v070_format_and_edit_shims(value: &mut Value) {
                 holder.insert("video_container".into(), container.into());
                 holder.insert("video_codec".into(), codec.into());
             }
+        }
+    }
+    if let Some(ui) = value.get_mut("ui").and_then(Value::as_object_mut) {
+        if ui.remove(INTERFACE_SCALE_080).and_then(|v| v.as_u64()) == Some(150) {
+            ui.insert("interface_scale".into(), 150u64.into());
+        }
+    }
+    for holder in precision_holders(value) {
+        if holder
+            .remove(EDIT_MAX_DIMENSION_080)
+            .and_then(|v| v.as_u64())
+            == Some(0)
+        {
+            holder.insert("edit_max_dimension".into(), 0u64.into());
         }
     }
     if let Some(custom) = value
@@ -496,7 +600,9 @@ fn migrate_v1(value: &mut Value) -> Option<()> {
             catalog
                 .models
                 .iter()
-                .find(|model| model.model_id == id && model.native_scale == 1)
+                .find(|model| {
+                    !model.is_coming_soon() && model.model_id == id && model.native_scale == 1
+                })
                 .map(|model| model.fixes.clone())
                 .unwrap_or_default()
         };
@@ -601,6 +707,159 @@ fn import_legacy_settings(settings: &mut UiSettings, value: &Value) {
     }
 }
 
+fn lexical_clean_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn resolve_with_missing_tail(path: &Path) -> PathBuf {
+    let cleaned = lexical_clean_path(path);
+    if let Ok(canonical) = fs::canonicalize(&cleaned) {
+        return lexical_clean_path(&canonical);
+    }
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut probe = cleaned.as_path();
+    while let Some(name) = probe.file_name() {
+        tail.push(name.to_os_string());
+        let Some(parent) = probe.parent() else {
+            break;
+        };
+        if let Ok(canonical) = fs::canonicalize(parent) {
+            let mut resolved = lexical_clean_path(&canonical);
+            for part in tail.into_iter().rev() {
+                resolved.push(part);
+            }
+            return resolved;
+        }
+        probe = parent;
+    }
+    cleaned
+}
+
+fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(unc) = text
+            .strip_prefix(r"\\?\UNC\")
+            .or_else(|| text.strip_prefix(r"\\?\unc\"))
+        {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn path_is_within(candidate: &Path, root: &Path) -> bool {
+    let cand = lexical_clean_path(&strip_windows_verbatim(candidate));
+    let base = lexical_clean_path(&strip_windows_verbatim(root));
+    if cand.as_os_str().is_empty() || base.as_os_str().is_empty() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let c: Vec<String> = cand
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+            .collect();
+        let b: Vec<String> = base
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+            .collect();
+        !b.is_empty() && c.len() >= b.len() && c[..b.len()] == b[..]
+    }
+    #[cfg(not(windows))]
+    {
+        cand.starts_with(&base)
+    }
+}
+
+/// True when `candidate` equals or lies inside `engine_dir` (lexically or after resolving
+/// symlinks/junctions along existing ancestors).
+pub(crate) fn is_inside_engine_dir(candidate: &Path, engine_dir: &Path) -> bool {
+    if path_is_within(candidate, engine_dir) {
+        return true;
+    }
+    let resolved_candidate = resolve_with_missing_tail(candidate);
+    let resolved_engine = resolve_with_missing_tail(engine_dir);
+    path_is_within(&resolved_candidate, &resolved_engine)
+}
+
+/// The install `engine/` directories that uninstall/update own and may overwrite or clean.
+pub(crate) fn install_engine_roots(bundled_engine_exe: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            roots.push(parent.join("engine"));
+        }
+    }
+    if let Some(dir) = bundled_engine_exe.and_then(Path::parent) {
+        if !roots.iter().any(|existing| existing == dir) {
+            roots.push(dir.to_path_buf());
+        }
+    }
+    roots
+}
+
+pub(crate) fn state_engine_roots(state: &crate::state::AppState) -> Vec<PathBuf> {
+    let bundled = crate::state::lock(&state.bundled_engine_path)
+        .ok()
+        .and_then(|guard| guard.clone());
+    install_engine_roots(bundled.as_deref())
+}
+
+pub(crate) fn reject_engine_folder(
+    path: &Path,
+    label: &str,
+    engine_roots: &[PathBuf],
+) -> AppResult<()> {
+    if path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    if engine_roots
+        .iter()
+        .any(|root| is_inside_engine_dir(path, root))
+    {
+        return Err(AppError::Validation(format!(
+            "The {label} cannot be inside LocalSR's engine folder. Choose a folder outside the application directory."
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_user_folders_against_engine(
+    settings: &UiSettings,
+    engine_roots: &[PathBuf],
+) -> AppResult<()> {
+    if !settings.output_directory.trim().is_empty() {
+        reject_engine_folder(
+            Path::new(&settings.output_directory),
+            "output folder",
+            engine_roots,
+        )?;
+    }
+    if !settings.model_directory.trim().is_empty() {
+        reject_engine_folder(
+            Path::new(&settings.model_directory),
+            "model folder",
+            engine_roots,
+        )?;
+    }
+    Ok(())
+}
+
 pub fn save(paths: &AppPaths, settings: &UiSettings, recipes: &[Recipe]) -> AppResult<()> {
     // Never overwrite an unreadable or future-version document with defaults. A version-1
     // file is kept by the profile backup taken when this version first started.
@@ -610,6 +869,7 @@ pub fn save(paths: &AppPaths, settings: &UiSettings, recipes: &[Recipe]) -> AppR
     if needs_recovery(paths) {
         return Err(AppError::Config("Settings need recovery. The original file has been preserved; open Check for Updates… and press Recover settings before saving changes.".into()));
     }
+    validate_user_folders_against_engine(settings, &install_engine_roots(None))?;
     fs::create_dir_all(&paths.next_root)?;
     let mut ui = settings.clone();
     for_portable_folders(paths, &mut ui, crate::portable_copy::stored_path);
@@ -624,8 +884,7 @@ pub fn save(paths: &AppPaths, settings: &UiSettings, recipes: &[Recipe]) -> AppR
     write_v070_format_and_edit_shims(&mut value);
     let bytes = serde_json::to_vec_pretty(&value)?;
     let temporary = paths.settings.with_extension("json.tmp");
-    fs::write(&temporary, bytes)?;
-    replace_settings_file(&temporary, &paths.settings)?;
+    write_and_replace_settings_file(&temporary, &paths.settings, &bytes)?;
     Ok(())
 }
 
@@ -681,8 +940,26 @@ pub fn load_benchmark(paths: &AppPaths) -> Option<BenchmarkResult> {
 pub fn save_benchmark(paths: &AppPaths, result: &BenchmarkResult) -> AppResult<()> {
     fs::create_dir_all(&paths.next_root)?;
     let temporary = paths.benchmark.with_extension("json.tmp");
-    fs::write(&temporary, serde_json::to_vec_pretty(result)?)?;
-    replace_settings_file(&temporary, &paths.benchmark)?;
+    let bytes = serde_json::to_vec_pretty(result)?;
+    write_and_replace_settings_file(&temporary, &paths.benchmark, &bytes)?;
+    Ok(())
+}
+
+fn write_and_replace_settings_file(
+    temporary: &Path,
+    destination: &Path,
+    bytes: &[u8],
+) -> AppResult<()> {
+    {
+        let mut file = fs::File::create(temporary)?;
+        file.write_all(bytes)?;
+        file.flush()?;
+    }
+    crate::update_storage::sync_file(temporary)?;
+    replace_settings_file(temporary, destination)?;
+    if let Some(parent) = destination.parent() {
+        crate::update_storage::sync_dir(parent)?;
+    }
     Ok(())
 }
 
@@ -871,6 +1148,21 @@ mod tests {
     }
 
     #[test]
+    fn language_defaults_round_trips_and_rejects_unknown_values() {
+        let defaults: UiSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.language, "system");
+        let settings = UiSettings {
+            language: "de".into(),
+            ..defaults
+        };
+        let restored: UiSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(restored.language, "de");
+        let unknown: UiSettings = serde_json::from_str(r#"{"language":"klingon"}"#).unwrap();
+        assert_eq!(unknown.language, "system");
+    }
+
+    #[test]
     fn accent_defaults_round_trips_and_rejects_unknown_values() {
         let defaults: UiSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(defaults.accent, "system");
@@ -883,6 +1175,102 @@ mod tests {
         assert_eq!(restored.accent, "localsr");
         let unknown: UiSettings = serde_json::from_str(r#"{"accent":"pink"}"#).unwrap();
         assert_eq!(unknown.accent, "system");
+    }
+
+    #[test]
+    fn custom_accent_migrates_old_files_round_trips_and_falls_back_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        fs::create_dir_all(&paths.next_root).unwrap();
+
+        // 1. Old settings file without accent_custom loads unchanged.
+        let old_doc = serde_json::json!({
+            "schema_version": SCHEMA_VERSION,
+            "ui": {
+                "appearance": "dark",
+                "accent": "localsr"
+            },
+            "recipes": []
+        });
+        fs::write(
+            &paths.settings,
+            serde_json::to_vec_pretty(&old_doc).unwrap(),
+        )
+        .unwrap();
+        let (loaded_old, _) = load(&paths);
+        assert_eq!(loaded_old.accent, "localsr");
+        let loaded_old_json = serde_json::to_value(&loaded_old).unwrap();
+        assert_eq!(loaded_old_json["accent_custom"], "#2968de");
+
+        // 2. Settings file with custom accent and uppercase hex round-trips cleanly.
+        let custom_doc = serde_json::json!({
+            "schema_version": SCHEMA_VERSION,
+            "ui": {
+                "appearance": "black",
+                "accent": "custom",
+                "accent_custom": "#E04890"
+            },
+            "recipes": []
+        });
+        fs::write(
+            &paths.settings,
+            serde_json::to_vec_pretty(&custom_doc).unwrap(),
+        )
+        .unwrap();
+        let (loaded_custom, recipes) = load(&paths);
+        assert_eq!(loaded_custom.accent, "custom");
+        assert_eq!(
+            serde_json::to_value(&loaded_custom).unwrap()["accent_custom"],
+            "#e04890"
+        );
+        save(&paths, &loaded_custom, &recipes).unwrap();
+        let (reloaded, _) = load(&paths);
+        assert_eq!(reloaded.accent, "custom");
+        assert_eq!(
+            serde_json::to_value(&reloaded).unwrap()["accent_custom"],
+            "#e04890"
+        );
+
+        // 3. Unknown future accent and invalid hex fall back safely.
+        let future_unknown: UiSettings =
+            serde_json::from_str(r#"{"accent":"gradient","accent_custom":"not-a-hex"}"#).unwrap();
+        assert_eq!(future_unknown.accent, "system");
+        assert_eq!(
+            serde_json::to_value(&future_unknown).unwrap()["accent_custom"],
+            "#2968de"
+        );
+        let short_hex: UiSettings =
+            serde_json::from_str(r##"{"accent":"custom","accent_custom":"#fff"}"##).unwrap();
+        assert_eq!(short_hex.accent, "custom");
+        assert_eq!(short_hex.accent_custom, "#2968de");
+        let null_hex: UiSettings =
+            serde_json::from_str(r#"{"accent":"custom","accent_custom":null}"#).unwrap();
+        assert_eq!(null_hex.accent, "custom");
+        assert_eq!(null_hex.accent_custom, "#2968de");
+    }
+
+    #[test]
+    fn interface_font_defaults_round_trips_lexend_and_falls_back_to_plex() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        fs::create_dir_all(&paths.next_root).unwrap();
+
+        let defaults: UiSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.interface_font, "plex");
+
+        for font in ["plex", "legible", "lexend"] {
+            let settings = UiSettings {
+                interface_font: font.into(),
+                ..defaults.clone()
+            };
+            save(&paths, &settings, &[]).unwrap();
+            let (reloaded, _) = load(&paths);
+            assert_eq!(reloaded.interface_font, font);
+        }
+
+        let unknown: UiSettings =
+            serde_json::from_str(r#"{"interface_font":"comic-sans"}"#).unwrap();
+        assert_eq!(unknown.interface_font, "plex");
     }
 
     #[test]
@@ -941,6 +1329,25 @@ mod tests {
         assert!(!saved.anonymous_update_count);
         // A settings file from before crash reports existed: its user never saw the choice.
         assert!(!saved.crash_reports);
+    }
+
+    #[test]
+    fn an_unreadable_settings_file_keeps_the_count_and_crash_reports_off() {
+        for contents in [
+            "{ not json".to_owned(),
+            r#"{"schema_version":99,"ui":{},"recipes":[]}"#.to_owned(),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let paths = AppPaths::under(directory.path());
+            fs::create_dir_all(&paths.next_root).unwrap();
+            fs::write(&paths.settings, &contents).unwrap();
+            let (settings, _) = load(&paths);
+            assert!(settings.privacy_choice_made, "{contents}");
+            assert!(!settings.anonymous_update_count, "{contents}");
+            assert!(!settings.crash_reports, "{contents}");
+            // The file itself is left as it was.
+            assert_eq!(fs::read_to_string(&paths.settings).unwrap(), contents);
+        }
     }
 
     #[test]
@@ -1366,6 +1773,49 @@ mod tests {
     }
 
     #[test]
+    fn a_legacy_16_bit_png_or_tiff_reads_16_bit_not_automatic() {
+        let mut legacy: UiSettings = serde_json::from_value(serde_json::json!({
+            "output_format": "png",
+            "output_bit_depth": 16
+        }))
+        .unwrap();
+        assert_eq!(legacy.photo_bit_depth, "auto");
+        let before = crate::job_plan::resolve_photo_bit_depth("png", Some("auto"), 16, Some(8));
+        adopt_legacy_photo_bit_depth(&mut legacy);
+        assert_eq!(legacy.photo_bit_depth, "16");
+        assert_eq!(
+            crate::job_plan::resolve_photo_bit_depth("png", Some("16"), 16, Some(8)),
+            before
+        );
+
+        for (format, depth, photo) in [
+            ("tif", 8, "auto"),
+            ("jpg", 8, "auto"),
+            ("png", 16, "8"),
+            ("dng", 16, "auto"),
+        ] {
+            let mut settings: UiSettings = serde_json::from_value(serde_json::json!({
+                "output_format": format,
+                "output_bit_depth": depth,
+                "photo_bit_depth": photo
+            }))
+            .unwrap();
+            adopt_legacy_photo_bit_depth(&mut settings);
+            assert_eq!(settings.photo_bit_depth, photo, "{format} {depth} {photo}");
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        fs::create_dir_all(paths.settings.parent().unwrap()).unwrap();
+        fs::write(
+            &paths.settings,
+            r#"{"schema_version":2,"ui":{"output_format":"tif","output_bit_depth":16},"recipes":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(load(&paths).0.photo_bit_depth, "16");
+    }
+
+    #[test]
     fn recipes_from_older_previews_gain_safe_optional_defaults() {
         let recipe: Recipe = serde_json::from_value(serde_json::json!({
             "id": "old-recipe",
@@ -1445,6 +1895,31 @@ mod recovery_tests {
             assert_eq!(copies.len(), 1);
             assert_eq!(fs::read(copies[0].path()).unwrap(), original);
         }
+    }
+
+    #[test]
+    fn save_syncs_temp_file_and_parent_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(root.path());
+        let (settings, recipes) = load(&paths);
+
+        crate::update_storage::fault::arm(None);
+        save(&paths, &settings, &recipes).unwrap();
+
+        let synced: Vec<PathBuf> = crate::update_storage::fault::synced()
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect();
+        assert_eq!(
+            synced,
+            vec![
+                paths.settings.with_extension("json.tmp"),
+                paths.next_root.clone(),
+            ]
+        );
+        assert!(paths.settings.is_file());
+        assert!(!paths.settings.with_extension("json.tmp").exists());
+        assert!(!needs_recovery(&paths));
     }
 }
 
@@ -1732,6 +2207,51 @@ mod precision_tests {
         assert_eq!(reloaded.video_container, "mp4");
         assert_eq!(reloaded.video_codec, "auto");
     }
+
+    #[test]
+    fn automatic_edit_size_passes_older_settings_rules_on_disk_and_round_trips() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(root.path());
+        let (settings, _) = load(&paths);
+        assert_eq!(settings.edit_max_dimension, 0);
+        save(&paths, &settings, &[]).unwrap();
+
+        let written: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        assert_eq!(refused_by_v064(&written["ui"]), Vec::<String>::new());
+        assert_eq!(written["ui"]["edit_max_dimension"], 512);
+        assert_eq!(written["ui"][EDIT_MAX_DIMENSION_080], 0);
+
+        // Round trip in 0.8.0 keeps Automatic (0).
+        let (loaded, _) = load(&paths);
+        assert_eq!(loaded.edit_max_dimension, 0);
+
+        // If 0.7.4 / 0.6.x re-saves without the unknown 080 key, 0.8.0 keeps what it saved.
+        let mut resaved = written;
+        resaved["ui"]
+            .as_object_mut()
+            .unwrap()
+            .remove(EDIT_MAX_DIMENSION_080);
+        resaved["ui"]["edit_max_dimension"] = 512.into();
+        fs::write(&paths.settings, resaved.to_string()).unwrap();
+        assert_eq!(load(&paths).0.edit_max_dimension, 512);
+
+        // An explicit 768 stays 768 on disk, writes no 080 key, and round-trips as 768.
+        let explicit = UiSettings {
+            edit_max_dimension: 768,
+            ..UiSettings::default()
+        };
+        save(&paths, &explicit, &[]).unwrap();
+        let written_explicit: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        assert_eq!(
+            refused_by_v064(&written_explicit["ui"]),
+            Vec::<String>::new()
+        );
+        assert_eq!(written_explicit["ui"]["edit_max_dimension"], 768);
+        assert!(written_explicit["ui"].get(EDIT_MAX_DIMENSION_080).is_none());
+        assert_eq!(load(&paths).0.edit_max_dimension, 768);
+    }
 }
 
 #[cfg(test)]
@@ -1823,5 +2343,167 @@ mod recipe_list_tests {
         expected.extend((0..19).map(|index| format!("p{index}")));
         assert_eq!(settings.recipe_pins, expected);
         assert_eq!(settings.recipe_recent, recent[..12]);
+    }
+
+    #[test]
+    fn stored_settings_naming_a_coming_soon_model_are_treated_as_missing() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        write(
+            &paths,
+            serde_json::json!({
+                "schema_version": 2,
+                "ui": {
+                    "selected_model_id": "localsr_scans_s_x4_v1",
+                    "selected_video_model_id": "localsr_vsr_x2",
+                    "fix_stages": [{"fix": "colour", "model_id": "localsr_colour_v2"}],
+                    "step_stages": [{"step": "faces", "model_id": "localsr_face_realistic_x1"}],
+                    "preset_pins": {
+                        "upscale/photo/best": "localsr_scans_m_x4_v1",
+                        "upscale/photo/quick": "span_photo_x4"
+                    }
+                },
+                "recipes": []
+            }),
+        );
+        let (settings, _) = load(&paths);
+        assert_eq!(settings.selected_model_id, "");
+        assert_eq!(settings.selected_video_model_id, "frame_by_frame");
+        assert_eq!(settings.fix_stages[0].model_id, "");
+        assert!(settings.step_stages.is_empty());
+        assert_eq!(
+            settings
+                .preset_pins
+                .get("upscale/photo/quick")
+                .map(String::as_str),
+            Some("span_photo_x4")
+        );
+        assert!(!settings.preset_pins.contains_key("upscale/photo/best"));
+    }
+
+    #[test]
+    fn settings_save_refuses_output_or_model_folder_inside_install_engine_dir() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        let engine_dir = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("engine");
+        let output_in_engine = UiSettings {
+            output_directory: engine_dir.join("exports").to_string_lossy().into_owned(),
+            ..UiSettings::default()
+        };
+        assert!(
+            save(&paths, &output_in_engine, &[]).is_err(),
+            "output_directory inside install engine/ must be refused"
+        );
+        let model_in_engine = UiSettings {
+            model_directory: engine_dir.join("models").to_string_lossy().into_owned(),
+            ..UiSettings::default()
+        };
+        assert!(
+            save(&paths, &model_in_engine, &[]).is_err(),
+            "model_directory inside install engine/ must be refused"
+        );
+    }
+
+    #[test]
+    fn engine_folder_refusal_blocks_nested_traversal_and_symlinks_but_allows_siblings() {
+        let root = tempfile::tempdir().unwrap();
+        let engine_dir = root.path().join("install").join("engine");
+        let sibling_prefix = root.path().join("install").join("engine-exports");
+        let sibling = root.path().join("exports");
+        fs::create_dir_all(&engine_dir).unwrap();
+        fs::create_dir_all(&sibling_prefix).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        let roots = vec![engine_dir.clone()];
+
+        assert!(reject_engine_folder(&engine_dir, "output folder", &roots).is_err());
+        assert!(
+            reject_engine_folder(&engine_dir.join("exports"), "output folder", &roots).is_err()
+        );
+        assert!(reject_engine_folder(
+            &root
+                .path()
+                .join("install")
+                .join("other")
+                .join("..")
+                .join("engine")
+                .join("models"),
+            "model folder",
+            &roots
+        )
+        .is_err());
+
+        assert!(reject_engine_folder(&sibling_prefix, "output folder", &roots).is_ok());
+        assert!(reject_engine_folder(&sibling, "model folder", &roots).is_ok());
+
+        #[cfg(unix)]
+        {
+            let link = root.path().join("link-to-engine");
+            std::os::unix::fs::symlink(&engine_dir, &link).unwrap();
+            assert!(reject_engine_folder(&link, "output folder", &roots).is_err());
+            assert!(reject_engine_folder(&link.join("nested"), "model folder", &roots).is_err());
+        }
+    }
+
+    #[test]
+    fn loading_old_recipe_and_settings_keeps_stored_blur_jpeg_noise_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        let payload = serde_json::json!({
+            "schema_version": SCHEMA_VERSION,
+            "ui": {
+                "task": "upscale",
+                "selected_model_id": "realplksr_nomoswebphoto_x4",
+                "output_scale": 4,
+                "fixes": ["blur", "jpeg", "noise"],
+                "fix_stages": [
+                    {"fix": "blur", "model_id": "nafnet_gopro_deblur"},
+                    {"fix": "jpeg", "model_id": "fbcnn_color"},
+                    {"fix": "noise", "model_id": "scunet_color_real_psnr"}
+                ]
+            },
+            "recipes": [
+                {
+                    "id": "old-order",
+                    "name": "Old order",
+                    "task": "upscale",
+                    "model_id": "realplksr_nomoswebphoto_x4",
+                    "output_scale": 4,
+                    "tile_size": 256,
+                    "halo": 32,
+                    "precision": "fp16",
+                    "safe_memory": false,
+                    "fixes": ["blur", "jpeg", "noise"],
+                    "stages": [
+                        {"kind": "restore", "model_id": "nafnet_gopro_deblur", "fix": "blur"},
+                        {"kind": "deblock", "model_id": "fbcnn_color", "fix": "jpeg"},
+                        {"kind": "restore", "model_id": "scunet_color_real_psnr", "fix": "noise"},
+                        {"kind": "upscale", "model_id": "realplksr_nomoswebphoto_x4"}
+                    ]
+                }
+            ]
+        });
+        write(&paths, payload);
+
+        let (loaded_ui, loaded_recipes) = load(&paths);
+        let ui_order: Vec<&str> = loaded_ui
+            .fix_stages
+            .iter()
+            .map(|stage| stage.fix.as_str())
+            .collect();
+        assert_eq!(ui_order, ["blur", "jpeg", "noise"]);
+        assert_eq!(loaded_recipes.len(), 1);
+        let recipe_order: Vec<Option<&str>> = loaded_recipes[0]
+            .stages
+            .iter()
+            .map(|stage| stage.fix.as_deref())
+            .collect();
+        assert_eq!(
+            recipe_order,
+            [Some("blur"), Some("jpeg"), Some("noise"), None]
+        );
     }
 }

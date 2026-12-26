@@ -3,6 +3,8 @@ Fast GGUF dequantization functions
 Adapted from ComfyUI-GGUF
 Optimized for SeedVR2 with proper debug logging and error handling
 """
+import functools
+import os
 import torch
 import traceback
 from typing import Optional, Tuple, List
@@ -16,6 +18,59 @@ if GGUF_AVAILABLE:
 else:
     gguf = None
     TORCH_COMPATIBLE_QTYPES = (None,)
+
+# Modified for LocalSR: explicitly true/false is the existing benchmark override.
+# Auto only caches the Q4_K shifts for the three measured block counts on M1 Pro.
+# The weighted real Q4_K checkpoint shapes were 2.269 -> 2.206s on torch 2.15,
+# ratio CI 1.016-1.035, bit-exact. Other quantization/dtype/device paths stay as before.
+suppress_tensor_warnings()
+FAST_GGUF_DEQUANT: bool | None = None
+_SHIFT_CACHE: dict[tuple[str, torch.device], torch.Tensor] = {}
+
+
+@functools.cache
+def _m1_pro_q4() -> bool:
+    from localsr.core.hardware import _apple_chip_name
+
+    return _apple_chip_name() == "Apple M1 Pro"
+
+
+def _cache_q4_shift(blocks: torch.Tensor, dtype: torch.dtype | None) -> bool:
+    if FAST_GGUF_DEQUANT is not None:
+        return FAST_GGUF_DEQUANT
+    setting = os.environ.get("LOCALSR_SEEDVR2_FAST_GGUF_DEQUANT", "auto")
+    if setting in ("0", "1"):
+        return setting == "1"
+    return (
+        setting == "auto"
+        and blocks.device.type == "mps"
+        and dtype == torch.float16
+        and blocks.shape[0] in (25600, 69120, 76800)
+        and _m1_pro_q4()
+    )
+
+
+def _shift_tensor(kind: str, device: torch.device) -> torch.Tensor:
+    key = (kind, device)
+    cached = _SHIFT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if kind == "u8_04":
+        t = torch.tensor([0, 4], device=device, dtype=torch.uint8).reshape((1, 1, 2, 1))
+    elif kind == "u8_0246":
+        t = torch.tensor([0, 2, 4, 6], device=device, dtype=torch.uint8).reshape((1, 1, 4, 1))
+    elif kind == "u8_0246_14":
+        t = torch.tensor([0, 2, 4, 6], device=device, dtype=torch.uint8).reshape((1, 4, 1))
+    elif kind == "u8_04_12":
+        t = torch.tensor([0, 4], device=device, dtype=torch.uint8).reshape((1, 2, 1))
+    elif kind == "u8_8":
+        t = torch.arange(8, device=device, dtype=torch.uint8).reshape((1, 1, 8, 1))
+    elif kind == "i32_32":
+        t = torch.arange(32, device=device, dtype=torch.int32).reshape((1, 32))
+    else:
+        raise ValueError(f"Unknown shift tensor kind: {kind}")
+    _SHIFT_CACHE[key] = t
+    return t
 
 
 def is_torch_compatible(tensor: torch.Tensor) -> bool:
@@ -43,8 +98,9 @@ def dequantize_tensor(tensor: torch.Tensor, dtype: Optional[torch.dtype] = None,
     qtype = getattr(tensor, "tensor_type", None)
     oshape = getattr(tensor, "tensor_shape", tensor.shape)
     
-    # Suppress tensor copy warning - we intentionally convert GGUFTensor to regular tensor
-    suppress_tensor_warnings()
+    if not FAST_GGUF_DEQUANT:
+        # Suppress tensor copy warning - we intentionally convert GGUFTensor to regular tensor
+        suppress_tensor_warnings()
 
     if qtype in TORCH_COMPATIBLE_QTYPES:
         result = tensor.to(dtype)
@@ -56,7 +112,7 @@ def dequantize_tensor(tensor: torch.Tensor, dtype: Optional[torch.dtype] = None,
         dequant_dtype = dtype if dequant_dtype == "target" else dequant_dtype
         # Use tensor.data like ComfyUI-GGUF does
         result = dequantize(tensor.data, qtype, oshape, dtype=dequant_dtype, debug=debug)
-        final_result = result.to(dtype)
+        final_result = result if (dtype is None or result.dtype == dtype) else result.to(dtype)
         
         # Ensure we return a regular tensor, not GGUFTensor
         if hasattr(final_result, 'tensor_type'):
@@ -104,7 +160,8 @@ def dequantize(data: torch.Tensor, qtype: 'gguf.GGMLQuantizationType',
         dequantize_blocks = dequantize_functions[qtype]
 
         # Ensure data is contiguous and properly formatted
-        data = data.contiguous()
+        if not data.is_contiguous():
+            data = data.contiguous()
         
         # More robust reshaping to handle edge cases
         rows = data.reshape((-1, data.shape[-1])).view(torch.uint8)
@@ -124,7 +181,8 @@ def dequantize(data: torch.Tensor, qtype: 'gguf.GGMLQuantizationType',
         result = blocks.reshape(oshape)
         
         # Ensure the result tensor is properly formatted
-        result = result.contiguous()
+        if not result.is_contiguous():
+            result = result.contiguous()
         result.requires_grad_(False)
 
         if debug:
@@ -178,7 +236,12 @@ def dequantize_blocks_Q4_K(blocks: torch.Tensor, block_size: int, type_size: int
     sc, m = get_scale_min(scales)
     d = (d * sc).reshape((n_blocks, -1, 1))
     dm = (dmin * m).reshape((n_blocks, -1, 1))
-    qs = qs.reshape((n_blocks, -1, 1, 32)) >> torch.tensor([0, 4], device=d.device, dtype=torch.uint8).reshape((1, 1, 2, 1))
+    shift = (
+        _shift_tensor("u8_04", d.device)
+        if _cache_q4_shift(blocks, dtype)
+        else torch.tensor([0, 4], device=d.device, dtype=torch.uint8).reshape((1, 1, 2, 1))
+    )
+    qs = qs.reshape((n_blocks, -1, 1, 32)) >> shift
     qs = (qs & 0x0F).reshape((n_blocks, -1, 32))
     return (d * qs - dm).reshape((n_blocks, QK_K))
 
@@ -260,9 +323,11 @@ def dequantize_blocks_Q6_K(blocks: torch.Tensor, block_size: int, type_size: int
     scales = scales.view(torch.int8).to(dtype)
     d = d.view(torch.float16).to(dtype)
     d = (d * scales).reshape((n_blocks, QK_K // 16, 1))
-    ql = ql.reshape((n_blocks, -1, 1, 64)) >> torch.tensor([0, 4], device=d.device, dtype=torch.uint8).reshape((1, 1, 2, 1))
+    shift_04 = _shift_tensor("u8_04", d.device) if FAST_GGUF_DEQUANT else torch.tensor([0, 4], device=d.device, dtype=torch.uint8).reshape((1, 1, 2, 1))
+    shift_0246 = _shift_tensor("u8_0246", d.device) if FAST_GGUF_DEQUANT else torch.tensor([0, 2, 4, 6], device=d.device, dtype=torch.uint8).reshape((1, 1, 4, 1))
+    ql = ql.reshape((n_blocks, -1, 1, 64)) >> shift_04
     ql = (ql & 0x0F).reshape((n_blocks, -1, 32))
-    qh = qh.reshape((n_blocks, -1, 1, 32)) >> torch.tensor([0, 2, 4, 6], device=d.device, dtype=torch.uint8).reshape((1, 1, 4, 1))
+    qh = qh.reshape((n_blocks, -1, 1, 32)) >> shift_0246
     qh = (qh & 0x03).reshape((n_blocks, -1, 32))
     q = (ql | (qh << 4)).to(torch.int8) - 32
     q = q.reshape((n_blocks, QK_K // 16, -1))

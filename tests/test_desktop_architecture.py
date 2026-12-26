@@ -81,6 +81,7 @@ jobs:
           python scripts/smoke_tauri_installer.py
           python scripts/verify_tauri_release_package.py
           python scripts/verify_nvidia_redistributables.py
+          python scripts/verify_shipped_binaries.py
           python scripts/build_source_bundle.py
   attach:
     runs-on: ubuntu-24.04
@@ -227,8 +228,9 @@ def test_rejects_workflows_on_self_hosted_runners(tmp_path: Path) -> None:
 
 def test_release_workflows_install_the_pinned_face_extra() -> None:
     with (ROOT / "pyproject.toml").open("rb") as stream:
-        extras = tomllib.load(stream)["project"]["optional-dependencies"]
-    assert extras["face"] == ["opencv-python-headless==4.10.0.84"]
+        project = tomllib.load(stream)["project"]
+    assert "opencv-python-headless==4.10.0.84" in project["dependencies"]
+    assert project["optional-dependencies"]["face"] == []
 
     for workflow_name in ("linux-appimages.yml", "windows-installers.yml", "tauri-preview.yml"):
         workflow = (ROOT / ".github/workflows" / workflow_name).read_text()
@@ -242,7 +244,16 @@ def test_desktop_catalog_fails_closed_for_unresolved_checkpoint_rights() -> None
     models = {model["model_id"]: model for model in manifest["models"]}
 
     assert "hat_s_x4_face" not in models and "hat_l_x4_face" not in models
-    assert all(model["automated_download_allowed"] for model in models.values())
+    assert all(
+        model["automated_download_allowed"]
+        for model in models.values()
+        if model.get("availability", "available") == "available"
+    )
+    assert all(
+        not model["automated_download_allowed"]
+        for model in models.values()
+        if model.get("availability") == "coming_soon"
+    )
     assert all(model["commercial_use_allowed"] is not None for model in models.values())
     assert all(not model["pair_with"] for model in models.values())
 
@@ -253,7 +264,9 @@ def test_desktop_catalog_fails_closed_for_unresolved_checkpoint_rights() -> None
         assert models[model_id]["license_name"] == "CC BY 4.0"
         assert models[model_id]["attribution_required"] is True
         assert models[model_id]["redistribution_allowed"] is True
-        assert models[model_id]["support_tier"] == "labs"
+    # The Best preset's model is supported; the anime model stays Labs (#97, #122).
+    assert models["realplksr_nomoswebphoto_x4"]["support_tier"] == "supported"
+    assert models["realplksr_hfa2k_anime_x4"]["support_tier"] == "labs"
 
 
 def test_tauri_preview_keeps_cargo_output_in_the_ephemeral_workspace() -> None:
@@ -276,7 +289,7 @@ def test_hosted_pr_workflows_run_in_parallel_on_fresh_runners() -> None:
         assert "--system-site-packages" not in workflow
 
     assert "needs:" not in ci
-    assert ci.count("runs-on: ubuntu-24.04") == 3
+    assert ci.count("runs-on: ubuntu-24.04") == 5
     assert "runs-on: windows-2022" in ci
     assert "runs-on: macos-latest" in ci
     assert preview.count("needs:") == 1
@@ -294,7 +307,119 @@ def test_hosted_lint_checks_workflows_in_the_checkout() -> None:
     assert ".github/workflows/*.yml" in ci
 
 
+def test_ci_visual_job_uses_pinned_playwright_container_matching_package_json() -> None:
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    package = json.loads((ROOT / "desktop" / "package.json").read_text(encoding="utf-8"))
+    pw_version = package["devDependencies"]["@playwright/test"]
+    visual = ci.split("  e2e-visual:\n", 1)[1]
+    assert f"image: mcr.microsoft.com/playwright:v{pw_version}-noble" in visual
+    assert "npx playwright test --grep @visual" in visual
+
+
 def test_rust_and_npm_forbidden_plugin_names_cover_both_ecosystems() -> None:
     assert "@tauri-apps/plugin-shell" in architecture.FORBIDDEN_WEBVIEW_PACKAGES
     assert "tauri-plugin-shell" in architecture.FORBIDDEN_TAURI_PLUGINS
     assert architecture.FORBIDDEN_WEBVIEW_PACKAGES.isdisjoint(architecture.FORBIDDEN_TAURI_PLUGINS)
+
+
+def test_rejects_attach_without_success_or_upload_before_upgrade_verification() -> None:
+    gated_workflow = RELEASE_WORKFLOW.replace(
+        "          python scripts/build_source_bundle.py\n",
+        "          python scripts/build_source_bundle.py\n"
+        "      - name: Update from older releases\n"
+        "        run: python scripts/upgrade_check.py\n"
+        "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n"
+        "        with:\n"
+        "          name: pkg\n"
+        "          path: out/*\n"
+        "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n"
+        "        if: failure()\n"
+        "        with:\n"
+        "          name: logs\n"
+        "          path: logs/*\n",
+    ).replace(
+        "  attach:\n",
+        "  attach:\n    needs: build\n    if: ${{ success() && inputs.release_tag != '' }}\n",
+    )
+    gates = {"update from older releases": "upgrade_check.py"}
+    assert architecture.release_package_violations("w.yml", gated_workflow, gates) == []
+
+    cancelled_only = gated_workflow.replace(
+        "if: ${{ success() && inputs.release_tag != '' }}",
+        "if: ${{ !cancelled() }}",
+    )
+    cancelled_with_tag = gated_workflow.replace(
+        "if: ${{ success() && inputs.release_tag != '' }}",
+        "if: ${{ !cancelled() && inputs.release_tag != '' }}",
+    )
+    for bad_attach in (cancelled_only, cancelled_with_tag):
+        violations = architecture.release_package_violations("w.yml", bad_attach, gates)
+        assert any("success()" in violation for violation in violations)
+
+    upload_before_upgrade = gated_workflow.replace(
+        "      - name: Update from older releases\n"
+        "        run: python scripts/upgrade_check.py\n"
+        "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n"
+        "        with:\n"
+        "          name: pkg\n"
+        "          path: out/*\n",
+        "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n"
+        "        with:\n"
+        "          name: pkg\n"
+        "          path: out/*\n"
+        "      - name: Update from older releases\n"
+        "        run: python scripts/upgrade_check.py\n",
+    )
+    violations = architecture.release_package_violations("w.yml", upload_before_upgrade, gates)
+    assert any("uploads artifacts before" in violation for violation in violations)
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "success() || inputs.release_tag != ''",
+        "inputs.release_tag != '' || success()",
+        "success() && inputs.release_tag != '' || true",
+        "success() == false",
+        "!(success() && inputs.release_tag != '')",
+    ],
+)
+def test_rejects_optional_release_attach_success(condition: str) -> None:
+    workflow = RELEASE_WORKFLOW.replace(
+        "  attach:\n", f"  attach:\n    needs: build\n    if: ${{{{ {condition} }}}}\n"
+    )
+    violations = architecture.release_package_violations("w.yml", workflow, {})
+    assert any("success()" in violation for violation in violations)
+
+
+def test_allows_attach_labs_write_permission_and_forbids_a_attach_depending_on_labs() -> None:
+    with_labs = (
+        RELEASE_WORKFLOW
+        + """  build-labs:
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    steps:
+      - run: echo ok
+  attach-labs:
+    needs: build-labs
+    if: ${{ success() && inputs.release_tag != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+"""
+    )
+    assert architecture.release_package_violations("w.yml", with_labs, {}) == []
+
+    coupled = with_labs.replace(
+        "  attach:\n",
+        "  attach:\n    needs: [build, build-labs]\n    if: ${{ success() && inputs.release_tag != '' }}\n",
+    )
+    violations = architecture.release_package_violations("w.yml", coupled, {})
+    assert any("labs" in v.lower() for v in violations)
+
+    bypass_labs = with_labs.replace(
+        "if: ${{ success() && inputs.release_tag != '' }}",
+        "if: ${{ always() && inputs.release_tag != '' }}",
+    )
+    violations = architecture.release_package_violations("w.yml", bypass_labs, {})
+    assert any("success()" in v for v in violations)

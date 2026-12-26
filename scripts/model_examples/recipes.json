@@ -47,6 +47,32 @@
       "alt": "Example: a photo enlarged {scale} times by {name}, before and after"
     },
     {
+      "id": "vosr-upscale",
+      "match": {"model_id": "vosr_2"},
+      "kind": "upscale",
+      "status": "heavy",
+      "reason": "VOSR 2.0 uses the 6.97 GB model bundle on an NVIDIA or AMD GPU.",
+      "source": "clothes-line",
+      "scale": 4,
+      "prepare": [{"op": "resize", "width": 256}],
+      "focus": [0.43, 0.585],
+      "job": {"type": "upscale"},
+      "alt": "Example: a photo enlarged {scale} times by {name}, before and after"
+    },
+    {
+      "id": "recover-photo",
+      "match": {"model_id": "seedvr2_recover_3b_q4"},
+      "kind": "upscale",
+      "status": "heavy",
+      "reason": "Recover (Labs) runs the 2.5 GB SeedVR2-3B Q4 bundle on a 16 GB Mac or a 6 GB NVIDIA or AMD card.",
+      "source": "clothes-line",
+      "scale": 2,
+      "prepare": [{"op": "resize", "width": 512}],
+      "focus": [0.43, 0.585],
+      "job": {"type": "upscale"},
+      "alt": "Example: a photo restored and enlarged {scale} times by {name}, before and after"
+    },
+    {
       "id": "photo-upscale",
       "match": {"catalog": "models", "stage": "upscale", "content": "photo"},
       "kind": "upscale",
@@ -239,6 +265,12 @@
       "alt": "Example: a dark photo before and after Low light with {name}"
     },
     {
+      "id": "raw-denoise",
+      "match": {"catalog": "models", "purposes": "rawdenoise"},
+      "status": "no-picture",
+      "reason": "RAW denoise works on the sensor data of a camera RAW file. An example needs a CC0 RAW file from raw.pixls.us with a high ISO."
+    },
+    {
       "id": "video-upscale",
       "match": {"catalog": "video_models"},
       "kind": "video",
@@ -294,6 +326,26 @@
         "seed": 42
       },
       "alt": "Example: a black-and-white photo before and after the Colour edit prompt with {name}"
+    },
+    {
+      "id": "edit-expand",
+      "match": {"catalog": "edit", "kind": "task_addon", "task": "expand"},
+      "kind": "edit",
+      "status": "heavy",
+      "before_name": "edit",
+      "reason": "Expand (Labs) runs with FLUX.2 klein 4B in the native editing runtime (sd-cli) to fill a widened canvas around the photo.",
+      "source": "michigan-avenue-1940",
+      "prepare": [{"op": "crop", "box": [80, 230, 4140, 2588]}, {"op": "resize", "width": 1024}, {"op": "grey"}],
+      "views": ["whole"],
+      "job": {
+        "type": "edit",
+        "base_model": "flux2_klein_4b_q4_0",
+        "prompt_title": "Expand",
+        "prompt": "Fill the green spaces according to the image",
+        "max_dimension": 768,
+        "seed": 42
+      },
+      "alt": "Example: a photo expanded with {name}"
     },
     {
       "id": "reflections",

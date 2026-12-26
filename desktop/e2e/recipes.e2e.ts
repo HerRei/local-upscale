@@ -82,3 +82,24 @@ test('a recipe brings its creativity back and loses its tick at another stop', a
     'false',
   );
 });
+
+test('opening Recipes keeps the Size row at the same y and offers Save inside the menu', async ({
+  page,
+}) => {
+  await openApp(page, { devices: 'mac', photos: 1, recipes: [recipe] });
+  await showPane(page, 'enhance');
+  const note = page.getByRole('button', { name: 'Not now' });
+  if (await note.isVisible()) await note.click();
+
+  const size = page.getByRole('radiogroup', { name: 'Size' });
+  const before = (await size.boundingBox())!;
+  await expect(page.locator('.recipe-save-line')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Recipes' }).click();
+  const menu = page.getByRole('group', { name: 'Recipes' });
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('button', { name: 'Save current as recipe…' })).toBeVisible();
+
+  const after = (await size.boundingBox())!;
+  expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(0.5);
+});

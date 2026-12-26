@@ -908,6 +908,9 @@ def _configure_runner_settings(
     runner._vae_offload_device = ctx['vae_offload_device']
     runner._tensor_offload_device = ctx['tensor_offload_device']
     runner._compute_dtype = ctx['compute_dtype']
+    runner._vae_fp16_autocast = ctx.get('vae_fp16_autocast', False)
+    runner._vae_direct_fp16 = ctx.get('vae_direct_fp16', False)
+    runner._dit_fp16_gemm = ctx.get('dit_fp16_gemm', False)
 
     runner.debug = debug
 
@@ -962,7 +965,7 @@ def _setup_models(
         runner._dit_block_swap_config = runner._new_dit_block_swap_config
         runner._dit_attention_mode = runner._new_dit_attention_mode
         # Also store on model so config travels with the model when cached
-        if hasattr(runner, 'dit') and runner.dit:
+        if hasattr(runner, 'dit') and runner.dit is not None:
             runner.dit._config_compile = runner._new_dit_compile_args
             runner.dit._config_swap = runner._new_dit_block_swap_config
             runner.dit._config_attn = runner._new_dit_attention_mode
@@ -1128,11 +1131,14 @@ def _setup_vae_model(
 
         runner.config.vae.model = OmegaConf.merge(runner.config.vae.model, vae_config)
         
-        # Set VAE dtype from runner's compute_dtype
-        compute_dtype = getattr(runner, '_compute_dtype', torch.bfloat16)
-        vae_dtype_str = str(compute_dtype).split('.')[-1]
-        runner.config.vae.dtype = vae_dtype_str
-        runner._vae_dtype_override = compute_dtype
+        vae_dtype = (
+            torch.float32 if runner._vae_fp16_autocast
+            else getattr(runner, '_compute_dtype', torch.bfloat16)
+        )
+        if getattr(runner, '_vae_direct_fp16', False):
+            vae_dtype = torch.float16
+        runner.config.vae.dtype = str(vae_dtype).split('.')[-1]
+        runner._vae_dtype_override = vae_dtype
         
         vae_checkpoint_path = find_model_file(vae_model, base_cache_dir)
         runner = prepare_model_structure(runner, "vae", vae_checkpoint_path, 
@@ -1185,7 +1191,10 @@ def apply_model_specific_config(model: torch.nn.Module, runner: VideoDiffusionIn
             debug.start_timer("CompatibleDiT")
             # Get compute_dtype from runner if available, fallback to bfloat16
             compute_dtype = getattr(runner, '_compute_dtype', torch.bfloat16)
-            model = CompatibleDiT(model, debug, compute_dtype=compute_dtype, skip_conversion=False)
+            model = CompatibleDiT(
+                model, debug, compute_dtype=compute_dtype, device=runner._dit_device,
+                fp16_gemm=getattr(runner, '_dit_fp16_gemm', False),
+            )
             debug.end_timer("CompatibleDiT", "Compatibility wrapper application")
         else:
             debug.log("Reusing existing DiT compatibility wrapper", category="reuse")
@@ -1230,7 +1239,9 @@ def apply_model_specific_config(model: torch.nn.Module, runner: VideoDiffusionIn
         # Check: model has _orig_mod attribute means it's already torch.compiled
         if hasattr(runner, '_dit_compile_args') and runner._dit_compile_args:
             if not hasattr(model, '_orig_mod'):
-                model = _apply_torch_compile(model, runner._dit_compile_args, "DiT", debug)
+                model = _apply_torch_compile(
+                    model, runner._dit_compile_args, "DiT", debug, device=runner._dit_device
+                )
         
         runner.dit = model
 
@@ -1268,13 +1279,17 @@ def apply_model_specific_config(model: torch.nn.Module, runner: VideoDiffusionIn
             decoder_compiled = hasattr(model, 'decoder') and hasattr(model.decoder, '_orig_mod')
             
             if not (encoder_compiled and decoder_compiled):
-                model = _apply_vae_submodule_compile(model, runner._vae_compile_args, debug)
+                model = _apply_vae_submodule_compile(
+                    model, runner._vae_compile_args, debug, device=runner._vae_device
+                )
             else:
                 debug.log("Reusing existing torch.compile for VAE submodules", category="reuse")
         
         # Propagate debug and tensor_offload_device to submodules
         model.debug = debug
         model.tensor_offload_device = runner._tensor_offload_device
+        # Experimental, memory-bounded temporal tile blending.
+        model._localsr_stream_decode = os.getenv("LSR_SEEDVR2_VAE_STREAM") == "1"
         _propagate_debug_to_modules(model, debug)
         runner.vae = model
         
@@ -1360,7 +1375,8 @@ def _configure_torch_compile(compile_args: Dict[str, Any], model_type: str,
 
 
 def _apply_torch_compile(model: torch.nn.Module, compile_args: Dict[str, Any], 
-                        model_type: str, debug: Optional['Debug'] = None) -> torch.nn.Module:
+                        model_type: str, debug: Optional['Debug'] = None,
+                        *, device: torch.device) -> torch.nn.Module:
     """
     Apply torch.compile to entire model with configured settings.
     
@@ -1374,6 +1390,15 @@ def _apply_torch_compile(model: torch.nn.Module, compile_args: Dict[str, Any],
         Compiled model, or original model if compilation fails
     """
     try:
+        from localsr.core.triton_runtime import gfx906_blocks_torch_compile
+
+        if gfx906_blocks_torch_compile(device, torch_module=torch):
+            debug.log(
+                f"Skipping torch.compile for {model_type} on ROCm gfx906",
+                category="setup",
+                force=True,
+            )
+            return model
         # Configure compilation settings
         settings, _ = _configure_torch_compile(compile_args, model_type, debug)
         
@@ -1405,8 +1430,9 @@ def _disable_compile_for_dynamic_modules(module: torch.nn.Module) -> None:
             submodule._dynamo_disable = True
 
 
-def _apply_vae_submodule_compile(model: torch.nn.Module, compile_args: Dict[str, Any], 
-                                 debug: Optional['Debug'] = None) -> torch.nn.Module:
+def _apply_vae_submodule_compile(model: torch.nn.Module, compile_args: Dict[str, Any],
+                                 debug: Optional['Debug'] = None,
+                                 *, device: torch.device) -> torch.nn.Module:
     """
     Apply torch.compile to VAE core submodules instead of entire model.
     
@@ -1428,6 +1454,15 @@ def _apply_vae_submodule_compile(model: torch.nn.Module, compile_args: Dict[str,
         VAE model with compiled submodules
     """
     try:
+        from localsr.core.triton_runtime import gfx906_blocks_torch_compile
+
+        if gfx906_blocks_torch_compile(device, torch_module=torch):
+            debug.log(
+                "Skipping torch.compile for VAE submodules on ROCm gfx906",
+                category="setup",
+                force=True,
+            )
+            return model
         # Configure compilation settings
         settings, _ = _configure_torch_compile(compile_args, "VAE submodules", debug)
         

@@ -37,7 +37,8 @@ def _refresh():
 
 
 REFRESH = _refresh()
-RAW = json.loads(REFRESH.CATALOG_PATH.read_text(encoding="utf-8"))
+_RAW_DOC = json.loads(REFRESH.CATALOG_PATH.read_text(encoding="utf-8"))
+RAW = _RAW_DOC["models"] if isinstance(_RAW_DOC, dict) else _RAW_DOC
 
 
 def test_the_catalog_carries_the_engines_memory_numbers():
@@ -83,7 +84,8 @@ def _models():
 
 @pytest.mark.parametrize("quick", [False, True])
 def test_the_published_peak_is_what_admission_asks_for(quick):
-    """On a Mac of the bundle's size the engine's plan requires exactly the published peak."""
+    """On a Mac of the bundle's size the engine's plan requires exactly the published peak
+    (or the measured 8 GB tier need on an 8 GB Mac, and the published peak on 16 GB+)."""
     for model, addon in _models():
         if quick and not addon:
             assert "peak_unified_quick_bytes" not in model
@@ -92,7 +94,15 @@ def test_the_published_peak_is_what_admission_asks_for(quick):
         key = "peak_unified_quick_bytes" if quick else "peak_unified_bytes"
         tier = model["min_unified_memory_gb"]
         idle = EditMemory(tier * GIB, int(tier * 0.70 * GIB), unified=True)
-        assert plan_edit(run, idle).required_ram == model[key], model["model_id"]
+        if tier == 8 and model["model_id"] in edit_memory.MEASURED_UNIFIED_8GB_NEED:
+            assert (
+                plan_edit(run, idle).required_ram
+                == (edit_memory.MEASURED_UNIFIED_8GB_NEED[model["model_id"]])
+            ), model["model_id"]
+            mac16 = EditMemory(16 * GIB, int(16 * 0.70 * GIB), unified=True)
+            assert plan_edit(run, mac16).required_ram == model[key], model["model_id"]
+        else:
+            assert plan_edit(run, idle).required_ram == model[key], model["model_id"]
 
 
 def test_the_published_reflections_peak_is_what_admission_asks_for():
@@ -125,8 +135,22 @@ def test_the_host_cases_are_what_the_engine_admits_beside_a_dedicated_gpu():
     published peak plus the host's reserve, whatever the card, and the window's fit labels and
     "needs N GB" follow from those two numbers."""
     cases = json.loads(REFRESH.FIXTURE_PATH.read_text(encoding="utf-8"))
-    cpu_only = {m["model_id"]: m for m in RAW if m.get("cpu_only")}
-    assert set(cases["host_needs_gb"]) == set(cpu_only) == {"mage_flow_edit_turbo_q6_k"}
+    # CPU-route bundles (FLUX.2 klein 4B on a computer no GPU of which can edit) are admitted
+    # the same way once the edit is asked for the CPU.
+    cpu_only = {
+        m["model_id"]: edit_memory.on_device(m, "cpu")
+        for m in RAW
+        if m.get("cpu_only") or m.get("cpu_fallback")
+    }
+    assert (
+        set(cases["host_needs_gb"])
+        == set(cpu_only)
+        == {
+            "mage_flow_edit_turbo_q6_k",
+            "flux2_klein_4b_q4_0",
+            "flux2_klein_4b_q8_0",
+        }
+    )
     assert len(cases["host_fits"]) >= 6
     for entry in cases["host_fits"]:
         model = cpu_only[entry["model_id"]]
@@ -139,7 +163,13 @@ def test_the_host_cases_are_what_the_engine_admits_beside_a_dedicated_gpu():
                     plan_edit(model, idle)
             else:
                 plan = plan_edit(model, idle)
-                assert plan.required_ram == model["peak_unified_bytes"]
+                # A CPU-route bundle needs its own CPU plan, not its Mac peak.
+                expected = (
+                    edit_memory.cpu_route_memory(model, 512)
+                    if edit_memory.on_cpu_route(model)
+                    else model["peak_unified_bytes"]
+                )
+                assert plan.required_ram == expected
                 assert plan.reserve_ram == edit_memory.reserve_for(total)
                 assert (plan.text_encoder, plan.vae) == ("cpu", "cpu")
     for model_id, gb in cases["host_needs_gb"].items():
@@ -154,3 +184,23 @@ def test_the_host_cases_are_what_the_engine_admits_beside_a_dedicated_gpu():
             return True
 
         assert admitted(gb) and not admitted(gb - 1), model_id
+
+
+def test_streamed_diffusion_enables_offload_without_charging_mmap_weights_as_ram():
+    from localsr.core.edit_memory import GIB, EditMemory, plan_edit, with_addon
+    from localsr.core.image_edit import edit_catalog, speed_addon
+
+    model = next(m for m in edit_catalog() if m["model_id"] == "qwen_edit_2511_q2_k")
+    addon = speed_addon(model["family"], "lightning")
+    planned = with_addon(model, addon)
+    memory = EditMemory(
+        total_ram=16 * GIB,
+        available_ram=int(11.2 * GIB),
+        gpu_total=8 * GIB,
+        gpu_free=7 * GIB,
+    )
+    plan = plan_edit(planned, memory)
+    assert plan.offload
+    assert plan.required_ram < next(
+        f["size_bytes"] for f in model["files"] if f["role"] == "diffusion"
+    )

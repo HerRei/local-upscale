@@ -120,28 +120,32 @@ def read_raw_metadata(path: str | Path) -> RawMetadata:
 
     try:
         with rawpy.imread(str(path)) as raw:
-            other, lens = raw.other, raw.lens
+            other = getattr(raw, "other", None)
+            lens = getattr(raw, "lens", None)
             tags = _preview_exif(raw)
             container = _container_exif(path)
             for tag in (271, 272, 315, 33432):
                 if not clean_text(tags.get(tag)) and clean_text(container.get(tag)):
                     tags[tag] = container[tag]
-            lens_model = clean_text(lens.model) or clean_text(tags.get(42036))
-            stamp = other.timestamp
+            if other is None and not clean_text(tags.get(306)) and clean_text(container.get(306)):
+                tags[306] = container[306]
+            lens_model = clean_text(getattr(lens, "model", "")) or clean_text(tags.get(42036))
+            stamp = getattr(other, "timestamp", None)
             date_time = stamp.strftime(EXIF_DATE_FORMAT) if isinstance(stamp, datetime) else ""
             if stamp is not None and stamp.year < 1990:
                 date_time = ""  # LibRaw's "no date" is the epoch
+            iso_speed = getattr(other, "iso_speed", None)
             return RawMetadata(
                 make=clean_text(tags.get(271)),
                 model=clean_text(tags.get(272)),
                 lens_model=lens_model,
                 date_time=date_time or exif_date(tags.get(306)),
-                artist=clean_text(other.artist) or clean_text(tags.get(315)),
+                artist=clean_text(getattr(other, "artist", "")) or clean_text(tags.get(315)),
                 copyright=clean_text(tags.get(33432)),
-                iso=int(other.iso_speed) if _positive(other.iso_speed) else None,
-                exposure_time=_positive(other.shutter_speed),
-                f_number=_positive(other.aperture),
-                focal_length=_positive(other.focal_length),
+                iso=int(iso_speed) if _positive(iso_speed) else None,
+                exposure_time=_positive(getattr(other, "shutter_speed", None)),
+                f_number=_positive(getattr(other, "aperture", None)),
+                focal_length=_positive(getattr(other, "focal_length", None)),
             )
     except Exception:
         return RawMetadata()

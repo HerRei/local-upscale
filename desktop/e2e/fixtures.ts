@@ -137,8 +137,8 @@ export const kandinsky: Scenario = {
 /** `kandinsky` on a 12 GB card: BF16 does not fit. */
 export const kandinskyMid: Scenario = { ...kandinsky, memoryGb: 12 };
 
-/** `kandinsky` on an 8 GB card: neither variant fits. */
-export const kandinskySmall: Scenario = { ...kandinsky, memoryGb: 8 };
+/** `kandinsky` on a 3 GB card: neither variant fits. */
+export const kandinskySmall: Scenario = { ...kandinsky, memoryGb: 3 };
 
 /** A ready engine that can change how strongly Blur, JPEG artifacts and Noise are applied. */
 export const strength: Scenario = {

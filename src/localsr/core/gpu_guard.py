@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 GATE_CACHE_ENV = "LOCALSR_ONNX_GATE_CACHE"
 # Set by the app on the engine it starts after one that died of a native fault.
 CRASHED_ENGINE_ENV = "LOCALSR_CRASHED_ENGINE"
+# Set by the app on the engine it starts after one that hung in a driver call.
+HUNG_ENGINE_ENV = "LOCALSR_HUNG_ENGINE"
 PREFLIGHT_ARGUMENT = "--gpu-preflight"
 COMPILE_ARGUMENT = "--npu-compile"
 # Set in the preflight child: it must not start a preflight of its own.
@@ -50,13 +52,98 @@ TIMEOUT_SECONDS = 300.0
 STALE_NOTE_SECONDS = 3600.0
 # The child could not run its test (a Python error before or around the GPU call).
 UNTESTED = 2
+# Start of the crash keys pulse_tensorrt.py notes around its TensorRT calls.
+TENSORRT_NOTE_PREFIX = "pulse-tensorrt:"
+_NPU_COMPILER_MISSING_FRAGMENTS = (
+    "ze_result_error_unsupported_feature",
+    "0x78000003",
+)
+# torch's bundled libdrm_amdgpu.so writes this when /opt/amdgpu/.../amdgpu.ids is absent.
+_IGNORABLE_STDERR_LINE = "(null): No such file or directory"
+
+
+def _filter_stderr_lines(lines: list[str]) -> list[str]:
+    return [line for line in lines if line.strip() != _IGNORABLE_STDERR_LINE]
+
+
 # Crash records in this process, in case the cache cannot be written.
 _CRASHED: dict[str, str] = {}
+# Optional metadata for crash records written in this process (device_id, family, driver, ...).
+_CRASHED_RECORDS: dict[str, dict] = {}
 # GPUs whose preflight ran in this process, whatever its outcome.
 _PREFLIGHT_TRIED: set[str] = set()
 _PREFLIGHT_TIMEOUTS: set[str] = set()
 # NPU programs whose compile ran out of time in this process (device, version, graph).
 COMPILE_TIMEOUTS: set[str] = set()
+
+_FAMILY_ALIASES = {"realesrgan": "ESRGAN", "realplksr": "PLKSR"}
+_DEVICE_ID_PREFIXES = ("directml:", "openvino:", "qnn:", "cuda:", "xpu:", "mps", "cpu")
+
+
+def current_app_version() -> str:
+    """Current LocalSR version string, used to invalidate crash records on app updates."""
+    try:
+        from .. import __version__
+
+        return str(__version__)
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+def normalize_family(family: str | None) -> str | None:
+    """Canonical model family name, or None for device-wide records."""
+    if not family:
+        return None
+    cleaned = str(family).strip()
+    if not cleaned or cleaned == "*":
+        return None
+    return _FAMILY_ALIASES.get(cleaned.casefold(), cleaned)
+
+
+def device_crash_key(
+    device_id: str,
+    *,
+    driver: str = "",
+    provider: str = "",
+    family: str | None = None,
+    app_version: str | None = None,
+) -> str:
+    """Deterministic key for a device crash/hang record, scoped by version, driver and family."""
+    version = app_version or current_app_version()
+    norm_family = normalize_family(family)
+    if provider and norm_family is None:
+        return "|".join((driver, device_id, provider, version))
+    return "|".join(("device-crash", device_id, driver, provider, norm_family or "*", version))
+
+
+def _parse_legacy_onnx_key(key: str) -> dict:
+    """Extract device_id, driver identity, provider and app_version from a legacy ONNX crash key."""
+    parts = key.rsplit("|", 3)
+    if len(parts) != 4:
+        return {}
+    identity, device_id, provider, version = parts
+    if provider.endswith("ExecutionProvider") and device_id.startswith(_DEVICE_ID_PREFIXES):
+        return {
+            "driver": identity,
+            "device_id": device_id,
+            "provider": provider,
+            "app_version": version,
+        }
+    return {}
+
+
+def _enriched_record(entry: dict) -> dict | None:
+    key = entry.get("key")
+    if not isinstance(key, str) or not key:
+        return None
+    record = dict(entry)
+    if not record.get("device_id") or not record.get("app_version"):
+        parsed = _parse_legacy_onnx_key(key)
+        for field_name, value in parsed.items():
+            record.setdefault(field_name, value)
+    if "family" in record:
+        record["family"] = normalize_family(record.get("family"))
+    return record
 
 
 def gate_cache_directory() -> Path:
@@ -122,14 +209,36 @@ class CrashNotes:
         entry = _read_json(self._record(key))
         return entry.get("cause", "engine") if entry.get("key") == key else None
 
-    def mark(self, key: str, cause: str) -> bool:
+    def mark(
+        self,
+        key: str,
+        cause: str,
+        *,
+        device_id: str | None = None,
+        device_name: str | None = None,
+        family: str | None = None,
+        driver: str | None = None,
+        app_version: str | None = None,
+    ) -> bool:
         """Record a crash; False when the record could not be stored on disk."""
         _CRASHED[key] = cause
-        record = {
+        record: dict[str, object] = {
             "key": key,
             "cause": cause,
             "recorded": datetime.now(UTC).isoformat(timespec="seconds"),
         }
+        if device_id:
+            record["device_id"] = device_id
+        if device_name:
+            record["device_name"] = device_name
+        norm_family = normalize_family(family)
+        if norm_family is not None:
+            record["family"] = norm_family
+        if driver:
+            record["driver"] = driver
+        if app_version:
+            record["app_version"] = app_version
+        _CRASHED_RECORDS[key] = record
         try:
             _write_json(self._record(key), record)
         except OSError:
@@ -137,24 +246,265 @@ class CrashNotes:
             return False
         return True
 
+    def record_device_crash(
+        self,
+        device_id: str,
+        cause: str,
+        *,
+        family: str | None = None,
+        device_name: str | None = None,
+        driver: str = "",
+        provider: str = "",
+        app_version: str | None = None,
+        key: str | None = None,
+    ) -> str:
+        """Record a crash or hang for a device (optionally scoped to a model family)."""
+        version = app_version or current_app_version()
+        resolved_key = key or device_crash_key(
+            device_id,
+            driver=driver,
+            provider=provider,
+            family=family,
+            app_version=version,
+        )
+        self.mark(
+            resolved_key,
+            cause,
+            device_id=device_id,
+            device_name=device_name,
+            family=family,
+            driver=driver or None,
+            app_version=version,
+        )
+        return resolved_key
+
+    def records(self) -> list[dict]:
+        """All recorded crashes from disk and this process, enriched with parsed metadata."""
+        by_key: dict[str, dict] = {}
+        try:
+            paths = sorted(self.directory.glob("crash-*.json"))
+        except OSError:
+            paths = []
+        for path in paths:
+            enriched = _enriched_record(_read_json(path))
+            if enriched is not None:
+                enriched["_path"] = path
+                by_key[enriched["key"]] = enriched
+        for key, cause in list(_CRASHED.items()):
+            raw = dict(_CRASHED_RECORDS.get(key) or {"key": key, "cause": cause})
+            raw["cause"] = cause
+            enriched = _enriched_record(raw)
+            if enriched is not None:
+                existing = by_key.get(key)
+                if existing and "_path" in existing:
+                    enriched["_path"] = existing["_path"]
+                by_key[key] = enriched
+        return list(by_key.values())
+
+    def _delete_record(self, record: dict) -> None:
+        key = record.get("key")
+        if isinstance(key, str):
+            _CRASHED.pop(key, None)
+            _CRASHED_RECORDS.pop(key, None)
+            path = record.get("_path") or self._record(key)
+        else:
+            path = record.get("_path")
+        if isinstance(path, Path):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not remove stale GPU crash record %s", path, exc_info=True)
+
+    @staticmethod
+    def _is_stale(
+        record: dict,
+        *,
+        app_version: str,
+        driver: str | None = None,
+        crash_key: str | None = None,
+    ) -> bool:
+        rec_version = record.get("app_version")
+        if isinstance(rec_version, str) and rec_version and rec_version != app_version:
+            return True
+        if crash_key and record.get("key") == crash_key:
+            return False
+        rec_driver = record.get("driver")
+        if (
+            isinstance(driver, str)
+            and driver
+            and isinstance(rec_driver, str)
+            and rec_driver
+            and rec_driver != driver
+        ):
+            return True
+        return False
+
+    def active_crash(
+        self,
+        device_id: str,
+        *,
+        family: str | None = None,
+        driver: str | None = None,
+        app_version: str | None = None,
+        crash_key: str | None = None,
+        prune_stale: bool = False,
+    ) -> dict | None:
+        """Active crash/hang record for ``device_id`` (and ``family``), or None."""
+        version = app_version or current_app_version()
+        wanted_family = normalize_family(family)
+        matched: dict | None = None
+        for record in self.records():
+            if record.get("device_id") != device_id and (
+                not crash_key or record.get("key") != crash_key
+            ):
+                continue
+            if self._is_stale(record, app_version=version, driver=driver, crash_key=crash_key):
+                if prune_stale:
+                    self._delete_record(record)
+                continue
+            rec_family = normalize_family(record.get("family"))
+            if rec_family is None:
+                matched = record
+                break
+            if wanted_family is not None and rec_family.casefold() == wanted_family.casefold():
+                matched = record
+        if matched is None:
+            return None
+        return {k: v for k, v in matched.items() if k != "_path"}
+
+    def active_family_crashes(
+        self,
+        device_id: str,
+        *,
+        driver: str | None = None,
+        app_version: str | None = None,
+        crash_key: str | None = None,
+        prune_stale: bool = False,
+    ) -> dict[str, dict]:
+        """Map of canonical model family -> active crash record for ``device_id``."""
+        version = app_version or current_app_version()
+        found: dict[str, dict] = {}
+        for record in self.records():
+            if record.get("device_id") != device_id:
+                continue
+            if self._is_stale(record, app_version=version, driver=driver, crash_key=crash_key):
+                if prune_stale:
+                    self._delete_record(record)
+                continue
+            rec_family = normalize_family(record.get("family"))
+            if rec_family is not None:
+                found[rec_family] = {k: v for k, v in record.items() if k != "_path"}
+        return found
+
+    def prune_stale(
+        self,
+        *,
+        app_version: str | None = None,
+        driver_by_device: dict[str, str] | None = None,
+        crash_key_by_device: dict[str, str | None] | None = None,
+    ) -> int:
+        """Delete crash records invalidated by an app or driver update."""
+        version = app_version or current_app_version()
+        drivers = driver_by_device or {}
+        crash_keys = crash_key_by_device or {}
+        removed = 0
+        for record in self.records():
+            dev_id = record.get("device_id")
+            driver = drivers.get(dev_id) if isinstance(dev_id, str) else None
+            crash_key = crash_keys.get(dev_id) if isinstance(dev_id, str) else None
+            if self._is_stale(record, app_version=version, driver=driver, crash_key=crash_key):
+                self._delete_record(record)
+                removed += 1
+        return removed
+
+    def clear_device(
+        self,
+        device_id: str,
+        *,
+        family: str | None = None,
+        all_families: bool = False,
+    ) -> int:
+        """Clear crash records for ``device_id`` (on successful run or Try again)."""
+        wanted_family = normalize_family(family)
+        cleared = 0
+        for record in self.records():
+            if record.get("device_id") != device_id:
+                continue
+            rec_family = normalize_family(record.get("family"))
+            should_clear = (
+                all_families
+                or rec_family is None
+                or (wanted_family is not None and rec_family.casefold() == wanted_family.casefold())
+            )
+            if not should_clear:
+                continue
+            self._delete_record(record)
+            cleared += 1
+        # Also clear in-process preflight/compile-timeout caches for this device when retrying.
+        if all_families or wanted_family is None:
+            for cache in (_PREFLIGHT_TRIED, _PREFLIGHT_TIMEOUTS, COMPILE_TIMEOUTS):
+                to_drop = {
+                    key
+                    for key in cache
+                    if f"|{device_id}|" in key or key.startswith(f"device-crash|{device_id}|")
+                }
+                cache.difference_update(to_drop)
+        return cleared
+
     def running(self) -> list[dict]:
         notes = []
         for path in self.directory.glob("running-*.json"):
             notes.append({**_read_json(path), "path": path})
         return notes
 
-    def settle(self, crashed_pid: int) -> None:
+    def settle(self, crashed_pid: int, hung_pid: int = 0) -> None:
         """At engine startup: the dead engine's notes become crash records. Notes from an
         earlier process with this engine's process ID, or too old to be running, were
         left by engines the app stopped itself and are removed; younger notes of other
         processes may belong to a GPU call still running elsewhere and stay."""
-        for note in self.running():
+        notes = self.running()
+        # A crash inside PULSE TensorRT is TensorRT's: its own record turns TensorRT off and
+        # PyTorch keeps the same GPU. The device note open around that call must not also
+        # make Auto skip the GPU for the whole model family.
+        tensorrt_pids = {
+            note.get("pid")
+            for note in notes
+            if str(note.get("key") or "").startswith(TENSORRT_NOTE_PREFIX)
+        }
+        for note in notes:
             path = note["path"]
-            if note.get("pid") == crashed_pid and isinstance(note.get("key"), str):
+            pid = note.get("pid")
+            cause = None
+            if crashed_pid and pid == crashed_pid:
+                cause = "engine"
+            elif hung_pid and pid == hung_pid:
+                cause = "hang"
+            if (
+                cause is not None
+                and pid in tensorrt_pids
+                and str(note.get("key") or "").startswith("device-crash|")
+            ):
+                self._remove(path)
+                continue
+            if cause is not None and isinstance(note.get("key"), str):
                 logger.warning("The engine crashed during a GPU call before: %s", note["key"])
-                if not self.mark(note["key"], "engine"):
+                if not self.mark(
+                    note["key"],
+                    cause,
+                    device_id=note.get("device_id")
+                    if isinstance(note.get("device_id"), str)
+                    else None,
+                    device_name=note.get("device_name")
+                    if isinstance(note.get("device_name"), str)
+                    else None,
+                    family=note.get("family") if isinstance(note.get("family"), str) else None,
+                    driver=note.get("driver") if isinstance(note.get("driver"), str) else None,
+                    app_version=note.get("app_version")
+                    if isinstance(note.get("app_version"), str)
+                    else None,
+                ):
                     continue  # the note stays as the evidence
-            elif note.get("pid") != os.getpid():
+            elif pid != os.getpid():
                 try:
                     if time.time() - path.stat().st_mtime < STALE_NOTE_SECONDS:
                         continue
@@ -163,7 +513,16 @@ class CrashNotes:
             self._remove(path)
 
     @contextmanager
-    def watch(self, key: str):
+    def watch(
+        self,
+        key: str,
+        *,
+        device_id: str | None = None,
+        device_name: str | None = None,
+        family: str | None = None,
+        driver: str | None = None,
+        app_version: str | None = None,
+    ):
         # Re-entrant, so nested GPU calls keep one note.
         if self.depth.get(key):
             self.depth[key] += 1
@@ -174,8 +533,20 @@ class CrashNotes:
             return
         self.depth[key] = 1
         note = self._note(key)
+        payload: dict[str, object] = {"key": key, "pid": os.getpid()}
+        if device_id:
+            payload["device_id"] = device_id
+        if device_name:
+            payload["device_name"] = device_name
+        norm_family = normalize_family(family)
+        if norm_family is not None:
+            payload["family"] = norm_family
+        if driver:
+            payload["driver"] = driver
+        if app_version:
+            payload["app_version"] = app_version
         try:
-            _write_json(note, {"key": key, "pid": os.getpid()})
+            _write_json(note, payload)
         except OSError:
             logger.warning("Could not note a GPU call", exc_info=True)
         try:
@@ -204,7 +575,11 @@ def settle() -> None:
     except ValueError:
         crashed_pid = 0
     try:
-        CrashNotes(gate_cache_directory()).settle(crashed_pid)
+        hung_pid = int(os.environ.pop(HUNG_ENGINE_ENV, "0"))
+    except ValueError:
+        hung_pid = 0
+    try:
+        CrashNotes(gate_cache_directory()).settle(crashed_pid, hung_pid=hung_pid)
     except OSError:
         logger.warning("Could not read the GPU crash notes", exc_info=True)
 
@@ -390,9 +765,15 @@ def compile_npu(device: str, graph: bytes, architecture: str, stop: threading.Ev
         code = process.returncode
         if code == 0:
             return "done"
-        tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-12:]
+        log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        tail = _filter_stderr_lines(log_text.splitlines())[-12:]
         logger.warning("The NPU compile ended with exit code %s:\n%s", code, "\n".join(tail))
-        return "crashed" if native_fault(code) else "failed"
+        if native_fault(code):
+            return "crashed"
+        lowered = log_text.lower()
+        if any(fragment in lowered for fragment in _NPU_COMPILER_MISSING_FRAGMENTS):
+            return "compiler-missing"
+        return "failed"
 
 
 def run(
@@ -459,7 +840,9 @@ def run(
         if code == 0:
             return "passed"
         during_gpu_call = bool(CrashNotes(Path(directory)).running())
-        tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-12:]
+        tail = _filter_stderr_lines(
+            log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        )[-12:]
         logger.warning(
             "The GPU preflight on %s ended with exit code %s%s:\n%s",
             device,

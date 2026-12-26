@@ -68,7 +68,6 @@ class VideoFaceRestorer:
         tracks = self.tracker.update(small, min_face=self.settings.min_eye_distance * 2.0 * factor)
         self.frames += 1
         self.faces_seen += len(tracks)
-        out = frame.astype(np.float32, copy=True)
         live = [
             track
             for track in tracks
@@ -79,7 +78,9 @@ class VideoFaceRestorer:
             crop = align_face(frame, track.smoothed / factor)
             if crop is not None:
                 aligned.append((track, crop))
+        out: np.ndarray | None = None
         if aligned:
+            out = frame.astype(np.float32, copy=True)
             restored = np.clip(self.restore(np.stack([crop.crop for _, crop in aligned])), 0.0, 1.0)
             taken: list = []
             for (track, crop), result in zip(aligned, restored, strict=True):
@@ -99,5 +100,7 @@ class VideoFaceRestorer:
         alive = {track.ident for track in self.tracker.tracks}
         for ident in [ident for ident in self._memory if ident not in alive]:
             del self._memory[ident]
+        if out is None:
+            return frame if frame.dtype == np.float32 else frame.astype(np.float32, copy=False)
         np.clip(out, 0.0, 1.0, out=out)
         return out

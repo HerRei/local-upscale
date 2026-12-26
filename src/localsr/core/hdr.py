@@ -6,6 +6,9 @@ conversion maps highlights/gamut and quantizes RGB to eight bits.
 
 from __future__ import annotations
 
+import os
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 
 BT2020_TO_BT709 = np.array(
@@ -18,6 +21,12 @@ BT2020_TO_BT709 = np.array(
 )
 BT2020_LUMA = np.array([0.2627, 0.6780, 0.0593], dtype=np.float32)
 BT709_LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+# anchor_hdr_detail: source rows per strip, rows per parallel band (a multiple of the strip,
+# so every strip is the one the serial loop used), threads, and the strips' memory budget.
+_ANCHOR_STRIP_ROWS = 16
+_ANCHOR_BAND_ROWS = 64
+_ANCHOR_THREADS = min(8, os.cpu_count() or 1)
+_ANCHOR_MEMORY_BYTES = 512 * 1024**2
 
 
 def hdr_to_working_linear(rgb: np.ndarray, transfer: int) -> np.ndarray:
@@ -69,26 +78,74 @@ def anchor_hdr_detail(source: np.ndarray, enhanced: np.ndarray, transfer: int) -
     scale = enhanced.shape[0] // h
     if channels != 3 or scale < 1 or enhanced.shape != (h * scale, w * scale, 3):
         raise ValueError("HDR detail adaptation requires an integer RGB upscale.")
-    # Work in strips so 4K -> 16K does not allocate several whole HDR frames.
+    # Work in strips so 4K -> 16K does not allocate several whole HDR frames. Each output
+    # block depends only on its own source row, so row bands run on a few threads (numpy
+    # releases the GIL) and give the same bytes as one loop: a 4K frame took ~1.1 s alone.
     result = np.empty_like(enhanced)
-    for y in range(0, h, 16):
-        end = min(y + 16, h)
-        target = hdr_to_working_linear(source[y:end], transfer)[:, None, :, None, :]
-        blocks = hdr_to_working_linear(enhanced[y * scale : end * scale], transfer).reshape(
-            end - y, scale, w, scale, 3
-        )
-        detail = blocks - blocks.mean(axis=(1, 3), keepdims=True)
-        low = detail.min(axis=(1, 3), keepdims=True)
-        high = detail.max(axis=(1, 3), keepdims=True)
-        lower_limit = np.where(low < 0, target / np.maximum(-low, 1e-20), 1)
-        upper_limit = np.where(high > 0, (1 - target) / np.maximum(high, 1e-20), 1)
-        strength = np.minimum(1, np.minimum(lower_limit, upper_limit))
-        strength = strength.min(axis=-1, keepdims=True)
-        adapted = target + detail * strength
-        result[y * scale : end * scale] = working_linear_to_hdr(
-            adapted.reshape((end - y) * scale, w * scale, 3), transfer
-        )
+
+    def anchor_rows(first: int, last: int) -> None:
+        for y in range(first, last, _ANCHOR_STRIP_ROWS):
+            end = min(y + _ANCHOR_STRIP_ROWS, last)
+            target = hdr_to_working_linear(source[y:end], transfer)[:, None, :, None, :]
+            blocks = hdr_to_working_linear(enhanced[y * scale : end * scale], transfer).reshape(
+                end - y, scale, w, scale, 3
+            )
+            detail = blocks - blocks.mean(axis=(1, 3), keepdims=True)
+            low = detail.min(axis=(1, 3), keepdims=True)
+            high = detail.max(axis=(1, 3), keepdims=True)
+            lower_limit = np.where(low < 0, target / np.maximum(-low, 1e-20), 1)
+            upper_limit = np.where(high > 0, (1 - target) / np.maximum(high, 1e-20), 1)
+            strength = np.minimum(1, np.minimum(lower_limit, upper_limit))
+            strength = strength.min(axis=-1, keepdims=True)
+            adapted = target + detail * strength
+            result[y * scale : end * scale] = working_linear_to_hdr(
+                adapted.reshape((end - y) * scale, w * scale, 3), transfer
+            )
+
+    bands = [(y, min(y + _ANCHOR_BAND_ROWS, h)) for y in range(0, h, _ANCHOR_BAND_ROWS)]
+    # About ten float32 strip-sized temporaries live at once in each thread.
+    strip_bytes = _ANCHOR_STRIP_ROWS * scale * enhanced.shape[1] * 3 * 4 * 10
+    workers = min(len(bands), _ANCHOR_THREADS, max(1, _ANCHOR_MEMORY_BYTES // strip_bytes))
+    if workers <= 1:
+        anchor_rows(0, h)
+    else:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="hdr-anchor") as pool:
+            for future in [pool.submit(anchor_rows, first, last) for first, last in bands]:
+                future.result()
     return result
+
+
+def anchor_hdr_preview(
+    source: np.ndarray, enhanced: np.ndarray, transfer: int, stride: int
+) -> np.ndarray:
+    """``anchor_hdr_detail(source, enhanced, transfer)[::stride, ::stride]`` for a live preview.
+
+    Only the blocks the stride samples are anchored, gathered into contiguous arrays (the
+    anchor's float rounding follows the memory layout), so the bytes are the same.
+    ``enhanced`` may be a strided view, such as a (C, H, W) tile seen as (H, W, C).
+    """
+    h, w = source.shape[:2]
+    scale = enhanced.shape[0] // h if h else 1
+    if stride <= scale or scale < 1:
+        return anchor_hdr_detail(source, np.ascontiguousarray(enhanced), transfer)[
+            ::stride, ::stride
+        ]
+    rows = np.arange(0, h * scale, stride)
+    columns = np.arange(0, w * scale, stride)
+    within = np.arange(scale)
+    block_rows = ((rows // scale)[:, None] * scale + within).ravel()
+    block_columns = ((columns // scale)[:, None] * scale + within).ravel()
+    sampled = anchor_hdr_detail(
+        np.ascontiguousarray(source[np.ix_(rows // scale, columns // scale)]),
+        np.ascontiguousarray(enhanced[np.ix_(block_rows, block_columns)]),
+        transfer,
+    )
+    return sampled[
+        np.ix_(
+            np.arange(rows.size) * scale + rows % scale,
+            np.arange(columns.size) * scale + columns % scale,
+        )
+    ]
 
 
 def hdr_to_linear_nits(rgb: np.ndarray, transfer: int) -> np.ndarray:

@@ -1,6 +1,9 @@
+import { backendDetail, splitModelNamePrefix } from './backendText';
 import { formatBytes } from './format';
+import { formatNumber, translate, type Translator } from './i18n';
 
-export type DownloadPhase = 'waiting' | 'downloading' | 'verifying';
+export type DownloadPhase =
+  'waiting' | 'downloading' | 'verifying' | 'preparing' | 'waiting_for_connection';
 
 const WINDOW_SECONDS = 10;
 const MIN_SAMPLE_GAP_SECONDS = 0.5;
@@ -9,7 +12,7 @@ const SILENCE_SECONDS = 8;
 const VERIFY_DELAY_SECONDS = 1;
 const HOLD = 0.7;
 
-export function progressBytes(done: number, total: number): string {
+export function progressBytes(done: number, total: number, tr: Translator = translate): string {
   if (!Number.isFinite(total) || total <= 0) {
     return Number.isFinite(done) && done > 0 ? formatBytes(done) : '';
   }
@@ -25,9 +28,12 @@ export function progressBytes(done: number, total: number): string {
     totalSpace > 0 &&
     doneText.slice(doneSpace + 1) === totalText.slice(totalSpace + 1)
   ) {
-    return `${doneText.slice(0, doneSpace)} of ${totalText}`;
+    return tr('download.progressOf', {
+      done: doneText.slice(0, doneSpace),
+      total: totalText,
+    });
   }
-  return `${doneText} of ${totalText}`;
+  return tr('download.progressOf', { done: doneText, total: totalText });
 }
 
 function timeStep(seconds: number): number {
@@ -37,26 +43,41 @@ function timeStep(seconds: number): number {
   return 3600;
 }
 
-export function timeLeftText(seconds: number): string {
-  if (seconds < 45) return 'less than a minute left';
+function formatTimeLeft(seconds: number, tr: Translator): string {
+  if (seconds < 45) return tr('download.timeLeft.underMinute');
   if (seconds < 59.5 * 60) {
     const minutes = Math.max(1, Math.round(seconds / 60));
-    return `about ${minutes} min left`;
+    return tr('download.timeLeft.minutes', {
+      minutes: formatNumber(minutes, { useGrouping: false }),
+    });
   }
   if (seconds < 3 * 3600) {
     const totalMinutes = Math.round(seconds / 300) * 5;
     const hours = Math.floor(totalMinutes / 60);
     const minutes = totalMinutes % 60;
-    return minutes ? `about ${hours} h ${minutes} min left` : `about ${hours} h left`;
+    return minutes
+      ? tr('download.timeLeft.hoursMinutes', {
+          hours: formatNumber(hours, { useGrouping: false }),
+          minutes: formatNumber(minutes, { useGrouping: false }),
+        })
+      : tr('download.timeLeft.hours', {
+          hours: formatNumber(hours, { useGrouping: false }),
+        });
   }
   const hours = Math.round(seconds / 3600);
-  return `about ${hours} h left`;
+  return tr('download.timeLeft.hours', {
+    hours: formatNumber(hours, { useGrouping: false }),
+  });
+}
+
+export function timeLeftText(seconds: number): string {
+  return formatTimeLeft(seconds, translate);
 }
 
 export class TimeLeftLabel {
   private shown: number | null = null;
 
-  text(seconds: number | null | undefined): string | null {
+  text(seconds: number | null | undefined, tr: Translator = translate): string | null {
     if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
       this.shown = null;
       return null;
@@ -64,12 +85,12 @@ export class TimeLeftLabel {
     if (this.shown !== null) {
       const heldStep = timeStep(this.shown);
       if (heldStep > 0 && Math.abs(seconds - this.shown) <= HOLD * heldStep) {
-        return timeLeftText(this.shown);
+        return formatTimeLeft(this.shown, tr);
       }
     }
     const step = timeStep(seconds);
     this.shown = step === 0 ? 0 : Math.max(step, Math.round(seconds / step) * step);
-    return timeLeftText(this.shown);
+    return formatTimeLeft(this.shown, tr);
   }
 }
 
@@ -80,6 +101,8 @@ export class DownloadDetail {
   private total = 0;
   private verifyingSince: number | null = null;
   private heldTime: string | null = null;
+  private resumed = false;
+  private hasReceivedBytes = false;
   private readonly label = new TimeLeftLabel();
 
   constructor(private readonly options: { waitForConnection?: boolean } = {}) {}
@@ -91,11 +114,23 @@ export class DownloadDetail {
     this.total = 0;
     this.verifyingSince = null;
     this.heldTime = null;
+    this.resumed = false;
+    this.hasReceivedBytes = false;
     this.label.text(null);
   }
 
+  isResuming(): boolean {
+    return this.phase === 'downloading' && this.resumed && !this.hasReceivedBytes;
+  }
+
   observe(
-    sample: { done: number; total: number; received: number; phase: DownloadPhase },
+    sample: {
+      done: number;
+      total: number;
+      received: number;
+      phase: DownloadPhase;
+      resumed?: boolean;
+    },
     now: number,
   ): void {
     const lastSample = this.samples[this.samples.length - 1];
@@ -105,6 +140,15 @@ export class DownloadDetail {
       this.samples = [];
       this.label.text(null);
       this.heldTime = null;
+    }
+
+    if (sample.phase === 'downloading') {
+      if (sample.resumed || (sample.done > 0 && sample.received === 0)) {
+        this.resumed = true;
+      }
+      if (sample.received > 0) {
+        this.hasReceivedBytes = true;
+      }
     }
 
     if (sample.phase !== 'downloading') {
@@ -160,16 +204,30 @@ export class DownloadDetail {
     return delta > 0 ? delta / span : null;
   }
 
-  text(now: number): string {
+  text(now: number, tr: Translator = translate): string {
     if (this.phase === null) return '';
     if (this.phase === 'waiting') {
       return this.total > 0 ? formatBytes(this.total) : '';
     }
-    const size = progressBytes(this.done, this.total);
+    if (this.phase === 'preparing') {
+      return tr('download.phase.preparingMac');
+    }
+    if (this.phase === 'waiting_for_connection') {
+      this.label.text(null);
+      this.heldTime = null;
+      return [progressBytes(this.done, this.total, tr), tr('download.phase.waitingForConnection')]
+        .filter(Boolean)
+        .join(' · ');
+    }
+    if (this.isResuming()) {
+      return tr('common.resumingEllipsis');
+    }
+    const size = progressBytes(this.done, this.total, tr);
     if (this.phase === 'verifying') {
       if (this.verifyingSince !== null && now - this.verifyingSince >= VERIFY_DELAY_SECONDS) {
-        if (this.total > 0 && this.done >= this.total) return 'Verifying…';
-        return size ? `${size} · Verifying…` : 'Verifying…';
+        const verifying = tr('download.phase.verifying');
+        if (this.total > 0 && this.done >= this.total) return verifying;
+        return size ? `${size} · ${verifying}` : verifying;
       }
       const time = this.done < this.total ? this.heldTime : null;
       return [size, time].filter(Boolean).join(' · ');
@@ -179,7 +237,7 @@ export class DownloadDetail {
       this.label.text(null);
       this.heldTime = null;
       return this.options.waitForConnection !== false
-        ? [size, 'Waiting for the connection…'].filter(Boolean).join(' · ')
+        ? [size, tr('download.phase.waitingForConnection')].filter(Boolean).join(' · ')
         : size;
     }
     const currentSpeed = this.speed(now);
@@ -187,7 +245,7 @@ export class DownloadDetail {
       currentSpeed !== null && currentSpeed > 0 && this.total > this.done
         ? (this.total - this.done) / currentSpeed
         : null;
-    const time = this.label.text(remaining);
+    const time = this.label.text(remaining, tr);
     this.heldTime = time;
     return [size, time].filter(Boolean).join(' · ');
   }
@@ -198,7 +256,18 @@ export class SingleDownloadLine {
   private readonly detail = new DownloadDetail({ waitForConnection: false });
   private key = '';
 
-  update(active: boolean, key: string, done: number, total: number, now: number): string {
+  get resuming(): boolean {
+    return this.detail.isResuming();
+  }
+
+  update(
+    active: boolean,
+    key: string,
+    done: number,
+    total: number,
+    now: number,
+    options?: { resumed?: boolean; received?: number; tr?: Translator },
+  ): string {
     if (!active) {
       this.key = '';
       this.detail.reset();
@@ -208,8 +277,12 @@ export class SingleDownloadLine {
       this.key = key;
       this.detail.reset();
     }
-    this.detail.observe({ done, total, received: done, phase: 'downloading' }, now);
-    return this.detail.text(now);
+    const received = options?.received ?? done;
+    this.detail.observe(
+      { done, total, received, phase: 'downloading', resumed: options?.resumed },
+      now,
+    );
+    return this.detail.text(now, options?.tr ?? translate);
   }
 }
 
@@ -224,7 +297,7 @@ export interface DownloadFailure {
 
 function sentenceCase(text: string): string {
   const trimmed = text.trim();
-  if (!trimmed) return 'The download could not be completed.';
+  if (!trimmed) return translate('download.failure.fallback');
   const capitalized = trimmed[0].toUpperCase() + trimmed.slice(1);
   return /[.!?]$/.test(capitalized) ? capitalized : `${capitalized}.`;
 }
@@ -237,39 +310,53 @@ export function downloadFailureText(
     if (failure.done > 0) {
       const size = progressBytes(failure.done, failure.total);
       return {
-        title: 'Download interrupted',
+        title: translate('download.failure.interruptedTitle'),
         detail: withName
-          ? `No connection to the model server. ${failure.name} is kept at ${size} and continues from there.`
-          : `No connection to the model server. Kept at ${size}.`,
+          ? translate('download.failure.offlineKeptWithName', { name: failure.name, size })
+          : translate('download.failure.offlineKept', { size }),
       };
     }
     return {
-      title: 'Download interrupted',
-      detail: 'No connection to the model server. Check the internet connection and start again.',
+      title: translate('download.failure.interruptedTitle'),
+      detail: translate('download.failure.offlineStart'),
     };
   }
   if (failure.reason === 'server') {
     return {
-      title: 'Download failed',
+      title: translate('download.failure.failedTitle'),
       detail: withName
-        ? `The model server did not deliver ${failure.name}. Try again later.`
-        : 'The model server did not deliver this model. Try again later.',
+        ? translate('download.failure.serverWithName', { name: failure.name })
+        : translate('download.failure.server'),
     };
   }
   if (failure.reason === 'damaged') {
     return {
-      title: 'Download failed',
+      title: translate('download.failure.failedTitle'),
       detail: withName
-        ? `${failure.name} arrived damaged and was removed. Start again to download it once more.`
-        : 'Arrived damaged and was removed. Start again to download it once more.',
+        ? translate('download.failure.damagedWithName', { name: failure.name })
+        : translate('download.failure.damaged'),
     };
   }
+  // The host puts the model's name in front of its message (downloads.rs with_model_name), and
+  // for an edit model that name carries the variant the row's name leaves out (bug hunt F3).
+  const named = splitModelNamePrefix(failure.message);
+  if (named) {
+    return {
+      title: translate('download.failure.failedTitle'),
+      detail: withName
+        ? translate('backend.format.namedDetail', { name: named.name, detail: named.detail })
+        : named.detail,
+    };
+  }
+  // The row names the model already: drop the host's name, variant included, from the text.
+  const nameEnd = failure.message.indexOf(': ');
+  const head = nameEnd > 0 ? failure.message.slice(0, nameEnd) : '';
   const raw =
-    !withName && failure.name && failure.message.startsWith(`${failure.name}: `)
-      ? failure.message.slice(failure.name.length + 2)
+    !withName && failure.name && (head === failure.name || head.startsWith(`${failure.name} · `))
+      ? failure.message.slice(nameEnd + 2)
       : failure.message;
   return {
-    title: 'Download failed',
-    detail: sentenceCase(raw),
+    title: translate('download.failure.failedTitle'),
+    detail: backendDetail(sentenceCase(raw)),
   };
 }

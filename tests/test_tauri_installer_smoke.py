@@ -22,6 +22,17 @@ smoke = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(smoke)
 
 
+def write_licences(install_dir: Path) -> None:
+    """The licence files the Windows installer puts beside LocalSR.exe."""
+    for name in smoke.WINDOWS_LICENCE_FILES:
+        text = (
+            "AGPL-3.0-only\nMicrosoft Visual C++ runtime files\n"
+            if name == "LICENSE-WINDOWS.txt"
+            else name
+        )
+        (install_dir / name).write_text(text, encoding="utf-8")
+
+
 def write_pe(path: Path, machine: int) -> None:
     payload = bytearray(256)
     payload[:2] = b"MZ"
@@ -88,7 +99,10 @@ def test_retries_a_busy_macos_test_mount(monkeypatch) -> None:
 def test_windows_temp_directories_ignore_post_uninstall_cleanup_errors(monkeypatch) -> None:
     removed: dict[str, object] = {}
 
-    monkeypatch.setattr(smoke.os, "name", "nt")
+    monkeypatch.setattr(smoke, "windows_host", lambda: True)
+    # This test is about the cleanup; the DACL grant for elevated runs has its own test, and
+    # on an elevated Windows runner it would call the real icacls on the fake folder.
+    monkeypatch.setattr(smoke, "_windows_is_elevated", lambda: False)
     monkeypatch.setattr(smoke.tempfile, "mkdtemp", lambda **_kwargs: r"C:\localsr-temp")
     monkeypatch.setattr(
         smoke.shutil,
@@ -135,6 +149,7 @@ def test_windows_smoke_uses_installed_host_without_starting_webview(
             install_dir = Path(command.split(" /D=", 1)[1])
             install_dir.mkdir(parents=True)
             write_pe(install_dir / "LocalSR.exe", 0x8664)
+            write_licences(install_dir)
             write_pe(install_dir / "uninstall.exe", 0x014C)
             worker = install_dir / "engine" / "localsr-worker.exe"
             write_pe(worker, 0x8664)
@@ -191,6 +206,7 @@ def test_windows_smoke_elevated_checks_refusal_and_runs_all_users_in_program_fil
             install_dir = Path(command.split(" /D=", 1)[1])
             install_dir.mkdir(parents=True)
             write_pe(install_dir / "LocalSR.exe", 0x8664)
+            write_licences(install_dir)
             write_pe(install_dir / "uninstall.exe", 0x014C)
             write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
             return subprocess.CompletedProcess(command, 0)
@@ -207,6 +223,8 @@ def test_windows_smoke_elevated_checks_refusal_and_runs_all_users_in_program_fil
                 return subprocess.CompletedProcess(command, 2)
             install_dir = Path(command.split(" _?=", 1)[1])
             (install_dir / "LocalSR.exe").unlink(missing_ok=True)
+            if "/ELEVATED" in command:
+                shutil.rmtree(install_dir, ignore_errors=True)
             return subprocess.CompletedProcess(command, 0)
         return subprocess.CompletedProcess(command, 0)
 
@@ -217,6 +235,7 @@ def test_windows_smoke_elevated_checks_refusal_and_runs_all_users_in_program_fil
             install_dir = Path(command.split(" /D=", 1)[1])
             install_dir.mkdir(parents=True)
             write_pe(install_dir / "LocalSR.exe", 0x8664)
+            write_licences(install_dir)
             write_pe(install_dir / "uninstall.exe", 0x014C)
             write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
         else:
@@ -274,6 +293,7 @@ def test_windows_smoke_elevated_rejects_non_refusal_exit_code(tmp_path: Path, mo
         install_dir = Path(command.split(" /D=", 1)[1])
         install_dir.mkdir(parents=True)
         write_pe(install_dir / "LocalSR.exe", 0x8664)
+        write_licences(install_dir)
         write_pe(install_dir / "uninstall.exe", 0x014C)
         write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
         return subprocess.CompletedProcess(command, 0)
@@ -472,9 +492,11 @@ def fake_apt(
         if command[:2] == ["dpkg-deb", "-f"]:
             stdout = package.encode() + b"\n"
         elif command[1:3] == ["apt-get", "install"]:
-            for path in (host, worker, menu):
+            for path in (host, worker):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"x")
+            menu.parent.mkdir(parents=True, exist_ok=True)
+            menu.write_text("[Desktop Entry]\nName=LocalSR\nExec=localsr-next\n", encoding="utf-8")
             host.chmod(0o755)
             worker.chmod(0o755)
         elif command[0] == "dpkg-query":
@@ -547,28 +569,47 @@ def test_deb_smoke_fails_when_the_host_runs_an_engine_apt_did_not_install(
     assert calls[-1] == ["sudo", "apt-get", "remove", "-y", "localsr"]
 
 
-def test_deb_host_is_the_one_program_besides_the_engine_chunks_tool(tmp_path) -> None:
+def test_deb_forbids_engine_chunks_and_checks_desktop_exec(tmp_path) -> None:
     import stat
 
     usr_bin = tmp_path / "usr/bin"
     apps = tmp_path / "usr/share/applications"
     usr_bin.mkdir(parents=True)
     apps.mkdir(parents=True)
-    for name in ("localsr-next", "engine-chunks"):
-        (usr_bin / name).write_bytes(b"")
-        (usr_bin / name).chmod(stat.S_IRWXU)
-    (apps / "LocalSR.desktop").write_text("[Desktop Entry]\n")
-    listing = [
-        str(usr_bin / "localsr-next"),
-        str(usr_bin / "engine-chunks"),
-        str(apps / "LocalSR.desktop"),
-    ]
+    host_bin = usr_bin / "localsr-next"
+    host_bin.write_bytes(b"")
+    host_bin.chmod(stat.S_IRWXU)
+    desktop = apps / "LocalSR.desktop"
+    desktop.write_text("[Desktop Entry]\nName=LocalSR\nExec=localsr-next %U\n", encoding="utf-8")
+    listing = [str(host_bin), str(desktop)]
+
     host, _files = smoke.deb_host_and_files(listing)
     assert host.name == "localsr-next"
-    (usr_bin / "other").write_bytes(b"")
-    (usr_bin / "other").chmod(stat.S_IRWXU)
+
+    # /usr/bin/engine-chunks must never be shipped in the .deb.
+    tool_bin = usr_bin / "engine-chunks"
+    tool_bin.write_bytes(b"")
+    tool_bin.chmod(stat.S_IRWXU)
+    with pytest.raises(RuntimeError, match="engine-chunks"):
+        smoke.deb_host_and_files(listing + [str(tool_bin)])
+    tool_bin.unlink()
+
+    # Any extra program in /usr/bin is still refused.
+    other_bin = usr_bin / "other"
+    other_bin.write_bytes(b"")
+    other_bin.chmod(stat.S_IRWXU)
     with pytest.raises(RuntimeError, match="one program"):
-        smoke.deb_host_and_files(listing + [str(usr_bin / "other")])
+        smoke.deb_host_and_files(listing + [str(other_bin)])
+    other_bin.unlink()
+
+    # .desktop Exec= must point at the host binary.
+    desktop.write_text("[Desktop Entry]\nName=LocalSR\nExec=wrong-bin\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Exec="):
+        smoke.deb_host_and_files(listing)
+
+    desktop.write_text("[Desktop Entry]\nName=LocalSR\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Exec="):
+        smoke.deb_host_and_files(listing)
 
 
 OLD_ENGINE = ("localsr-worker.exe", "_internal/onnxruntime-1.32.0.dist-info/RECORD")
@@ -664,3 +705,334 @@ def test_windows_update_then_uninstall_fails_unless_only_the_users_files_stay(
 ) -> None:
     with pytest.raises(RuntimeError, match=problem):
         _run_chain(tmp_path, monkeypatch, uninstall)
+
+
+def test_run_windows_normal_user_allocates_full_mandatory_label_buffer_and_checks_exit_code() -> (
+    None
+):
+    import ctypes
+
+    assert hasattr(smoke, "_pack_token_mandatory_label"), (
+        "_pack_token_mandatory_label helper missing"
+    )
+    fake_sid = b"\x01\x01\x00\x00\x00\x00\x00\x10\x00\x20\x00\x00"
+    buf, total_size = smoke._pack_token_mandatory_label(fake_sid, 0x20)
+    label_size = ctypes.sizeof(smoke._TokenMandatoryLabel)
+    assert total_size == label_size + len(fake_sid)
+    assert ctypes.sizeof(buf) >= total_size
+    parsed = smoke._TokenMandatoryLabel.from_buffer(buf)
+    assert parsed.Attributes == 0x20
+    assert parsed.Sid == ctypes.addressof(buf) + label_size
+    assert buf.raw[label_size : label_size + len(fake_sid)] == fake_sid
+
+    source = (ROOT / "scripts/smoke_tauri_installer.py").read_text(encoding="utf-8")
+    fn = source.split("def _run_windows_normal_user(", 1)[1].split(
+        "\ndef _smoke_windows_install(", 1
+    )[0]
+    assert "if not kernel32.GetExitCodeProcess(" in fn
+    assert "ctypes.byref(label)" not in fn
+
+
+def test_windows_temporary_directory_grants_current_user_dacl_when_elevated(monkeypatch) -> None:
+    icacls_calls: list[list[str]] = []
+
+    with monkeypatch.context() as m:
+        m.setattr(smoke, "windows_host", lambda: True)
+        m.setattr(sys, "platform", "win32")
+        m.setattr(smoke, "_windows_is_elevated", lambda: True)
+        m.setattr(smoke, "_windows_current_user_sid", lambda: "S-1-5-21-1000", raising=False)
+        m.setattr(smoke.tempfile, "mkdtemp", lambda **_kwargs: r"C:\Temp\lsr-123")
+        m.setattr(smoke.shutil, "rmtree", lambda *_a, **_kw: None)
+        m.setattr(
+            smoke.subprocess,
+            "run",
+            lambda cmd, **_kw: (
+                icacls_calls.append(cmd) or subprocess.CompletedProcess(cmd, 0, b"", b"")
+            ),
+        )
+        with smoke.temporary_directory(prefix="localsr-test-") as temporary:
+            assert temporary == r"C:\Temp\lsr-123"
+
+    assert icacls_calls == [
+        ["icacls", r"C:\Temp\lsr-123", "/grant", "*S-1-5-21-1000:(OI)(CI)F", "/Q"]
+    ]
+
+
+def test_windows_smoke_settings_uninstall_checks_hklm_key_and_pending_renames(
+    tmp_path: Path, monkeypatch
+) -> None:
+    artifact = tmp_path / "LocalSR-setup.exe"
+    write_pe(artifact, 0x014C)
+    report = tmp_path / "report.json"
+    program_files = tmp_path / "Program Files"
+    program_files.mkdir()
+    monkeypatch.setenv("ProgramFiles", str(program_files))
+    monkeypatch.setattr(smoke, "_windows_is_elevated", lambda: True)
+    elevated_calls: list[list[str] | str] = []
+
+    def fake_run(command, **kwargs):
+        elevated_calls.append(command)
+        if isinstance(command, str) and " /D=" in command:
+            if kwargs.get("check", True) is False:
+                return subprocess.CompletedProcess(command, 2)
+            install_dir = Path(command.split(" /D=", 1)[1])
+            install_dir.mkdir(parents=True)
+            write_pe(install_dir / "LocalSR.exe", 0x8664)
+            write_licences(install_dir)
+            write_pe(install_dir / "uninstall.exe", 0x014C)
+            write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
+            return subprocess.CompletedProcess(command, 0)
+        if isinstance(command, list) and command[1:] == ["--headless-smoke-test"]:
+            worker = Path(command[0]).parent / "engine" / "localsr-worker.exe"
+            report.write_text(
+                json.dumps({"passed": True, "worker": "ready", "worker_path": str(worker)}),
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(command, 0)
+        if isinstance(command, str) and " _?=" in command:
+            if kwargs.get("check", True) is False:
+                return subprocess.CompletedProcess(command, 2)
+            install_dir = Path(command.split(" _?=", 1)[1])
+            (install_dir / "LocalSR.exe").unlink(missing_ok=True)
+            if "/ELEVATED" in command:
+                shutil.rmtree(install_dir, ignore_errors=True)
+            return subprocess.CompletedProcess(command, 0)
+        return subprocess.CompletedProcess(command, 0)
+
+    def fake_normal(command, **_kwargs):
+        if " /D=" in command:
+            install_dir = Path(command.split(" /D=", 1)[1])
+            install_dir.mkdir(parents=True)
+            write_pe(install_dir / "LocalSR.exe", 0x8664)
+            write_licences(install_dir)
+            write_pe(install_dir / "uninstall.exe", 0x014C)
+            write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
+        else:
+            install_dir = Path(command.split(" _?=", 1)[1])
+            (install_dir / "LocalSR.exe").unlink(missing_ok=True)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(smoke, "run", fake_run)
+    monkeypatch.setattr(smoke, "_run_windows_normal_user", fake_normal)
+    monkeypatch.setattr(smoke, "_hklm_uninstall_key_exists", lambda: False, raising=False)
+    monkeypatch.setattr(smoke, "_pending_file_rename_operations", lambda: [], raising=False)
+
+    smoke.smoke_windows(artifact, report, {}, 240)
+    settings_uninstalls = [
+        c for c in elevated_calls if isinstance(c, str) and "/AllUsers /ELEVATED _?=" in c
+    ]
+    assert len(settings_uninstalls) == 1
+
+    # Fail if HKLM Uninstall key remains after Settings uninstall.
+    monkeypatch.setattr(smoke, "_hklm_uninstall_key_exists", lambda: True, raising=False)
+    with pytest.raises(RuntimeError, match="HKLM"):
+        smoke.smoke_windows(artifact, report, {}, 240)
+
+    # Fail if PendingFileRenameOperations references the uninstalled folder.
+    monkeypatch.setattr(smoke, "_hklm_uninstall_key_exists", lambda: False, raising=False)
+    expected_dir = program_files / f"LocalSR-smoke-{smoke.os.getpid()}"
+    monkeypatch.setattr(
+        smoke,
+        "_pending_file_rename_operations",
+        lambda: [rf"\??\{expected_dir}\uninstall.exe"],
+        raising=False,
+    )
+    with pytest.raises(RuntimeError, match="PendingFileRenameOperations"):
+        smoke.smoke_windows(artifact, report, {}, 240)
+
+
+def test_macos_app_smoke_rejects_disabled_updater_wrong_engine_version_or_external_worker(
+    tmp_path: Path,
+) -> None:
+    from release_targets import expected_update_identity, target
+
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    app = tmp_path / "LocalSR.app"
+    worker = app / "Contents" / "Resources" / "engine" / "localsr-worker"
+    worker.parent.mkdir(parents=True)
+    worker.write_bytes(b"worker")
+
+    valid_update = expected_update_identity(target("macos-arm64-mps"), commit)
+    valid_payload: dict[str, object] = {
+        "app": "LocalSR",
+        "version": "0.8.0-beta",
+        "passed": True,
+        "worker": "ready",
+        "worker_path": str(worker),
+        "update": valid_update,
+    }
+    report = tmp_path / "host-smoke.json"
+    report.write_text(json.dumps(valid_payload), encoding="utf-8")
+
+    verified = smoke.verify_app_smoke_report(
+        report,
+        app=app,
+        expected_version="0.8.0-beta",
+        target_id="macos-arm64-mps",
+        commit=commit,
+    )
+    assert verified["version"] == "0.8.0-beta"
+    assert json.loads(report.read_text(encoding="utf-8"))["commit"] == commit
+    assert (
+        smoke.main(
+            [
+                "--verify-report",
+                str(report),
+                "--app",
+                str(app),
+                "--expected-version",
+                "0.8.0-beta",
+                "--update-target",
+                "macos-arm64-mps",
+                "--commit",
+                commit,
+            ]
+        )
+        == 0
+    )
+
+    external_engine = (
+        tmp_path
+        / "Library"
+        / "Application Support"
+        / "LocalSR"
+        / "next"
+        / "engines"
+        / "macos-arm64-mps-old"
+        / "localsr-worker"
+    )
+    external_engine.parent.mkdir(parents=True)
+    external_engine.write_bytes(b"old-installed-worker")
+    other_bundle_worker = (
+        tmp_path / "Other.app" / "Contents" / "Resources" / "engine" / "localsr-worker"
+    )
+    other_bundle_worker.parent.mkdir(parents=True)
+    other_bundle_worker.write_bytes(b"other-worker")
+
+    bad_cases: list[tuple[str, dict[str, object], str]] = [
+        ("passed-false", valid_payload | {"passed": False}, "smoke failed"),
+        ("worker-not-ready", valid_payload | {"worker": "failed"}, "smoke failed"),
+        (
+            "disabled-updater",
+            valid_payload | {"update": valid_update | {"enabled": False}},
+            "update identity",
+        ),
+        (
+            "wrong-engine-id",
+            valid_payload | {"update": valid_update | {"engine_id": "macos-arm64-mps-" + "0" * 64}},
+            "update identity",
+        ),
+        (
+            "wrong-target",
+            valid_payload | {"update": valid_update | {"target": "darwin-aarch64-cpu-native"}},
+            "update identity",
+        ),
+        (
+            "wrong-backend",
+            valid_payload | {"update": valid_update | {"backend": "cpu"}},
+            "update identity",
+        ),
+        (
+            "wrong-kind",
+            valid_payload | {"update": valid_update | {"kind": "portable"}},
+            "update identity",
+        ),
+        ("wrong-version", valid_payload | {"version": "0.7.4-beta"}, "version"),
+        ("missing-version", {k: v for k, v in valid_payload.items() if k != "version"}, "version"),
+        (
+            "external-installed-worker",
+            valid_payload | {"worker_path": str(external_engine)},
+            "outside the tested bundle",
+        ),
+        (
+            "other-bundle-worker",
+            valid_payload | {"worker_path": str(other_bundle_worker)},
+            "outside the tested bundle",
+        ),
+        (
+            "missing-worker-path",
+            {k: v for k, v in valid_payload.items() if k != "worker_path"},
+            "worker_path",
+        ),
+    ]
+    for label, broken, pattern in bad_cases:
+        with pytest.raises(RuntimeError, match=pattern):
+            smoke.validate_macos_app_smoke(
+                broken,
+                app=app,
+                expected_version="0.8.0-beta",
+                target_id="macos-arm64-mps",
+                commit=commit,
+            )
+        bad_report = tmp_path / f"{label}.json"
+        bad_report.write_text(json.dumps(broken), encoding="utf-8")
+        with pytest.raises(RuntimeError, match=pattern):
+            smoke.verify_app_smoke_report(
+                bad_report,
+                app=app,
+                expected_version="0.8.0-beta",
+                target_id="macos-arm64-mps",
+                commit=commit,
+            )
+
+
+def test_macos_smoke_scopes_temporary_home_only_to_host_invocation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    artifact = tmp_path / "LocalSR.dmg"
+    artifact.write_bytes(b"dmg")
+    mount = tmp_path / "mounted"
+    app = mount / "LocalSR.app"
+    executable = app / "Contents" / "MacOS" / "localsr-next"
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"host")
+    with (app / "Contents" / "Info.plist").open("wb") as handle:
+        plistlib.dump({"CFBundleExecutable": "localsr-next"}, handle)
+
+    original_home = "/Users/original-release-home"
+    caller_env = {"HOME": original_home}
+    seen_homes: list[str | None] = []
+
+    monkeypatch.setattr(smoke, "mount_dmg", lambda *_args: (mount, "/dev/test"))
+    monkeypatch.setattr(smoke, "detach_dmg", lambda *_args: None)
+
+    def fake_run(command, *, env, **_kwargs):
+        seen_homes.append(env.get("HOME"))
+        assert env.get("HOME") != original_home
+        assert env.get("HOME") and Path(env["HOME"]).is_dir()
+        return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(smoke, "run", fake_run)
+    smoke.smoke_macos(artifact, tmp_path / "report.json", caller_env, 240)
+
+    assert len(seen_homes) == 1
+    assert caller_env["HOME"] == original_home
+    assert not Path(seen_homes[0]).exists()
+
+
+def test_macos_release_script_runs_preflight_isolated_host_smoke_and_dmg_arch_check() -> None:
+    script = (ROOT / "scripts" / "release_macos_beta.sh").read_text(encoding="utf-8")
+    code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+    build_pos = code.index("scripts/build_tauri_preview.py")
+    for check_cmd in (
+        "scripts/check_release_version.py",
+        "scripts/check_beta_readiness.py --require-beta-ready",
+        "scripts/check_desktop_architecture.py",
+        "scripts/export_desktop_catalog.py --check",
+        "scripts/export_desktop_steps.py --check",
+        "scripts/fetch_extra_sources.py --platform macos-arm64 --verify-only",
+    ):
+        assert check_cmd in code, f"missing preflight check: {check_cmd}"
+        assert code.index(check_cmd) < build_pos, f"{check_cmd} must run before building"
+
+    assert "export HOME=" not in code
+    assert 'HOME="$HOST_SMOKE_HOME"' in code
+    assert "scripts/smoke_tauri_installer.py --verify-report" in code
+    assert "--update-target macos-arm64-mps" in code
+
+    dmg_pos = code.index("scripts/make_macos_dmg.py")
+    arch_check = (
+        'scripts/verify_tauri_release_package.py "$DMG" --platform macos --architecture arm64'
+    )
+    assert arch_check in code
+    assert code.index(arch_check) > dmg_pos

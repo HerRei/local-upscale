@@ -19,12 +19,12 @@ Only for a computer without internet access, or to install the GPU edition in on
 
 | Computer | Download |
 |---|---|
-| Windows, AMD or Intel graphics | `LocalSR-v0.7.4-beta-Windows-DirectML-x86_64.exe` |
+| Windows, AMD or Intel graphics, or NVIDIA older than GTX 16 / RTX 20 | `LocalSR-v0.7.4-beta-Windows-DirectML-x86_64.exe` |
 | Windows, NVIDIA | `LocalSR-v0.7.4-beta-Windows-CUDA-x86_64.exe` and all `LocalSR-v0.7.4-beta-Windows-CUDA-x86_64.engine.tar.gz.part-*` files in the same folder |
 | Linux, AMD | all `LocalSR-v0.7.4-beta-Linux-ROCm-x86_64.AppImage.part-*` files, joined |
 | Linux, NVIDIA | all `LocalSR-v0.7.4-beta-Linux-CUDA-x86_64.AppImage.part-*` files, joined |
 
-To import an engine offline, download the `*.engine-payload.json` manifest, its `*.engine-files.json` file list, its `.engine.tar.gz.part-*` files and their `.sig` signature files into one folder, then open **Advanced -> Engine -> Change… -> Import engine from file…** and choose the `*.engine-payload.json` file.
+To import an engine offline, put the matching `*.engine-payload.json` manifest, its `*.engine-files.json` file list, all `.engine.tar.gz.part-*` files and their `.sig` signature files in one folder. Open **Settings › Performance**, choose **Change…** beside **Engine**, then choose **Import engine from file…** and select `*.engine-payload.json`.
 
 ## Portable version
 
@@ -33,8 +33,8 @@ A zip that runs from its own folder, also from a USB stick (exFAT or NTFS). Loca
 | Computer | Download | Engine |
 |---|---|---|
 | Windows | `LocalSR-v0.7.4-beta-Windows-CPU-x86_64-portable.zip` | downloads the engine for your graphics card |
-| Windows, AMD or Intel graphics | `LocalSR-v0.7.4-beta-Windows-DirectML-x86_64-portable.zip` | the engine is inside |
-| Windows, NVIDIA | `LocalSR-v0.7.4-beta-Windows-CUDA-x86_64-portable.zip` | downloads the CUDA engine, or imports the `.engine.tar.gz.part-*` files above |
+| Windows, AMD or Intel graphics, or NVIDIA older than GTX 16 / RTX 20 | `LocalSR-v0.7.4-beta-Windows-DirectML-x86_64-portable.zip` | the engine is inside |
+| Windows, NVIDIA | `LocalSR-v0.7.4-beta-Windows-CUDA-x86_64-portable.zip` | downloads the CUDA engine, or imports a complete offline engine package |
 | Linux | `LocalSR-v0.7.4-beta-Linux-CPU-x86_64-portable.zip` | downloads the CUDA or ROCm engine |
 | Mac (M1 or newer) | `LocalSR-v0.7.4-beta-macOS-arm64-portable.zip` | the engine is inside |
 
@@ -45,13 +45,20 @@ A zip that runs from its own folder, also from a USB stick (exFAT or NTFS). Loca
 - `*.sha256` and `SHA256SUMS`: checksums to check a download by hand.
 - `*source-and-notices.tar.gz`: the source code and licence notices for each package.
 
-Portable copies have their own [known limitations](../KNOWN_LIMITATIONS.md#portable-copies-from-v070-beta).
+What a portable copy keeps, and where it differs from an installed one: [Portable copies](updates.md#portable-copies).
 
 ## Mac
 
-LocalSR needs a Mac with Apple Silicon (M1 or newer) and macOS 14 or later. Intel Macs are not
-supported. The app is signed and notarized, and it updates itself. It takes about 1.2 GB, because it
-brings its own Python and PyTorch.
+LocalSR needs a Mac with Apple Silicon (M1 or newer) and macOS 14 or later. The app is signed and
+notarized, and it updates itself. It takes about 1.2 GB, because it brings its own Python and PyTorch.
+
+From v0.8.0-beta, Intel Macs with macOS 14 or later can use the Intel Mac edition
+(`LocalSR-v<version>-macOS-x86_64-Labs.dmg`), a Labs build. It runs on the processor only, with no
+Neural Engine, Apple GPU or editing models, and it does not open unverified `.pth`, `.pt` and
+`.ckpt` checkpoints (catalog models and `.safetensors` files work). It is signed and notarized and
+updates itself too. Its packaged app has not yet run on an Intel Mac, only under Rosetta on an
+Apple Silicon Mac. On an Apple Silicon Mac, use the Apple Silicon edition: it is much faster and has
+every feature.
 
 You can also install it with [Homebrew](https://brew.sh/):
 

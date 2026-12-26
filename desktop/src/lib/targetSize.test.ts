@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { translate } from './i18n';
 import {
+  allReady,
   describeTarget,
   firstTarget,
   formatLimitFact,
@@ -24,9 +26,10 @@ import {
   targetOnlyResizes,
   targetProblem,
   targetScaleUsed,
+  targetSizeProblemFor,
   type TargetBox,
 } from './targetSize';
-import type { TargetSizeSetting } from './types';
+import type { MediaItem, TargetSizeSetting } from './types';
 
 interface Case {
   id: string;
@@ -394,6 +397,13 @@ describe('what a format limit says about the result of a photo', () => {
     expect(formatOptionLimit('webp', 0)).toBeNull();
   });
 
+  it('refuses a native scale past the pixel limit, as a target size does (R1-08)', () => {
+    expect(scaleFormatProblem(4, 'png', [12_000, 8400])).toBe(
+      'A 12000 × 8400 px photo enlarged to 48000 × 33600 px is larger than LocalSR can write.',
+    );
+    expect(scaleFormatProblem(2, 'png', [12_000, 8400])).toBeNull();
+  });
+
   it('checks native scale against format limits and formats target dimensions', () => {
     expect(scaleFormatProblem(4, 'webp', [6000, 4000])).toBe(
       'A WebP image holds at most 16383 pixels on a side, and this one would be 24000 × 16000 px. Choose a smaller size or another format.',
@@ -408,5 +418,101 @@ describe('what a format limit says about the result of a photo', () => {
     expect(targetDimensions(longEdge(3000), 6000, 4000)).toBe('3000 × 2000 · resize');
     expect(targetDimensions(longEdge(6000), 6000, 4000)).toBe('6000 × 4000 · original size');
     expect(targetDimensions(print(20, 30, 'cm', 300), 6000, 4000)).toBe('3543 × 2362 · resize');
+  });
+});
+
+const queuePhoto: MediaItem = {
+  id: 'photo',
+  path: '/photo.png',
+  name: 'photo.png',
+  kind: 'image',
+  width: 5000,
+  height: 1000,
+  frame_count: 1,
+  fps: 0,
+  duration_seconds: 0,
+  preview_data_url: '',
+  probe_status: 'ready',
+  error: '',
+  selected: false,
+};
+
+it('requires a nonempty queue with every probe ready', () => {
+  expect(allReady([])).toBe(false);
+  expect(allReady([queuePhoto])).toBe(true);
+  expect(allReady([queuePhoto, { ...queuePhoto, probe_status: 'pending' }])).toBe(false);
+});
+
+it('reports native size limits per photo and gives a target draft error precedence', () => {
+  const items: MediaItem[] = [
+    { ...queuePhoto, kind: 'video' },
+    queuePhoto,
+    {
+      ...queuePhoto,
+      id: 'second',
+      name: 'second.png',
+      width: 100,
+    },
+  ];
+  expect(targetSizeProblemFor(null, 'draft error', 'webp', items, 'upscale', false, 4)).toBe(
+    'A WebP image holds at most 16383 pixels on a side, and photo.png would be 20000 × 4000 px. Choose a smaller size or another format.',
+  );
+  expect(targetSizeProblemFor(null, '', 'webp', items, 'denoise', true, 4)).toBe('');
+  expect(targetSizeProblemFor(null, '', 'webp', items, 'video', false, 4)).toBe('');
+  expect(targetSizeProblemFor(longEdge(1), 'draft error', 'webp', items, 'upscale', false, 4)).toBe(
+    'draft error',
+  );
+});
+
+describe('the too-large reason names the output format (GUI campaign A-08)', () => {
+  it('a PNG result past 65535 px says LocalSR cannot write it, not that JPEG cannot hold it', () => {
+    const warning = resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'png', [20000, 200]);
+    const tooLarge = translate('targetSize.error.tooLarge', {
+      width: 20000,
+      height: 200,
+      outW: 80000,
+      outH: 800,
+    });
+    expect(warning).toBe(tooLarge);
+    expect(warning).not.toContain('JPEG');
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'tiff', [20000, 200])).toBe(
+      tooLarge,
+    );
+    // JPEG and WebP keep their own fact.
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'jpg', [20000, 200])).toBe(
+      '4× makes this photo 80000 px wide. A JPEG image holds at most 65500 pixels on a side.',
+    );
+  });
+
+  it('a width target that makes the other side too large for PNG does not name JPEG', () => {
+    expect(targetProblem({ kind: 'width', pixels: 10_000 }, 'png', [1000, 7000])).toBe(
+      translate('targetSize.error.tooLarge', {
+        width: 1000,
+        height: 7000,
+        outW: 10000,
+        outH: 70000,
+      }),
+    );
+  });
+
+  it('shows the inline warning when a native scale exceeds the 1 GP pixel limit even within 65535 px per side (C3-07)', () => {
+    const tooLarge = translate('targetSize.error.tooLarge', {
+      width: 12000,
+      height: 8400,
+      outW: 48000,
+      outH: 33600,
+    });
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'png', [12000, 8400])).toBe(
+      tooLarge,
+    );
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'jpg', [12000, 8400])).toBe(
+      tooLarge,
+    );
+    expect(resultFormatWarning({ output_scale: 2, task: 'upscale' }, 'png', [12000, 8400])).toBe(
+      '',
+    );
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'webp', [12000, 8400])).toBe(
+      '4× makes this photo 48000 px wide. A WebP image holds at most 16383 pixels on a side.',
+    );
   });
 });

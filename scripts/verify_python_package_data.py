@@ -11,6 +11,8 @@ from pathlib import Path
 REQUIRED_SUFFIXES = (
     "LICENSE-EXCEPTIONS",
     "THIRD_PARTY_NOTICES.md",
+    "localsr/core/benchmark_profiles.json.gz",
+    "localsr/core/benchmark_v4_workloads.json",
     "localsr/core/fp16_gate.json",
     "localsr/protocol/worker-protocol.schema.json",
     "localsr/video_models/seedvr2/configs_1_4b/main.yaml",
@@ -27,6 +29,7 @@ REQUIRED_SUFFIXES = (
     "localsr/image_models/kandinsky_sr/NOTICE.md",
     "localsr/image_models/kandinsky_sr/LICENSE",
     "localsr/video_models/rife/NOTICE.md",
+    "localsr/video_models/kandinsky_vsr/NOTICE.md",
     "localsr/video_models/flashvsr/NOTICE.md",
     "localsr/video_models/flashvsr/LICENSE",
     "localsr/video_models/flashvsr/LICENSES/MLX-MIT.txt",

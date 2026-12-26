@@ -44,8 +44,8 @@ describe('CreativityRow', () => {
     const { user } = mount();
     await user.click(screen.getByRole('button', { name: 'About Creativity' }));
     const tip = screen.getByRole('tooltip').textContent!.replace(/\s+/g, ' ');
-    expect(tip).toContain('faces are redrawn at every level so they do not match the real people');
-    expect(tip).toContain('Clear lettering stays exact');
+    expect(tip).toContain('faces are redrawn and no longer match real people');
+    expect(tip).toContain('can change damaged lettering');
   });
 
   it('writes a stop directly when a segmented box is clicked', async () => {

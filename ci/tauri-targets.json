@@ -3,6 +3,7 @@
   "targets": [
     {
       "id": "macos-arm64-mps",
+      "tier": "A",
       "portable_zip": true,
       "platform": "macos",
       "architecture": "arm64",
@@ -17,13 +18,14 @@
     },
     {
       "id": "windows-x86_64-cuda",
+      "tier": "A",
       "portable_zip": true,
       "platform": "windows",
       "architecture": "x86_64",
       "backend": "CUDA",
-      "index": "cu130",
+      "index": "cu132",
       "suffix": "Windows-CUDA-x86_64.exe",
-      "signing": "authenticode-valid",
+      "signing": "unsigned-direct-installer",
       "external_engine": true,
       "scratch_peak_gib": 32,
       "update": {
@@ -33,13 +35,14 @@
     },
     {
       "id": "windows-x86_64-cpu",
+      "tier": "A",
       "portable_zip": true,
       "platform": "windows",
       "architecture": "x86_64",
       "backend": "CPU",
       "index": "cpu",
       "suffix": "Windows-CPU-x86_64.exe",
-      "signing": "authenticode-valid",
+      "signing": "unsigned-direct-installer",
       "scratch_peak_gib": 15,
       "update": {
         "backend": "cpu",
@@ -48,13 +51,14 @@
     },
     {
       "id": "windows-x86_64-directml",
+      "tier": "A",
       "portable_zip": true,
       "platform": "windows",
       "architecture": "x86_64",
       "backend": "DirectML",
       "index": "",
       "suffix": "Windows-DirectML-x86_64.exe",
-      "signing": "authenticode-valid",
+      "signing": "unsigned-direct-installer",
       "scratch_peak_gib": 20,
       "update": {
         "backend": "directml",
@@ -62,7 +66,26 @@
       }
     },
     {
+      "id": "windows-x86_64-rocm",
+      "tier": "B",
+      "labs": true,
+      "portable_zip": true,
+      "platform": "windows",
+      "architecture": "x86_64",
+      "backend": "AMD-ROCm",
+      "index": "rocm10.2",
+      "suffix": "Windows-ROCm-x86_64.exe",
+      "signing": "unsigned-direct-installer",
+      "external_engine": true,
+      "scratch_peak_gib": 40,
+      "update": {
+        "backend": "rocm",
+        "kind": "native"
+      }
+    },
+    {
       "id": "linux-x86_64-cpu",
+      "tier": "A",
       "portable_zip": true,
       "platform": "linux",
       "architecture": "x86_64",
@@ -78,6 +101,7 @@
     },
     {
       "id": "linux-x86_64-cpu-deb",
+      "tier": "A",
       "platform": "linux",
       "architecture": "x86_64",
       "backend": "CPU",
@@ -93,10 +117,11 @@
     },
     {
       "id": "linux-x86_64-cuda",
+      "tier": "A",
       "platform": "linux",
       "architecture": "x86_64",
       "backend": "CUDA",
-      "index": "cu130",
+      "index": "cu132",
       "suffix": "Linux-CUDA-x86_64.AppImage",
       "signing": "sha256",
       "scratch_peak_gib": 45,
@@ -107,6 +132,7 @@
     },
     {
       "id": "linux-x86_64-rocm",
+      "tier": "A",
       "platform": "linux",
       "architecture": "x86_64",
       "backend": "AMD-ROCm",
@@ -118,13 +144,80 @@
         "backend": "rocm",
         "kind": "native"
       }
+    },
+    {
+      "id": "linux-x86_64-xpu",
+      "tier": "B",
+      "labs": true,
+      "platform": "linux",
+      "architecture": "x86_64",
+      "backend": "Intel-XPU",
+      "index": "xpu",
+      "suffix": "Linux-XPU-x86_64.AppImage",
+      "signing": "sha256",
+      "scratch_peak_gib": 50,
+      "update": {
+        "backend": "xpu",
+        "kind": "native"
+      }
+    },
+    {
+      "id": "linux-x86_64-cuda12-legacy",
+      "tier": "B",
+      "labs": true,
+      "platform": "linux",
+      "architecture": "x86_64",
+      "backend": "CUDA",
+      "index": "cu126",
+      "suffix": "Linux-CUDA12-Legacy-x86_64.AppImage",
+      "review_baseline": "linux-x86_64-cuda",
+      "signing": "sha256",
+      "scratch_peak_gib": 45,
+      "update": {
+        "backend": "cuda12",
+        "kind": "native"
+      }
+    },
+    {
+      "id": "windows-x86_64-xpu",
+      "tier": "B",
+      "labs": true,
+      "portable_zip": true,
+      "platform": "windows",
+      "architecture": "x86_64",
+      "backend": "Intel-XPU",
+      "index": "xpu",
+      "suffix": "Windows-XPU-x86_64.exe",
+      "signing": "unsigned-direct-installer",
+      "external_engine": true,
+      "scratch_peak_gib": 30,
+      "update": {
+        "backend": "xpu",
+        "kind": "native"
+      }
+    },
+    {
+      "id": "macos-x86_64-cpu",
+      "tier": "B",
+      "labs": true,
+      "platform": "macos",
+      "architecture": "x86_64",
+      "backend": "CPU",
+      "index": "",
+      "suffix": "macOS-x86_64-Labs.dmg",
+      "signing": "developer-id-notarized",
+      "hardware_note": "not yet run on an Intel Mac",
+      "update": {
+        "backend": "cpu",
+        "kind": "native"
+      }
     }
   ],
   "withheld_targets": [
     {
-      "id": "linux-x86_64-xpu",
-      "backend": "Intel-XPU",
-      "reason": "Intel's oneAPI runtime license requires the distributor to indemnify Intel and restricts reverse engineering, which conflicts with LGPL relinking terms. The source keeps Intel XPU support; no package is distributed until the license question is resolved. See docs/licensing-media.md."
+      "id": "windows-arm64-qnn",
+      "backend": "QNN",
+      "reason": "Qualcomm's QTI AI Stack License (in onnxruntime-qnn) can be terminated at will, requires the distributor to indemnify Qualcomm and forbids reverse engineering, and PyTorch's win_arm64 CPU wheel bundles Arm Performance Libraries (armpl_lp64.dll) without a license file; neither is covered by LICENSE-EXCEPTIONS. The source and lock file keep Windows ARM64 QNN support; no package is distributed until those terms are resolved. See docs/licensing-media.md."
     }
   ]
 }

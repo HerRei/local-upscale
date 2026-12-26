@@ -86,15 +86,24 @@ def test_scan_file_detects_self_cv2_and_helper_wrapper(tmp_path: Path):
     assert names["Canny"] == "wrapper.py:10"
 
 
+def _files_for(locations: list[str]) -> set[str]:
+    files: set[str] = set()
+    for location in locations:
+        path, sep, lineno = location.rpartition(":")
+        assert sep == ":" and lineno.isdigit() and int(lineno) > 0, location
+        files.add(path)
+    return files
+
+
 def test_scan_source_tree_finds_real_localsr_cv2_calls():
     usage = verifier.scan_source_tree(ROOT / "src" / "localsr")
-    assert "src/localsr/core/repair.py:294" in usage["inpaint"]
-    assert "src/localsr/core/remove_objects.py:225" in usage["inpaint"]
-    assert "src/localsr/core/exemplar_fill.py:362" in usage["inpaint"]
-    assert "src/localsr/core/image_io_16bit.py:72" in usage["imdecode"]
-    assert "src/localsr/core/image_io_16bit.py:146" in usage["imencode"]
-    assert "src/localsr/core/faces/landmarks.py:187" in usage["dnn.readNetFromTFLite"]
-    assert "src/localsr/core/diagnosis.py:881" in usage["data.haarcascades"]
+    assert "src/localsr/core/repair.py" in _files_for(usage["inpaint"])
+    assert "src/localsr/core/remove_objects.py" in _files_for(usage["inpaint"])
+    assert "src/localsr/core/exemplar_fill.py" in _files_for(usage["inpaint"])
+    assert "src/localsr/core/image_io_16bit.py" in _files_for(usage["imdecode"])
+    assert "src/localsr/core/image_io_16bit.py" in _files_for(usage["imencode"])
+    assert "src/localsr/core/faces/landmarks.py" in _files_for(usage["dnn.readNetFromTFLite"])
+    assert "src/localsr/core/diagnosis.py" in _files_for(usage["data.haarcascades"])
 
 
 def test_main_reports_missing_attributes_with_locations(tmp_path: Path, monkeypatch, capsys):

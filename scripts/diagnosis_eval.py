@@ -204,7 +204,7 @@ def _signals_record(signals: diagnosis._SceneSignals | None) -> dict[str, Any] |
         "face_count": signals.face_count,
         "min_face_px": signals.min_face_px,
         "max_face_px": signals.max_face_px,
-        "face_detector_ran": signals.face_detector_ran,
+        "face_detector_source": signals.face_detector_source,
         "lowlight": asdict(signals.lowlight) if signals.lowlight is not None else None,
         "text": asdict(signals.text) if signals.text is not None else None,
         "scan": signals.scan,
@@ -214,6 +214,8 @@ def _signals_record(signals: diagnosis._SceneSignals | None) -> dict[str, Any] |
             else None
         ),
         "shake": signals.shake,
+        "marks_found": signals.marks_found,
+        "glass": signals.glass,
     }
 
 
@@ -237,7 +239,9 @@ def _signals_of(raw: dict[str, Any] | None) -> diagnosis._SceneSignals | None:
         face_count=int(raw["face_count"]),
         min_face_px=int(raw["min_face_px"]),
         max_face_px=int(raw["max_face_px"]),
-        face_detector_ran=bool(raw["face_detector_ran"]),
+        # Old caches record whether a detector ran, without identifying it.
+        face_detector_source=raw.get("face_detector_source")
+        or ("unknown" if raw.get("face_detector_ran") else "none"),
         lowlight=measures.LowlightReading(**raw["lowlight"])
         if raw.get("lowlight") is not None
         else None,
@@ -245,6 +249,8 @@ def _signals_of(raw: dict[str, Any] | None) -> diagnosis._SceneSignals | None:
         scan=raw.get("scan"),
         flicker=flicker,
         shake=raw.get("shake"),
+        marks_found=raw.get("marks_found"),
+        glass=raw.get("glass"),
     )
 
 
@@ -258,10 +264,14 @@ def measurement_record(item_id: str, m: diagnosis.Measurement) -> dict[str, Any]
     }
     if r.rules_jpeg is not None:
         reading["rules_jpeg"] = r.rules_jpeg
+    if r.shadow_noise is not None:
+        reading["shadow_noise"] = r.shadow_noise
     if r.ext_severity is not None:
         reading["ext_severity"] = list(r.ext_severity)
     if r.content_probs is not None:
         reading["content_probs"] = list(r.content_probs)
+    if r.glass_score is not None:
+        reading["glass_score"] = r.glass_score
     record: dict[str, Any] = {
         "id": item_id,
         "model_sha256": m.model_sha256,
@@ -293,8 +303,10 @@ def measurement_of(record: dict[str, Any], path: str) -> diagnosis.Measurement:
             texture=r["texture"],
             variance=r["variance"],
             rules_jpeg=r.get("rules_jpeg"),
+            shadow_noise=r.get("shadow_noise"),
             ext_severity=tuple(ext) if ext is not None else None,
             content_probs=tuple(probs) if probs is not None else None,
+            glass_score=r.get("glass_score"),
         ),
         model_sha256=record["model_sha256"],
         model_id=record["model_id"],
@@ -1001,6 +1013,28 @@ def _sure_finding(p: dict[str, Any], name: str) -> bool:
     return bool(p["defects"][name]["sure"]) and p["defects"][name]["level"] != "none"
 
 
+def sure_bar(
+    main: list[tuple[dict[str, Any], dict[str, Any]]], clean: list[dict[str, Any]], name: str
+) -> dict[str, Any]:
+    """The second bar, reported beside 7.1 and never deciding it: how often a sure finding
+    (above none) is right (the picture has the defect), how many clear or strong pictures get a
+    sure clear or strong finding, and how many clean pictures get a sure finding."""
+    labelled = [(i, p) for i, p in main if name in i.get("labels", {})]
+    findings = [(i, p) for i, p in labelled if _sure_finding(p, name)]
+    right = sum(1 for i, _ in findings if i["labels"][name] != "none")
+    target = [(i, p) for i, p in labelled if LEVELS.index(i["labels"][name]) >= 2]
+    found = sum(1 for _, p in target if _sure_finding(p, name) and _level(p, name) >= 2)
+    clean_false = sum(1 for p in clean if _sure_finding(p, name))
+    return {
+        "findings": len(findings),
+        "right": right,
+        "precision": round(right / len(findings), 4) if findings else None,
+        "found": f"{found}/{len(target)}",
+        "found_share": round(found / max(1, len(target)), 4),
+        "clean_false": f"{clean_false}/{len(clean)}",
+    }
+
+
 def gate_71(
     rows: list[tuple[dict[str, Any], dict[str, Any] | None]],
 ) -> tuple[bool, dict[str, Any]]:
@@ -1047,6 +1081,8 @@ def gate_71(
             confusion[LEVELS.index(i["labels"][name]), _level(p, name)] += 1
         result[f"{name}_levels_rows_label_columns_found"] = confusion.tolist()
     clean = [p for i, p in main if set(i.get("labels", {}).values()) == {"none"}]
+    for name in diagnosis.DEFECTS:
+        result[f"{name}_sure"] = sure_bar(main, clean, name)
     clean_ok = sum(1 for p in clean if not any(_sure_finding(p, n) for n in diagnosis.DEFECTS))
     share = clean_ok / max(1, len(clean))
     low, high = wilson(clean_ok, len(clean))

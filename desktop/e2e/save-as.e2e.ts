@@ -4,7 +4,7 @@ import { emit, hostCalls } from './fake-host';
 import { withOutputs } from './fixtures';
 
 test.describe('Save as', () => {
-  test('orders Reveal, Open, Save as…, Use as input and shows/clears the saved-copy note', async ({
+  test('orders Show in Finder/folder, Open, More (Save as…, Use as input) and shows/clears the saved-copy note', async ({
     page,
   }) => {
     await openApp(page, {
@@ -15,14 +15,17 @@ test.describe('Save as', () => {
       saveAs: { name: 'Cliffs at dusk.png' },
     });
     const bar = page.locator('.status-bar');
-    const buttons = bar.locator('.status-actions button');
-    await expect(buttons).toHaveCount(6);
-    await expect(buttons.nth(0)).toHaveText('Reveal');
+    const buttons = bar.locator('.status-actions > button, .status-actions > .more-menu > button');
+    await expect(buttons).toHaveCount(5);
+    await expect(buttons.nth(0)).toHaveText(/^Show in /);
     await expect(buttons.nth(1)).toHaveText('Open');
-    await expect(buttons.nth(2)).toHaveText('Save as…');
-    await expect(buttons.nth(3)).toHaveText('Use as input');
+    await expect(buttons.nth(2)).toHaveAttribute('aria-label', 'More actions');
 
     await buttons.nth(2).click();
+    const menuItems = bar.locator('.more-pop [role="menuitem"]');
+    await expect(menuItems.nth(0)).toHaveText('Save as…');
+    await expect(menuItems.nth(1)).toHaveText('Use as input');
+    await menuItems.nth(0).click();
     expect(await hostCalls(page, 'save_result_as')).toHaveLength(1);
     const note = bar.getByRole('status').filter({ hasText: 'Saved a copy as Cliffs at dusk.png' });
     await expect(note).toBeVisible();
@@ -49,10 +52,13 @@ test.describe('Save as', () => {
     });
     const bar = page.locator('.status-bar');
     await expect(bar.getByRole('button', { name: 'Open folder' })).toBeVisible();
-    await expect(bar.getByRole('button', { name: 'Save as…' })).toHaveCount(0);
+    await bar.getByRole('button', { name: 'More actions' }).click();
+    await expect(bar.getByRole('menuitem', { name: 'Save as…' })).toHaveCount(0);
   });
 
-  test('shows nothing when cancelled and opens a dialog on failure', async ({ page }) => {
+  test('shows nothing when cancelled and reports failure inline with Details on demand', async ({
+    page,
+  }) => {
     await openApp(page, {
       ...withOutputs,
       worker: 'ready',
@@ -60,7 +66,8 @@ test.describe('Save as', () => {
       saveAs: null,
     });
     const bar = page.locator('.status-bar');
-    await bar.getByRole('button', { name: 'Save as…' }).click();
+    await bar.getByRole('button', { name: 'More actions' }).click();
+    await bar.getByRole('menuitem', { name: 'Save as…' }).click();
     expect(await hostCalls(page, 'save_result_as')).toHaveLength(1);
     await expect(bar.getByRole('status')).toHaveCount(0);
 
@@ -70,11 +77,18 @@ test.describe('Save as', () => {
       finished: true,
       saveAs: { fail: 'That is the result itself. Choose another name or folder.' },
     });
-    await page.locator('.status-bar').getByRole('button', { name: 'Save as…' }).click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText('Could not save the copy');
+    const bar2 = page.locator('.status-bar');
+    await bar2.getByRole('button', { name: 'More actions' }).click();
+    await bar2.getByRole('menuitem', { name: 'Save as…' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const alert = bar2.getByRole('alert');
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText('Could not save the copy');
+    await expect(alert).toContainText('That is the result itself. Choose another name or folder.');
+    await bar2.getByRole('button', { name: 'Details', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Could not save the copy' });
     await expect(dialog).toContainText('That is the result itself. Choose another name or folder.');
+    await expect(dialog.getByRole('button', { name: 'Copy details' })).toBeVisible();
   });
 
   test('runs via the File menu event (Ctrl+Shift+S) and does nothing without a result', async ({

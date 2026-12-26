@@ -509,25 +509,42 @@ def test_tiny_bundle_runs_end_to_end_on_the_cpu():
 # ----- admission, creativity, bundle checks ---------------------------------------------------
 
 
+def test_a_gpu_only_model_on_another_device_is_not_pointed_at_the_cpu():
+    assert Q8.gpu_only
+    with pytest.raises(kandinsky_sr.KandinskyRefused) as refused:
+        kandinsky_sr.admit(Q8, "directml:0", "auto", total_ram=32 * GIB)
+    assert "runs on Apple, NVIDIA and AMD graphics." in str(refused.value)
+    assert "CPU" not in str(refused.value)
+
+
 def test_q8_runs_on_a_sixteen_gigabyte_mac_and_bf16_needs_more():
-    admitted = kandinsky_sr.admit(Q8, "mps", "auto", total_ram=16 * GIB)
+    admitted = kandinsky_sr.admit(Q8, "mps", "auto", total_ram=16 * GIB, mps_free=10 * GIB)
     assert admitted.device == torch.device("mps")
     assert admitted.compute_dtype == torch.bfloat16
     with pytest.raises(kandinsky_sr.KandinskyRefused, match="at least 16 GB"):
-        kandinsky_sr.admit(Q8, "mps", "auto", total_ram=8 * GIB)
+        kandinsky_sr.admit(Q8, "mps", "auto", total_ram=8 * GIB, mps_free=6 * GIB)
     with pytest.raises(
         kandinsky_sr.KandinskyRefused, match=f"at least {BF16.min_unified_memory_gb}"
     ):
-        kandinsky_sr.admit(BF16, "mps", "auto", total_ram=16 * GIB)
+        kandinsky_sr.admit(BF16, "mps", "auto", total_ram=16 * GIB, mps_free=10 * GIB)
 
 
-def test_a_gpu_needs_the_release_peak_free():
+def test_a_gpu_needs_room_for_the_smallest_memory_plan():
+    """Since the memory plans (lowmem.py) a GPU needs room for the smallest one, not the
+    resident peak: a 10 GiB card runs BF16 by streaming its blocks."""
     with pytest.raises(kandinsky_sr.KandinskyRefused, match="free graphics memory.*Q8"):
-        kandinsky_sr.admit(BF16, "cuda:0", "auto", cuda_free=10 * GIB, cuda_bf16=True)
+        kandinsky_sr.admit(BF16, "cuda:0", "auto", cuda_free=GIB, ram_free=16 * GIB, cuda_bf16=True)
+    streamed = kandinsky_sr.admit(
+        BF16, "cuda:0", "auto", cuda_free=10 * GIB, ram_free=16 * GIB, cuda_bf16=True
+    )
+    assert streamed.device == torch.device("cuda:0")
     admitted = kandinsky_sr.admit(Q8, "cuda:0", "auto", cuda_free=10 * GIB, cuda_bf16=True)
     assert admitted.compute_dtype == torch.bfloat16 and admitted.device == torch.device("cuda:0")
-    older = kandinsky_sr.admit(Q8, "cuda", "auto", cuda_free=10 * GIB, cuda_bf16=False)
-    assert older.compute_dtype == torch.float16
+    older = kandinsky_sr.admit(
+        Q8, "cuda", "auto", cuda_free=10 * GIB, ram_free=16 * GIB, cuda_bf16=False
+    )
+    # Kandinsky overflows in FP16, so CUDA without BF16 falls back to FP32.
+    assert older.compute_dtype == torch.float32
     # The next photo of a batch: the engine holds the model, whose weights fill the GPU.
     again = kandinsky_sr.admit(
         BF16, "cuda:0", "auto", loaded_on=torch.device("cuda:0"), cuda_free=GIB, cuda_bf16=True
@@ -535,12 +552,21 @@ def test_a_gpu_needs_the_release_peak_free():
     assert again.device == torch.device("cuda:0")
     with pytest.raises(kandinsky_sr.KandinskyRefused):
         kandinsky_sr.admit(
-            BF16, "cuda:1", "auto", loaded_on=torch.device("cuda:0"), cuda_free=GIB, cuda_bf16=True
+            BF16,
+            "cuda:1",
+            "auto",
+            loaded_on=torch.device("cuda:0"),
+            cuda_free=GIB,
+            ram_free=16 * GIB,
+            cuda_bf16=True,
         )
 
 
 def test_precision_and_device_choices():
-    assert kandinsky_sr.admit(Q8, "mps", "fp16", total_ram=16 * GIB).compute_dtype == torch.float16
+    assert (
+        kandinsky_sr.admit(Q8, "mps", "fp16", total_ram=16 * GIB, mps_free=10 * GIB).compute_dtype
+        == torch.float16
+    )
     # Both variants were measured too slow on the CPU: refused there.
     for model in (Q8, BF16):
         with pytest.raises(kandinsky_sr.KandinskyRefused, match="too slow on the CPU"):
@@ -618,11 +644,15 @@ def test_out_of_memory_advice_points_to_the_smaller_variant():
 
 
 def test_the_catalog_pins_both_variants_and_their_shared_vae():
-    assert [model.model_id for model in PHOTO_MODEL_CATALOG] == [
+    # The 4B family; Flash (tests/test_kandinsky_flash.py) is its own family. Lane 400 added
+    # the AMD-only INT8 ConvRot variant (tests/test_kandinsky_int8_convrot.py).
+    kandinsky = [model for model in PHOTO_MODEL_CATALOG if model.family == "kandinsky_imagesr_2"]
+    assert [model.model_id for model in kandinsky] == [
         "kandinsky_imagesr_2_q8",
         "kandinsky_imagesr_2_bf16",
+        "kandinsky_imagesr_2_int8",
     ]
-    for model in PHOTO_MODEL_CATALOG:
+    for model in kandinsky:
         assert model.family == "kandinsky_imagesr_2" and model.scales == (1, 2, 4)
         assert model.license_name == "MIT AND Apache-2.0" and model.license_url.startswith(
             "https://"
@@ -633,7 +663,7 @@ def test_the_catalog_pins_both_variants_and_their_shared_vae():
                 "https://huggingface.co/"
             )
             assert "/resolve/main/" not in file.download_url
-    assert Q8.files[1] == BF16.files[1]
+    assert Q8.files[1] == BF16.files[1] == kandinsky[2].files[1]
     assert Q8.files[0].size_bytes == 4_243_504_000 and BF16.files[0].size_bytes == 7_929_931_224
 
 
@@ -738,6 +768,35 @@ def test_a_photo_job_upscales_with_kandinsky_into_its_output(tmp_path, monkeypat
     ]
     assert all(m.estimated_remaining_seconds >= 0 for m in updates)
     assert runner.engine.loaded_entry(data["model_path"])[0] is pipeline
+
+
+@pytest.mark.parametrize(("uses_mlx", "tile_count"), [(False, 9), (True, 4)])
+def test_photo_job_reports_the_tiles_used_by_its_kandinsky_backend(
+    tmp_path, monkeypatch, uses_mlx, tile_count
+):
+    source = tmp_path / "in.png"
+    write_photo(source, width=60, height=60)
+    pipeline = tiny_pipeline()
+    pipeline.uses_mlx = uses_mlx
+    runner, emitted, _ = make_runner(monkeypatch, tmp_path, pipeline)
+    data = job_data(tmp_path, source, scale=2)
+
+    runner.run("k1", data)
+
+    completed = [message for message in emitted if isinstance(message, JobCompleted)]
+    assert len(completed) == 1 and not completed[0].partial
+    tiles = [
+        message
+        for message in emitted
+        if isinstance(message, TileUpdate) and message.phase == "completed"
+    ]
+    assert [message.completed_tiles for message in tiles] == list(range(1, tile_count + 1))
+    updates = [message for message in emitted if isinstance(message, ProgressUpdate)][-tile_count:]
+    assert [message.total_tiles for message in updates] == [tile_count] * tile_count
+    assert all(message.percentage < 100 for message in updates[:-1])
+    assert updates[-1].percentage == 100
+    with Image.open(data["output_path"]) as result:
+        assert result.size == (120, 120)
 
 
 def test_upscale_at_one_times_runs_the_x1_mode(tmp_path, monkeypatch):
@@ -883,7 +942,10 @@ def test_only_kandinsky_keeps_its_stage_at_one_times():
 def test_the_engine_lists_its_feature():
     from localsr.worker.server import _engine_features
 
-    assert kandinsky_sr.FEATURE in _engine_features(["spandrel_image"])
+    features = _engine_features(["spandrel_image"])
+    assert kandinsky_sr.FEATURE in features
+    # Flash (Labs) runs wherever the 4B runs; the host gates it behind its Labs switch.
+    assert kandinsky_sr.FLASH_FEATURE in features
 
 
 def test_batches_leave_kandinsky_photos_to_the_normal_runner(tmp_path):
@@ -1085,7 +1147,7 @@ def test_a_gpu_admission_reads_the_free_memory_after_emptying_the_cache(monkeypa
     )
     admitted = kandinsky_sr.admit(BF16, "cuda:1", "auto")
     assert admitted.device == torch.device("cuda:1")
-    assert calls == [("device", 1), "empty_cache"]
+    assert calls == [("device", 1), "empty_cache", ("device", torch.device("cuda:1"))]
     # A reading the caller supplies is used as it is.
     calls.clear()
     kandinsky_sr.admit(Q8, "cuda:0", "auto", cuda_free=10 * GIB, cuda_bf16=True)
@@ -1123,7 +1185,20 @@ def test_kandinsky_load_lifts_a_prior_spandrel_memory_limit(tmp_path, monkeypatc
     from localsr.image_models.kandinsky_sr import engine as k_engine
 
     fractions: list[tuple[str, float]] = []
+    monkeypatch.setenv("LOCALSR_KANDINSKY_MLX", "0")
+    monkeypatch.setattr(torch.backends.mps, "is_built", lambda: True)
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    # The backend is only pretended: real Metal calls crash where Metal is not usable (CI).
+    monkeypatch.setattr(torch.mps, "empty_cache", lambda: None, raising=False)
+    monkeypatch.setattr(
+        torch.mps, "recommended_max_memory", lambda: int(11.84 * GIB), raising=False
+    )
+    import psutil
+
+    monkeypatch.setattr(torch.mps, "driver_allocated_memory", lambda: 0, raising=False)
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(total=16 * GIB, available=12 * GIB)
+    )
     monkeypatch.setattr(
         torch.mps, "set_per_process_memory_fraction", lambda f: fractions.append(("mps", f))
     )
@@ -1197,7 +1272,9 @@ def _run_noise_kandinsky_pair(
     fix_path.write_bytes(b"fix")
 
     events: list[str] = []
+    monkeypatch.setenv("LOCALSR_KANDINSKY_MLX", "0")
     monkeypatch.setattr(kandinsky_sr, "verify_bundle", lambda model, supplied, **_: Path(supplied))
+    monkeypatch.setattr(torch.backends.mps, "is_built", lambda: True)
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
     monkeypatch.setattr(
         torch.mps, "recommended_max_memory", lambda: int(11.84 * GIB), raising=False
@@ -1229,10 +1306,11 @@ def _run_noise_kandinsky_pair(
     pipeline.vae_dtype = torch.bfloat16
     load_calls = 0
 
-    def fake_load_bundle(*_args, **_kwargs):
+    def fake_load_bundle(*_args, **kwargs):
         nonlocal load_calls
         load_calls += 1
         events.append(f"load_bundle:{load_calls}")
+        pipeline.low_memory = kwargs.get("plan")
         return pipeline
 
     monkeypatch.setattr(k_engine, "load_bundle", fake_load_bundle)
@@ -1466,3 +1544,96 @@ def test_heavy_non_fix_preprocess_step_does_not_keep_kandinsky_resident(tmp_path
     stub.vae_dtype = torch.bfloat16
     engine.keep_loaded(str(bundle_dir), stub, torch.device("mps"), torch.bfloat16, "kandinsky-mps")
     assert _resident_kandinsky_key(engine, pipeline, {"device": "mps", "precision": "auto"}) is None
+
+
+@pytest.mark.parametrize(
+    ("is_built", "is_available"),
+    [(True, False), (False, True), (False, False)],
+)
+def test_mps_memory_queries_fall_back_without_touching_metal_when_mps_is_unusable(
+    monkeypatch, is_built, is_available
+):
+    """On a Mac without a usable Metal device (like CI's macOS VMs), torch.mps memory queries
+    segfault instead of raising. Guard every one behind is_built() and is_available()."""
+    import psutil
+
+    from localsr.core import benchmark_v2, hardware, inference, lowlight, video_memory
+    from localsr.video_models.seedvr2.vendor.optimization import memory_manager as seedvr2_mem
+    from localsr.worker import image_job
+
+    calls: list[str] = []
+
+    def segfault_proxy(name: str):
+        def _boom():
+            calls.append(name)
+            raise SystemError(f"torch.mps.{name} called while MPS is unusable")
+
+        return _boom
+
+    monkeypatch.setattr(torch.backends.mps, "is_built", lambda: is_built)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: is_available)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(
+        torch.mps, "recommended_max_memory", segfault_proxy("recommended_max_memory"), raising=False
+    )
+    monkeypatch.setattr(
+        torch.mps,
+        "driver_allocated_memory",
+        segfault_proxy("driver_allocated_memory"),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        torch.mps,
+        "current_allocated_memory",
+        segfault_proxy("current_allocated_memory"),
+        raising=False,
+    )
+    monkeypatch.setattr(torch.mps, "empty_cache", segfault_proxy("empty_cache"), raising=False)
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(total=16 * GIB, available=6 * GIB)
+    )
+    monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * GIB, 6 * GIB))
+    monkeypatch.setattr(
+        hardware,
+        "_system_pressure_snapshot",
+        lambda _total, _available: {
+            "system_memory_pressure_percent": 50.0,
+            "system_memory_pressure_level": "low",
+            "system_compressed_memory": 0,
+            "system_swap_total": 0,
+            "system_swap_used": 0,
+        },
+    )
+
+    free, reason = kandinsky_sr.memory_reading("mps")
+    assert free == 6 * GIB and "RAM" in reason
+
+    assert kandinsky_sr.can_keep_resident(
+        Q8,
+        "mps",
+        "auto",
+        loaded_device=torch.device("mps"),
+        preprocess_peak_bytes=GIB,
+        free_memory=16 * GIB,
+        empty_cache=lambda _d: None,
+    )
+
+    assert hardware._mps_memory(16 * GIB, 6 * GIB) == (int(16 * GIB * 0.75), int(6 * GIB * 0.85))
+    snapshot = hardware.get_memory_snapshot("mps")
+    assert snapshot["device_total_memory"] == 16 * GIB
+    assert snapshot["device_free_memory"] == 6 * GIB
+    assert snapshot["mps_recommended_max_memory"] == 0
+    assert snapshot["mps_driver_allocated_memory"] == 0
+    assert snapshot["mps_tensor_allocated_memory"] == 0
+
+    mps = torch.device("mps")
+    assert lowlight.analysis_budget(mps, safe_memory=True) == int(
+        16 * GIB * lowlight.CPU_MEMORY_SHARE
+    )
+    assert inference._device_memory_in_use(mps) is None
+    assert inference._device_memory_cap(mps, 0.52) is None
+    assert benchmark_v2._PeakMemorySampler(mps)._sample_device() is None
+    assert video_memory.read_memory("mps")["gpu_sample_available"] is False
+    assert image_job._cached_device_bytes(mps) == 0
+    assert seedvr2_mem.get_vram_usage() == (0.0, 0.0, 0.0, 0.0)
+    assert calls == []

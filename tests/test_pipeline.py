@@ -1097,3 +1097,98 @@ def test_old_format_request_without_params_or_mask_path_validates_and_runs_uncha
     server._run_job("legacy-job", data)
     assert engine.calls == [str(tmp_path / "restore.pth"), str(tmp_path / "upscale.pth")]
     assert saved["shape"] == (3, 8, 8)
+
+
+def _run_noisy_blur_and_noise_chain(tmp_path, monkeypatch, capsys, fix_order: list[str]):
+    """Run a noisy image through a Blur + Noise chain on CPU where fake Blur refuses noisy input."""
+    from localsr.core.image_io import ImageManager
+    from localsr.core.inference import UnstableRestorationError
+
+    noise_path = str(tmp_path / "noise-restore.pth")
+    blur_path = str(tmp_path / "blur-restore.pth")
+    primary_path = str(tmp_path / "upscale.pth")
+
+    stage_by_fix = {
+        "noise": _stage("restore", "scunet_color_real_psnr", noise_path, role="fix", fix="noise"),
+        "blur": _stage("restore", "nafnet_gopro_deblur", blur_path, role="fix", fix="blur"),
+    }
+    data = _job_data(tmp_path)
+    data["model_path"] = primary_path
+    data["stages"] = [stage_by_fix[fix] for fix in fix_order] + [
+        _stage("upscale", "upscale", primary_path, role="primary")
+    ]
+
+    server = WorkerServer()
+    server.model_adapter = _Adapter()
+    engine = _PipelineEngine()
+    server.engine = engine
+
+    def process(**kwargs):
+        path = kwargs["model_path"]
+        tensor = kwargs["img_data"]["tensor"]
+        engine.calls.append(path)
+        engine.inputs.append(tensor.clone())
+        scale = kwargs["model_info"].scale
+        kwargs["progress_callback"](1, 1, kwargs["tile_size"])
+        if path == blur_path:
+            if float(tensor.std()) > 0.1:
+                raise UnstableRestorationError("unstable values on noisy input")
+            out = np.full((3, int(tensor.shape[1]), int(tensor.shape[2])), 160, dtype=np.uint8)
+        elif path == noise_path:
+            out = np.full((3, int(tensor.shape[1]), int(tensor.shape[2])), 100, dtype=np.uint8)
+        else:
+            out = np.full(
+                (3, int(tensor.shape[1]) * scale, int(tensor.shape[2]) * scale),
+                int(round(float(tensor.mean()) * 255)),
+                dtype=np.uint8,
+            )
+        writer = _Writer(out)
+        engine.writers.append(writer)
+        return writer
+
+    engine.process_image = process
+    # High-variance noisy input (checkerboard 0.0 / 1.0 -> std = 0.5).
+    noisy = torch.zeros((3, 8, 8), dtype=torch.float32)
+    noisy[:, ::2, ::2] = 1.0
+    noisy[:, 1::2, 1::2] = 1.0
+    monkeypatch.setattr(ImageManager, "load", lambda *_: {"tensor": noisy})
+    saved = {}
+    monkeypatch.setattr(
+        ImageManager,
+        "save",
+        lambda _self, writer, _path, **_kw: saved.update(array=writer.get_array().copy()),
+    )
+    server._run_job("fix-order-job", data)
+    messages = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    notes = next(m["data"]["notes"] for m in messages if m["type"] == "job_completed")
+    return engine, notes, saved["array"], noise_path, blur_path, primary_path
+
+
+def test_default_fix_order_runs_noise_before_blur_so_noisy_blur_stage_succeeds(
+    tmp_path, monkeypatch, capsys
+):
+    from localsr.core.steps import DEFAULT_FIX_ORDER
+
+    ordered_fixes = [fix for fix in DEFAULT_FIX_ORDER if fix in {"blur", "noise"}]
+    engine, notes, saved, noise_path, blur_path, primary_path = _run_noisy_blur_and_noise_chain(
+        tmp_path, monkeypatch, capsys, ordered_fixes
+    )
+    assert ordered_fixes == ["noise", "blur"]
+    assert engine.calls == [noise_path, blur_path, primary_path]
+    assert "was skipped" not in notes
+    # Primary received Blur's deblurred output (160/255), not Noise's alone (100/255).
+    assert float(engine.inputs[-1].mean()) == pytest.approx(160.0 / 255.0, abs=1e-3)
+    assert int(saved[0, 0, 0]) == 160
+
+
+def test_explicit_blur_before_noise_order_is_preserved_and_noisy_blur_refuses(
+    tmp_path, monkeypatch, capsys
+):
+    engine, notes, saved, noise_path, blur_path, primary_path = _run_noisy_blur_and_noise_chain(
+        tmp_path, monkeypatch, capsys, ["blur", "noise"]
+    )
+    assert engine.calls == [blur_path, noise_path, primary_path]
+    assert "The blur fix (NAFNet GoPro Deblur) was skipped for this image" in notes
+    # Blur was skipped, so primary received Noise's output alone (100/255).
+    assert float(engine.inputs[-1].mean()) == pytest.approx(100.0 / 255.0, abs=1e-3)
+    assert int(saved[0, 0, 0]) == 100

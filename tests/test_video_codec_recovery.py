@@ -160,7 +160,7 @@ def test_automatic_retries_av1_keeps_rendered_frames_and_cleans_partials(
 @pytest.mark.parametrize("codec", ["h264", "hevc"])
 def test_explicit_system_failure_names_a_way_out(tmp_path, codec):
     system = RefusingSystem(SystemCodecsError("Cannot Encode Media"), 2)
-    with pytest.raises(Exception, match="Choose Automatic or AV1 under Advanced > Video format"):
+    with pytest.raises(Exception, match="Choose Automatic or AV1 under Output › Video format"):
         encode_video(
             pictures(),
             str(tmp_path / "out.mp4"),
@@ -309,8 +309,8 @@ def test_cache_limit_stops_retry_and_cleans_partials(monkeypatch, tmp_path):
     system = RefusingSystem(SystemCodecsError("Cannot Encode Media"), 2)
     with pytest.raises(
         Exception,
-        match="The video encoder stopped part-way; run the job again with AV1 under Advanced > Video format",
-    ):
+        match="The video encoder stopped part-way; run the job again with AV1 under Output › Video format",
+    ) as caught:
         encode_video(
             pictures(),
             str(tmp_path / "out.mp4"),
@@ -322,6 +322,8 @@ def test_cache_limit_stops_retry_and_cleans_partials(monkeypatch, tmp_path):
             stream_to_system=True,
             temporary_directory=str(tmp_path),
         )
+    # The job already used Automatic (bug hunt V12): do not suggest choosing it.
+    assert "Choose Automatic" not in str(caught.value)
     assert system.calls == ["hevc"]
     assert not list(tmp_path.iterdir())
 

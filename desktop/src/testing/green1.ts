@@ -6,8 +6,8 @@ import { refreshSnapshot } from '../lib/api';
 
 type User = ReturnType<typeof userEvent.setup>;
 
-/** The link at the foot of a fix's inline options that opens the Model library. */
-export const LIBRARY_LINK = /^(All \d+ models|Open in library)…$/;
+/** The link at the foot of a fix's popover options that opens the Model library. */
+export const LIBRARY_LINK = /^(All \d+ models|Open in (?:the )?library)…$/;
 
 /** Opens the current plan and run controls from the Enhance panel foot. */
 export async function openAdvancedSettings(user: User): Promise<HTMLElement> {
@@ -16,10 +16,28 @@ export async function openAdvancedSettings(user: User): Promise<HTMLElement> {
   return screen.getByRole('group', { name: 'Advanced settings' });
 }
 
-/** Opens the Model library from `Choose others…` on the Upscale section's model line. */
+/** Opens the Model library from the Upscale section's model picker. */
 export async function openUpscalerLibrary(user: User): Promise<HTMLElement> {
-  await user.click(await screen.findByRole('button', { name: 'Choose others…' }));
-  return screen.getByRole('dialog', { name: 'Model library' });
+  const upscale = screen.getByRole('region', { name: 'Upscale' });
+  await user.click(await within(upscale).findByRole('button', { name: /^Upscale model/ }));
+  await user.click(
+    within(screen.getByRole('group', { name: 'Upscale model options' })).getByRole('button', {
+      name: /^All \d+ models…$/,
+    }),
+  );
+  return await screen.findByRole('dialog', { name: 'Model library' });
+}
+
+/** Opens the Model library from the Edit section's model picker. */
+export async function openEditLibrary(user: User): Promise<HTMLElement> {
+  const section = screen.getByRole('region', { name: 'Model plan' });
+  await user.click(await within(section).findByRole('button', { name: /^Edit model/ }));
+  await user.click(
+    within(screen.getByRole('group', { name: 'Edit model options' })).getByRole('button', {
+      name: /^All \d+ models…$/,
+    }),
+  );
+  return await screen.findByRole('dialog', { name: 'Model library' });
 }
 
 /** Takes a model for this job from the library opened by `Choose others…`. */
@@ -54,12 +72,20 @@ export async function openPhotoPreview(user: User): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
 
-/** Content is a select now (Photo, Illustration, Film, Old video), no longer a radio group. */
+/** Content is the app's own menu (Photo, Illustration, Film, Old video): open it and choose. */
 export async function chooseContent(
   user: User,
   value: 'photo' | 'illustration' | 'film' | 'old_video',
 ): Promise<void> {
-  await user.selectOptions(screen.getByRole('combobox', { name: 'Content' }), value);
+  const names = {
+    photo: /^(Photo|Video)/,
+    illustration: /^(Illustration|Animation)/,
+    film: /^Film/,
+    old_video: /^Old video/,
+  } as const;
+  await user.click(screen.getByRole('button', { name: /^Content,/ }));
+  const menu = screen.getByRole('menu', { name: 'Content' });
+  await user.click(within(menu).getByRole('menuitemradio', { name: names[value] }));
 }
 
 /** Opens the inline controls of a selected fix. */
@@ -84,25 +110,26 @@ export function cleanUpGroup(): HTMLElement {
  * options end in the library link.
  */
 export async function openRestoreLibrary(user: User): Promise<HTMLElement> {
-  const own = screen.queryByRole('button', { name: 'Choose others…' });
+  const own = screen.queryByRole('button', { name: /^Upscale model/ });
   if (own) {
-    await user.click(own);
-    return screen.getByRole('dialog', { name: 'Model library' });
+    return await openUpscalerLibrary(user);
   }
   const ticked = [...cleanUpGroup().querySelectorAll<HTMLInputElement>('input:checked')];
   const name = ticked.at(-1)?.closest('label')?.textContent?.trim();
   if (!name) throw new Error('No selected fix for the restore model');
   const options = await openFixOptions(user, name);
   await user.click(within(options).getByRole('button', { name: LIBRARY_LINK }));
-  return screen.getByRole('dialog', { name: 'Model library' });
+  return await screen.findByRole('dialog', { name: 'Model library' });
 }
 
-/** Picks Kandinsky ImageSR 2.0 Q8 from either Upscale's `Choose others…` or Same size's restore library. */
+/** Picks Kandinsky ImageSR 2.0 Q8 from either Upscale's model picker or Same size's restore library. */
 export async function pickKandinskyQ8(user: User): Promise<void> {
-  const library = screen.queryByRole('button', { name: 'Choose others…' })
+  const library = screen.queryByRole('button', { name: /^Upscale model/ })
     ? await openUpscalerLibrary(user)
     : await openRestoreLibrary(user);
-  await user.click(within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }));
+  await user.click(
+    within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ }),
+  );
   await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
 }

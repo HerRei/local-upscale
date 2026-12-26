@@ -129,31 +129,10 @@ STEPS: tuple[StepDefinition, ...] = (
         parameters=(StepParameter(name="audio_denoise", kind="bool", default=False),),
     ),
     StepDefinition(
-        id="blur",
-        media=("image", "video"),
-        phase="restore",
-        order=10,
-        needs_model=True,
-        stage_kind="restore",
-        role="fix",
-        fix_kind="blur",
-        is_fix_stage=True,
-        fix_chip_order=2,
-        supports_mask=True,
-        in_image_pipeline=True,
-        in_recipe_stages=True,
-        label="Blur",
-        row_label="Fix blur",
-        short_name="blur",
-        parameters=(
-            StepParameter(name="strength", kind="number", default=1.0, minimum=0.0, maximum=1.0),
-        ),
-    ),
-    StepDefinition(
         id="jpeg",
         media=("image", "video"),
         phase="restore",
-        order=20,
+        order=10,
         needs_model=True,
         stage_kind="deblock",
         role="fix",
@@ -175,7 +154,7 @@ STEPS: tuple[StepDefinition, ...] = (
         id="noise",
         media=("image", "video"),
         phase="restore",
-        order=30,
+        order=20,
         needs_model=True,
         stage_kind="restore",
         role="fix",
@@ -188,6 +167,27 @@ STEPS: tuple[StepDefinition, ...] = (
         label="Noise",
         row_label="Fix noise",
         short_name="noise",
+        parameters=(
+            StepParameter(name="strength", kind="number", default=1.0, minimum=0.0, maximum=1.0),
+        ),
+    ),
+    StepDefinition(
+        id="blur",
+        media=("image", "video"),
+        phase="restore",
+        order=30,
+        needs_model=True,
+        stage_kind="restore",
+        role="fix",
+        fix_kind="blur",
+        is_fix_stage=True,
+        fix_chip_order=2,
+        supports_mask=True,
+        in_image_pipeline=True,
+        in_recipe_stages=True,
+        label="Blur",
+        row_label="Fix blur",
+        short_name="blur",
         parameters=(
             StepParameter(name="strength", kind="number", default=1.0, minimum=0.0, maximum=1.0),
         ),
@@ -248,6 +248,7 @@ STEPS: tuple[StepDefinition, ...] = (
             # one step may move from the photo, 0 faithful to 8 inventive; 4 is the release
             # default. The engine refuses it on any other upscaler.
             StepParameter(name="creativity", kind="int", default=4, minimum=0, maximum=8),
+            StepParameter(name="fast_preview_decoder", kind="bool", default=False),
         ),
     ),
     StepDefinition(
@@ -348,6 +349,7 @@ STEPS: tuple[StepDefinition, ...] = (
         needs_model=False,
         label="De-flicker",
         stage_label="De-flickering",
+        model_task="flicker",
         parameters=(
             StepParameter(name="deflicker", kind="bool", default=False),
             StepParameter(
@@ -395,6 +397,7 @@ STEPS: tuple[StepDefinition, ...] = (
         label="Deinterlace",
         stage_label="Deinterlacing",
         required_feature="video_deinterlace",
+        model_task="deinterlace",
         parameters=(
             # frame: one frame per frame; field: one per field (double rate); film: inverse
             # telecine of a 3:2 pulldown (29.97 to 23.976 fps); detect: the scan check picks
@@ -428,6 +431,27 @@ STEPS: tuple[StepDefinition, ...] = (
                 default="medium",
                 choices=("light", "medium", "strong"),
             ),
+        ),
+    ),
+    StepDefinition(
+        # RAW denoise (Labs): the first step of a camera RAW photo. It replaces the LibRaw develop
+        # that opens the file (the worker hands it to the loader, core/raw_denoise.py), so it
+        # runs before everything and takes the place of the Noise fix for that photo. The engine
+        # runs its models (RawForge's TreeNet on ONNX Runtime) itself.
+        id="raw_denoise",
+        media=("image",),
+        phase="cleanup",
+        order=1,
+        needs_model=True,
+        in_image_pipeline=True,
+        label="RAW noise",
+        stage_label="Cleaning RAW noise",
+        required_feature="image_raw_denoise",
+        model_task="rawdenoise",
+        parameters=(
+            # The photo's ISO when the file does not say (or says it where LocalSR cannot read
+            # it); left out, the engine reads the file and uses 3200 when it cannot.
+            StepParameter(name="iso", kind="int", minimum=1, maximum=1_000_000, nullable=True),
         ),
     ),
     StepDefinition(
@@ -577,6 +601,7 @@ STEPS: tuple[StepDefinition, ...] = (
         label="Temporal denoise",
         stage_label="Denoising over time",
         required_feature="video_temporal_denoise",
+        model_task="video_denoise",
         parameters=(
             # 0 leaves the frames as they are; higher lets a neighbour count where it matches
             # the frame less well, which removes more noise and risks ghosts behind motion.
@@ -584,7 +609,7 @@ STEPS: tuple[StepDefinition, ...] = (
         ),
     ),
     StepDefinition(
-        # Text (Labs): finds the lines of text in a photo (core/text_recovery.py), makes them
+        # Text: finds the lines of text in a photo (core/text_recovery.py), makes them
         # again from the photo as the main model received it by plain resampling (measured to
         # read back better than the catalog's upscalers), and mixes the result into the main
         # model's by a soft mask and a strength. It runs after the main model and Faces, because
@@ -606,6 +631,7 @@ STEPS: tuple[StepDefinition, ...] = (
         label="Text",
         stage_label="Restoring text",
         required_feature="image_text",
+        model_task="text",
         downloads=("ppocrv4_text_detector",),
         parameters=(
             # 0 leaves the main model's result in the text, 1 replaces it with the faithful one.

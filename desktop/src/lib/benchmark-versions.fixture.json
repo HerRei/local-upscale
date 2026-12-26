@@ -1,0 +1,14 @@
+{
+  "engine_workload_version": "localsr-benchmark-v4",
+  "references": {
+    "localsr-benchmark-v4": { "quick": 0.3591, "best": 7.706, "cleanup": 0.047743 }
+  },
+  "weights": { "quick": 0.42, "best": 0.43, "cleanup": 0.15 },
+  "workload_ids": {
+    "quick": "bench_v4_pulse_64x8",
+    "best": "bench_v4_realplksr_64x28",
+    "cleanup": "bench_v4_cleanup"
+  },
+  "bucket_parts": { "cpu": ["quick", "best", "cleanup"], "gpu": ["quick", "best"], "npu": ["quick"] },
+  "psnr_floor_db": { "gpu": 50.0, "npu": 45.0 }
+}

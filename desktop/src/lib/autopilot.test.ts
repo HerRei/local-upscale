@@ -5,10 +5,12 @@ import {
   confident,
   evidenceSentences,
   findingWords,
+  offerRows,
   runUse,
   sameChange,
   strongestPlace,
   suggestedEntries,
+  suggestionHolds,
   suggestionView,
   type CheckDownload,
   type SuggestionContext,
@@ -102,6 +104,37 @@ describe('the words of a finding', () => {
 });
 
 describe('Found and Suggested (4.1)', () => {
+  it('shows a Strict upscaler with no confident defects', () => {
+    const view = suggestionView(
+      plan({
+        findings: [noise('none')],
+        reason: { code: 'recipe', args: {} },
+        change: {
+          fix: '',
+          model_id: '',
+          strength: 0,
+          look: 'strict',
+          upscaler_model_id: 'hat_s_x4',
+        },
+      }),
+      context(),
+    );
+    expect(view?.suggested).toMatchObject({ change: 'Upscaler: hat_s_x4', use: true });
+  });
+
+  it('shows temporal denoise when the only reading is strong, unsure video noise', () => {
+    const view = suggestionView(
+      plan({
+        findings: [noise('strong', false)],
+        reason: { code: 'recipe', args: {} },
+        change: { fix: '', model_id: '', strength: 0, steps: [{ step: 'temporal_denoise' }] },
+      }),
+      context({ isVideo: true }),
+    );
+    expect(view?.found.text).toMatch(/strong noise/i);
+    expect(view?.suggested).toMatchObject({ change: 'Tick Temporal denoise', use: true });
+  });
+
   it('shows nothing while Suggestions are off, and for no photo', () => {
     expect(suggestionView(undefined, context())).toBeNull();
     expect(
@@ -171,7 +204,7 @@ describe('Found and Suggested (4.1)', () => {
       )!;
     const text = (code: string, args = {}) => offered(code, args).found.text;
     expect(text('several_photos', { count: 3 })).toBe('Not offered: 3 photos selected');
-    expect(text('video')).toBe('Not offered: photos only');
+    expect(text('video')).toBe('Not offered: not a photo or a video');
     expect(text('hdr')).toBe('Not offered: HDR photo');
     expect(text('too_small', { minimum: 96 })).toBe('Not offered: under 96 px');
     expect(text('task', { task: 'restore' })).toBe('Not offered: only in Upscale & restore');
@@ -195,7 +228,7 @@ describe('Found and Suggested (4.1)', () => {
       context(),
     )!.found.tip;
     expect(tip).toBe(
-      'Suggestions are calibrated on single photos with Content on Photo, Preset on Quick or Best, and Size on Same, 2×, or 4×.',
+      'Suggestions are calibrated with Content on Photo, Illustration, Film or Old video, Preset on Quick or Best, and Size on Same, 2×, or 4×.',
     );
   });
 
@@ -222,7 +255,7 @@ describe('Found and Suggested (4.1)', () => {
     )!;
     expect(view.found.text).toBe('No confident finding');
     expect(view.found.tip).toBe(
-      'Checked 9 places for noise and JPEG compression. Blur, low light and other damage are not checked yet.',
+      'Checked 9 places for noise and compression, and the whole photo for blur, low light and halos; none was clear enough to act on.',
     );
     expect(view.suggested).toBeUndefined();
   });
@@ -242,12 +275,10 @@ describe('Found and Suggested (4.1)', () => {
     });
   });
 
-  it('leaves out a time it cannot know, and the ? says why', () => {
+  it('leaves out an unknown time without a misleading explanation', () => {
     const view = suggestionView(plan(), context({ addedSeconds: undefined }))!;
     expect((view.suggested as { cost: string }).cost).toBe('');
-    expect(view.found.tip).toContain(
-      'No time is shown because this model has not been timed on this computer.',
-    );
+    expect(view.found.tip).not.toContain('No time is shown');
     const download = suggestionView(
       plan({ download_bytes: 464_000_000 }),
       context({ addedSeconds: undefined }),
@@ -417,7 +448,7 @@ describe("the check's model is missing (section 6)", () => {
       action: { kind: 'cancel', label: 'Cancel' },
     });
     expect(missing({ phase: 'downloading', percent: 42 })).toMatchObject({
-      text: 'Downloading the check… 42 %',
+      text: 'Downloading the check model… 42%',
       action: { kind: 'cancel', label: 'Cancel' },
     });
     const verifying = missing({ phase: 'verifying' });
@@ -437,7 +468,7 @@ describe("the check's model is missing (section 6)", () => {
     expect(
       missing({ phase: 'failed', message: 'The model server did not deliver this model.' }),
     ).toMatchObject({
-      text: 'Could not download the check.',
+      text: 'Could not download the check model.',
       action: { kind: 'retry_download', label: 'Try again' },
       title: 'The model server did not deliver this model.',
     });
@@ -719,7 +750,7 @@ describe('full 0.7.0 multi-field recipes (photo and video)', () => {
     expect(view.found.tip).toContain(
       'already enlarged, so Same size avoids sharpening artefacts twice',
     );
-    expect(view.found.tip).toContain(
+    expect(view.found.tip).not.toContain(
       'Black-and-white input: tick Colour if you want colourisation.',
     );
     expect(view.suggested).toMatchObject({
@@ -868,5 +899,259 @@ describe('full 0.7.0 multi-field recipes (photo and video)', () => {
         'Content: Old video · Size: 2× · LocalSR Old Video M · Tick Faces · Medium · Scan: Deinterlace · Tick Stabilise (medium) · Tick De-flicker',
       use: true,
     });
+  });
+
+  it('retains the applied card wording for More detail and preserves 1x upscaler entries in preview', () => {
+    const applied = suggestionView(
+      plan({
+        state: 'matches',
+        applied: { media_id: 'a', plan_id: 'md1', kind: 'more_detail', fields: {} },
+      }),
+      recipeContext(),
+    )!;
+    expect(applied.found.text).toBe('More detail in use · redraws fine detail');
+    expect(applied.suggested).toEqual({
+      text: 'More detail in use · redraws fine detail',
+      undo: true,
+    });
+
+    const entriesA: PatchPlanEntry[] = [
+      { name: '4×', key: 'upscale', modelId: 'realplksr_nomoswebphoto_x4' },
+    ];
+    const sameSizeChange = {
+      fix: '',
+      model_id: '',
+      strength: 1,
+      output_scale: 1,
+      upscaler_model_id: 'kandinsky_imagesr_2_q8',
+    };
+    const entriesB = suggestedEntries(entriesA, undefined, sameSizeChange, undefined, (id) =>
+      id === 'kandinsky_imagesr_2_q8' ? 'Kandinsky ImageSR 2.0 Q8' : id,
+    );
+    expect(entriesB).toEqual([
+      {
+        name: 'Upscale Same',
+        modelName: 'Kandinsky ImageSR 2.0 Q8',
+        key: 'upscale',
+        modelId: 'kandinsky_imagesr_2_q8',
+      },
+    ]);
+  });
+
+  it('suggestionHolds matches single-fix and multi-fix applied fields only for the selected photo', () => {
+    const selection = { fix: 'noise' as const, model_id: 'nafnet_sidd_width64' };
+
+    expect(suggestionHolds(selection, undefined, 'a')).toBe(false);
+    expect(
+      suggestionHolds(
+        selection,
+        { media_id: 'a', plan_id: 'p1', fields: { fix: 'noise', model_id: 'nafnet_sidd_width64' } },
+        undefined,
+      ),
+    ).toBe(false);
+    expect(
+      suggestionHolds(
+        selection,
+        { media_id: 'b', plan_id: 'p1', fields: { fix: 'noise', model_id: 'nafnet_sidd_width64' } },
+        'a',
+      ),
+    ).toBe(false);
+
+    // Direct single-fix match.
+    expect(
+      suggestionHolds(
+        selection,
+        { media_id: 'a', plan_id: 'p1', fields: { fix: 'noise', model_id: 'nafnet_sidd_width64' } },
+        'a',
+      ),
+    ).toBe(true);
+    expect(
+      suggestionHolds(
+        selection,
+        { media_id: 'a', plan_id: 'p1', fields: { fix: 'noise', model_id: 'other_model' } },
+        'a',
+      ),
+    ).toBe(false);
+
+    // Multi-fix array match, ignoring malformed entries.
+    expect(
+      suggestionHolds(
+        selection,
+        {
+          media_id: 'a',
+          plan_id: 'p1',
+          fields: {
+            fixes: [
+              null,
+              'bad',
+              { fix: 'blur', model_id: 'nafnet_gopro' },
+              { fix: 'noise', model_id: 'nafnet_sidd_width64' },
+            ],
+          },
+        },
+        'a',
+      ),
+    ).toBe(true);
+    expect(
+      suggestionHolds(
+        { fix: 'jpeg', model_id: 'scunet' },
+        {
+          media_id: 'a',
+          plan_id: 'p1',
+          fields: { fixes: [{ fix: 'noise', model_id: 'nafnet_sidd_width64' }] },
+        },
+        'a',
+      ),
+    ).toBe(false);
+  });
+
+  it('a suggestion never names a coming-soon model', () => {
+    const models = [
+      { model_id: 'nafnet_sidd_width64', availability: 'available' as const },
+      { model_id: 'soon_noise_v2', availability: 'coming_soon' as const },
+      { model_id: 'soon_upscaler_v2', availability: 'coming_soon' as const },
+      { model_id: 'localsr_text_v3', availability: 'coming_soon' as const },
+    ];
+    const withModels = context({
+      models,
+      modelName: (id) => (id === 'soon_noise_v2' ? 'LocalSR Noise v2' : id),
+    });
+
+    const single = suggestionView(
+      plan({ change: { fix: 'noise', model_id: 'soon_noise_v2', strength: 1 } }),
+      withModels,
+    );
+    expect(single?.suggested).toBeUndefined();
+
+    const multiUpscaler = suggestionView(
+      plan({
+        reason: { code: 'recipe', args: {} },
+        change: {
+          fix: '',
+          model_id: '',
+          strength: 0,
+          upscaler_model_id: 'soon_upscaler_v2',
+          output_scale: 4,
+        },
+      }),
+      withModels,
+    );
+    expect(multiUpscaler?.suggested).toBeUndefined();
+
+    const multiStep = suggestionView(
+      plan({
+        reason: { code: 'recipe', args: {} },
+        change: {
+          fix: '',
+          model_id: '',
+          strength: 0,
+          steps: [{ step: 'text', model_id: 'localsr_text_v3' }],
+        },
+      }),
+      withModels,
+    );
+    expect(multiStep?.suggested).toBeUndefined();
+
+    // Available models still suggest normally.
+    const normal = suggestionView(plan(), withModels);
+    expect(normal?.suggested).toMatchObject({
+      change: 'Tick Noise · nafnet_sidd_width64 · Full',
+      use: true,
+    });
+  });
+
+  it('is not offered for Astro content with the astro message and existing tip', () => {
+    const astro = suggestionView(
+      plan({
+        check: 'not_offered',
+        state: 'none',
+        reason: { code: 'not_photo', args: { content: 'astro' } },
+      }),
+      recipeContext(),
+    )!;
+    expect(astro.found.text).toBe('Not offered: astro photos are not checked');
+    expect(astro.found.tip).toContain('Suggestions are calibrated');
+  });
+
+  it('offers are listed in a fixed order and leave out ticked rows', () => {
+    const withOffers = plan({
+      offers: [
+        { step: 'dereflect', code: 'glass', args: {} },
+        { step: 'repair', code: 'marks_found', args: { count: 14 } },
+        { step: 'colour', code: 'monochrome', args: {} },
+      ],
+    });
+    const rows = offerRows(withOffers, {
+      ...recipeContext(),
+      features: ['image_repair', 'image_dereflect'],
+      colourModelName: 'DDColor',
+      dereflectModelName: 'WindowSeat · Medium',
+    });
+    expect(rows.map((entry) => entry.step)).toEqual(['colour', 'repair', 'dereflect']);
+    expect(rows.map((entry) => entry.label)).toEqual([
+      'Colour · black-and-white photo',
+      'Dust & scratches · 14 marks',
+      'Reflections · looks taken through glass',
+    ]);
+    expect(rows.map((entry) => entry.defaultValue)).toEqual([
+      'DDColor',
+      '14 marks',
+      'WindowSeat · Medium',
+    ]);
+    expect(rows.map((entry) => entry.title)).toEqual([
+      "Colours are the model's guess.",
+      'The found marks are painted for you. Check them before you start.',
+      'Slow, and needs the editing runtime.',
+    ]);
+
+    const singular = offerRows(
+      plan({ offers: [{ step: 'repair', code: 'marks_found', args: { count: 1 } }] }),
+      { ...recipeContext(), features: ['image_repair'] },
+    );
+    expect(singular[0]?.label).toBe('Dust & scratches · 1 mark');
+    expect(singular[0]?.defaultValue).toBe('1 mark');
+
+    const filtered = offerRows(withOffers, {
+      ...recipeContext({
+        ticked: new Map([['colour', { model_id: 'ddcolor', strength: 1 }]]),
+        tickedSteps: new Set(['repair']),
+      }),
+      features: ['image_repair', 'image_dereflect'],
+      colourModelName: 'DDColor',
+      dereflectModelName: 'WindowSeat · Medium',
+    });
+    expect(filtered.map((entry) => entry.step)).toEqual(['dereflect']);
+
+    const missingCapabilities = offerRows(withOffers, {
+      ...recipeContext(),
+      features: [],
+      colourModelName: null,
+      dereflectModelName: null,
+    });
+    expect(missingCapabilities).toEqual([]);
+  });
+
+  it('the colour sentence is no longer in the tip', () => {
+    const view = suggestionView(
+      plan({
+        findings: [
+          {
+            defect: 'content',
+            level: 'none',
+            severity: 0,
+            sure: true,
+            evidence: { kind: 'photo', monochrome: true, tone: 'neutral' },
+          },
+          noise('strong'),
+        ],
+        reason: { code: 'recipe', args: { content: 'photo', scale: 4 } },
+        notes: [{ code: 'colour_offer', args: {} }],
+        offers: [{ step: 'colour', code: 'monochrome', args: {} }],
+      }),
+      recipeContext(),
+    )!;
+    expect(view.found.tip).not.toContain(
+      'Black-and-white input: tick Colour if you want colourisation.',
+    );
   });
 });

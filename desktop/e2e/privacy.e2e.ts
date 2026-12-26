@@ -8,7 +8,7 @@ test('first launch setup screens @visual', async ({ page }) => {
   await expect(setup).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   await expect(page).toHaveScreenshot('setup-privacy-dark.png');
-  await setup.getByRole('button', { name: 'About Offer to report crashes' }).focus();
+  await setup.getByRole('button', { name: 'About Offer to report crashes' }).click();
   await expect(page).toHaveScreenshot('setup-privacy-tip-dark.png');
   await setup.getByRole('button', { name: 'Continue' }).click();
   await expect(page).toHaveScreenshot('setup-look-dark.png');
@@ -39,7 +39,7 @@ test('first launch setup previews live, saves choices, and persists across reloa
     .getByRole('switch', { name: 'Check for updates when LocalSR starts', exact: true })
     .uncheck();
   await setup
-    .getByRole('switch', { name: 'Send an anonymous count with each update check', exact: true })
+    .getByRole('switch', { name: 'Send an anonymous daily count with update checks', exact: true })
     .uncheck();
   await setup.getByRole('switch', { name: 'Offer to report crashes', exact: true }).uncheck();
   await setup.getByRole('button', { name: 'Continue' }).click();
@@ -117,7 +117,7 @@ test('every tip opens inside the dialog', async ({ page }) => {
   for (let step = 1; step <= 2; step++) {
     const tips = setup.locator('.help-tip');
     for (let i = 0; i < (await tips.count()); i++) {
-      await tips.nth(i).focus();
+      await tips.nth(i).click();
       const box = await setup.locator('.help-tip-text:visible').boundingBox();
       const dialog = await setup.boundingBox();
       expect(
@@ -128,6 +128,7 @@ test('every tip opens inside the dialog', async ({ page }) => {
           box.x + box.width <= dialog.x + dialog.width &&
           box.y + box.height <= dialog.y + dialog.height,
       ).toBeTruthy();
+      await page.keyboard.press('Escape');
     }
     if (step === 1) await setup.getByRole('button', { name: 'Continue' }).click();
   }

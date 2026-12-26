@@ -6,10 +6,11 @@
    */
   import { onMount } from 'svelte';
   import HelpTip from './HelpTip.svelte';
+  import { formatNumber, t } from './lib/i18n';
   import { brushModes, type BrushModeOption, type RepairStroke } from './lib/maskPaint';
 
   export let mode: RepairStroke['mode'];
-  export let modes: readonly BrushModeOption[] = brushModes({ kind: 'repair' });
+  export let modes: readonly BrushModeOption[] | undefined = undefined;
   /** Brush width in source pixels. */
   export let size: number;
   export let limits: { min: number; max: number };
@@ -38,6 +39,8 @@
 
   onMount(() => paintButton?.focus());
 
+  $: activeModes = modes ?? brushModes({ kind: 'repair' }, mac, $t);
+
   function modeKey(event: KeyboardEvent): void {
     const step =
       event.key === 'ArrowRight' || event.key === 'ArrowDown'
@@ -49,9 +52,9 @@
     event.preventDefault();
     const at = Math.max(
       0,
-      modes.findIndex((option) => option.mode === mode),
+      activeModes.findIndex((option) => option.mode === mode),
     );
-    const next = modes[(at + step + modes.length) % modes.length];
+    const next = activeModes[(at + step + activeModes.length) % activeModes.length];
     onMode(next.mode);
     const group = (event.currentTarget as HTMLElement).closest('[role="radiogroup"]');
     group?.querySelector<HTMLButtonElement>(`[data-mode="${next.mode}"]`)?.focus();
@@ -66,8 +69,8 @@
   on:pointerdown|stopPropagation
   on:wheel|stopPropagation
 >
-  <div class="seg-inline paint-mode" role="radiogroup" aria-label="Brush">
-    {#each modes as option, index (option.mode)}
+  <div class="seg-inline paint-mode" role="radiogroup" aria-label={$t('paint.bar.brushAria')}>
+    {#each activeModes as option, index (option.mode)}
       {#if index === 0}
         <button
           bind:this={paintButton}
@@ -75,60 +78,72 @@
           role="radio"
           data-mode={option.mode}
           aria-checked={mode === option.mode}
+          tabindex={mode === option.mode ? 0 : -1}
           class:active={mode === option.mode}
           title={option.title}
           on:keydown={modeKey}
-          on:click={() => onMode(option.mode)}>{option.label}</button
+          on:click={() => onMode(option.mode)}
         >
+          {option.label}
+        </button>
       {:else}
         <button
           type="button"
           role="radio"
           data-mode={option.mode}
           aria-checked={mode === option.mode}
+          tabindex={mode === option.mode ? 0 : -1}
           class:active={mode === option.mode}
           title={option.title}
           on:keydown={modeKey}
-          on:click={() => onMode(option.mode)}>{option.label}</button
+          on:click={() => onMode(option.mode)}
         >
+          {option.label}
+        </button>
       {/if}
     {/each}
   </div>
   <span class="paint-size">
     <input
       type="range"
-      aria-label="Brush size"
-      title="Brush size · [ and ]"
+      aria-label={$t('paint.bar.brushSizeAria')}
+      title={$t('paint.bar.brushSizeTitle')}
       min={limits.min}
       max={limits.max}
       step="0.1"
       value={size}
       on:input={(event) => onSize(Number(event.currentTarget.value))}
     />
-    <span class="paint-size-text">{Math.round(size)} px</span>
+    <span class="paint-size-text">{formatNumber(Math.round(size), { useGrouping: false })} px</span>
   </span>
   <button
     type="button"
     class="paint-action"
-    title={mac ? 'Undo · ⌘Z' : 'Undo · Ctrl+Z'}
+    title={mac ? $t('paint.bar.undoTitleMac') : $t('paint.bar.undoTitleOther')}
     disabled={!canUndo}
-    on:click={onUndo}>Undo</button
+    on:click={onUndo}
   >
+    {$t('paint.bar.undo')}
+  </button>
   <button
     type="button"
     class="paint-action"
-    title="Take your paint off this photo"
+    title={$t('paint.bar.clearTitle')}
     disabled={!canClear}
-    on:click={onClear}>Clear</button
+    on:click={onClear}
   >
+    {$t('paint.bar.clear')}
+  </button>
   {#if onInvert}
     <button
       type="button"
       class="paint-action"
-      title="Swap painted and unpainted"
+      title={$t('paint.bar.invertTitle')}
       disabled={!canInvert}
-      on:click={onInvert}>Invert</button
+      on:click={onInvert}
     >
+      {$t('paint.bar.invert')}
+    </button>
   {/if}
   <span class="paint-slot"><slot /></span>
   {#if onPreview}
@@ -136,17 +151,21 @@
       type="button"
       class="paint-action"
       disabled={Boolean(previewBlocked)}
-      title={previewBlocked || 'Ends painting and shows the fill on the photo'}
-      on:click={onPreview}>Preview</button
+      title={previewBlocked || $t('paint.bar.previewTitle')}
+      on:click={onPreview}
     >
+      {$t('statusBar.preview')}
+    </button>
   {/if}
   <span class="paint-tail">
     <HelpTip label={name} text={tip} />
     <button
       type="button"
       class="button primary compact paint-done"
-      title="Finish painting · Esc"
-      on:click={onDone}>Done</button
+      title={$t('paint.bar.doneTitle')}
+      on:click={onDone}
     >
+      {$t('settings.footer.done')}
+    </button>
   </span>
 </div>

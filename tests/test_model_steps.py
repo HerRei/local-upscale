@@ -496,9 +496,20 @@ def test_the_registry_keeps_models_and_alpha_on_step_stages_only():
     primary, face = PHASES.index("primary"), PHASES.index("face")
     for step in STEPS:
         if step.model_task is not None:
-            # Dust & scratches and Remove objects name a task and still run without a model.
-            assert is_step_stage(step) and is_model_step_stage(step) == step.needs_model, step.id
-            assert step.needs_model or step.id in ("repair", "remove"), step.id
+            # Optional-model steps (Contract C3 + Remove objects) name a task and still run
+            # without a model; deflicker is configured outside `in_image_pipeline` on video jobs.
+            if step.id != "deflicker":
+                assert is_step_stage(step) and is_model_step_stage(step) == step.needs_model, (
+                    step.id
+                )
+            assert step.needs_model or step.id in (
+                "repair",
+                "remove",
+                "text",
+                "deinterlace",
+                "temporal_denoise",
+                "deflicker",
+            ), step.id
         if step.output_alpha:
             assert is_step_stage(step) and step.media == ("image",), step.id
         if is_step_stage(step):

@@ -36,9 +36,12 @@ def test_every_catalog_model_has_a_role_and_a_stage() -> None:
         if ModelPurpose.DIAGNOSIS in model.purposes:
             assert model.stage_kind == "diagnosis" and not model.fixes and not model.content
             continue
-        assert model.stage_kind in {"upscale", "deblock", "restore", "face_restore"}, model.model_id
+        if ModelPurpose.RAWDENOISE in model.purposes:
+            assert model.stage_kind == "rawdenoise" and not model.fixes and not model.content
+            continue
+        assert model.stage_kind in {"upscale", "deblock", "restore"}, model.model_id
         if model.native_scale > 1:
-            assert model.stage_kind in {"upscale", "face_restore"}
+            assert model.stage_kind == "upscale"
         else:
             assert model.stage_kind in {"deblock", "restore"}
             assert model.fixes, f"{model.model_id} must serve at least one Fix chip"
@@ -58,9 +61,9 @@ def test_rights_status_is_separate_from_support_tier() -> None:
     by_id = {entry["model_id"]: entry for entry in manifest["models"]}
     assert manifest["schema_version"] == 4
 
-    # Labs models with verified rights stay preset-eligible; Labs is validation only.
+    # The Best preset's model is supported; Labs is validation only, separate from rights.
     best = by_id["realplksr_nomoswebphoto_x4"]
-    assert best["support_tier"] == "labs"
+    assert best["support_tier"] == "supported"
     assert best["rights_status"] == "attribution"
     assert best["automated_download_allowed"] is True
 
@@ -74,20 +77,34 @@ def test_rights_status_is_separate_from_support_tier() -> None:
     assert lowlight["automated_download_allowed"] is True and lowlight["preset_eligible"] is False
     assert lowlight["purposes"] == ["lowlight"] and lowlight["stage"] == "lowlight"
 
+    # RAW denoise is a Labs step too; its models are MIT and verified, and never a preset pick.
+    for model_id in (
+        "rawdenoise_treenet",
+        "rawdenoise_treenet_xtrans",
+    ):
+        rawdenoise = by_id[model_id]
+        assert rawdenoise["support_tier"] == "labs" and rawdenoise["rights_status"] == "verified"
+        assert rawdenoise["preset_eligible"] is False and rawdenoise["stage"] == "rawdenoise"
+        assert rawdenoise["purposes"] == ["rawdenoise"]
+
     for entry in manifest["models"]:
         assert entry["display_name"] and " — " not in entry["display_name"]
         assert "4x" not in entry["display_name"]
         assert entry["role"]
+        assert entry["availability"] in {"available", "coming_soon"}
         assert entry["stage"] in {
             "upscale",
             "deblock",
             "restore",
-            "face_restore",
+            "rawdenoise",
             "background",
             "inpaint",
             "lowlight",
             "face_recovery",
             "diagnosis",
+            "text",
+            "astro",
+            "raw",
         }
         assert set(entry["fixes"]) <= {"noise", "jpeg", "blur", "colour"}
         assert set(entry["content"]) <= {
@@ -96,8 +113,13 @@ def test_rights_status_is_separate_from_support_tier() -> None:
             "film",
             "old_video",
             "face",
+            "scans",
+            "astro",
+            "raw",
         }
         assert entry["rights_status"] in {"verified", "attribution", "unresolved", "non_commercial"}
+    for entry in manifest["step_downloads"]:
+        assert entry["stage"] != "face_restore", entry["model_id"]
 
 
 def test_every_desktop_catalog_entry_has_a_source_and_license_name() -> None:
@@ -178,3 +200,38 @@ def test_relative_time_is_a_measured_weight_that_defaults_to_not_measured() -> N
     exported = {entry["model_id"]: entry for entry in build_manifest()["models"]}
     assert exported["hat_s_x4"]["relative_time"] == CATALOG_BY_ID["hat_s_x4"].relative_time
     assert all("relative_time" in entry for entry in exported.values())
+
+
+def test_export_desktop_catalog_check_catches_stale_en_locale_model_copy(tmp_path: Path) -> None:
+    import json
+    import subprocess
+    import sys
+
+    en_source = ROOT / "desktop" / "src" / "locales" / "en.json"
+    en_data = json.loads(en_source.read_text(encoding="utf-8"))
+    en_data["modelCatalog.span_photo_x4.description"] = "Stale English description."
+    stale_en = tmp_path / "en.json"
+    stale_en.write_text(json.dumps(en_data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "export_desktop_catalog.py"),
+            "--check",
+            "--en-locale",
+            str(stale_en),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "modelCatalog.span_photo_x4.description" in result.stderr
+
+    ok = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "export_desktop_catalog.py"), "--check"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok.returncode == 0, ok.stderr

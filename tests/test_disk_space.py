@@ -29,6 +29,7 @@ from localsr.core.pipeline import PipelineStage, PipelineStageError
 from localsr.worker.image_job import ImageJobRunner
 
 GB = 1_000_000_000
+SYSTEM_FLOOR = (3 if sys.platform == "win32" else 8) * GB
 
 
 @pytest.fixture(autouse=True)
@@ -53,6 +54,40 @@ def test_a_phone_photo_at_4x_png_needs_the_memmap_and_the_encoded_file():
     assert need.total == 1_173_856_576
     # Two photos on the volume at once; the final name is a link to the encoded file.
     assert need.in_flight(2) == 2_347_713_152
+
+
+@pytest.mark.parametrize("free", [7_900_000_000, 3_100_000_000])
+def test_small_windows_photo_fits_on_a_nearly_full_system_drive(tmp_path, monkeypatch, free):
+    source = tmp_path / "photo.jpg"
+    rng = np.random.default_rng(279)
+    Image.fromarray(rng.integers(0, 256, (400, 400, 3), dtype=np.uint8)).save(source, quality=80)
+    assert 90_000 <= source.stat().st_size <= 120_000
+    with Image.open(source) as photo:
+        width, height = photo.size
+    monkeypatch.setattr(disk_space.sys, "platform", "win32")
+    monkeypatch.setattr(disk_space, "volume_of", lambda _folder: volume(free, total=256 * GB))
+    disk_space.require_image_room(
+        {
+            "output_path": str(tmp_path / "result.png"),
+            "scratch_directory": str(tmp_path / "scratch"),
+            "output_format": "png",
+        },
+        width,
+        height,
+        scale=4,
+    )
+
+
+def test_large_windows_video_cannot_consume_the_system_reserve(tmp_path, monkeypatch):
+    free = 7_900_000_000
+    monkeypatch.setattr(disk_space.sys, "platform", "win32")
+    monkeypatch.setattr(disk_space, "volume_of", lambda _folder: volume(free, total=256 * GB))
+    # Four minutes of 4K at 30 fps fits in the raw free space, but would leave under 3 GB.
+    assert free - 3 * GB < disk_space.video_bytes(3840, 2160, 7200) < free
+    with pytest.raises(DiskFullError, match="must stay free"):
+        disk_space.require_video_room(
+            {"output_video_path": str(tmp_path / "result.mp4")}, 3840, 2160, 7200
+        )
 
 
 def _batch_total(need, encoders):
@@ -98,10 +133,10 @@ def test_every_format_has_its_own_bound_and_alpha_adds_to_the_ones_that_keep_it(
 @pytest.mark.parametrize(
     ("facts", "reserve"),
     [
-        # The system volume keeps 8 GB free, whatever its size.
-        (volume(0, total=500 * GB, system=True), 8 * GB),
-        (volume(0, total=60 * GB, system=True), 8 * GB),
-        (volume(0, total=100 * GB, system=True), 8 * GB),
+        # The system volume keeps the platform's fixed floor, whatever its size.
+        (volume(0, total=500 * GB, system=True), SYSTEM_FLOOR),
+        (volume(0, total=60 * GB, system=True), SYSTEM_FLOOR),
+        (volume(0, total=100 * GB, system=True), SYSTEM_FLOOR),
         # Any other volume keeps 1 GB.
         (volume(0, total=4000 * GB, system=False), 1 * GB),
     ],
@@ -112,7 +147,7 @@ def test_the_reserve_protects_the_system_volume_more_than_others(facts, reserve)
 
 def test_a_job_fits_when_its_need_stays_inside_free_space_minus_the_reserve(tmp_path):
     need = 1_173_856_576
-    free = need + 8 * GB
+    free = need + SYSTEM_FLOOR
     require_room([(tmp_path, need)], lookup=lambda _folder: volume(free))
     with pytest.raises(DiskFullError):
         require_room([(tmp_path, need)], lookup=lambda _folder: volume(free - 1))
@@ -122,23 +157,25 @@ def test_a_job_fits_when_its_need_stays_inside_free_space_minus_the_reserve(tmp_
 
 def test_the_refusal_is_one_sentence_naming_the_folder_the_need_and_what_is_free(tmp_path):
     folder = tmp_path / "Pictures"
+    free = 2_700_000_000 if sys.platform == "win32" else 4_700_000_000
     with pytest.raises(DiskFullError) as caught:
         require_room(
             [(folder / ".localsr-job-abc", 1_173_856_576)],
-            lookup=lambda _folder: volume(4_700_000_000),
+            lookup=lambda _folder: volume(free),
         )
     text = str(caught.value)
     assert text == (
-        f'Not enough free disk space in "{folder}": about 1.2 GB is needed, but only 4.7 GB is '
-        "free, and 8.0 GB must stay free so the computer keeps working."
+        f'Not enough free disk space in "{folder}": about 1.2 GB is needed, '
+        f"but only {free / GB:.1f} GB is free, and {SYSTEM_FLOOR / GB:.1f} GB "
+        "must stay free so the computer keeps working."
     )
     assert "\n" not in text and "Errno" not in text
 
 
 def test_files_on_one_volume_add_up_and_files_on_two_volumes_do_not(tmp_path):
-    one = lambda _folder: volume(10 * GB + 30, total=100 * GB, device=1)  # noqa: E731
+    one = lambda _folder: volume(SYSTEM_FLOOR + 10 * GB + 30, total=100 * GB, device=1)  # noqa: E731
     require_room([(tmp_path, 10), (tmp_path / "a", 20)], lookup=one)
-    # 8 GB reserve + 10 GB: the two claims together exceed what one volume has.
+    # Room above the reserve for either claim, but not both on the same volume.
     with pytest.raises(DiskFullError):
         require_room([(tmp_path, 10 * GB), (tmp_path / "a", 10 * GB)], lookup=one)
     by_folder = lambda folder: (  # noqa: E731
@@ -346,7 +383,7 @@ def test_a_photo_batch_runs_with_fewer_encoders_when_the_usual_ones_do_not_fit(
     runner, emitted = _batch_runner(tmp_path)
     need = image_need(3024, 4032, 4, None, "png", False)
     # Room, above the reserve, for the memmaps and files of two encoders but not of three.
-    free = _batch_total(need, 2) + 8 * GB
+    free = _batch_total(need, 2) + SYSTEM_FLOOR
     monkeypatch.setattr(
         disk_space, "disk_usage", lambda _path: shutil._ntuple_diskusage(500 * GB, 0, free)
     )
@@ -355,6 +392,8 @@ def test_a_photo_batch_runs_with_fewer_encoders_when_the_usual_ones_do_not_fit(
 
 
 def test_a_photo_batch_gives_its_photos_back_when_not_even_one_encoder_fits(tmp_path, monkeypatch):
+    # The arithmetic below is about encoders: the reserve is pinned at 1 GB.
+    monkeypatch.setenv("LOCALSR_DISK_RESERVE_BYTES", str(1 * GB))
     info = NormalizedModelInfo("Test", 4, 3, 3, True, False, 1, 1, "m.pth", [])
     jobs = _batch_jobs(tmp_path)
     runner, emitted = _batch_runner(tmp_path)
@@ -383,6 +422,8 @@ def test_a_batch_of_unreadable_photos_is_left_to_fail_on_its_own(tmp_path):
 
 def test_photo_batch_disk_check_inspects_every_jobs_volumes(tmp_path, monkeypatch):
     """A tight volume on jobs[1] (output or scratch) must throttle or refuse the batch."""
+    # The arithmetic below is about encoders: the reserve is pinned at 1 GB.
+    monkeypatch.setenv("LOCALSR_DISK_RESERVE_BYTES", str(1 * GB))
     info = NormalizedModelInfo("Test", 4, 3, 3, True, False, 1, 1, "m.pth", [])
     vol_big = tmp_path / "big"
     vol_tight = tmp_path / "tight"
@@ -427,6 +468,8 @@ def test_photo_batch_disk_check_inspects_every_jobs_volumes(tmp_path, monkeypatc
 
 def test_photo_batch_disk_check_measures_raw_and_heic_batches(tmp_path, monkeypatch):
     """RAW and macOS HEIC batches are measured instead of skipping require_room."""
+    # The arithmetic below is about encoders: the reserve is pinned at 1 GB.
+    monkeypatch.setenv("LOCALSR_DISK_RESERVE_BYTES", str(1 * GB))
     import os
     import subprocess
     import sys
@@ -489,7 +532,7 @@ def test_a_video_needs_two_encoded_files_and_a_master_when_another_program_encod
     assert disk_space.video_bytes(3840, 2160, 1800, master=True) == 2 * encoded + 13_436_928_000
 
 
-def test_the_desktop_host_mirror_agrees_with_the_shared_cases():
+def test_the_desktop_host_mirror_agrees_with_the_shared_cases(monkeypatch):
     """The Rust mirror (desktop/src-tauri/src/disk_room.rs) is tested against the same file."""
     path = Path(__file__).parent / "fixtures" / "disk_estimate_cases.json"
     cases = json.loads(path.read_text(encoding="utf-8"))
@@ -505,7 +548,19 @@ def test_the_desktop_host_mirror_agrees_with_the_shared_cases():
         )
         assert (need.scratch, need.encoded) == (case["scratch"], case["encoded"])
     for case in cases["reserves"]:
-        assert reserve_for(volume(0, case["total"], case["system"])) == case["reserve"]
+        facts = volume(0, case["total"], case["system"])
+        with monkeypatch.context() as platform:
+            platform.setattr(disk_space.sys, "platform", "darwin")
+            assert reserve_for(facts) == case["reserve"]
+            platform.setattr(disk_space.sys, "platform", "win32")
+            assert reserve_for(facts) == case["windows_reserve"]
+    for case in cases["scaled_reserves"]:
+        facts = volume(0, case["total"], case["system"])
+        with monkeypatch.context() as platform:
+            platform.setattr(disk_space.sys, "platform", "darwin")
+            assert reserve_for(facts, case["need"]) == case["reserve"]
+            platform.setattr(disk_space.sys, "platform", "win32")
+            assert reserve_for(facts, case["need"]) == case["windows_reserve"]
     for case in cases["videos"]:
         got = disk_space.video_bytes(case["width"], case["height"], case["frames"], case["master"])
         assert got == case["bytes"]
@@ -561,13 +616,13 @@ def test_a_route_the_engine_gave_up_is_a_note_on_the_finished_result(tmp_path):
 def test_low_step_room_judges_headroom_above_the_volume_reserve(tmp_path, monkeypatch):
     assert (
         disk_space.low_step_room(
-            tmp_path, lookup=lambda _p: Volume(1, 8_999_999_999, 500 * GB, system=True)
+            tmp_path, lookup=lambda _p: Volume(1, SYSTEM_FLOOR + GB - 1, 500 * GB, system=True)
         )
         is True
     )
     assert (
         disk_space.low_step_room(
-            tmp_path, lookup=lambda _p: Volume(1, 9_000_000_000, 500 * GB, system=True)
+            tmp_path, lookup=lambda _p: Volume(1, SYSTEM_FLOOR + GB, 500 * GB, system=True)
         )
         is False
     )
@@ -786,3 +841,134 @@ def test_available_bytes_on_macos_uses_real_corefoundation_for_home(monkeypatch)
     assert isinstance(available, int) and available > 0
     assert cf_free >= statvfs_free - GB
     assert available >= statvfs_free - GB
+
+
+def test_fits_save_memory_rejects_reported_large_case_and_admits_normal_case(tmp_path, monkeypatch):
+    import psutil
+
+    gib = 1024**3
+    large_w, large_h = 24_000, 16_000
+    large_px = large_w * large_h
+
+    # At least the three identifiable 32-bit float RGB copies (13.824 GB) must be budgeted.
+    large_need = disk_space.save_memory_bytes(large_px, large_px, "fits", bit_depth=16)
+    assert large_need >= 36 * large_px
+    # Source-plane work is still counted when downscaling from a large native output.
+    resized_need = disk_space.save_memory_bytes(large_px, 6_000 * 4_000, "fits", bit_depth=16)
+    assert resized_need > disk_space.save_memory_bytes(
+        6_000 * 4_000, 6_000 * 4_000, "fits", bit_depth=16
+    )
+
+    with pytest.raises(ValueError, match="needs about .* GB of memory.*8 GB"):
+        disk_space.require_save_memory(
+            "fits", large_px, large_w, large_h, bit_depth=16, total_memory=8 * gib
+        )
+
+    # Normal-sized FITS outputs fit on an 8 GiB computer.
+    disk_space.require_save_memory(
+        "fits", 4096 * 4096, 4096, 4096, bit_depth=16, total_memory=8 * gib
+    )
+    disk_space.require_save_memory(
+        "fits", 8000 * 6000, 8000, 6000, bit_depth=16, total_memory=8 * gib
+    )
+
+    # End-to-end admission through require_image_room refuses 6000x4000 @ 4x without allocating.
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=8 * gib))
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    base = {
+        "output_path": str(out_dir / "result.fits"),
+        "scratch_directory": str(scratch),
+        "output_temporary_directory": str(scratch),
+        "output_format": "fits",
+        "output_bit_depth": 16,
+    }
+    with pytest.raises(ValueError, match="needs about .* GB of memory.*8 GB"):
+        disk_space.require_image_room(base, 6000, 4000, scale=4)
+    disk_space.require_image_room(base, 2048, 2048, scale=2)
+
+
+def test_streamed_prores_hq_reserves_two_high_bitrate_outputs(tmp_path, monkeypatch):
+    claims = []
+    monkeypatch.setattr(disk_space, "require_room", claims.extend)
+    pixels = 1920 * 1080 * 300
+    disk_space.require_video_room(
+        {"output_video_path": str(tmp_path / "result.mov"), "video_codec": "prores_hq"},
+        1920,
+        1080,
+        300,
+    )
+    # At around 220 Mbit/s for 1080p30, reserve half a byte per pixel for each copy.
+    assert claims == [(tmp_path, pixels + 2 * (1 << 20))]
+
+
+@pytest.mark.parametrize("bit_depth,per_copy", [(8, 0.9), (10, 1.125)])
+def test_ffv1_reserves_two_lossless_copies(tmp_path, monkeypatch, bit_depth, per_copy):
+    # GUI test R2 B2-06: a 3x FFV1 export of 240 frames at 960x540 was let through with
+    # "about 15 MB" and ran out of room at the final mux: the file reached 19 MB before the
+    # mux needed a second copy. FFV1 is lossless, so the lossy 1/20 byte per pixel is no
+    # bound; reserve what a lossless master takes, twice.
+    claims = []
+    monkeypatch.setattr(disk_space, "require_room", claims.extend)
+    disk_space.require_video_room(
+        {
+            "output_video_path": str(tmp_path / "result.mkv"),
+            "video_codec": "ffv1",
+            "video_bit_depth": bit_depth,
+        },
+        960,
+        540,
+        240,
+    )
+    pixels = 960 * 540 * 240
+    assert claims == [(tmp_path, 2 * int(pixels * per_copy) + 2 * (1 << 20))]
+    assert claims[0][1] > 2 * 19_000_000
+
+
+def test_a_small_data_volume_takes_a_small_job(monkeypatch):
+    """A2-12: a USB stick or SD card only needs room for the files, not the 1 GB a
+    data volume keeps without a known job; the system volume keeps its full reserve."""
+    monkeypatch.delenv("LOCALSR_DISK_RESERVE_BYTES", raising=False)
+    stick = volume(34_000_000, 32 * 1024 * 1024, False)
+    require_room([("/stick", 2_000_000)], lookup=lambda _folder: stick)
+    with pytest.raises(DiskFullError, match="38 MB must stay free"):
+        require_room([("/stick", 152_000_000)], lookup=lambda _folder: stick)
+    system = volume(34_000_000, 500_000_000_000, True)
+    with pytest.raises(DiskFullError):
+        require_room([("/home", 2_000_000)], lookup=lambda _folder: system)
+
+
+def test_require_image_room_enforces_max_edge_and_one_gigapixel_output_cap(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import psutil
+
+    gib = 1024**3
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=512 * gib))
+    monkeypatch.setattr(disk_space, "require_room", lambda _claims: None)
+
+    base = {
+        "output_path": str(tmp_path / "huge.png"),
+        "output_format": "png",
+        "output_bit_depth": 8,
+    }
+    # Edge > 65,535 (66,000 x 16,000 = 1.056 GP and width > MAX_EDGE).
+    with pytest.raises(ValueError, match="larger than LocalSR writes"):
+        disk_space.require_image_room(base, 16_500, 1_000, scale=4)
+
+    # Both edges <= 65,535, but total pixels > 1,000,000,000 (36,000 x 32,000 = 1.152 GP).
+    with pytest.raises(ValueError, match="larger than LocalSR writes"):
+        disk_space.require_image_room(base, 9_000, 8_000, scale=4)
+
+    # Fallback 8-bit TIFF BigTIFF check still takes priority when LOCALSR_TIFF_FAST=0.
+    monkeypatch.setenv("LOCALSR_TIFF_FAST", "0")
+    tiff_data = {
+        "output_path": str(tmp_path / "huge.tif"),
+        "output_format": "tif",
+        "output_bit_depth": 8,
+        "target_pixels": [32_000, 35_000],
+    }
+    with pytest.raises(ValueError, match="BigTIFF"):
+        disk_space.require_image_room(tiff_data, 8_000, 8_750, scale=4, alpha=True)

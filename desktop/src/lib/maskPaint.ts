@@ -1,3 +1,5 @@
+import { generativeLimitPercent, REMOVE_GENERATIVE_LIMIT } from './fixRows';
+import { formatNumber, translate, type Translator } from './i18n';
 import { STEPS, type StepDefinition } from './steps';
 import type { Size } from './viewport';
 
@@ -49,16 +51,16 @@ export function targetStep(target: PaintTarget): string {
 }
 
 /** The bar's accessible name: `Dust & scratches`, `Remove objects`, `Text`, `Noise: area`. */
-export function targetName(target: PaintTarget): string {
+export function targetName(target: PaintTarget, tr: Translator = translate): string {
   switch (target.kind) {
     case 'repair':
-      return 'Dust & scratches';
+      return tr('modelCatalog.step.repair');
     case 'remove':
-      return 'Remove objects';
+      return tr('modelCatalog.step.remove');
     case 'text':
-      return 'Text';
+      return tr('modelCatalog.step.text');
     case 'area':
-      return `${target.label}: area`;
+      return tr('paint.target.area', { label: target.label });
   }
 }
 
@@ -69,22 +71,26 @@ export interface BrushModeOption {
 }
 
 /** The brush mode segments for a paint target. */
-export function brushModes(target: PaintTarget, mac = false): readonly BrushModeOption[] {
+export function brushModes(
+  target: PaintTarget,
+  mac = false,
+  tr: Translator = translate,
+): readonly BrushModeOption[] {
   if (target.kind === 'text') {
     const alt = mac ? 'Option' : 'Alt';
     return [
-      { mode: 'paint', label: 'Text', title: 'Mark lettering that was missed (B)' },
+      { mode: 'paint', label: tr('modelCatalog.step.text'), title: tr('paint.mode.textTitle') },
       {
         mode: 'exclude',
-        label: 'Not text',
-        title: `Mark a place that is no lettering (hold ${alt} while painting)`,
+        label: tr('paint.mode.notText'),
+        title: tr('paint.mode.notTextTitle', { alt }),
       },
-      { mode: 'erase', label: 'Erase', title: 'Take your paint off again (E)' },
+      { mode: 'erase', label: tr('paint.mode.erase'), title: tr('paint.mode.eraseTextTitle') },
     ];
   }
   return [
-    { mode: 'paint', label: 'Paint', title: 'Paint over a mark · B' },
-    { mode: 'erase', label: 'Erase', title: 'Take paint away · E' },
+    { mode: 'paint', label: tr('paint.mode.paint'), title: tr('paint.mode.paintTitle') },
+    { mode: 'erase', label: tr('paint.mode.erase'), title: tr('paint.mode.eraseTitle') },
   ];
 }
 
@@ -107,36 +113,57 @@ export function paintKey(target: PaintTarget, mediaId: string): string {
   return `${targetStep(target)}|${mediaId}`;
 }
 
-const REPAIR_TIP_START = 'Paint over each mark: a speck of dust, a scratch, a spot';
-const REPAIR_TIP_END =
-  'B paints, E erases, [ and ] resize the brush, and holding M hides paint. Each photo keeps its own marks.';
+/** Ends a paint bar `?` with the shortcut legend as its own line. */
+function withShortcuts(sentences: readonly string[], tr: Translator): string {
+  return `${sentences.filter(Boolean).join(' ')}\n\n${tr('paint.tip.shortcuts')}`;
+}
 
 /** The Dust & scratches `?` of the bar; with the fill model it names MI-GAN and its download. */
-export function repairTip(model: boolean, missingSize: string): string {
-  return model
-    ? `${REPAIR_TIP_START}, a stain. Thin marks fill from adjacent pixels, and wider ones are filled by a small model, MI-GAN, before other fixes run. Keep the brush close to the mark. A mark over a face, lettering, or fine detail can still come out wrong. ${REPAIR_TIP_END}${missingSize ? ` The first start downloads ${missingSize}.` : ''}`
-    : `${REPAIR_TIP_START}. Painted places fill from nearby pixels before other fixes run, which suits small marks on sky, walls, and skin. Wide areas or marks over fine detail come out smeared. ${REPAIR_TIP_END}`;
+export function repairTip(model: boolean, missingSize: string, tr: Translator = translate): string {
+  if (!model) return withShortcuts([tr('paint.tip.repairNoModel')], tr);
+  return withShortcuts(
+    [
+      tr('paint.tip.repairWithModel', { model: 'MI-GAN' }),
+      missingSize ? tr('paint.tip.downloadSentence', { size: missingSize }) : '',
+    ],
+    tr,
+  );
 }
 
 /** The Remove objects `?` of the bar; while MI-GAN is not downloaded the first start fetches it. */
-export function removeTip(missingSize: string, preview = false): string {
-  const previewSentence = preview
-    ? ' Preview ends painting and shows the fill on a square of the photo.'
-    : '';
-  return `Paint slightly past the edge of what should go, including its shadow. Thin items like cables fill from nearby pixels, and larger ones fill with MI-GAN before other fixes run, where detailed backgrounds can look invented.${previewSentence} ${REPAIR_TIP_END}${missingSize ? ` The first start downloads ${missingSize}.` : ''}`;
+export function removeTip(
+  missingSize: string,
+  generativeLimit = REMOVE_GENERATIVE_LIMIT,
+  tr: Translator = translate,
+): string {
+  return withShortcuts(
+    [
+      tr('paint.tip.removeBase', { model: 'MI-GAN' }),
+      generativeLimit > 0
+        ? tr('paint.tip.removeGenerativeSentence', {
+            percent: formatNumber(generativeLimitPercent(generativeLimit), { useGrouping: false }),
+          })
+        : '',
+      missingSize ? tr('paint.tip.downloadSentence', { size: missingSize }) : '',
+    ],
+    tr,
+  );
 }
 
 /** The `?` of the bar while the area of a step is painted. */
-export function areaTip(label: string): string {
-  return `Paint where ${label} applies, with a soft edge and the rest of the photo left untouched. An unpainted photo runs ${label} everywhere. B paints, E erases, [ and ] resize the brush, and holding M hides paint.`;
+export function areaTip(label: string, tr: Translator = translate): string {
+  return withShortcuts([tr('paint.tip.area', { label })], tr);
 }
 
 /** The `?` of the bar while an Edit mask is painted. */
-export const EDIT_MASK_TIP =
-  'Paint where the edit applies, with a soft edge. Everything left unpainted stays exactly as it is. With no paint the edit covers the whole photo. B paints, E erases, [ and ] resize the brush, and holding M hides paint.';
-export function textTip(mac: boolean, stops = false): string {
+export function editMaskTip(tr: Translator = translate): string {
+  return withShortcuts([tr('paint.tip.editMask')], tr);
+}
+
+export function textTip(mac: boolean, stops = false, tr: Translator = translate): string {
   const alt = mac ? 'Option' : 'Alt';
-  return `Outlines show the text LocalSR found to rebuild from the original photo instead of letting the upscaler redraw it. Paint Text on missed lettering, hold ${alt} for Not text on false matches like fences, and press E to erase.${stops ? ' Careful, Normal, and Thorough set how readily lettering is found.' : ''}`;
+  const base = tr('paint.tip.text', { alt });
+  return stops ? `${base} ${tr('paint.tip.textStops')}` : base;
 }
 
 /** What the rows need to show the area line: the host offers it, a photo is open, its stroke counts. */
@@ -145,6 +172,8 @@ export interface AreaFacts {
   open: boolean;
   /** The open photo's `step_areas`: strokes of each painted area. */
   painted: Record<string, number>;
+  /** Steps whose painted area is inverted on the open photo (`paintBounds(...).inverted`). */
+  inverted?: Record<string, boolean>;
 }
 
 export const NO_AREAS: AreaFacts = { offered: false, open: false, painted: {} };
@@ -419,3 +448,11 @@ export function paintBounds(strokes: readonly RepairStroke[], image: Size): Pain
   if (cl >= cr || ct >= cb) return null;
   return { left: cl, top: ct, right: cr, bottom: cb, inverted: false };
 }
+
+/** True when a step's stroke list on `image` was inverted (`Everything but the paint`, W-26). */
+export function isAreaInverted(strokes: readonly RepairStroke[], image: Size): boolean {
+  return Boolean(paintBounds(strokes, image)?.inverted);
+}
+
+/** The `title` of a paint control on the photo a running job is processing (EQ-1). */
+export const PAINT_CLOSED = 'This photo is being processed. Paint on it when it is done.';

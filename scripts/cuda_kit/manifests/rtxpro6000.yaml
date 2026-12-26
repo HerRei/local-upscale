@@ -1,0 +1,21 @@
+{
+  "capability": [
+    12,
+    0
+  ],
+  "weight_minutes": 30,
+  "peak_tflops": {
+    "fp32": 125
+  },
+  "peak_dram_gb_s": 1792,
+  "cases": [
+    {"name": "blackwell-native-gemm", "engine": "gemm", "shape": [1024, 4096, 4096], "estimate_seconds": 20, "profile_seconds": 5, "warmup": 2, "repeats": 70, "baseline": {"precision": "bf16"}, "sweep": {"precision": ["fp8", "nvfp4"]}, "min_psnr": 42, "max_error": 0.03},
+    {"name": "blackwell-attention", "engine": "sdpa", "shape": [4096, 128, 16], "estimate_seconds": 45, "profile_seconds": 5, "warmup": 2, "repeats": 30, "baseline": {"precision": "bf16"}, "variants": {"flash-compiled": {"attention": "flash", "compile": "reduce-overhead"}}, "sweep": {"attention": ["flash", "cudnn", "sage", "sage3"], "compile": ["default"]}, "min_psnr": 42, "max_error": 0.03},
+    {"name": "seedvr2-fp8-storage", "engine": "seedvr2", "model": "seedvr2_3b_fp8", "shape": [192, 128, 9], "estimate_seconds": 130, "profile_seconds": 16, "warmup": 2, "repeats": 6, "sweep": {"compile": ["default", "regional"], "seed_tuning": ["torchao_fp8"]}, "min_psnr": 38, "max_error": 0.09411764705882353},
+    {"name": "kvsr-resident-4x", "engine": "kvsr", "model": "kandinsky_vsr_2_q8", "shape": [320, 192, 17], "estimate_seconds": 420, "profile_seconds": 52, "warmup": 2, "repeats": 4, "baseline": {"resident": true, "scale": 4}},
+    {"name": "imagesr-compile-cache", "engine": "imagesr", "model": "kandinsky_imagesr_2_q8", "shape": [1024, 576, 1], "estimate_seconds": 75, "profile_seconds": 0, "warmup": 2, "repeats": 3, "variants": {"regional-cold": {"compile": "regional", "compile_cache": "cold"}, "regional-warm": {"compile": "regional", "compile_cache": "warm"}}, "min_psnr": 38, "max_error": 0.09411764705882353},
+    {"name": "rife-compile-cache", "engine": "rife", "model": "rife_4_26", "shape": [1280, 720, 33], "estimate_seconds": 120, "profile_seconds": 0, "warmup": 2, "repeats": 6, "variants": {"default-cold": {"compile": "default", "compile_cache": "cold"}, "default-warm": {"compile": "default", "compile_cache": "warm"}, "reduce-overhead-cold": {"compile": "reduce-overhead", "compile_cache": "cold"}, "reduce-overhead-warm": {"compile": "reduce-overhead", "compile_cache": "warm"}}, "min_psnr": 45, "max_error": 0.06274509803921569},
+    {"name": "rife-vectorize-720p", "engine": "rife", "model": "rife_4_26", "shape": [1280, 720, 33], "estimate_seconds": 45, "profile_seconds": 0, "warmup": 2, "repeats": 6, "baseline": {"vectorized": false}, "variants": {"vectorized-eager": {"vectorized": true}, "vectorized-regional-cold": {"vectorized": true, "compile": "regional", "compile_cache": "cold"}, "vectorized-regional-warm": {"vectorized": true, "compile": "regional", "compile_cache": "warm"}}, "min_psnr": 45, "max_error": 0.06274509803921569},
+    {"name": "rife-vectorize-1080p", "engine": "rife", "model": "rife_4_26", "shape": [1920, 1080, 17], "estimate_seconds": 60, "profile_seconds": 0, "warmup": 2, "repeats": 6, "baseline": {"vectorized": false}, "variants": {"vectorized-eager": {"vectorized": true}, "vectorized-regional-cold": {"vectorized": true, "compile": "regional", "compile_cache": "cold"}, "vectorized-regional-warm": {"vectorized": true, "compile": "regional", "compile_cache": "warm"}}, "min_psnr": 45, "max_error": 0.06274509803921569}
+  ]
+}

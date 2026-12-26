@@ -2,6 +2,11 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { classicScrollbars, contrastOnPage, openApp } from './app';
 import { withOutputs } from './fixtures';
 
+// Safari, and so WebKit on macOS, skips buttons with a plain Tab unless the "Press Tab to
+// highlight each item" preference is on; Option+Tab does it.
+const tabKey = (browserName: string) =>
+  browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
+
 async function box(locator: Locator) {
   const rect = await locator.boundingBox();
   if (!rect) throw new Error('element has no bounding box');
@@ -51,10 +56,10 @@ test.describe('Compare on small windows: hide the original', () => {
     {
       width: 1024,
       height: 700,
-      canvas: { width: 748, height: 427 },
-      before: { width: 262, height: 175 },
-      after: { width: 361, height: 241 },
-      stacked: false,
+      canvas: { width: 465, height: 447 },
+      before: { width: 220, height: 146 },
+      after: { width: 277, height: 185 },
+      stacked: true,
     },
     {
       width: 1280,
@@ -69,6 +74,13 @@ test.describe('Compare on small windows: hide the original', () => {
       page,
     }) => {
       await openThreeInBoxes(page, width, height);
+      // W-19 starts with Details folded below 720 px height and Media hidden below 1100 px with 3 slots;
+      // unfold them here so this test checks the expanded-details / Media-visible geometry.
+      const detailsBtn = page.locator('.compare-pane').getByRole('button', { name: 'Details' });
+      if ((await detailsBtn.getAttribute('aria-pressed')) === 'false') await detailsBtn.click();
+      const mediaBtn = page.locator('.compare-pane').getByRole('button', { name: 'Media' });
+      if ((await mediaBtn.count()) > 0 && (await mediaBtn.getAttribute('aria-pressed')) === 'false')
+        await mediaBtn.click();
 
       const wellBox = await box(page.locator('.compare-well'));
       expect(Math.round(wellBox.width)).toBe(canvas.width);
@@ -160,20 +172,17 @@ test.describe('Compare on small windows: hide the original', () => {
         .locator('.compare-pane')
         .getByRole('button', { name: 'Hide the original from the boxes' })
         .click();
-      await page
-        .getByRole('tablist', { name: 'Main pane' })
-        .getByRole('tab', { name: 'Preview' })
-        .click();
-      await page
-        .getByRole('tablist', { name: 'Main pane' })
-        .getByRole('tab', { name: 'Compare' })
-        .click();
-      await expect(page.locator('.compare-pane .boxes .box')).toHaveCount(3);
+      await page.locator('.compare-pane').getByRole('button', { name: 'Done' }).click();
+      await openMedia(page);
+      await page.getByRole('button', { name: 'Compare these 3' }).click();
+      // ComparePane preserves hidden slots across enter/exit.
+      await expect(page.locator('.compare-pane .boxes .box')).toHaveCount(2);
     });
   }
 
   test('four slots keep three boxes two across, removing the original removes the button, and ? names both', async ({
     page,
+    browserName,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await openApp(page, { ...withOutputs, worker: 'ready' });
@@ -192,7 +201,7 @@ test.describe('Compare on small windows: hide the original', () => {
     // Help tip includes the hide-original and hold-M sentence.
     await page.getByRole('button', { name: 'About Compare' }).click();
     await expect(
-      page.getByText(/Hide the original with the eye on its slot; hold M to look at it\./),
+      page.getByText(/The eye hides a slot, D folds the details; hold M for the original\./),
     ).toBeVisible();
 
     // Eye button sits before × in tab order and toggles with keyboard.
@@ -204,10 +213,8 @@ test.describe('Compare on small windows: hide the original', () => {
     await expect(
       page.locator('.compare-pane').getByRole('button', { name: 'Show the original in the boxes' }),
     ).toHaveAttribute('aria-pressed', 'true');
-    await page.keyboard.press('Tab');
-    await expect(
-      page.getByRole('button', { name: 'Remove Original from the compare' }),
-    ).toBeFocused();
+    await page.keyboard.press(tabKey(browserName));
+    await expect(page.getByRole('button', { name: 'Remove Original from Compare' })).toBeFocused();
 
     // Hidden chip matches .resting contrast from Slider.
     const hiddenLabelContrast = await contrastOnPage(
@@ -226,10 +233,54 @@ test.describe('Compare on small windows: hide the original', () => {
     expect(b2.y).toBeGreaterThan(b0.y + b0.height * 0.5);
 
     // Removing the original's slot removes the eye button.
-    await page.getByRole('button', { name: 'Remove Original from the compare' }).click();
+    await page.getByRole('button', { name: 'Remove Original from Compare' }).click();
     await expect(
       page.locator('.compare-pane').getByRole('button', { name: /(Hide|Show) the original/i }),
     ).toHaveCount(0);
     await expect(boxes).toHaveCount(3);
+  });
+
+  test('at 880 × 640, two results with the original and details hidden fill the canvas', async ({
+    page,
+  }) => {
+    await openThreeInBoxes(page, 880, 640);
+    // Below 720 px height, Details starts folded; ensure it is folded.
+    const detailsToggle = page.locator('.compare-pane').getByRole('button', { name: 'Details' });
+    await expect(detailsToggle).toBeVisible();
+    await expect(detailsToggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('.compare-details')).toHaveClass(/folded/);
+    const foldedHeight = (await box(page.locator('.compare-details'))).height;
+    expect(foldedHeight).toBeLessThanOrEqual(28);
+
+    // With 3 boxes and details folded, each image is already taller than with details expanded (217 × 145).
+    const imgs = page.locator('.compare-pane .box-well img');
+    const threeFolded = await box(imgs.nth(1));
+    expect(Math.round(threeFolded.width)).toBeGreaterThan(217);
+    expect(Math.round(threeFolded.height)).toBeGreaterThan(145);
+
+    // Hide the original so the two results take the full canvas height.
+    await page
+      .locator('.compare-pane')
+      .getByRole('button', { name: 'Hide the original from the boxes' })
+      .click();
+    await expect(page.locator('.compare-pane .boxes .box')).toHaveCount(2);
+
+    const firstBox = await box(page.locator('.compare-pane .boxes .box').nth(0));
+    const first = await box(imgs.nth(0));
+    const second = await box(imgs.nth(1));
+    // Today (with details expanded at 880 x 640), the well is 367 px tall and each box is 367 px tall.
+    // With details folded to 22 px, the well and result boxes gain > 50 px of height.
+    const wellBox = await box(page.locator('.compare-well'));
+    expect(wellBox.height).toBeGreaterThan(410);
+    expect(firstBox.height).toBeGreaterThan(410);
+    expect(Math.round(first.width)).toBeGreaterThanOrEqual(427);
+    expect(Math.round(first.height)).toBeGreaterThanOrEqual(285);
+    expect(Math.round(second.width)).toBeGreaterThanOrEqual(427);
+    expect(Math.round(second.height)).toBeGreaterThanOrEqual(285);
+    // Unfolding details shrinks the well and box height back down.
+    await page.keyboard.press('d');
+    await expect(detailsToggle).toHaveAttribute('aria-pressed', 'true');
+    const expandedWell = await box(page.locator('.compare-well'));
+    expect(expandedWell.height).toBeLessThan(wellBox.height - 30);
   });
 });

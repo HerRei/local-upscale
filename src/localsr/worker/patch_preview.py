@@ -27,9 +27,9 @@ from PIL import Image
 
 import localsr.core.steps as step_registry
 from localsr.core.face_compositing import load_mask
-from localsr.core.image_formats import is_video_input
+from localsr.core.image_formats import is_fits_input, is_video_input
 from localsr.core.image_io import ImageManager
-from localsr.core.kandinsky_sr import photo_model
+from localsr.core.model_catalog import PHOTO_CATALOG_BY_ID
 from localsr.core.output_writer import default_work_directory
 from localsr.core.pipeline import ImagePipeline, PipelineStage, resolve_image_pipeline
 from localsr.core.sharpen_steps import SHARPENING_STEPS, photo_noise
@@ -66,11 +66,13 @@ _DEREFLECT_TILES_KEPT = 32
 _REMOVE_FILLS_KEPT = 32
 LOWLIGHT_STEP = "lowlight"
 REMOVE_STEP = "remove"
+RAW_DENOISE_STEP = "raw_denoise"
 
 GENERATIVE_NOTE = "The Generative fill shows in the result, not in the preview."
 NO_PAINT_NOTE = "No paint in this square."
 ALPHA_NOTE = "This step changes transparency, which the preview patch cannot show."
 TEXT_NOTE = "Text is found on the whole photo, which the preview patch does not see."
+RAW_DENOISE_NOTE = "RAW denoise happens as the photo is opened, so it shows only after Start."
 
 
 def _strength_of(chip: PipelineStage) -> float:
@@ -385,6 +387,7 @@ def load_source(
     bit_depth: int = 8,
     keep_pixels: bool = False,
     expected_source_file_identity: dict[str, int] | None = None,
+    fits_stretch: str = "auto",
 ) -> _Source:
     """The picture the patch cuts from: the photo as a job decodes it, or a video's frame."""
     import torch
@@ -407,6 +410,8 @@ def load_source(
     load_kw: dict[str, Any] = {"bit_depth": bit_depth, "keep_pixels": keep_pixels}
     if expected_source_file_identity is not None:
         load_kw["expected_source_file_identity"] = expected_source_file_identity
+    if is_fits_input(path):
+        load_kw["fits_stretch"] = fits_stretch
     image = ImageManager().load(path, **load_kw)
     return _Source(
         image["tensor"], image.get("alpha_image"), image.get("icc_profile"), image.get("pixels")
@@ -514,10 +519,14 @@ class PatchRunner:
         cancel_event: threading.Event,
         emit: Callable[[WorkerMessage], None],
         cache: PatchCache,
+        verify_temporal_bundle: Callable[[str, str, str], Any] | None = None,
     ) -> None:
         from localsr.worker.image_job import ImageJobRunner
 
         self.engine = engine
+        # (model_id, engine_kind, bundle_dir) -> the verified bundle folder; raises when the
+        # bundle is not the catalog's. Without it a temporal preview loads nothing.
+        self.verify_temporal_bundle = verify_temporal_bundle
         self.model_adapter = model_adapter
         self.cancel_event = cancel_event
         self.emit = emit
@@ -529,6 +538,7 @@ class PatchRunner:
             cancel_event=cancel_event,
             emit=self._collect,
             emit_preview=lambda _packet: None,
+            patch_preview=True,
         )
         self.source: _Source | None = None
         self.expected_source_id: dict[str, int] | None = None
@@ -556,6 +566,7 @@ class PatchRunner:
         stage_count = len(chips)
         job = self._job_data(data)
         self.bit_depth = int(job["output_bit_depth"])
+        self.fits_stretch = str(data.get("fits_stretch") or "auto")
         path = str(data["image_path"])
         frame = int(data.get("frame_index", -1))
         region = data["region"]
@@ -577,6 +588,7 @@ class PatchRunner:
             region_key,
             padding,
             self.bit_depth,
+            *((self.fits_stretch,) if is_fits_input(path) else ()),
             job["tile_size"],
             job["halo"],
             job["safe_memory"],
@@ -739,7 +751,13 @@ class PatchRunner:
             if expected_source_file_identity
             else None
         )
-        key = (_file_identity(path), expected_id_key, frame, self.bit_depth)
+        key = (
+            _file_identity(path),
+            expected_id_key,
+            frame,
+            self.bit_depth,
+            *((getattr(self, "fits_stretch", "auto"),) if is_fits_input(path) else ()),
+        )
         kept = self.cache.source
         if kept is not None:
             if kept[0] == key:
@@ -748,6 +766,8 @@ class PatchRunner:
         load_kw: dict[str, Any] = {"bit_depth": self.bit_depth, "keep_pixels": True}
         if expected_source_file_identity is not None:
             load_kw["expected_source_file_identity"] = expected_source_file_identity
+        if is_fits_input(path):
+            load_kw["fits_stretch"] = getattr(self, "fits_stretch", "auto")
         source = load_source(path, frame, self.cancel_event, **load_kw)
         if source.pixels is not None and source.pixels.nbytes <= PATCH_SOURCE_BYTES:
             self.cache.source = (key, _Source(None, source.alpha, source.profile, source.pixels))
@@ -870,8 +890,8 @@ class PatchRunner:
             result, reused = self._dereflect(chip, working, geometry, job, source)
             done = self._finish(result, scale, geometry, time.monotonic() - started_at)
             return replace(done, reused=reused)
-        # A bundle (Kandinsky ImageSR) is no single checkpoint; the job's runner checks it.
-        bundle = photo_model(chip.model_id) is not None
+        # The main model's runner verifies the bundle before loading it.
+        bundle = chip.model_id in PHOTO_CATALOG_BY_ID
         info = (
             self.model_adapter.inspect(chip.model_path) if chip.model_path and not bundle else None
         )
@@ -956,7 +976,7 @@ class PatchRunner:
             model_prefix = any(
                 stage is pipeline.primary
                 or bool(stage.model_path)
-                or photo_model(stage.model_id) is not None
+                or stage.model_id in PHOTO_CATALOG_BY_ID
                 for stage in before
             )
             key = (
@@ -1119,6 +1139,8 @@ class PatchRunner:
             return TEXT_NOTE
         if step is not None and step.output_alpha:
             return ALPHA_NOTE
+        if step is not None and step.id == RAW_DENOISE_STEP:
+            return RAW_DENOISE_NOTE
         return ""
 
     @staticmethod
@@ -1225,6 +1247,18 @@ class PatchRunner:
         self.emit(PatchStage(patch_id=patch_id, stage_index=0, stage_count=1, state="running"))
         step_started = time.monotonic()
 
+        engine_key = (engine_kind, model_id, bundle_dir, str(job["device"]), str(job["precision"]))
+        engine_cached = (
+            self.cache.temporal_engine is not None and self.cache.temporal_engine[0] == engine_key
+        )
+        load_dir = bundle_dir
+        if not engine_cached:
+            # A full job hash-checks the bundle before it loads it (stamp-cached, so only the
+            # first check reads the files); the preview loads the same files, so it does too.
+            if self.verify_temporal_bundle is None:
+                raise ValueError("The preview cannot check this video model's files.")
+            load_dir = str(self.verify_temporal_bundle(model_id, engine_kind, bundle_dir))
+
         # Decode a small 5-frame temporal window centered on `frame` for fast, true temporal context.
         start_f = max(0, frame - 2)
         end_f = frame + 2
@@ -1262,8 +1296,7 @@ class PatchRunner:
         crop_short = max(1, min(crop_w, crop_h))
         crop_res = max(64, int(round(crop_short * ratio)))
 
-        engine_key = (engine_kind, model_id, bundle_dir, str(job["device"]), str(job["precision"]))
-        if self.cache.temporal_engine is not None and self.cache.temporal_engine[0] == engine_key:
+        if engine_cached and self.cache.temporal_engine is not None:
             engine = self.cache.temporal_engine[1]
         else:
             self.cache.release_temporal()
@@ -1271,15 +1304,7 @@ class PatchRunner:
             factory = resolve_video_engine(engine_kind)
             if factory is None:
                 raise ValueError(f"Video AI engine '{engine_kind}' is unavailable.")
-            if engine_kind == "seedvr2":
-                engine = factory(
-                    bundle_dir,
-                    str(job["device"]),
-                    str(job["precision"]),
-                    model_id=model_id,
-                )
-            else:
-                engine = factory(bundle_dir, str(job["device"]), str(job["precision"]))
+            engine = factory(load_dir, str(job["device"]), str(job["precision"]), model_id=model_id)
             self.cache.temporal_engine = (engine_key, engine)
 
         def on_progress(_stage: str, completed: int = 0, total: int = 0) -> None:

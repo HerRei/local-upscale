@@ -35,6 +35,7 @@ FILES = [
     "ci/public-beta-release.json",
     "ci/public-beta-readiness.json",
     "packaging/updates/production.pub",
+    "packaging/windows/previous-engine-files.txt",
 ]
 
 

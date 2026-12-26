@@ -1,11 +1,25 @@
-import type { AutopilotPlan, MediaItem, MediaKind } from './types';
+import { available } from './comingSoon';
+import { translate, type MessageKey, type Translator } from './i18n';
+import { isFitsMedia } from './outputFormats';
+import type { AutopilotPlan, CatalogModel, MediaItem, MediaKind, UiSettings } from './types';
 
-export type AutoContentKind = 'photo' | 'illustration' | 'film' | 'old_video';
+export type AutoContentKind = 'photo' | 'illustration' | 'film' | 'old_video' | 'astro';
 
 export interface ContentGuess {
   content: AutoContentKind;
   confidence: 'high' | 'medium' | 'default';
+  /** Why, as a key: the app stores it and translates it when shown, so it follows a language switch. */
+  reasonKey: MessageKey | '';
   reason: string;
+}
+
+function guess(
+  content: AutoContentKind,
+  confidence: ContentGuess['confidence'],
+  reasonKey: MessageKey,
+  tr: Translator,
+): ContentGuess {
+  return { content, confidence, reasonKey, reason: tr(reasonKey) };
 }
 
 const OLD_VIDEO_NAME_RE =
@@ -36,46 +50,76 @@ function nameAndParent(media: Pick<MediaItem, 'name' | 'path'>): string {
   return parent ? `${parent} ${media.name}` : media.name;
 }
 
+/** True when the catalog has at least one available (non-stand-in) model for Astro content. */
+export function hasAvailableAstroModel(
+  models: readonly Pick<CatalogModel, 'content' | 'availability'>[] | undefined,
+): boolean {
+  return available(models ?? []).some((model) => model.content?.includes('astro'));
+}
+
+/** True when the catalog lists any model (available or stand-in) for Astro content. */
+export function hasAnyAstroModel(
+  models: readonly Pick<CatalogModel, 'content'>[] | undefined,
+): boolean {
+  return (models ?? []).some((model) => model.content?.includes('astro'));
+}
+
 /**
  * Synchronous, zero-cost Content guess from file metadata, video scan flags,
  * standard-definition broadcast dimensions, and filename/folder cues.
  */
 export function guessContentFromMetadata(
   media:
-    | Pick<MediaItem, 'name' | 'path' | 'kind' | 'width' | 'height' | 'fps' | 'field_order'>
+    | (Pick<MediaItem, 'name' | 'path' | 'kind' | 'width' | 'height' | 'fps' | 'field_order'> &
+        Partial<Pick<MediaItem, 'source_format'>>)
     | undefined,
+  options?: {
+    models?: readonly Pick<CatalogModel, 'content' | 'availability'>[];
+    astroAvailable?: boolean;
+  },
+  tr: Translator = translate,
 ): ContentGuess {
-  if (!media) return { content: 'photo', confidence: 'default', reason: '' };
+  if (!media) return { content: 'photo', confidence: 'default', reasonKey: '', reason: '' };
+
+  if (media.kind === 'image' && isFitsMedia(media)) {
+    const astroOk =
+      options?.astroAvailable !== undefined
+        ? options.astroAvailable
+        : hasAvailableAstroModel(options?.models);
+    return astroOk
+      ? guess('astro', 'high', 'contentGuess.fitsAstro', tr)
+      : guess('photo', 'high', 'contentGuess.fitsFile', tr);
+  }
 
   if (media.kind === 'video' && (media.field_order === 'tff' || media.field_order === 'bff')) {
-    return { content: 'old_video', confidence: 'high', reason: 'Interlaced video' };
+    return guess('old_video', 'high', 'contentGuess.interlacedVideo', tr);
   }
 
   const label = nameAndParent(media);
 
   if (ILLUSTRATION_NAME_RE.test(label)) {
-    return { content: 'illustration', confidence: 'high', reason: 'Artwork or animation name' };
+    return guess('illustration', 'high', 'contentGuess.artworkName', tr);
   }
   if (OLD_VIDEO_NAME_RE.test(label)) {
-    return { content: 'old_video', confidence: 'high', reason: 'Analog or broadcast video name' };
+    return guess('old_video', 'high', 'contentGuess.analogName', tr);
   }
   if (FILM_NAME_RE.test(label)) {
-    return { content: 'film', confidence: 'high', reason: 'Film stock or scan name' };
+    return guess('film', 'high', 'contentGuess.filmName', tr);
   }
 
   if (media.kind === 'video') {
     if (media.fps >= 15.5 && media.fps <= 18.5) {
-      return { content: 'film', confidence: 'medium', reason: 'Classic film frame rate' };
+      return guess('film', 'medium', 'contentGuess.classicFilmFps', tr);
     }
     if (media.width > 0 && media.height > 0) {
       const dims = `${media.width}x${media.height}`;
       if (SD_BROADCAST_SIZES.has(dims)) {
-        return { content: 'old_video', confidence: 'medium', reason: 'Standard-definition video' };
+        return guess('old_video', 'medium', 'contentGuess.sdVideo', tr);
       }
     }
   }
 
-  return { content: 'photo', confidence: 'default', reason: 'Default for camera media' };
+  return guess('photo', 'default', 'contentGuess.defaultCamera', tr);
 }
 
 /**
@@ -89,6 +133,7 @@ export function guessContentFromPixels(
   width: number,
   height: number,
   _mediaKind: MediaKind = 'image',
+  tr: Translator = translate,
 ): ContentGuess | null {
   if (width < 8 || height < 8 || rgba.length < width * height * 4) return null;
 
@@ -190,11 +235,7 @@ export function guessContentFromPixels(
     (flatRatio >= 0.62 && edgeRatio >= 0.05 && top8Coverage >= 0.52) ||
     (flatRatio >= 0.72 && edgeRatio >= 0.035 && uniqueBins <= 64)
   ) {
-    return {
-      content: 'illustration',
-      confidence: 'medium',
-      reason: 'Flat colour regions and crisp lines',
-    };
+    return guess('illustration', 'medium', 'contentGuess.flatRegions', tr);
   }
 
   // Monochrome/sepia film scans with fine midtone-peaked grain texture.
@@ -207,11 +248,7 @@ export function guessContentFromPixels(
     (shadowCount < 16 || midtoneLap >= shadowLap * 1.1) &&
     flatRatio < 0.35
   ) {
-    return {
-      content: 'film',
-      confidence: 'medium',
-      reason: 'Monochrome midtone grain texture',
-    };
+    return guess('film', 'medium', 'contentGuess.monoGrain', tr);
   }
 
   return null;
@@ -255,14 +292,44 @@ export async function guessContentFromPreviewUrl(
   });
 }
 
-const VALID_CONTENTS = new Set<AutoContentKind>(['photo', 'illustration', 'film', 'old_video']);
+const VALID_CONTENTS = new Set<AutoContentKind>([
+  'photo',
+  'illustration',
+  'film',
+  'old_video',
+  'astro',
+]);
+const VALID_MANUAL_CONTENTS = new Set<UiSettings['content']>([
+  'photo',
+  'illustration',
+  'film',
+  'old_video',
+  'astro',
+  'scan',
+]);
 
 export const MANUAL_CONTENT_STORAGE_KEY = 'localsr.manualContentByMedia.v1';
 const MAX_SAVED_MANUAL_CONTENT = 200;
+/** The entry for a Content pick made while the settings applied to all files. */
+export const SHARED_MANUAL_CONTENT_KEY = '*shared';
+
+/**
+ * Whether Content for ``media`` was picked by hand. A file without its own settings uses
+ * the shared ones, so a pick made for all files counts for it too: selecting another
+ * file must not run auto-detect over that choice (GUI test R2 B2-01).
+ */
+export function contentIsManual(
+  manual: ReadonlyMap<string, UiSettings['content']>,
+  media: Pick<MediaItem, 'id' | 'own_settings'> | null | undefined,
+): boolean {
+  if (!media) return false;
+  if (manual.has(media.id)) return true;
+  return !media.own_settings && manual.has(SHARED_MANUAL_CONTENT_KEY);
+}
 
 /** Load per-media manual Content choices remembered across restarts. */
-export function loadManualContent(): Map<string, AutoContentKind> {
-  const result = new Map<string, AutoContentKind>();
+export function loadManualContent(): Map<string, UiSettings['content']> {
+  const result = new Map<string, UiSettings['content']>();
   try {
     const raw =
       typeof window !== 'undefined'
@@ -272,8 +339,12 @@ export function loadManualContent(): Map<string, AutoContentKind> {
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return result;
     for (const [id, content] of Object.entries(parsed as Record<string, unknown>)) {
-      if (id && typeof content === 'string' && VALID_CONTENTS.has(content as AutoContentKind)) {
-        result.set(id, content as AutoContentKind);
+      if (
+        id &&
+        typeof content === 'string' &&
+        VALID_MANUAL_CONTENTS.has(content as UiSettings['content'])
+      ) {
+        result.set(id, content as UiSettings['content']);
       }
     }
   } catch {
@@ -283,7 +354,7 @@ export function loadManualContent(): Map<string, AutoContentKind> {
 }
 
 /** Save per-media manual Content choices so restarts keep what the user picked. */
-export function saveManualContent(entries: ReadonlyMap<string, AutoContentKind>): void {
+export function saveManualContent(entries: ReadonlyMap<string, UiSettings['content']>): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
     const pairs = [...entries.entries()].slice(-MAX_SAVED_MANUAL_CONTENT);

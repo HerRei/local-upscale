@@ -81,6 +81,24 @@ impl MediaServer {
         files.insert(key.clone(), path);
         Ok(format!("{}/{key}", self.origin))
     }
+
+    pub fn revoke_path(&self, path: &Path) {
+        let canonical = std::fs::canonicalize(path).ok().or_else(|| {
+            let parent = std::fs::canonicalize(path.parent()?).ok()?;
+            Some(parent.join(path.file_name()?))
+        });
+        if let Ok(mut files) = self.files.lock() {
+            files.retain(|_, registered| {
+                registered != path && canonical.as_deref() != Some(registered.as_path())
+            });
+        }
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut files) = self.files.lock() {
+            files.clear();
+        }
+    }
 }
 
 impl Drop for MediaServer {
@@ -122,6 +140,15 @@ fn apply_cors(response: &mut Response, origin: Option<&HeaderValue>) {
 }
 
 async fn stream_file(State(shared): State<Shared>, request: Request) -> Response {
+    let mut response = stream_file_inner(shared, request).await;
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+async fn stream_file_inner(shared: Shared, request: Request) -> Response {
     // A page on another site that makes the browser resolve its own name to this
     // address (DNS rebinding) still sends its own name as the host.
     let host = request
@@ -277,11 +304,12 @@ mod tests {
     #[cfg(unix)]
     fn reads_the_end_of_a_large_sparse_video_and_closes_its_listener() {
         tauri::async_runtime::block_on(async {
+            use crate::test_sparse::SparseLen;
             use std::io::{Seek, Write};
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("large.mp4");
             let mut file = std::fs::File::create(&path).unwrap();
-            file.set_len(5 * 1024 * 1024 * 1024).unwrap();
+            file.set_sparse_len(5 * 1024 * 1024 * 1024).unwrap();
             file.seek(std::io::SeekFrom::End(-4)).unwrap();
             file.write_all(b"last").unwrap();
             drop(file);
@@ -381,6 +409,52 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(bad_preflight.status(), 403);
+        });
+    }
+
+    #[test]
+    fn responses_carry_nosniff_header() {
+        tauri::async_runtime::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let file_a = directory.path().join("clip-a.mp4");
+            let file_b = directory.path().join("clip-b.mp4");
+            std::fs::write(&file_a, b"0123456789").unwrap();
+            std::fs::write(&file_b, b"abcdefghij").unwrap();
+            let server = MediaServer::start().unwrap();
+            let url_a = server.url_for(&file_a).unwrap();
+            let url_b = server.url_for(&file_b).unwrap();
+            let client = reqwest::Client::new();
+            let ok = client.get(&url_a).send().await.unwrap();
+            assert_eq!(ok.status(), 200);
+            assert_eq!(
+                ok.headers()
+                    .get("x-content-type-options")
+                    .and_then(|v| v.to_str().ok()),
+                Some("nosniff")
+            );
+
+            // Revoking one path makes its URL return 404 while leaving other files intact.
+            server.revoke_path(&file_a);
+            let revoked = client.get(&url_a).send().await.unwrap();
+            assert_eq!(revoked.status(), 404);
+            assert_eq!(
+                revoked
+                    .headers()
+                    .get("x-content-type-options")
+                    .and_then(|v| v.to_str().ok()),
+                Some("nosniff")
+            );
+            assert_eq!(client.get(&url_b).send().await.unwrap().status(), 200);
+
+            // Re-authorizing the revoked file issues a fresh UUID URL.
+            let fresh_url_a = server.url_for(&file_a).unwrap();
+            assert_ne!(fresh_url_a, url_a);
+            assert_eq!(client.get(&fresh_url_a).send().await.unwrap().status(), 200);
+
+            // Clearing revokes every registered URL.
+            server.clear();
+            assert_eq!(client.get(&fresh_url_a).send().await.unwrap().status(), 404);
+            assert_eq!(client.get(&url_b).send().await.unwrap().status(), 404);
         });
     }
 }

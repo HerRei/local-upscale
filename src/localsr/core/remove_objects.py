@@ -32,13 +32,25 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
+from localsr.core.memory_errors import Refusal
 
-from localsr.core.exemplar_fill import exemplar_fill, hole_thickness
-from localsr.core.live_preview import RegionReport
+if TYPE_CHECKING:
+    import numpy as np
+
+    from localsr.core.live_preview import RegionReport
+
+    WindowFill = Callable[[np.ndarray, np.ndarray, int], np.ndarray]
+else:
+    WindowFill = Any
 
 STEP_ID = "remove"
+# Every pixel painted: no fill has anything to take the new pixels from (GUI R2 C2-05).
+WHOLE_PHOTO_PAINTED = (
+    "Leave part of the photo unpainted: Remove objects fills the painted area from the rest "
+    "of the photo."
+)
 FEATURE = "image_remove_objects"
 # The engine lists these when it can run the method's model: MI-GAN for the GAN fill (the
 # registry's optional-model feature, the step's feature with `_model` appended), and the
@@ -88,14 +100,10 @@ class RemoveResult:
     notes: list[str] = field(default_factory=list)
 
 
-WindowFill = Callable[[np.ndarray, np.ndarray, int], np.ndarray]
-"""``fill(window, hole, seed)``: ``window`` float32 0..1 (h x w x 3), ``hole`` bool (h x w);
-returns the filled window, same shape."""
-
-
 def _components(mask: np.ndarray) -> list[tuple[np.ndarray, tuple[int, int, int, int]]]:
     """Groups of marks closer than MERGE_DISTANCE: each group's paint and its box."""
     import cv2
+    import numpy as np
 
     near = cv2.dilate(
         mask.astype(np.uint8), np.ones((MERGE_DISTANCE + 1, MERGE_DISTANCE + 1), np.uint8)
@@ -127,14 +135,18 @@ def window_around(
     inside the picture."""
     x0, y0, x1, y1 = marks
     side_x, side_y = min(side, width), min(side, height)
-    left = int(np.clip((x0 + x1) // 2 - side_x // 2, 0, width - side_x))
-    top = int(np.clip((y0 + y1) // 2 - side_y // 2, 0, height - side_y))
+    left = max(0, min((x0 + x1) // 2 - side_x // 2, width - side_x))
+    top = max(0, min((y0 + y1) // 2 - side_y // 2, height - side_y))
     return left, top, left + side_x, top + side_y
 
 
 def plan_windows(mask: np.ndarray, work_side: int) -> tuple[Window, ...]:
     """The windows that fill ``mask`` (bool) for a method working at ``work_side`` px, top to
     bottom and left to right."""
+    import numpy as np
+
+    from localsr.core.exemplar_fill import hole_thickness
+
     height, width = mask.shape
     windows: list[Window] = []
     for paint, box in _components(mask):
@@ -169,6 +181,7 @@ def plan_windows(mask: np.ndarray, work_side: int) -> tuple[Window, ...]:
 def feather_weight(hole: np.ndarray, band: int) -> np.ndarray:
     """1 on the hole, falling smoothly to 0 at ``band`` px outside it (float32)."""
     import cv2
+    import numpy as np
 
     if band <= 0:
         return hole.astype(np.float32)
@@ -181,6 +194,7 @@ def feather_weight(hole: np.ndarray, band: int) -> np.ndarray:
 
 def grow(hole: np.ndarray, band: int) -> np.ndarray:
     import cv2
+    import numpy as np
 
     if band <= 0:
         return hole.copy()
@@ -203,6 +217,7 @@ def match_tone(fill: np.ndarray, window: np.ndarray, hole: np.ndarray) -> np.nda
     is continued into the hole as a smooth field (OpenCV's Telea inpainting of the difference,
     at TONE_SIDE px) and added to the fill. Fine detail stays the model's."""
     import cv2
+    import numpy as np
 
     height, width = hole.shape
     ring = grow(hole, TONE_RING) & ~hole
@@ -274,7 +289,13 @@ def classic_fill(check_cancelled: Callable[[], None] = lambda: None) -> WindowFi
     CLASSIC_MAX_HOLE pixels."""
 
     def fill(window: np.ndarray, hole: np.ndarray, seed: int) -> np.ndarray:
+        import numpy as np
+
+        from localsr.core.exemplar_fill import exemplar_fill
+
         height, width = hole.shape
+        if hole.all():
+            raise Refusal(WHOLE_PHOTO_PAINTED)
         pixels = int(hole.sum())
         if pixels <= CLASSIC_MAX_HOLE:
             return exemplar_fill(window, hole, seed=seed, check_cancelled=check_cancelled)
@@ -293,6 +314,8 @@ def gan_fill(session_fill: Callable[[np.ndarray, np.ndarray], np.ndarray]) -> Wi
     ``repair.MiganFill`` (uint8 in and out; it grows the hole by a few pixels itself)."""
 
     def fill(window: np.ndarray, hole: np.ndarray, _seed: int) -> np.ndarray:
+        import numpy as np
+
         height, width = hole.shape
         small_w, small_h = work_size(width, height, GAN_SIDE)
         small = resize(window, small_w, small_h)
@@ -353,6 +376,10 @@ def plan_objects(
     generative_side: int = 512,
 ) -> list[ObjectPlan]:
     """Group ``mask`` (bool) into objects sorted in the job's fill order."""
+    import numpy as np
+
+    from localsr.core.exemplar_fill import hole_thickness
+
     groups: list[ObjectPlan] = []
     for paint, box in _components(mask):
         name = choose_method(hole_thickness(paint), available) if method == "auto" else method
@@ -399,6 +426,8 @@ def object_reaches_box(
     ir, ib = min(reach[2], target[2]), min(reach[3], target[3])
     if band == 0:
         return bool(group.paint[it - y0 : ib - y0, il - x0 : ir - x0].any())
+    import numpy as np
+
     gl, gt = max(0, x0 - band), max(0, y0 - band)
     gr, gb = min(width, x1 + band), min(height, y1 + band)
     pad = np.zeros((gb - gt, gr - gl), dtype=bool)
@@ -426,6 +455,8 @@ def fill_object(
 ) -> tuple[list[np.ndarray], np.ndarray]:
     """Run all windows of ``group`` across ``pictures`` and return ``(fills, strongest)``
     over ``group.paste_box``."""
+    import numpy as np
+
     height, width = pictures[0].shape[:2]
     x0, y0, x1, y1 = group.box
     component = np.zeros((height, width), dtype=bool)
@@ -501,9 +532,13 @@ def remove_objects(
     mask = mask.astype(bool)
     if not mask.any():
         raise ValueError("Paint over the objects to remove first.")
+    if mask.all():
+        raise Refusal(WHOLE_PHOTO_PAINTED)
     available = tuple(name for name in ("classic", "gan", "generative") if name in fills)
     groups = plan_objects(mask, method=method, available=available, generative_side=generative_side)
     count = variations if any(group.method == "generative" for group in groups) else 1
+    import numpy as np
+
     outs = [picture.astype(np.float32, copy=True) for _ in range(count)]
     total = sum(len(group.windows) for group in groups)
     if report is not None:

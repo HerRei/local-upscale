@@ -1,0 +1,6 @@
+# CUDA EP proposal for the CPython 3.11 x86-64 release worker, pending packaged
+# quality/speed validation. Install in the build environment after uninstalling
+# onnxruntime; use --no-deps to reuse the CUDA and cuDNN libraries from torch.
+onnxruntime-gpu==1.32.0 \
+    --hash=sha256:04d62a0c3df806ece84aa0021b5a5fa7f0ec4a677e96703fb6d7b64c49f12580 \
+    --hash=sha256:eb141a4b6f49f76af1d0a7bcbc3ef7d55b63a8bcdb6ed0816765e1c20449a5f5

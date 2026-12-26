@@ -15,6 +15,12 @@ DecoderResult = namedtuple("DecoderResult", ("frame", "memory"))
 TWorkItem = namedtuple("TWorkItem", ("input_tensor", "block_index"))
 
 
+def decoder_dtype(target: mx.Dtype) -> mx.Dtype:
+    # The decoder clamps inputs to [-3, 3]. Float16 avoids the Metal BF16 convolution
+    # fallback here, while float32 parity mode retains its original precision.
+    return mx.float16 if target == mx.bfloat16 else target
+
+
 class _Conv2d(nn.Conv2d):
     """Conv2d that avoids MLX Metal bfloat16 conv2d accumulation drift on larger feature maps."""
 
@@ -203,7 +209,9 @@ def apply_model_with_memblocks(
         b = layers[i]
         if isinstance(b, MemBlock):
             past = mx.zeros_like(xt) if mem[i] is None else mem[i]
-            xt_new = _eval_memblock(b, xt, past)
+            # Native float16 conv2d uses half the workspace of the bfloat16->float32 fallback,
+            # so a single eval per MemBlock suffices and avoids 3 conv-boundary syncs.
+            xt_new = b(xt, past) if xt.dtype == mx.float16 else _eval_memblock(b, xt, past)
             mem[i] = xt
             mx.eval(xt_new, mem[i])
             work_queue.insert(0, TWorkItem(xt_new, i + 1))
@@ -230,7 +238,8 @@ def apply_model_with_memblocks(
                 work_queue.insert(0, TWorkItem(xt_grown[:, s, :, :, :], i + 1))
         else:
             xt_next = b(xt)
-            mx.eval(xt_next)
+            if xt.dtype != mx.float16 or isinstance(b, _Conv2d):
+                mx.eval(xt_next)
             work_queue.insert(0, TWorkItem(xt_next, i + 1))
 
     out_ntchw = mx.stack(out, axis=1).transpose(0, 1, 4, 2, 3)

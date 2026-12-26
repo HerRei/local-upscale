@@ -52,4 +52,19 @@ describe('RemoveFill', () => {
     await userEvent.setup().selectOptions(screen.getByRole('combobox'), 'Classic');
     expect(choose).toHaveBeenCalledWith('classic');
   });
+
+  it('Generative is blocked with its numbers when the paint is too large', () => {
+    render(RemoveFill, {
+      method: 'gan',
+      blocked: () => '',
+      generativeTooLarge: { share: 0.231, limit: 0.159 },
+      choose: vi.fn(),
+    });
+    const generative = options().find((option) => option.value === 'generative')!;
+    expect(generative.disabled).toBe(true);
+    expect(generative.textContent).toBe('Generative · area too large');
+    expect(generative.title).toBe(
+      'One painted object covers 24% of the photo. Generative fills up to 15%; above that it tends to invent something new. Paint less, or use MI-GAN.',
+    );
+  });
 });

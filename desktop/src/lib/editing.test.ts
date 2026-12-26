@@ -9,7 +9,9 @@ import {
   EDIT_GIB,
   customEditFamilySpec,
   customEditPreviewModel,
+  editBlockMemoryMessage,
   editDevice,
+  editingDevices,
   editDimensions,
   editExpert,
   editExpertChanges,
@@ -20,6 +22,7 @@ import {
   editModelFits,
   editModelOverMinimum,
   editNeededMemory,
+  editOnCpuRoute,
   editPeakEstimate,
   editRecommendedSize,
   editReserve,
@@ -35,12 +38,14 @@ import {
   editSystemMemoryState,
   editVariantName,
   editVramOptions,
+  isEditModelId,
   recommendAnyEditModel,
+  FREE_MEMORY_UNKNOWN,
 } from './editing';
 import type { DeviceInfo, EditModel } from './types';
 
 // The catalog file lists the bundles and the speed add-on; the host splits them.
-const entries = rawModels as unknown as EditModel[];
+const entries = (Array.isArray(rawModels) ? rawModels : rawModels.models) as unknown as EditModel[];
 const models = entries.filter((model) => !model.kind);
 const lightning = entries.find((model) => model.kind === 'speed_addon')!;
 const gpu = (id: string, capacity: number): DeviceInfo => ({
@@ -324,7 +329,6 @@ describe('Edit helpers', () => {
   });
 
   it.each([
-    [8, 'flux2_klein_4b_q4_0', 'flux2_klein_4b_q4_0'],
     [16, 'flux2_klein_4b_q4_0', 'flux2_klein_4b_q4_0'],
     [24, 'flux2_klein_4b_q8_0', 'flux2_klein_4b_q8_0'],
     [32, 'flux2_klein_4b_q8_0', 'flux2_klein_4b_q8_0'],
@@ -453,6 +457,25 @@ describe('Edit helpers', () => {
     expect(editFamilyLabel('flux3-klein')).toBe('FLUX.3 Image Klein');
     expect(editFamilyLabel('flux-3-image-klein')).toBe('FLUX.3 Image Klein');
     expect(editFamilyLabel('mage-flow-edit-turbo')).toBe('Mage-Flow-Edit-Turbo');
+    expect(editFamilyLabel('kandinsky-5-i2i-lite')).toBe('Kandinsky 5.0 I2I Lite');
+  });
+
+  it('Kandinsky 5.0 I2I Lite (Labs) is too heavy on 16 GB Macs, fits 16 GB discrete GPUs, and is not auto-recommended', () => {
+    const caps = (ramGb: number) => ({
+      ...demoSnapshot().capabilities,
+      system_ram_total: ramGb * EDIT_GIB,
+    });
+    const kandinsky = models.find((model) => model.model_id === 'kandinsky_5_i2i_lite_int8')!;
+    expect(kandinsky).toBeDefined();
+    expect(kandinsky.support_tier).toBe('labs');
+    expect(kandinsky.default_steps).toBe(28);
+    expect(kandinsky.fast_steps).toBe(20);
+    expect(kandinsky.use_flash_attention).toBe(true);
+    expect(editFitFor(kandinsky, caps(16), gpu('mps', 16))).toBe('too_heavy');
+    expect(editFitFor(kandinsky, caps(24), gpu('mps', 24))).toBe('runs');
+    expect(editFitFor(kandinsky, caps(16), gpu('cuda:0', 16))).toBe('runs');
+    expect(editFitFor(kandinsky, caps(32), gpu('cuda:0', 12))).toBe('too_heavy');
+    expect(recommendAnyEditModel([kandinsky], caps(32), gpu('cuda:0', 16))).toBeUndefined();
   });
 
   it('never picks terms-gated FLUX.3 Image Klein as a default edit model', () => {
@@ -553,9 +576,9 @@ describe('Mage-Flow runs on the CPU on every computer', () => {
     expect(editModelFits(fluxQ8, pc(16), nvidia(4))).toBe(false);
     expect(editModelFits(fluxQ8, pc(16), nvidia(6))).toBe(true);
     expect(recommendAnyEditModel(models, pc(16), nvidia(4))?.model_id).toBe(fluxQ4.model_id);
-    // When no GPU edit model fits the card, system memory decides for Mage.
-    expect(recommendAnyEditModel(models, pc(16), nvidia(2))?.model_id).toBe(mage.model_id);
-    expect(recommendAnyEditModel(models, pc(8), nvidia(2))?.model_id).not.toBe(mage.model_id);
+    // When no GPU edit model fits the card there is no default: Mage is Labs, chosen on purpose.
+    expect(recommendAnyEditModel(models, pc(16), nvidia(2))).toBeUndefined();
+    expect(recommendAnyEditModel(models, pc(8), nvidia(2))).toBeUndefined();
   });
 
   it('marks discrete GPU models above the card minimum as over-minimum only when allowed', () => {
@@ -602,6 +625,59 @@ describe('Mage-Flow runs on the CPU on every computer', () => {
   });
 });
 
+describe('FLUX.2 klein 4B on the CPU where no GPU can edit', () => {
+  const fluxQ4 = models.find((model) => model.model_id === 'flux2_klein_4b_q4_0')!;
+  const fluxQ8 = models.find((model) => model.model_id === 'flux2_klein_4b_q8_0')!;
+  const mage = models.find((model) => model.model_id === 'mage_flow_edit_turbo_q6_k')!;
+  /** As the host lists it on such a computer (`editing.rs::on_this_computer`). */
+  const onCpu = (model: EditModel): EditModel => ({ ...model, cpu_only: true });
+  const cpu: DeviceInfo = { ...gpu('cpu', 16), type: 'cpu', name: 'CPU', is_integrated: false };
+  const pc = (ramGb: number) => {
+    const capabilities = demoSnapshot().capabilities;
+    capabilities.system_ram_total = ramGb * EDIT_GIB;
+    capabilities.devices = [cpu];
+    return capabilities;
+  };
+
+  it('marks only the klein 4B bundles, which stay GPU bundles until the host moves them', () => {
+    expect(models.filter((model) => model.cpu_fallback).map((model) => model.model_id)).toEqual([
+      'flux2_klein_4b_q4_0',
+      'flux2_klein_4b_q8_0',
+    ]);
+    expect(editOnCpuRoute(fluxQ4)).toBe(false);
+    expect(editOnCpuRoute(onCpu(fluxQ4))).toBe(true);
+    expect(editOnCpuRoute(mage)).toBe(false);
+    expect(editingDevices(pc(16), onCpu(fluxQ4)).map((device) => device.id)).toEqual(['cpu']);
+    expect(editingDevices(pc(16), fluxQ4)).toEqual([]);
+  });
+
+  it('judges klein on the CPU by system memory, like the engine', () => {
+    // The whole bundle (4.93 GiB, Q8_0 8.30 GiB) at 512 px plus the 4 GiB reserve
+    // (edit_memory.cpu_route_memory, _plan_on_host).
+    expect(editHostMemoryGb(onCpu(fluxQ4))).toBe(9);
+    expect(editHostMemoryGb(onCpu(fluxQ8))).toBe(13);
+    expect(editSystemMemoryNeededForSize(onCpu(fluxQ8), pc(32), cpu, 1024).required).toBe(
+      9_722_552_892,
+    );
+    expect(editFitFor(onCpu(fluxQ4), pc(8), cpu)).toBe('too_heavy');
+    expect(editFitFor(onCpu(fluxQ4), pc(12), cpu)).toBe('heavy');
+    expect(editFitFor(onCpu(fluxQ4), pc(16), cpu)).toBe('runs');
+    expect(
+      recommendAnyEditModel(
+        models.map((m) => (m.cpu_fallback ? onCpu(m) : m)),
+        pc(16),
+        cpu,
+      )?.model_id,
+    ).toBe('flux2_klein_4b_q4_0');
+  });
+
+  it('starts at 512 px on the CPU route, where an edit takes minutes', () => {
+    expect(editRecommendedSize(onCpu(fluxQ4), pc(64), cpu, autoExpert)).toBe(512);
+    // Mage-Flow keeps its size from system memory.
+    expect(editRecommendedSize(mage, pc(64), cpu, autoExpert)).toBe(1024);
+  });
+});
+
 describe('Quick quality and the Lightning add-on', () => {
   const qwen = models.find((model) => model.model_id === 'qwen_edit_2511_q2_k')!;
   const flux = models.find((model) => model.model_id === 'flux2_klein_4b_q4_0')!;
@@ -618,6 +694,7 @@ describe('Quick quality and the Lightning add-on', () => {
     expect(demoSnapshot().edit.models.some((model) => model.kind)).toBe(false);
     expect(demoSnapshot().edit.addons?.map((model) => model.model_id)).toEqual([
       'qwen_edit_2511_lightning_4step',
+      'flux2_klein_4b_expand',
     ]);
   });
 
@@ -632,15 +709,15 @@ describe('Quick quality and the Lightning add-on', () => {
     },
   );
 
-  it('shows the smallest bundle, not the add-on, where nothing fits', () => {
+  it('recommends FLUX.2 klein Q4_0 on an 8 GB Mac and leaves the pick empty when nothing fits', () => {
     const capabilities = demoSnapshot().capabilities;
     capabilities.system_ram_total = 8 * EDIT_GIB;
     expect(recommendAnyEditModel(entries, capabilities, gpu('mps', 8))?.model_id).toBe(
       'flux2_klein_4b_q4_0',
     );
-    expect(recommendAnyEditModel(entries, capabilities, undefined)?.model_id).toBe(
-      'flux2_klein_4b_q4_0',
-    );
+    capabilities.system_ram_total = 4 * EDIT_GIB;
+    expect(recommendAnyEditModel(entries, capabilities, gpu('mps', 4))).toBeUndefined();
+    expect(recommendAnyEditModel(entries, capabilities, undefined)).toBeUndefined();
   });
 
   it('offers Quick for a catalog Qwen model on an engine that runs it', () => {
@@ -900,10 +977,10 @@ describe('System memory sizing for CPU edit parts and custom edit models (#219)'
         sysState: sysOk,
       }),
     ).toEqual({
-      text: 'Larger than this GPU: needs 8 GB, the card has 4 GB. The edit may be very slow or run out of memory.',
+      text: 'Larger than this GPU: needs 8 GB of GPU memory, the card has 4 GB. The edit may be very slow or run out of memory.',
     });
 
-    // Owner decision: no Case 5 note for a GPU-limited size let through by Allow any edit size.
+    // 5. Chosen size above the recommended one when Allow any edit size lets it through (W-12, L178).
     const fluxQ4 = models.find((model) => model.model_id === 'flux2_klein_4b_q4_0')!;
     const flux1024 = editSystemMemoryState(fluxQ4, capsRoomy, gpu4, 1024, anySize);
     expect(
@@ -915,8 +992,184 @@ describe('System memory sizing for CPU edit parts and custom edit models (#219)'
         expert: anySize,
         overMinimum: false,
         sizeShown: 1024,
+        recommendedSize: 512,
+        sysState: flux1024,
+      }),
+    ).toEqual({
+      text: '1024 px is above the 512 px LocalSR recommends here. The edit may be very slow or run out of memory.',
+    });
+    expect(
+      editStartNote({
+        blockReason: '',
+        model: fluxQ4,
+        capabilities: capsRoomy,
+        device: gpu4,
+        expert: autoExpert,
+        overMinimum: false,
+        sizeShown: 1024,
+        recommendedSize: 512,
         sysState: flux1024,
       }),
     ).toBeNull();
+  });
+
+  it('recommendAnyEditModel and editSpeedAddon ignore coming-soon stand-ins', () => {
+    const soonModels = models.map((model) => ({ ...model, availability: 'coming_soon' as const }));
+    const roomyCaps = {
+      ...demoSnapshot().capabilities,
+      system_memory: 32 * EDIT_GIB,
+      memory_available: 24 * EDIT_GIB,
+    };
+    expect(recommendAnyEditModel(soonModels, roomyCaps, gpu('cuda:0', 48))).toBeUndefined();
+
+    const qwen = models.find((model) => model.family === 'qwen-image-edit-2511')!;
+    const soonAddon: EditModel = { ...lightning, availability: 'coming_soon' };
+    expect(editSpeedAddon(qwen, [soonAddon], ['edit_lightning'])).toBeUndefined();
+  });
+
+  it('during a run the free-memory note is not produced, the total one still is', () => {
+    const klein8b = customEditPreviewModel('flux2-klein', {
+      diffusion: Math.round(2.4 * EDIT_GIB),
+      text_encoder: Math.round(8.1 * EDIT_GIB),
+      vae: Math.round(0.32 * EDIT_GIB),
+    });
+    const gpu4 = rtx3050();
+    const pc16 = laptop(16, 8.9);
+    // Idle: 12.9 GiB needed, 8.9 free.
+    expect(editSystemMemoryState(klein8b, pc16, gpu4, 512, autoExpert).exceedsAvailable).toBe(true);
+    // A job runs: the free figure is that job's footprint; only the total counts.
+    const during = editSystemMemoryState(
+      klein8b,
+      pc16,
+      gpu4,
+      512,
+      autoExpert,
+      undefined,
+      FREE_MEMORY_UNKNOWN,
+    );
+    expect(during.exceedsAvailable).toBe(false);
+    expect(during.exceedsTotal).toBe(false);
+    const tiny = laptop(8, 6);
+    expect(
+      editSystemMemoryState(klein8b, tiny, gpu4, 512, autoExpert, undefined, FREE_MEMORY_UNKNOWN)
+        .exceedsTotal,
+    ).toBe(true);
+  });
+
+  it('editBlockMemoryMessage formats system-total, GPU, unified, and CPU-only block reasons', () => {
+    const qwen = models.find((model) => model.family === 'qwen-image-edit-2511')!;
+    const mage = models.find((model) => model.family === 'mage-flow-edit-turbo')!;
+    const fluxQ4 = models.find((model) => model.model_id === 'flux2_klein_4b_q4_0')!;
+    const pc16 = {
+      ...demoSnapshot().capabilities,
+      system_ram_total: 16 * EDIT_GIB,
+      system_ram_available: 12 * EDIT_GIB,
+    };
+    const gpu4 = gpu('cuda:0', 4);
+
+    // Minimum system memory exceeds total RAM when another listed model fits.
+    const qwenSys = editSystemMemoryState(qwen, pc16, gpu4, 512, autoExpert);
+    expect(
+      editBlockMemoryMessage({
+        model: qwen,
+        device: gpu4,
+        capabilities: pc16,
+        editModels: [qwen, fluxQ4],
+        expert: autoExpert,
+        sysState: { ...qwenSys, minimumExceedsTotal: true, neededGb: 24, totalGb: 16 },
+      }),
+    ).toBe(
+      `${qwen.name} needs about 24 GB of system memory; this computer has 16 GB. Choose a smaller model.`,
+    );
+
+    // GPU VRAM too small and no listed candidate fits.
+    expect(
+      editBlockMemoryMessage({
+        model: qwen,
+        device: gpu4,
+        capabilities: pc16,
+        editModels: [qwen],
+        expert: autoExpert,
+      }),
+    ).toBe(
+      `${qwen.name} needs a GPU with ${qwen.min_vram_gb} GB and Fixture GPU has 4 GB. No listed model fits this computer yet.`,
+    );
+
+    // Apple Silicon unified memory block message.
+    const mac16 = { ...pc16, system_ram_total: 16 * EDIT_GIB };
+    expect(
+      editBlockMemoryMessage({
+        model: qwen,
+        device: gpu('mps', 16),
+        capabilities: mac16,
+        editModels: [qwen, fluxQ4],
+        expert: autoExpert,
+      }),
+    ).toBe(
+      `${qwen.name} needs ${qwen.min_unified_memory_gb} GB of unified memory and this Mac has 16 GB of unified memory. Choose a smaller model.`,
+    );
+
+    // CPU-only bundle reports host memory need and computer RAM.
+    const tinyPc = { ...pc16, system_ram_total: 8 * EDIT_GIB };
+    expect(
+      editBlockMemoryMessage({
+        model: mage,
+        device: gpu4,
+        capabilities: tinyPc,
+        editModels: [mage],
+        expert: autoExpert,
+      }),
+    ).toBe(
+      `${mage.name} needs 10 GB of memory and this computer has 8 GB of memory. No listed model fits this computer yet.`,
+    );
+  });
+
+  it('isEditModelId checks edit models, speed addons, and step models', () => {
+    const stepModel = { ...models[0], model_id: 'reflections_step_v1' };
+    const edit = {
+      models: [models[0]],
+      addons: [lightning],
+      step_models: [stepModel],
+    };
+    expect(isEditModelId(models[0].model_id, edit)).toBe(true);
+    expect(isEditModelId(lightning.model_id, edit)).toBe(true);
+    expect(isEditModelId('reflections_step_v1', edit)).toBe(true);
+    expect(isEditModelId('realplksr_nomoswebphoto_x4', edit)).toBe(false);
+    expect(isEditModelId(lightning.model_id, { models: [models[0]] })).toBe(false);
+  });
+});
+
+describe('Edit on the selected CPU', () => {
+  it('only lists the CPU for Mage-Flow and picks no default on a PC without a GPU', () => {
+    const capabilities = demoSnapshot().capabilities;
+    const cpu = { ...gpu('cpu', 0), type: 'cpu', name: 'CPU' };
+    const mage = models.find((model) => model.cpu_only)!;
+    const qwen = models.find((model) => model.model_id === 'qwen_edit_2511_q6_k')!;
+    capabilities.devices = [cpu];
+    capabilities.system_ram_total = 16 * EDIT_GIB;
+    expect(editingDevices(capabilities, mage)).toEqual([cpu]);
+    expect(editingDevices(capabilities, qwen)).toEqual([]);
+    // Mage fits 16 GB, but it is a Labs model: it runs when chosen and is never the default.
+    expect(editModelFits(mage, capabilities, cpu)).toBe(true);
+    expect(recommendAnyEditModel(models, capabilities, cpu)).toBeUndefined();
+    capabilities.system_ram_total = 8 * EDIT_GIB;
+    expect(recommendAnyEditModel(models, capabilities, cpu)).toBeUndefined();
+  });
+
+  it('keeps Mage-Flow-Edit-Turbo in Labs with its MIT attribution and disclosure', () => {
+    const mage = models.find((model) => model.model_id === 'mage_flow_edit_turbo_q6_k')!;
+    expect(mage.support_tier).toBe('labs');
+    expect(mage.license_name).toBe('MIT');
+    expect(mage.attribution_required).toBe(true);
+    expect(mage.description).toContain(
+      '“released for research purposes only and are not intended for product or service deployment”',
+    );
+    // A bundle that runs on the CPU and is not Labs would still be the default there.
+    const capabilities = demoSnapshot().capabilities;
+    const cpu = { ...gpu('cpu', 0), type: 'cpu', name: 'CPU' };
+    capabilities.devices = [cpu];
+    capabilities.system_ram_total = 16 * EDIT_GIB;
+    const supported = { ...mage, support_tier: 'supported' as const };
+    expect(recommendAnyEditModel([supported], capabilities, cpu)?.model_id).toBe(mage.model_id);
   });
 });

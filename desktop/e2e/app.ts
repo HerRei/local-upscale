@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test';
+import { layoutFor } from '../src/lib/layoutMode';
 import { installFakeHost, type Scenario } from './fake-host';
 
 export type Pane = 'media' | 'preview' | 'enhance';
@@ -20,7 +21,13 @@ export async function classicScrollbars(page: Page): Promise<void> {
 export async function openApp(page: Page, scenario: Scenario): Promise<void> {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(String(error)));
-  await installFakeHost(page, scenario);
+  const forcedFont = process.env.E2E_FORCE_FONT as
+    NonNullable<Scenario['settings']>['interface_font'] | undefined;
+  const effectiveScenario: Scenario =
+    forcedFont && !scenario.settings?.interface_font
+      ? { ...scenario, settings: { ...scenario.settings, interface_font: forcedFont } }
+      : scenario;
+  await installFakeHost(page, effectiveScenario);
   if (process.env.CLASSIC_SCROLLBARS) await classicScrollbars(page);
   await page.goto('/');
   await expect(page.locator('.app-shell')).not.toHaveClass(/booting/);
@@ -28,9 +35,29 @@ export async function openApp(page: Page, scenario: Scenario): Promise<void> {
   expect(errors).toEqual([]);
 }
 
-/** Below 1280 px the three panes become pages behind the Workspace navigation. */
+/** True when the shell is in compact layout (Enhance drawer or single-page mode). */
+export async function isCompactLayout(page: Page): Promise<boolean> {
+  return page.evaluate(() => document.documentElement.getAttribute('data-layout') !== 'wide');
+}
+
+/** Wait until root `data-layout` reflects the current viewport width and UI scale. */
+export async function waitForLayout(page: Page): Promise<void> {
+  const { width, scale } = await page.evaluate(() => {
+    const raw = getComputedStyle(document.querySelector('.app-shell') ?? document.documentElement)
+      .getPropertyValue('--ui-scale')
+      .trim();
+    return { width: window.innerWidth, scale: Math.round((Number.parseFloat(raw) || 1) * 100) };
+  });
+  const expectedMode = layoutFor(width, scale).mode;
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.getAttribute('data-layout')))
+    .toBe(expectedMode);
+}
+
+/** In compact layouts the panes switch behind the Workspace navigation. */
 export async function showPane(page: Page, pane: Pane): Promise<void> {
   const label = { media: 'Media', preview: 'Viewer', enhance: 'Enhance' }[pane];
+  await waitForLayout(page);
   const button = page
     .getByRole('navigation', { name: 'Workspace' })
     .getByRole('button', { name: label, exact: true });
@@ -42,6 +69,16 @@ export async function showPane(page: Page, pane: Pane): Promise<void> {
  * number of steps and carries the plan in its title.
  */
 export const planText = (page: Page) => page.locator('.foot-plan').getAttribute('title');
+
+/** The Content row's button; it opens the app's own Content menu (GUI check 18 Dec, item 1). */
+export const contentButton = (page: Page | Locator) =>
+  page.getByRole('button', { name: /^Content,/ });
+
+/** Chooses a Content value (`Photo`, `Illustration`, …) from its menu. */
+export async function chooseContent(page: Page, name: RegExp): Promise<void> {
+  await contentButton(page).click();
+  await page.getByRole('menu', { name: 'Content' }).getByRole('menuitemradio', { name }).click();
+}
 
 /** WCAG contrast of an element's text against the backgrounds it is drawn on. */
 export const contrastOnPage = (locator: Locator) =>
@@ -70,19 +107,16 @@ export const contrastOnPage = (locator: Locator) =>
   });
 
 /**
- * Opens the Model library from the Upscaler row: a photo's row opens a list with `All N
- * models…` at its foot; a video model's row opens the library directly.
+ * Opens the Model library from the Upscaler row: opens its shared ModelPicker popover
+ * and clicks `All N models…`.
  */
 export async function openUpscalerLibrary(page: Page): Promise<void> {
-  const chooseOthers = page
+  const trigger = page
     .getByRole('region', { name: 'Upscale' })
-    .getByRole('button', { name: 'Choose others…' });
-  if (await chooseOthers.isVisible()) {
-    await chooseOthers.click();
-    return;
-  }
-  await page.getByRole('button', { name: 'Change the upscaler' }).click();
-  const all = page.getByRole('button', { name: /^All \d+ models…$/ });
-  await expect(all.or(page.getByRole('dialog', { name: 'Model library' }))).toBeVisible();
-  if (await all.isVisible()) await all.click();
+    .getByRole('button', { name: /^Upscale model/ });
+  await trigger.click();
+  const all = page
+    .getByRole('group', { name: 'Upscale model options' })
+    .getByRole('button', { name: /^All \d+ models…$/ });
+  await all.click();
 }

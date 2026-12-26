@@ -296,6 +296,88 @@ def noise_sigma(rgb: np.ndarray, grid_offset: tuple[int, int] = (0, 0)) -> Noise
     return NoiseReading((sigma[0], sigma[1], sigma[2]), ratio)
 
 
+def _crop_shadow_noise(
+    rgb: np.ndarray, grid_offset: tuple[int, int]
+) -> tuple[float, float, float, float] | None:
+    """Full-res sigma, effective sigma, half/full ratio and smoothness in dark flat blocks.
+
+    sRGB gamma amplifies linear sensor noise in shadows and compresses it in highlights, so
+    global flattest-block selection can land in bright smooth areas and miss shadow noise.
+    Measuring full and halved residuals on the same dark blocks keeps the ratio faithful."""
+    planes = rgb.astype(np.float32)
+    height, width = planes.shape[:2]
+    luma = planes @ LUMA
+    smooth = _box(luma, 2)
+    gradient = np.zeros_like(smooth)
+    gradient[:, 1:-1] += np.abs(smooth[:, 2:] - smooth[:, :-2])
+    gradient[1:-1, :] += np.abs(smooth[2:, :] - smooth[:-2, :])
+    clipped = ((rgb <= CLIP_LOW) | (rgb >= CLIP_HIGH)).any(axis=2)
+    ox, oy = grid_offset
+    dark_blocks: list[tuple[float, int, int]] = []
+    for top in range(oy, height - 8 + 1, 8):
+        for left in range(ox, width - 8 + 1, 8):
+            if clipped[top : top + 8, left : left + 8].any():
+                continue
+            if float(luma[top : top + 8, left : left + 8].mean()) <= 90.0:
+                dark_blocks.append(
+                    (float(gradient[top : top + 8, left : left + 8].mean()), top, left)
+                )
+    if len(dark_blocks) < MIN_FLAT_BLOCKS:
+        return None
+    dark_blocks.sort()
+    keep = dark_blocks[: max(MIN_FLAT_BLOCKS, int(len(dark_blocks) * 0.25))]
+    med_grad = float(np.median([b[0] for b in keep]))
+    mask = np.zeros((height - 2, width - 2), dtype=bool)
+    for _, top, left in keep:
+        mask[top : top + 6, left : left + 6] = True
+    full_channels = []
+    for channel in range(3):
+        residual = np.abs(_highpass(planes[..., channel]))[mask]
+        kept = residual[residual <= np.quantile(residual, _TRIM)]
+        full_channels.append(float(kept.mean()) / (_TRIMMED_MEAN * _KERNEL_NORM))
+    full_sigma = float(np.mean(full_channels))
+
+    halved_planes = _halved(rgb).astype(np.float32)
+    hh, hw = halved_planes.shape[:2]
+    hmask = np.zeros((hh - 2, hw - 2), dtype=bool)
+    for _, top, left in keep:
+        ht, hl = top // 2, left // 2
+        if ht + 2 <= hh - 2 and hl + 2 <= hw - 2:
+            hmask[ht : ht + 2, hl : hl + 2] = True
+    if int(hmask.sum()) < 8:
+        return None
+    half_channels = []
+    for channel in range(3):
+        residual = np.abs(_highpass(halved_planes[..., channel]))[hmask]
+        kept = residual[residual <= np.quantile(residual, _TRIM)]
+        half_channels.append(float(kept.mean()) / (_TRIMMED_MEAN * _KERNEL_NORM))
+    half_sigma = float(np.mean(half_channels))
+    ratio = half_sigma / full_sigma if full_sigma > 0.05 else 1.0
+    return full_sigma, max(full_sigma, 2.0 * half_sigma), ratio, med_grad
+
+
+def shadow_noise_reading(
+    crops: list[np.ndarray], grid_offsets: list[tuple[int, int]]
+) -> list[float] | None:
+    """Per-crop effective shadow noise sigma when smooth dark blocks carry pixel-scale noise."""
+    if not crops:
+        return None
+    stats = [
+        _crop_shadow_noise(crop, offset) for crop, offset in zip(crops, grid_offsets, strict=True)
+    ]
+    valid = [s for s in stats if s is not None]
+    if len(valid) < max(1, (len(crops) + 1) // 2):
+        return None
+    med_full = float(np.median([s[0] for s in valid]))
+    med_ratio = float(np.median([s[2] for s in valid]))
+    med_grad = float(np.median([s[3] for s in valid]))
+    # Require calibrated slight-level pixel noise, pixel-scale (non-texture) halving ratio,
+    # and genuinely flat shadow blocks.
+    if med_full < 3.22 or med_ratio > 0.80 or med_grad > 8.0:
+        return None
+    return [s[1] if s is not None else 0.0 for s in stats]
+
+
 # Orientation ------------------------------------------------------------------------------
 
 
@@ -369,7 +451,7 @@ class BlurReading:
 
 
 def _crop_sharpness_and_anisotropy(
-    rgb: np.ndarray, noise_floor: float
+    rgb: np.ndarray, noise_floor: float, *, quadrature: bool = False
 ) -> tuple[float, float, float] | None:
     """Return ``(sharp_ratio, anisotropy, angle)`` on crops with real coarse edges, else None."""
     from .luma_ops import gaussian
@@ -396,7 +478,14 @@ def _crop_sharpness_and_anisotropy(
     if int(edge_mask.sum()) < 16:
         return None
 
-    fine_edge = np.maximum(g_fine[edge_mask] - 1.15 * max(0.0, noise_floor), 0.0)
+    floor = max(0.0, noise_floor)
+    if quadrature:
+        # Independent pixel noise adds to true edge gradients in quadrature (RMS gain ~0.85 for
+        # gaussian(0.65) + 2 px central difference), so linear subtraction over-penalises sharp
+        # noisy edges.
+        fine_edge = np.sqrt(np.maximum(g_fine[edge_mask] ** 2 - (0.85 * floor) ** 2, 0.0))
+    else:
+        fine_edge = np.maximum(g_fine[edge_mask] - 1.15 * floor, 0.0)
     coarse_edge = g_coarse[edge_mask]
     sharp_ratio = float(np.quantile(fine_edge, 0.85)) / max(
         float(np.quantile(coarse_edge, 0.85)), 1e-3
@@ -425,12 +514,22 @@ def _crop_sharpness_and_anisotropy(
     return sharp_ratio, excess_aniso, angle
 
 
-def blur_reading(crops: list[np.ndarray], noise_sigmas: list[float] | None = None) -> BlurReading:
+def blur_reading(
+    crops: list[np.ndarray],
+    noise_sigmas: list[float] | None = None,
+    *,
+    quadrature_noise: list[bool] | None = None,
+) -> BlurReading:
     """Read defocus or motion blur across structured crops, guarding deliberate bokeh."""
     measured: list[tuple[float, float, float]] = []
     for idx, crop in enumerate(crops):
         floor = float(noise_sigmas[idx]) if noise_sigmas and idx < len(noise_sigmas) else 0.0
-        item = _crop_sharpness_and_anisotropy(crop, floor)
+        quad = (
+            bool(quadrature_noise[idx])
+            if quadrature_noise and idx < len(quadrature_noise)
+            else False
+        )
+        item = _crop_sharpness_and_anisotropy(crop, floor, quadrature=quad)
         if item is not None:
             measured.append(item)
     if not measured:
@@ -697,7 +796,12 @@ def _monochrome_and_tone(view_rgb: np.ndarray) -> tuple[bool, str]:
 
 
 def _halftone_peak_ratio(luma_view: np.ndarray) -> float:
-    """Off-axis 2-D FFT spectral peak ratio for print halftone dot screens."""
+    """Off-axis 2-D FFT spectral peak ratio for print halftone dot screens.
+
+    Compares peaks against their same-radius annular median and local 2-D surround so smooth
+    blur/upscale rolloff never inflates the ratio, and requires both non-trivial luma amplitude
+    and a 2-D lattice companion peak (90 deg square or 60 deg hexagonal screen) to reject 1-D
+    stripes and soft noise floors."""
     h, w = luma_view.shape
     side = min(256, (min(h, w) // 2) * 2)
     if side < 96:
@@ -706,6 +810,7 @@ def _halftone_peak_ratio(luma_view: np.ndarray) -> float:
     patch = luma_view[y0 : y0 + side, x0 : x0 + side].astype(np.float64)
     patch = patch - patch.mean()
     window = np.outer(np.hanning(side), np.hanning(side))
+    w_sum = max(float(window.sum()), 1.0)
     spec = np.abs(np.fft.fftshift(np.fft.fft2(patch * window)))
     cy, cx = side // 2, side // 2
     yy, xx = np.ogrid[:side, :side]
@@ -715,18 +820,92 @@ def _halftone_peak_ratio(luma_view: np.ndarray) -> float:
     ring = (radius >= side * 0.14) & (radius <= side * 0.44) & off_axis
     if not ring.any():
         return 1.0
-    vals = spec[ring]
-    med = float(np.median(vals))
-    return float(vals.max()) / max(med, 1e-6)
+
+    r_int = np.rint(radius).astype(np.int32)
+    ann_med = np.full_like(spec, np.inf)
+    r_lo = int(np.floor(side * 0.14))
+    r_hi = int(np.ceil(side * 0.44))
+    for rb in range(r_lo, r_hi + 1):
+        band = (np.abs(r_int - rb) <= 2) & off_axis
+        if band.any():
+            ann_med[r_int == rb] = max(float(np.median(spec[band])), 1e-6)
+
+    ann_map = np.where(ring, spec / ann_med, 0.0)
+    work = ann_map.copy()
+    best = 1.0
+    for _ in range(3):
+        py, px = (int(v) for v in np.unravel_index(int(np.argmax(work)), work.shape))
+        ann_ratio = float(work[py, px])
+        if ann_ratio < 5.0:
+            break
+        work[max(0, py - 4) : min(side, py + 5), max(0, px - 4) : min(side, px + 5)] = 0.0
+        peak_val = float(spec[py, px])
+        peak_amp = 2.0 * peak_val / w_sum
+        if peak_amp < 2.0:
+            continue
+
+        y1, y2 = max(0, py - 10), min(side, py + 11)
+        x1, x2 = max(0, px - 10), min(side, px + 11)
+        sub = spec[y1:y2, x1:x2]
+        sy, sx = np.ogrid[y1:y2, x1:x2]
+        hollow = np.maximum(np.abs(sy - py), np.abs(sx - px)) >= 4
+        if not hollow.any():
+            continue
+        local_ratio = peak_val / max(float(np.median(sub[hollow])), 1e-6)
+
+        du, dv = float(py - cy), float(px - cx)
+        comp_best = 0.0
+        comp_amp = 0.0
+        for deg in (90.0, 60.0, -60.0):
+            th = np.deg2rad(deg)
+            cu = int(round(cy + du * np.cos(th) - dv * np.sin(th)))
+            cv = int(round(cx + du * np.sin(th) + dv * np.cos(th)))
+            if 3 <= cu < side - 3 and 3 <= cv < side - 3:
+                c_ann = float(ann_map[cu - 3 : cu + 4, cv - 3 : cv + 4].max())
+                if c_ann > comp_best:
+                    comp_best = c_ann
+                    comp_amp = 2.0 * float(spec[cu - 3 : cu + 4, cv - 3 : cv + 4].max()) / w_sum
+        if comp_amp >= 1.5:
+            best = max(best, min(ann_ratio, local_ratio, comp_best))
+    return float(best)
+
+
+def _ink_illustration_score(iluma: np.ndarray, igrad: np.ndarray) -> float:
+    """Score B&W/low-chroma ink linework and woodcut engravings (0..1) when hatching breaks flat fills."""
+    ih2, iw2 = (iluma.shape[0] // 2) * 2, (iluma.shape[1] // 2) * 2
+    ih8, iw8 = (iluma.shape[0] // 8) * 8, (iluma.shape[1] // 8) * 8
+    if min(ih2, iw2, ih8, iw8) < 16:
+        return 0.0
+    sm = iluma[:ih2, :iw2].reshape(ih2 // 2, 2, iw2 // 2, 2).mean(axis=(1, 3))
+    g2 = np.hypot(sm[1:, 1:] - sm[1:, :-1], sm[1:, 1:] - sm[:-1, 1:])
+    # Independent pixel noise halves in gradient energy under 2x2 averaging; ink strokes stay coherent.
+    coherence = float(np.percentile(g2, 95.0)) / max(float(np.percentile(igrad, 95.0)), 1.0)
+    g2_e50 = float((g2 >= 50.0).mean())
+    g2_99 = float(np.percentile(g2, 99.0))
+    blk = iluma[:ih8, :iw8].reshape(ih8 // 8, 8, iw8 // 8, 8)
+    rng8 = blk.max(axis=(1, 3)) - blk.min(axis=(1, 3))
+    ink100 = float((rng8 >= 100.0).mean())
+    p75_rng8 = float(np.percentile(rng8, 75.0))
+    if coherence < 0.72 or g2_e50 < 0.14 or g2_99 < 124.0 or ink100 < 0.38 or p75_rng8 < 140.0:
+        return 0.0
+    return float(
+        np.clip(
+            0.45 * np.clip((g2_e50 - 0.10) / 0.08, 0.0, 1.0)
+            + 0.30 * np.clip((g2_99 - 115.0) / 55.0, 0.0, 1.0)
+            + 0.25 * np.clip((ink100 - 0.35) / 0.25, 0.0, 1.0),
+            0.0,
+            0.95,
+        )
+    )
 
 
 def _illustration_score(view_rgb: np.ndarray, crops: list[np.ndarray]) -> float:
-    """Score cel-shaded anime, digital illustration, cartoons and vector graphics (0..1)."""
+    """Score cel-shaded anime, digital illustration, cartoons, prints and vector graphics (0..1)."""
     rgb_f = view_rgb.astype(np.float32)
     h, w = rgb_f.shape[:2]
     if min(h, w) < 48:
         return 0.0
-    # 1. Flat colour fills: exact or <= 1-level steps across all 3 channels simultaneously,
+    # 1. Flat fills: exact or <= 1-level steps across all 3 channels simultaneously,
     #    plus 4 x 4 blocks with near-zero internal variance.
     dx = np.abs(rgb_f[:, 1:, :] - rgb_f[:, :-1, :]).max(axis=2)
     dy = np.abs(rgb_f[1:, :, :] - rgb_f[:-1, :, :]).max(axis=2)
@@ -737,19 +916,32 @@ def _illustration_score(view_rgb: np.ndarray, crops: list[np.ndarray]) -> float:
     block_std = luma.reshape(h4 // 4, 4, w4 // 4, 4).std(axis=(1, 3))
     flat_block_share = float((block_std <= 0.65).mean())
 
-    # 2. Crisp ink / cel step boundaries alongside flat fills (in clean cel art, >98 % of pixels
-    #    can be flat fills, so ink lines sit in the top half-percent of gradients).
-    grad = np.hypot(luma[1:, 1:] - luma[1:, :-1], luma[1:, 1:] - luma[:-1, 1:])
-    p995_grad = float(np.percentile(grad, 99.5))
+    # 2. Crisp ink / cel step boundaries on the interior (skip 4% scan/frame borders).
+    mh = h4 // 25 if min(h4, w4) >= 64 else 0
+    mw = w4 // 25 if min(h4, w4) >= 64 else 0
+    iluma = luma[mh : h4 - mh, mw : w4 - mw] if (mh > 0 and mw > 0) else luma
+    igrad = np.hypot(iluma[1:, 1:] - iluma[1:, :-1], iluma[1:, 1:] - iluma[:-1, 1:])
+    p995_grad = float(np.percentile(igrad, 99.5))
 
-    # 3. Compact colour palette (5-bit RGB histogram concentration).
-    quant = (
-        ((view_rgb[..., 0].astype(np.int32) >> 3) << 10)
-        | ((view_rgb[..., 1].astype(np.int32) >> 3) << 5)
-        | (view_rgb[..., 2].astype(np.int32) >> 3)
-    )
-    counts = np.bincount(quant.ravel(), minlength=32768)
-    top32_share = float(np.sort(counts)[-32:].sum()) / float(quant.size)
+    # 3. Compact palette: 5-bit RGB has only ~32 diagonal bins for B&W/monochrome scans,
+    #    which gives a false 1.0 on continuous-tone B&W photos; check 5-bit luma instead.
+    mono, _tone = _monochrome_and_tone(view_rgb)
+    cspread = float(np.std(rgb_f[..., 0] - rgb_f[..., 1]) + np.std(rgb_f[..., 1] - rgb_f[..., 2]))
+    low_chroma = mono or cspread < 16.0
+    if low_chroma:
+        luma_bins = (np.clip(np.rint(luma), 0, 255).astype(np.int32) >> 3).ravel()
+        counts = np.bincount(luma_bins, minlength=32)
+        top_luma_share = float(np.sort(counts)[-4:].sum()) / float(luma_bins.size)
+        palette_term = float(np.clip((top_luma_share - 0.50) / 0.22, 0.0, 1.0))
+    else:
+        quant = (
+            ((view_rgb[..., 0].astype(np.int32) >> 3) << 10)
+            | ((view_rgb[..., 1].astype(np.int32) >> 3) << 5)
+            | (view_rgb[..., 2].astype(np.int32) >> 3)
+        )
+        counts = np.bincount(quant.ravel(), minlength=32768)
+        top32_share = float(np.sort(counts)[-32:].sum()) / float(quant.size)
+        palette_term = float(np.clip((top32_share - 0.55) / 0.30, 0.0, 1.0))
 
     # Also verify fine pixel noise in flat blocks of full-res crops is very low (no sensor grain).
     crop_flat_shares = []
@@ -761,15 +953,20 @@ def _illustration_score(view_rgb: np.ndarray, crops: list[np.ndarray]) -> float:
             crop_flat_shares.append(float((cs <= 0.75).mean()))
     native_flat = float(np.median(crop_flat_shares)) if crop_flat_shares else flat_block_share
 
-    if p995_grad < 22.0 or native_flat < 0.22:
-        return 0.0
-    score = (
-        0.38 * np.clip((native_flat - 0.20) / 0.35, 0.0, 1.0)
-        + 0.27 * np.clip((flat_step_share - 0.32) / 0.35, 0.0, 1.0)
-        + 0.20 * np.clip((top32_share - 0.55) / 0.30, 0.0, 1.0)
-        + 0.15 * np.clip((p995_grad - 24.0) / 40.0, 0.0, 1.0)
-    )
-    return float(np.clip(score, 0.0, 1.0))
+    flat_score = 0.0
+    if p995_grad >= 48.0 and native_flat >= 0.22:
+        flat_score = (
+            0.38 * float(np.clip((native_flat - 0.20) / 0.35, 0.0, 1.0))
+            + 0.27 * float(np.clip((flat_step_share - 0.32) / 0.35, 0.0, 1.0))
+            + 0.20 * palette_term
+            + 0.15 * float(np.clip((p995_grad - 55.0) / 70.0, 0.0, 1.0))
+        )
+        # Smooth continuous-tone studio/bokeh photos lack both crisp ink edges and compact tones.
+        if palette_term < 0.15 and p995_grad < 105.0:
+            flat_score *= 0.55
+
+    ink_score = _ink_illustration_score(iluma, igrad) if low_chroma else 0.0
+    return float(np.clip(max(flat_score, ink_score), 0.0, 1.0))
 
 
 def _film_grain_signature(
@@ -889,8 +1086,11 @@ def content_reading(
             0.85, "strong", True, "film", "telecine", monochrome, tone, film_grain
         )
 
-    # 2. Cel / digital illustration / anime.
-    if illus >= 0.56:
+    halftone = not is_video and _halftone_peak_ratio(luma_of(view_rgb)) >= 15.0
+
+    # 2. Cel / digital illustration / anime (skip B&W halftone dot screens, whose dot contrast
+    #    otherwise looks like ink hatching to `_ink_illustration_score`).
+    if illus >= 0.56 and not halftone:
         sev = round(float(np.clip(0.45 + 0.55 * (illus - 0.56) / 0.34, 0.48, 0.95)), 3)
         return ContentReading(
             sev, level_for(sev), True, "illustration", "anime", monochrome, tone, False
@@ -906,19 +1106,18 @@ def content_reading(
 
     # 4. Film scan / 8 mm / 16 mm / 35 mm still or clip.
     film_fps = is_video and any(abs(fps - r) <= 0.15 for r in (16.0, 18.0, 23.976, 24.0))
-    if film_grain or (film_fps and med_noise >= 2.6 and med_jpeg < 1.2):
+    if not halftone and (film_grain or (film_fps and med_noise >= 2.6 and med_jpeg < 1.2)):
         sev = max(grain_score, 0.62 if film_fps else 0.56)
         return ContentReading(
             round(sev, 3), level_for(sev), True, "film", "grain", monochrome, tone, True
         )
 
     # 5. Halftone print scan on photos: keep `photo` upscaler while surfacing `old_scan` note.
-    subkind = ""
-    if not is_video and _halftone_peak_ratio(luma_of(view_rgb)) >= 15.0:
-        subkind = "old_scan"
+    if halftone:
+        return ContentReading(0.0, "none", True, "photo", "old_scan", monochrome, tone, False)
 
     sure = illus < 0.42
-    return ContentReading(0.0, "none", bool(sure), "photo", subkind, monochrome, tone, False)
+    return ContentReading(0.0, "none", bool(sure), "photo", "", monochrome, tone, False)
 
 
 @dataclass(frozen=True, slots=True)

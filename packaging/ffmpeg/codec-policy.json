@@ -19,6 +19,10 @@
     "subrip", "srt", "ass", "ssa", "webvtt", "movtext", "text"
   ],
   "encoders": ["libsvtav1", "libvpx_vp9", "ffv1", "libopus", "flac", "pcm_s16le"],
+  "optional_hardware_codecs": {
+    "decoders": ["av1", "av1_qsv", "vp9_qsv"],
+    "encoders": ["av1_nvenc", "av1_amf", "av1_qsv", "av1_vaapi"]
+  },
   "parsers": ["av1", "vp8", "vp9", "mpegvideo", "mjpeg", "opus", "vorbis", "flac", "mpegaudio", "ac3", "png"],
   "bsfs": [
     "null", "extract_extradata", "av1_frame_merge", "av1_frame_split", "av1_metadata",
@@ -28,10 +32,11 @@
     "mov", "matroska", "avi", "mpegps", "mpegts", "mpegvideo", "ogg", "flac", "wav", "mp3", "ac3",
     "asf", "ivf", "obu", "yuv4mpegpipe"
   ],
-  "muxers": ["mp4", "mov", "matroska", "webm"],
+  "muxers": ["mp4", "mov", "matroska", "webm", "nut"],
   "filters": [
     "buffer", "buffersink", "abuffer", "abuffersink", "aformat", "aresample", "asetnsamples",
-    "anull", "null", "format", "scale", "bwdif", "fieldmatch", "decimate", "idet"
+    "anull", "null", "format", "scale", "bwdif", "fieldmatch", "decimate", "idet",
+    "copy"
   ],
   "protocols": ["file", "pipe"],
   "runtime_codec_names": {
@@ -40,7 +45,7 @@
   },
   "forbidden_codec_patterns": [
     "^h264", "^hevc", "^libx264", "^libx265", "^libopenh264", "^aac", "^libfdk", "_at$",
-    "_videotoolbox$", "_mf$", "_nvenc$", "_amf$", "_qsv$", "_vaapi$", "_v4l2m2m$", "_cuvid$",
+    "_videotoolbox$", "_mf$", "^(?!av1_nvenc$|av1_amf$|av1_qsv$|vp9_qsv$|av1_vaapi$).*_(nvenc|amf|qsv|vaapi)$", "_v4l2m2m$", "_cuvid$",
     "_mediacodec$", "^vc1", "^wmv", "^wma", "^msmpeg4", "^mpeg4", "^h263", "^amr", "^libopencore",
     "^eac3", "^dca", "^truehd", "^mlp", "^prores", "^dnxhd", "^vvc", "^libxvid", "^mp4als", "^atrac"
   ],

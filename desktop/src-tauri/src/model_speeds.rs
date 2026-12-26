@@ -242,7 +242,7 @@ fn photo_bundle_or_dereflect_workload(
         let model_id = stage["model_id"]
             .as_str()
             .filter(|id| crate::catalog::photo_bundle_scales(id).is_some())?;
-        let factor = queue_timing::photo_bundle_factor(data)?;
+        let factor = queue_timing::photo_bundle_factor(data, None)?;
         let tiles = queue_timing::photo_bundle_tiles(run.width, run.height, factor) as f64;
         if tiles <= 0.0 {
             return None;

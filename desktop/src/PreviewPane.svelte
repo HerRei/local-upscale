@@ -1,43 +1,61 @@
 <script lang="ts">
   import { themeColor } from './lib/themeColor';
+  import { activeLocale, formatNumber, t, translateTemplate } from './lib/i18n';
   import { onMount, tick, type Snippet } from 'svelte';
   import VideoComparison from './VideoComparison.svelte';
   import VideoTransport from './VideoTransport.svelte';
   import EmptyStage from './EmptyStage.svelte';
+  import EmptyState from './EmptyState.svelte';
   import CropGuide from './CropGuide.svelte';
   import MaskPaint from './MaskPaint.svelte';
   import FindMarks from './FindMarks.svelte';
   import PaintBar from './PaintBar.svelte';
+  import ExpandOverlay from './ExpandOverlay.svelte';
+  import {
+    atSideLimit,
+    isEmpty,
+    NO_SIDES,
+    shapeTooLarge,
+    sideLimit,
+    tooSmall as expandPhotoTooSmall,
+  } from './lib/expand';
+  import { expandPhotoModelMissing, plannedRoom, viewMargin } from './lib/expandUi';
+  import { expandShape, expandSides, setExpand } from './lib/expandStore';
   import RemoveFill from './RemoveFill.svelte';
+  import RemoveFind from './RemoveFind.svelte';
   import TextFind from './TextFind.svelte';
   import FileName from './FileName.svelte';
   import MediaIllustration from './MediaIllustration.svelte';
   import PreviewActivity from './PreviewActivity.svelte';
   import SplitComparison from './SplitComparison.svelte';
   import UnfinishedTiles from './UnfinishedTiles.svelte';
-  import BackgroundSwitch from './BackgroundSwitch.svelte';
+  import ViewerHud, { VIEWER_HEADER_ZOOM_MIN_WIDTH } from './ViewerHud.svelte';
   import StepChips from './StepChips.svelte';
   import HelpTip from './HelpTip.svelte';
+  import InlineMessage from './InlineMessage.svelte';
   import PreviewPatch from './PreviewPatch.svelte';
   import { claimHoldMHint } from './lib/holdMHint';
+  import { radioGroupKeydown } from './lib/keyboard';
   import { isSequenceName } from './lib/outputFormats';
+  import { plainError, probeErrorAllowsRetry, probeErrorSentence } from './lib/plainError';
+  import { isPlayableSequence, isSequenceProxyReady } from './lib/previewSquare';
+  import { sequenceFps } from './lib/videoSection';
   import {
     centreRegion,
     clampPatchPan,
-    openingZoom,
-    patchCentrePan,
     patchPanBounds,
     pickPatchRegion,
     placeRegion,
+    snapRegion,
     type PatchPlanEntry,
   } from './lib/previewPatch';
   import {
     areaTip,
+    editMaskTip,
     brushLimits,
     brushModes,
     commit,
     EDIT_MASK_STEP,
-    EDIT_MASK_TIP,
     emptyHistory,
     inverted,
     paintBounds,
@@ -58,8 +76,8 @@
   import SectionBar from './SectionBar.svelte';
   import { openingRange, type SectionPhase, type SectionRange } from './lib/videoSection';
   import type { RemoveMethod } from './lib/fixRows';
-  import { markCentre, nextMark } from './lib/foundMarks';
-  import type { FoundMark } from './lib/types';
+  import { marksCount, nextMark, viewForMark } from './lib/foundMarks';
+  import type { FoundMark, StampKind, StampRegion } from './lib/types';
   import type { StepChip } from './lib/jobSteps';
   import type { ViewerBackground } from './lib/viewerBackground';
   import type { PaneUnfinished } from './lib/unfinished';
@@ -87,14 +105,21 @@
     comparisonGeometry,
     fitSize,
     panBounds,
+    panSquareIntoView,
     pointerCenteredPan,
+    SQUARE_VIEW_MARGIN,
+    squareOpeningZoom,
     unscroll,
     zoomLimits,
   } from './lib/viewport';
   import type {
+    CatalogModel,
+    DeviceInfo,
     MediaItem,
     PatchRegion,
     PatchState,
+    SequenceProxyStatus,
+    UiSettings,
     VideoComparisonSources,
     VideoComparisonProgress,
     WorkerEnvelope,
@@ -104,14 +129,14 @@
   export let selectedMedia: MediaItem | undefined;
   /** The Showing side: a saved result's preview, '' while there is none to compare. */
   export let resultPreview: string;
-  export let comparisonError = '';
+  export let comparisonError: unknown = '';
   // A saved result as the reference (against). The Original then stays under it
   // and only holding M shows it.
   export let referenceIsResult = false;
   export let referencePreview = '';
   /** Side labels; '' keeps the single-result view without labels. */
   export let showingLabel = '';
-  export let referenceLabel = 'Original';
+  export let referenceLabel = '';
   export let showingState: ComparisonSide['state'] = 'ready';
   export let referenceState: ComparisonSide['state'] = 'ready';
   export let showingError = '';
@@ -183,13 +208,20 @@
   export let useCandidate: () => void = () => {};
   /** The plan line's names, one per step; empty when nothing would run. */
   export let patchPlan: PatchPlanEntry[] = [];
+  export let patchNeedsDownload = false;
   export let patchDownloadSize = '';
+  export let patchDownloadProgress: {
+    phase: 'downloading' | 'verifying' | 'preparing';
+    percent: number;
+  } | null = null;
+  export let offline = false;
   export let patchEstimateSeconds = 0;
   /** The panel's line for a plan with nothing in it. */
   export let patchEmptyReason = '';
   /** The row that opened the preview, when the Enhance panel is a page of its own (`Noise`). */
   export let patchBackTo = '';
   export let patchBack: () => void = () => {};
+  export let patchCompareEnded = '';
   /** The Enhance panel is a page of its own: a step that needs a file can lead there. */
   export let patchOpenEnhanceOffered = false;
   export let patchOpenEnhance: () => void = () => {};
@@ -198,7 +230,12 @@
   export let patchFrame = -1;
   export let patchFrameChanged: (mediaId: string, frame: number) => void = () => {};
   export let updatePatch: () => void = () => {};
-  export let downloadPatchModel: () => void = () => {};
+  export let onPatchDownloadAndPreview: (() => void) | null = null;
+  /**
+   * P on a square whose models are not downloaded: the window shows the size and asks first
+   * (every time, also when it thinks it is offline). Without it, P downloads as the button does.
+   */
+  export let onPatchDownloadAsk: (() => void) | null = null;
   /** Hide the viewer-header Preview toggle when the Enhance panel foot already owns it. */
   export let hidePatchToggle = false;
   export let hideSectionToggle = false;
@@ -217,6 +254,10 @@
   /** The video result ran Stabilise, which crops and shifts moving edges relative to the source. */
   export let stabilisedVideoResult = false;
   export let videoResultId = '';
+  /** Playback proxy for a completed sequence result when available (W-20). */
+  export let videoResultProxy: SequenceProxyStatus | null = null;
+  export let onMakeSequenceProxy: ((mediaId: string) => void) | undefined = undefined;
+  export let onCancelSequenceProxy: ((mediaId: string) => void) | undefined = undefined;
   export let compactHidden = false;
   export let viewerBackground: ViewerBackground = 'checker';
   export let setViewerBackground: (value: ViewerBackground) => void = () => {};
@@ -250,6 +291,19 @@
   export let removeModelMissing = '';
   export let onRemovePreview: (() => void) | undefined = undefined;
   export let removePreviewBlocked = '';
+  /** Remove objects: `Find…` popover (`remove_find` + `text_detect`, W-16). */
+  export let removeFindOffered = false;
+  export let removeFindStatus: 'idle' | 'searching' | 'found' | 'failed' = 'idle';
+  export let removeFindRegions: readonly StampRegion[] = [];
+  export let removeFindOmitted: ReadonlySet<number> = new Set();
+  export let removeFindMessage = '';
+  export let removeFindDetectorMissing = false;
+  export let removeFindDetectorSize = 0;
+  export let onFindStamps: (kinds: StampKind[]) => void = () => {};
+  export let onStopFindStamps: () => void = () => {};
+  export let onToggleStampRegion: (index: number) => void = () => {};
+  export let onPaintOverStamps: (strokes: RepairStroke[]) => void = () => {};
+  export let onClearFoundStamps: () => void = () => {};
   /** Find marks (`dust_find`): the popover of Dust & scratches' bar. */
   export let findOffered = false;
   /** The found marks as a PNG data URL, drawn over the photo while painting; empty for none. */
@@ -273,6 +327,18 @@
   export let textSensitivity = 0.5;
   export let onTextSensitivity: (value: number) => void = () => {};
   export let onRetryTextFind: () => void = () => {};
+  export let catalogModels: readonly CatalogModel[] = [];
+  /**
+   * Edit › Mode = Expand for the open photo (Labs on, the engine lists it): the frame and its
+   * handles are live while the viewer shows the original.
+   */
+  export let expandActive = false;
+  /** The open photo is being processed: the planned area stays, without handles. */
+  export let expandLocked = false;
+  export let stepSettings: Pick<UiSettings, 'step_stages'> | undefined = undefined;
+  export let updateStepSettings: ((patch: Partial<UiSettings>) => void) | undefined = undefined;
+  export let settingsLocked = false;
+  export let activeDevice: DeviceInfo | undefined = undefined;
   export let videoEngineBusy = false;
   export let videoWaiting = false;
   export let videoPlayerReady = false;
@@ -290,12 +356,14 @@
   export let sectionState: SectionPhase = { kind: 'ready', seconds: null };
   /** The clip of the last section run of a video, and where in the video it starts (seconds). */
   export let sectionClip: { mediaId: string; jobId: string; offset: number } | null = null;
-  export let onSectionRun: () => void = () => {};
-  export let onSectionStop: () => void = () => {};
   export let activeTileSize = 0;
   export let addFiles: () => void = () => {};
+  export let addFolder: (() => void) | undefined = undefined;
   export let openWorkflows: () => void = () => {};
+  export let openWhatsNew: (opener?: HTMLElement | null) => void = () => {};
   export let dropping = false;
+  export let photoFocus = false;
+  export let onExitPhotoFocus: (() => void) | undefined = undefined;
 
   let videoRequestId = '';
   let videoPreparation = false;
@@ -345,47 +413,30 @@
     { x: panX, y: panY },
     compare,
   );
-  // The header switch keeps a view; holding M peeks at the other side from any of them.
-  // With a saved result as the reference the views are Reference / Split /
-  // Showing, and M still shows the real Original, not the reference.
+  // The floating comparison pill keeps one label set (Original | Split | Result);
+  // holding M peeks at the other side (or the real Original when comparing two results).
   type ComparisonView = 'original' | 'split' | 'enhanced';
-  $: comparisonViews = (
-    referenceIsResult
-      ? [
-          {
-            id: 'original',
-            label: 'Reference',
-            title: 'Show only the reference · hold M for the original',
-          },
-          {
-            id: 'split',
-            label: 'Split',
-            title: 'Reference left, Showing right · drag the divider',
-          },
-          {
-            id: 'enhanced',
-            label: 'Showing',
-            title: 'Show only the Showing result · hold M for the original',
-          },
-        ]
-      : [
-          {
-            id: 'original',
-            label: 'Original',
-            title: 'Show only the original · hold M for the result',
-          },
-          {
-            id: 'split',
-            label: 'Split',
-            title: 'Original left, result right · drag the divider',
-          },
-          {
-            id: 'enhanced',
-            label: 'Enhanced',
-            title: 'Show only the result · hold M for the original',
-          },
-        ]
-  ) as { id: ComparisonView; label: string; title: string }[];
+  $: fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
+  $: effectiveReferenceLabel = referenceLabel || $t('modelExample.original');
+  $: comparisonViews = [
+    {
+      id: 'original',
+      label: $t('modelExample.original'),
+      title: referenceIsResult ? $t('viewer.view.referenceTitle') : $t('viewer.view.originalTitle'),
+    },
+    {
+      id: 'split',
+      label: $t('viewer.view.split'),
+      title: referenceIsResult
+        ? $t('viewer.view.splitReferenceTitle')
+        : $t('viewer.view.splitTitle'),
+    },
+    {
+      id: 'enhanced',
+      label: $t('modelExample.resultFallback'),
+      title: referenceIsResult ? $t('viewer.view.showingTitle') : $t('viewer.view.resultTitle'),
+    },
+  ] as { id: ComparisonView; label: string; title: string }[];
   let comparisonView: ComparisonView = 'split';
   let holdingOriginal = false;
   $: if (slowResult && comparisonView !== 'enhanced') comparisonView = 'enhanced';
@@ -393,13 +444,40 @@
   $: loading = loadingLabel !== '';
   $: pairShown = referenceIsResult && !singleFrame && selectedMedia?.kind === 'image' && !loading;
   $: hasLiveTiles = progressiveVisible && !resultPreview && showLiveTiles && !pairShown;
+  // W-22 #9: a video shows Original | Split | Result only once it has a completed result or a finished section preview.
+  $: hasVideoResult = Boolean(
+    selectedMedia?.kind === 'video' &&
+    (completedVideoOutput || (sectionClipShown && sectionState.kind === 'done')),
+  );
+  $: playableSequence = isPlayableSequence(selectedMedia);
+  $: sourceSequenceProxyReady = isSequenceProxyReady(selectedMedia);
+  $: resultIsSequence = Boolean(completedVideoOutput && isSequenceName(completedVideoOutput));
+  $: resultSequenceProxyReady = Boolean(
+    resultIsSequence && videoResultProxy?.state === 'ready' && videoResultProxy.url,
+  );
+  $: activeSequenceProxy = ((): SequenceProxyStatus | null => {
+    if (!selectedMedia || processing || patchBar) return null;
+    if (playableSequence && !sourceSequenceProxyReady) {
+      return selectedMedia.proxy ?? { state: 'none', progress: 0 };
+    }
+    if (resultIsSequence && !sectionClipShown && !resultSequenceProxyReady && videoResultProxy) {
+      return videoResultProxy;
+    }
+    return null;
+  })();
   $: canCompare =
     !loading &&
-    Boolean(
-      (resultPreview && !singleFrame && (referenceIsResult || showingLabel !== 'Original')) ||
-      pairShown ||
-      (selectedMedia?.kind === 'video' && videoComparison?.enhanced_url),
-    );
+    (selectedMedia?.kind === 'video'
+      ? selectedMedia.image_sequence && !videoComparison?.enhanced_url
+        ? Boolean(completedVideoOutput && resultPreview && !singleFrame)
+        : Boolean(hasVideoResult && videoComparison?.enhanced_url)
+      : Boolean(
+          (resultPreview &&
+            !singleFrame &&
+            (referenceIsResult ||
+              (showingLabel !== 'Original' && showingLabel !== $t('modelExample.original')))) ||
+          pairShown,
+        ));
   $: canPeek =
     painting ||
     canCompare ||
@@ -411,6 +489,7 @@
   }
   // Painting shows the Original; the chosen view comes back when it ends.
   $: activeView = painting ? 'original' : comparisonView;
+  $: activeSingleFrame = painting ? null : singleFrame;
   $: peekSwapsView = holdingOriginal && !slowResult && !painting && !patchVisible;
   $: shownView = !peekSwapsView
     ? activeView
@@ -421,7 +500,7 @@
         : 'original';
   $: resultClip = loading
     ? 0
-    : singleFrame
+    : activeSingleFrame
       ? holdingOriginal
         ? 100
         : 0
@@ -466,7 +545,7 @@
         comparisonView:
           activeView === 'original' && shownView === 'enhanced' ? 'enhanced' : activeView,
         peeking: holdingOriginal && !painting,
-        singleFrame: Boolean(singleFrame),
+        singleFrame: Boolean(activeSingleFrame),
         referenceIsResult: pairShown,
         original:
           sourcePreviewWidth > 0 && sourcePreviewHeight > 0 && selectedMedia
@@ -510,14 +589,14 @@
       ? showingRegion
       : null;
   $: originalCropShown = Boolean(
-    currentOriginalRegion && !liveTilesShown && (!singleFrame || holdingOriginal),
+    currentOriginalRegion && !liveTilesShown && (!activeSingleFrame || holdingOriginal),
   );
   // Not drawn under its own crop, or a cut-out's crop shows it twice. A contained
   // Original (in a result's framing) does not fill the stage, so it keeps its clip.
   $: sourceImageClip = clipUnderCrop(
     sourceClip,
     { left: 0, right: sourceRight },
-    originalCropShown && currentOriginalRegion && selectedMedia && !singleFrame
+    originalCropShown && currentOriginalRegion && selectedMedia && !activeSingleFrame
       ? {
           bounds: currentOriginalRegion.bounds,
           image: { width: selectedMedia.width, height: selectedMedia.height },
@@ -549,7 +628,7 @@
   $: referenceSide = pairShown
     ? {
         src: referencePreview,
-        label: referenceLabel,
+        label: effectiveReferenceLabel,
         state: referenceState,
         error: referenceError,
         width: referenceWidth,
@@ -579,27 +658,34 @@
   $: liveTilesShown = hasLiveTiles && !holdingOriginal;
   let holdMHintVisible = false;
   let holdMHintTimer: ReturnType<typeof setTimeout> | undefined;
-  let wasMainHoldMReady = false;
+  let holdMHintClaimedHere = false;
   $: mainHoldMReady = canCompare && !slowResult && !painting && !processing && !patchBar;
+  $: headerZoom =
+    Boolean(selectedMedia && sourcePreview && (!videoComparison || patchBar)) &&
+    selectedMedia?.kind !== 'video' &&
+    !painting &&
+    canvasWidth >= VIEWER_HEADER_ZOOM_MIN_WIDTH;
   function dismissHoldMHint(): void {
     holdMHintVisible = false;
     clearTimeout(holdMHintTimer);
     holdMHintTimer = undefined;
   }
-  $: if (mainHoldMReady && !wasMainHoldMReady) {
-    wasMainHoldMReady = true;
-    if (claimHoldMHint()) {
+  $: if (mainHoldMReady && pointerOverCanvas && !holdingOriginal) {
+    if (!holdMHintClaimedHere && claimHoldMHint()) {
+      holdMHintClaimedHere = true;
       holdMHintVisible = true;
       clearTimeout(holdMHintTimer);
       holdMHintTimer = setTimeout(() => {
         holdMHintVisible = false;
       }, 4000);
     }
-  } else if (!mainHoldMReady && wasMainHoldMReady) {
-    wasMainHoldMReady = false;
+  } else if (!mainHoldMReady) {
+    holdMHintClaimedHere = false;
+    dismissHoldMHint();
+  } else if (!pointerOverCanvas || holdingOriginal) {
     dismissHoldMHint();
   }
-  $: frameKey = singleFrame ? `${singleFrame.width}x${singleFrame.height}` : '';
+  $: frameKey = activeSingleFrame ? `${activeSingleFrame.width}x${activeSingleFrame.height}` : '';
   let laidOutFrame = '';
   $: if (frameKey !== laidOutFrame) {
     laidOutFrame = frameKey;
@@ -643,8 +729,12 @@
   let videoComparison: VideoComparisonSources | null = null;
   let videoPlayer: VideoComparison | undefined;
   $: videoPlayerReady = Boolean(videoPlayer);
+  /** The video could not be opened for playback (the viewer shows its error bar). */
+  export let videoFailed = false;
   let videoComparisonKey = '';
   let videoComparisonError = '';
+  let videoComparisonErrorRaw: unknown = '';
+  $: videoFailed = Boolean(videoComparisonError) && !videoPlayer;
   const isDeferredPlayback = (error: unknown): boolean =>
     String(error).includes('current video is done');
   let disposed = false;
@@ -741,22 +831,25 @@
   $: patchUnreadyReason =
     selectedMedia && selectedMedia.probe_status !== 'ready'
       ? selectedMedia.probe_status === 'failed'
-        ? `“${selectedMedia.name}” cannot be processed: ${selectedMedia.error}`
-        : `Preparing preview… Wait for “${selectedMedia.name}” before starting.`
+        ? $t('viewer.patch.unreadyFailed', {
+            name: selectedMedia.name,
+            error: selectedMedia.error,
+          })
+        : $t('viewer.patch.unreadyPending', { name: selectedMedia.name })
       : '';
   // Pressed exactly while the bar is on screen.
   $: patchPressed = patchBar;
   $: patchButtonTitle = patchBlocked
-    ? 'Available when the job finishes.'
+    ? $t('modelPicker.availableWhenFinished')
     : patchPressed
-      ? 'Close the preview (P or Esc)'
+      ? $t('viewer.patch.closePreviewTitle')
       : patchUnreadyReason
         ? patchUnreadyReason
         : patchEmpty
-          ? 'Tick a tool or choose a larger size first.'
+          ? $t('viewer.patch.tickToolOrSize')
           : selectedMedia?.kind === 'video'
-            ? 'Place one square on the video frame to inspect the final output (P)'
-            : 'Place one square on this photo to inspect the final output (P)';
+            ? $t('viewer.patch.placeSquareVideo')
+            : $t('viewer.patch.placeSquarePhoto');
   $: patchRegion = selectedMedia ? (patchPositions[selectedMedia.id] ?? null) : null;
   $: patchState = patch && selectedMedia && patch.media_id === selectedMedia.id ? patch : null;
   $: patchStateB = patchB && selectedMedia && patchB.media_id === selectedMedia.id ? patchB : null;
@@ -772,11 +865,30 @@
     (!canCompare || comparisonView === 'original') &&
     patch?.state !== 'busy',
   );
+  // Each time the preview opens is a session; a callback queued for one does not act on the next.
+  let patchSession = 0;
+  let patchWasShown = false;
+  $: if (patchShown !== patchWasShown) {
+    patchWasShown = patchShown;
+    if (patchShown) {
+      patchSession += 1;
+      if (
+        !slowResult &&
+        canCompare &&
+        comparisonView !== 'original' &&
+        !pairShown &&
+        patchOffered
+      ) {
+        comparisonView = 'original';
+      }
+    }
+  }
   // The preview ends by itself where the photo it is cut from is not what the viewer shows: a
   // result view (Split, Enhanced), two saved results, or a mode that has no preview. It does
   // not come back, and the user's choice is what shows.
   $: if (
     patchShown &&
+    viewedMediaId === selectedMedia?.id &&
     (!patchOffered || (canCompare && comparisonView !== 'original') || pairShown)
   ) {
     setPatchShown(false);
@@ -830,9 +942,9 @@
   }
 
   // Room above the square for its pill (Move, On/Off, A/B, Close): the pill sits 32 px above
-  // the square and keeps 10 px from the canvas edge, so a square at the photo's top edge does
+  // the square and keeps 12 px from the canvas edge, so a square at the photo's top edge does
   // not get its pill drawn over its picture.
-  const PILL_ROOM = 42;
+  const PILL_ROOM = 32 + SQUARE_VIEW_MARGIN;
 
   function patchTopInset(): number {
     if (!patchBar) return 0;
@@ -842,36 +954,35 @@
   }
 
   /**
-   * The view the preview opens with: the zoom at which the whole square is in view (one source
-   * pixel per screen pixel, or lower; see `openingZoom`), centred below the preview bar.
+   * The view the preview opens with (W-18 #2, #3): never zooms in. Keeps the current zoom when
+   * the square is at least 240 screen px wide, otherwise goes to 100 % centred on the square,
+   * and scrolls so both the square and its pill fit inside the viewer with 12 px to spare.
    */
   function openingView(region: PatchRegion): void {
     if (!selectedMedia) return;
-    const topInset = patchTopInset();
-    centreSquare(
+    const image = {
+      width: Math.max(1, selectedMedia.width),
+      height: Math.max(1, selectedMedia.height),
+    };
+    const fitted = { width: stageWidth, height: stageHeight };
+    const nextZoom = squareOpeningZoom(image, fitted, region.width, zoom);
+    const zoomedOut = nextZoom < zoom - 0.001;
+    const pillEl = paneRoot?.querySelector<HTMLElement>('.patch-handle-bar');
+    const pillWidth = pillEl?.offsetWidth ?? (patchCompare ? 360 : 196);
+    const pillHeight = pillEl && pillEl.offsetHeight > 0 ? pillEl.offsetHeight + 4 : 32;
+    zoom = nextZoom;
+    const bounded = panSquareIntoView({
       region,
-      openingZoom(
-        { width: Math.max(1, selectedMedia.width), height: Math.max(1, selectedMedia.height) },
-        { width: stageWidth, height: stageHeight },
-        { width: canvasWidth, height: canvasHeight },
-        region.width,
-        topInset,
-      ),
-    );
-  }
-
-  /** The viewer at `next` (relative to Fit), centred on the square below the preview bar. */
-  function centreSquare(region: PatchRegion, next: number): void {
-    if (!selectedMedia) return;
-    zoom = next;
-    const bounded = patchCentrePan(
-      region,
-      { width: Math.max(1, selectedMedia.width), height: Math.max(1, selectedMedia.height) },
-      { width: stageWidth, height: stageHeight },
-      next,
-      { width: canvasWidth, height: canvasHeight },
-      patchTopInset(),
-    );
+      image,
+      fitted,
+      zoom: nextZoom,
+      canvas: { width: canvasWidth, height: canvasHeight },
+      pan: { x: panX, y: panY },
+      pillHeight,
+      pillWidth,
+      margin: SQUARE_VIEW_MARGIN,
+      centre: zoomedOut || nextZoom <= 1,
+    });
     panX = bounded.x;
     panY = bounded.y;
   }
@@ -903,13 +1014,6 @@
   } | null = null;
   let paneRoot: HTMLElement | undefined;
   $: if (!patchShown) patchReturn = null;
-  // Each time the preview opens is a session; a callback queued for one does not act on the next.
-  let patchSession = 0;
-  let patchWasShown = false;
-  $: if (patchShown !== patchWasShown) {
-    patchWasShown = patchShown;
-    if (patchShown) patchSession += 1;
-  }
 
   let wasPatchBar = false;
   $: if (patchBar !== wasPatchBar) {
@@ -933,11 +1037,14 @@
     )
       return;
     let region: PatchRegion | null = patchPositions[selectedMedia.id] ?? null;
-    if (!patchPressed && point) {
-      region = placeRegion(point, { width: selectedMedia.width, height: selectedMedia.height });
+    const image = { width: selectedMedia.width, height: selectedMedia.height };
+    if (point) {
+      region = placeRegion(point, image);
       patchPositions = { ...patchPositions, [selectedMedia.id]: region };
       patchMoved(selectedMedia.id, region);
-    } else if (!region) {
+    } else if (region) {
+      region = snapRegion(region, image);
+    } else {
       region = startingPatchPosition(selectedMedia);
       if (region) {
         patchPositions = { ...patchPositions, [selectedMedia.id]: region };
@@ -1070,12 +1177,12 @@
     sectionFor === selectedMedia?.id,
   );
   $: sectionButtonTitle = sectionBlocked
-    ? 'Available when the job finishes.'
+    ? $t('modelPicker.availableWhenFinished')
     : sectionPressed
-      ? 'Close the preview (P or Esc)'
+      ? $t('viewer.patch.closePreviewTitle')
       : sectionEmpty
-        ? 'Tick a fix or choose a larger size first.'
-        : 'Runs the plan on a few seconds of this video (P)';
+        ? $t('viewer.patch.tickFixOrSize')
+        : $t('viewer.patch.runsSectionTitle');
   // With a clip the viewer plays it against the same part of the original, starting on Split;
   // Original shows the whole video again, with the marked part, to change it.
   let sectionView: 'original' | 'split' | 'enhanced' = 'split';
@@ -1084,12 +1191,28 @@
     sectionClipId = sectionClip?.jobId ?? '';
     sectionView = 'split';
   }
-  $: sectionClipShown = Boolean(
+  $: sectionHasClip = Boolean(
     sectionPressed &&
     sectionClip &&
     sectionClip.mediaId === selectedMedia?.id &&
-    sectionView !== 'original',
+    sectionState.kind === 'done',
   );
+  $: sectionClipShown = Boolean(sectionHasClip && sectionView !== 'original');
+  $: pillView = sectionHasClip ? sectionView : comparisonView;
+  $: viewSwitchDisabledReason = painting
+    ? $t('viewer.view.disabledPainting')
+    : patchPressed
+      ? $t('viewer.view.disabledSquare')
+      : sectionPressed && !sectionHasClip
+        ? $t('viewer.view.disabledSection')
+        : loading
+          ? $t('viewer.view.disabledLoading')
+          : singleFrame
+            ? comparisonNote || $t('viewer.view.disabledFraming')
+            : !sectionHasClip && !canCompare
+              ? $t('viewer.view.disabledNoResult')
+              : '';
+  $: showViewSwitchPill = Boolean(selectedMedia && (videoComparison || sourcePreview));
   // The preview ends by itself where the file it is for is not the one shown, or the job starts.
   $: if (
     sectionShown &&
@@ -1117,11 +1240,23 @@
     if (sectionEmpty) return;
     const id = selectedMedia.id;
     const state = videoPlayer.playerState();
-    const duration = state.duration > 0 ? state.duration : selectedMedia.duration_seconds;
+    const effFps = sequenceFps(selectedMedia);
+    const seqDur =
+      playableSequence && selectedMedia.frame_count > 0 && effFps > 0
+        ? selectedMedia.frame_count / effFps
+        : 0;
+    const duration =
+      state.displayDuration > 0
+        ? state.displayDuration
+        : seqDur > 0
+          ? seqDur
+          : state.duration > 0
+            ? state.duration
+            : selectedMedia.duration_seconds;
     const kept = sectionRanges[id];
     let range: SectionRange | null = kept && kept.end <= duration + 1e-6 ? kept : null;
     if (!range) {
-      range = openingRange(videoPlayer.frameTime(), duration, selectedMedia.fps);
+      range = openingRange(videoPlayer.frameTime(), duration, effFps);
       if (!range) return;
     }
     sectionReturn = {
@@ -1147,6 +1282,7 @@
       if (remounts) {
         // The clip's player gives way to the video's: the new one starts where this one was.
         returnTo = { time: back.time, rate: back.rate };
+        previewWindowPosition = null;
       } else if (videoPlayer) {
         videoPlayer.goTo(back.time);
         videoPlayer.setRate(back.rate);
@@ -1199,7 +1335,7 @@
         // P and Esc work where the viewer has the focus; I and O wherever the bar is on.
         (!marking &&
           target.closest(
-            '.preview-pane, nav[aria-label="Workspace"], .foot-preview-btn, .preview-menu, .media-list',
+            '.preview-pane, nav.compact-nav, nav[aria-label="Workspace"], .foot-preview-btn, .preview-menu, .media-list',
           ) === null))
     ) {
       return false;
@@ -1226,6 +1362,12 @@
   }
 
   $: handleStagePreviewChange(stagePreview);
+  // A video run's frame is named, so it does not read as a finished result (GUI test R2 B2-12).
+  $: shownStepLabel =
+    stepLabel ||
+    (processing && selectedMedia?.kind === 'video' && videoSourcePreview
+      ? $t('viewer.video.livePreview')
+      : '');
   $: displayedSourcePreview =
     (processing &&
       !holdingOriginal &&
@@ -1245,17 +1387,29 @@
     progressiveFrame > 0 &&
     videoSourceFrame !== progressiveFrame;
   // A finished video plays as a comparison; any other video plays alone. While a
-  // job runs, the stage shows its live tiles instead.
+  // job runs, the stage shows its live tiles instead. Image sequences play once
+  // their background playback copy is ready (W-20).
   $: desiredVideoComparisonKey =
     selectedMedia?.kind !== 'video'
       ? ''
-      : sectionClipShown && sectionClip && !processing
-        ? `${selectedMedia.id}:section:${sectionClip.jobId}`
-        : // A folder of frames is no file the player can open: its first frame stands in.
-          selectedMedia.image_sequence
+      : selectedMedia.image_sequence
+        ? !playableSequence || !sourceSequenceProxyReady
           ? ''
+          : sectionClipShown && sectionClip && !processing
+            ? `${selectedMedia.id}:section:${sectionClip.jobId}`
+            : completedVideoOutput
+              ? resultIsSequence
+                ? resultSequenceProxyReady
+                  ? `${selectedMedia.id}:seq-pair:${videoResultId || completedVideoOutput}:${selectedMedia.proxy?.url ?? ''}:${videoResultProxy?.url ?? ''}`
+                  : ''
+                : `${selectedMedia.id}:${completedVideoOutput}`
+              : processing || selectedMedia.probe_status !== 'ready'
+                ? ''
+                : `${selectedMedia.id}:seq-source:${selectedMedia.proxy?.url ?? ''}`
+        : sectionClipShown && sectionClip && !processing
+          ? `${selectedMedia.id}:section:${sectionClip.jobId}`
           : completedVideoOutput
-            ? isSequenceName(completedVideoOutput)
+            ? resultIsSequence
               ? ''
               : `${selectedMedia.id}:${completedVideoOutput}`
             : processing || selectedMedia.probe_status !== 'ready'
@@ -1269,13 +1423,17 @@
     videoWasBusy = videoEngineBusy;
     if (videoEngineBusy) previewRetryMediaId = '';
     if (!videoEngineBusy && videoComparisonKey && videoWaiting)
-      void loadVideoComparison(videoComparisonKey, playbackFallbackUsed);
+      void loadVideoComparison(
+        videoComparisonKey,
+        playbackFallbackUsed,
+        previewWindowPosition ?? undefined,
+      );
   }
 
   $: if ((selectedMedia?.id ?? '') !== viewedMediaId) {
-    // Another file ends the preview; opening on a video also keeps the normal video player until Preview is pressed.
-    if ((viewedMediaId !== '' || selectedMedia?.kind === 'video') && patchShown)
-      setPatchShown(false);
+    // The window decides whether a selection owns an open preview. An initially opened video
+    // still starts in the normal player.
+    if (!viewedMediaId && selectedMedia?.kind === 'video' && patchShown) setPatchShown(false);
     viewedMediaId = selectedMedia?.id ?? '';
     patchVideoPlaying = false;
     previewNaturalWidth = Math.max(1, selectedMedia?.width ?? 1);
@@ -1288,7 +1446,8 @@
     patchVideoReady = false;
     clearScheduledRegions(true);
     resetProgressivePreview();
-    resetView();
+    resetMediaViewport();
+    if (patchShown) comparisonView = 'original';
     scheduleViewportReset();
   }
 
@@ -1306,6 +1465,45 @@
     void repairSelectedPreview();
   }
 
+  let videoHudEl: HTMLElement | null = null;
+  let videoHudObserver: ResizeObserver | undefined;
+  function syncVideoHudRoom(): void {
+    if (!canvasWell) return;
+    const hud = canvasWell.querySelector<HTMLElement>('.video-hud');
+    if (hud !== videoHudEl) {
+      if (videoHudEl) videoHudObserver?.unobserve(videoHudEl);
+      videoHudEl = hud;
+      if (hud) videoHudObserver?.observe(hud);
+    }
+    const height = hud ? Math.ceil(hud.getBoundingClientRect().height) : 0;
+    if (height > 0) canvasWell.style.setProperty('--video-hud-room', `${height + 10}px`);
+    else canvasWell.style.removeProperty('--video-hud-room');
+    // The Original / Split / Result switch and the playback notes sit above the video bar;
+    // the picture is fitted above them, so they never cover it (GUI test R2 B2-08).
+    const well = canvasWell.getBoundingClientRect();
+    let top = well.bottom;
+    if (hud) {
+      for (const overlay of canvasWell.querySelectorAll<HTMLElement>(
+        '.comparison-view-pill, .playback-note, .viewer-banner, .playback-preparation',
+      )) {
+        if (overlay.closest('.video-comparison')) continue;
+        const box = overlay.getBoundingClientRect();
+        if (box.height > 0) top = Math.min(top, box.top);
+      }
+    }
+    const room = Math.ceil(well.bottom - top) - (height + 10);
+    if (room > 0) canvasWell.style.setProperty('--video-overlay-room', `${room + 6}px`);
+    else canvasWell.style.removeProperty('--video-overlay-room');
+  }
+  $: if (canvasWell) {
+    void videoComparison;
+    void videoPreparation;
+    void videoWaiting;
+    void patchBar;
+    void sectionPressed;
+    void tick().then(syncVideoHudRoom);
+  }
+
   onMount(() => {
     const preparationClock = setInterval(() => {
       if (videoPreparation)
@@ -1314,15 +1512,24 @@
     const observer =
       typeof ResizeObserver === 'undefined'
         ? undefined
-        : new ResizeObserver(() => updateViewport());
+        : new ResizeObserver(() => {
+            updateViewport();
+            syncVideoHudRoom();
+          });
+    videoHudObserver =
+      typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(syncVideoHudRoom);
     if (canvasWell) observer?.observe(canvasWell);
+    syncVideoHudRoom();
     scheduleViewportReset();
     return () => {
       disposed = true;
       clearInterval(preparationClock);
       if (videoRequestId) void api.cancelVideoComparison(videoRequestId).catch(() => {});
+      if (windowPrefetch) void api.cancelVideoComparison(windowPrefetch.requestId).catch(() => {});
       void playbackListener?.then((unlisten) => unlisten()).catch(() => {});
       observer?.disconnect();
+      videoHudObserver?.disconnect();
+      videoHudEl = null;
       progressiveGeneration += 1;
       clearTimeout(stagePreviewTimer);
       stagePreviewTimer = undefined;
@@ -1962,38 +2169,57 @@
     onPaint(commit(paintHistory, [...paintHistory.strokes, stroke]));
   }
 
-  // `N` and `Shift+N` go to the next and the previous found mark: the view centres on it at 1:1.
+  // `N` and `Shift+N` go to the next and the previous found mark and ring the current one.
   let markShown: number | null = null;
-  $: if (!painting || foundMarks.length === 0) markShown = null;
-  $: (foundMarks, (markShown = null));
+  let markRingShown = false;
+  $: if (!painting || foundMarks.length === 0) {
+    markShown = null;
+    markRingShown = false;
+  }
+  $: (foundMarks, (markShown = null), (markRingShown = false));
+  $: activeFoundMark =
+    painting && paintTarget.kind === 'repair' && markRingShown && markShown !== null
+      ? (foundMarks[markShown] ?? null)
+      : null;
+  $: markAnnouncement =
+    activeFoundMark && markShown !== null
+      ? $t('viewer.mark.announcement', {
+          index: fmtInt(markShown + 1),
+          total: fmtInt(foundMarks.length),
+        })
+      : '';
+  $: liveRepairMarks =
+    paintHistory.strokes.length > 0 || paintHistory.past.length > 0
+      ? marksCount({
+          repair_marks: findFound + paintMarks(paintHistory.strokes),
+          repair_found: findFound,
+        })
+      : marksCount({
+          repair_marks: Math.max(selectedMedia?.repair_marks ?? 0, findFound),
+          repair_found: findFound,
+        });
 
-  /** Centres the view on a mark at one pixel of the photo to one of the screen. */
+  /** Brings a mark into view if hidden or tiny, without changing the view otherwise. */
   function showMark(mark: FoundMark): void {
-    const target = Math.max(minZoom, Math.min(maxZoom, actualPixelZoom));
-    const point = markCentre(mark);
-    const sx = stageWidth / Math.max(1, paintImage.width);
-    const sy = stageHeight / Math.max(1, paintImage.height);
-    const bounds = panBounds(
-      { width: canvasWidth, height: canvasHeight },
-      { width: stageWidth, height: stageHeight },
-      target,
-    );
-    const pan = clampPan(
-      {
-        x: -target * (point.x * sx - stageWidth / 2),
-        y: -target * (point.y * sy - stageHeight / 2),
-      },
-      bounds,
-    );
-    zoom = target;
-    panX = pan.x;
-    panY = pan.y;
+    const next = viewForMark(mark, {
+      canvas: { width: canvasWidth, height: canvasHeight },
+      stage: { width: stageWidth, height: stageHeight },
+      image: paintImage,
+      zoom,
+      pan: { x: panX, y: panY },
+      minZoom,
+      maxZoom,
+    });
+    zoom = next.zoom;
+    panX = next.pan.x;
+    panY = next.pan.y;
   }
 
   function stepMark(direction: 1 | -1): boolean {
     const next = nextMark(foundMarks, markShown, direction);
     if (next === null) return false;
     markShown = next;
+    markRingShown = true;
     showMark(foundMarks[next]);
     return true;
   }
@@ -2024,6 +2250,14 @@
       onPaint(event.shiftKey ? redo(paintHistory) : undo(paintHistory));
     } else if (event.ctrlKey && key === 'y') {
       onPaint(redo(paintHistory));
+    } else if (
+      (event.key === '[' || event.key === ']') &&
+      !event.metaKey &&
+      (!event.ctrlKey || event.altKey)
+    ) {
+      // German, Swiss and French Mac layouts type [ ] with Option, Windows ones with AltGr
+      // (Ctrl+Alt); ⌘[ and Ctrl+[ stay free.
+      onPaintSize(stepBrush(brush, event.key, paintImage));
     } else if (command || event.altKey) {
       return false;
     } else if (key === 'n') {
@@ -2034,8 +2268,6 @@
       paintMode = 'paint';
     } else if (key === 'e') {
       paintMode = 'erase';
-    } else if (event.key === '[' || event.key === ']') {
-      onPaintSize(stepBrush(brush, event.key, paintImage));
     } else if (event.key === 'Escape') {
       if (event.defaultPrevented) return false;
       // An open popover of the bar (Find marks) takes this Escape and closes.
@@ -2059,6 +2291,7 @@
     const target = event.target instanceof Element ? event.target : null;
     if (paintsHere) {
       if (target?.closest('button, input, select, textarea')) return;
+      if (event.button === 0 && !spaceHeld && target?.closest('.found-region-outline')) return;
       if (event.button === 0 && !spaceHeld) {
         maskPaint?.begin(event);
         (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
@@ -2138,6 +2371,7 @@
     if (event.button !== 0 || !splitActive) return;
     draggingComparison = true;
     dragging = false;
+    dismissHoldMHint();
     updateComparisonFromPointer(event.clientX);
     (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
     event.preventDefault();
@@ -2220,7 +2454,7 @@
 
   function compareKeyDown(event: KeyboardEvent): void {
     // Keys step through the visible image, the range the slider reports.
-    const next = comparisonFromKey(100 - comparison.enhancedPercent, event.key);
+    const next = comparisonFromKey(100 - comparison.enhancedPercent, event.key, event.shiftKey);
     if (next === null) return;
     const x = comparison.left + ((comparison.right - comparison.left) * next) / 100;
     compare = (x / canvasWidth) * 100;
@@ -2247,7 +2481,7 @@
     // The Workspace buttons that show the viewer at 1024 px, and the file list, keep focus after a press.
     return (
       target.closest(
-        '.preview-pane, nav[aria-label="Workspace"], .foot-preview-btn, .preview-menu, .media-list',
+        '.preview-pane, nav.compact-nav, nav[aria-label="Workspace"], .foot-preview-btn, .preview-menu, .media-list',
       ) !== null
     );
   }
@@ -2272,12 +2506,22 @@
     }
     if (!patchPressed && !patchOffered) return false;
     if (patchPressed) closeByUser();
-    else showPatch();
+    else if (patchNeedsDownload && onPatchDownloadAsk) onPatchDownloadAsk();
+    else if (patchNeedsDownload && onPatchDownloadAndPreview) {
+      if (!offline) onPatchDownloadAndPreview();
+    } else showPatch();
     event.preventDefault();
     return true;
   }
 
   function windowKeyDown(event: KeyboardEvent): void {
+    if (
+      markRingShown &&
+      event.key.toLowerCase() !== 'n' &&
+      !['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)
+    ) {
+      markRingShown = false;
+    }
     if (paintsHere && paintKey(event)) return;
     if (patchKey(event)) return;
     if (sectionKey(event)) return;
@@ -2303,36 +2547,144 @@
 
   /** The View menu's comparison commands; they do nothing without a result. */
   export function setComparisonView(view: ComparisonView): void {
+    if (sectionHasClip) {
+      sectionView = view;
+      return;
+    }
     if (canCompare && !(slowResult && view !== 'enhanced')) comparisonView = view;
   }
 
-  async function loadVideoComparison(key: string, forceCompatible = false): Promise<void> {
+  let previewWindowPosition: { time: number; rate: number } | null = null;
+  // The host cuts playback windows at multiples of 10 s (video_comparison_sources).
+  const previewWindowIndex = (time: number) => Math.floor(Math.max(0, time) / 10);
+  /** The next window, made ahead of time while the current one plays. */
+  let windowPrefetch: {
+    key: string;
+    mediaId: string;
+    forceCompatible: boolean;
+    window: number;
+    requestId: string;
+    sources: Promise<VideoComparisonSources>;
+  } | null = null;
+
+  function prefetchVideoWindow(time: number): void {
+    // A running request is the host's active one; a prefetch would cancel it.
+    if (
+      !api.isTauri() ||
+      !selectedMedia ||
+      !videoComparisonKey ||
+      videoPreparation ||
+      inPlaceLoading
+    )
+      return;
+    const key = videoComparisonKey;
+    const requestId = crypto.randomUUID();
+    const sources = api.prepareVideoComparison(
+      selectedMedia.id,
+      requestId,
+      playbackFallbackUsed,
+      key.includes(':section:') && sectionClip ? sectionClip.jobId : videoResultId,
+      videoEngineBusy,
+      time,
+    );
+    // A prefetch that fails or is replaced costs nothing; the real request reports its own error.
+    sources.catch(() => {});
+    windowPrefetch = {
+      key,
+      mediaId: selectedMedia.id,
+      forceCompatible: playbackFallbackUsed,
+      window: previewWindowIndex(time),
+      requestId,
+      sources,
+    };
+  }
+
+  /**
+   * Loads a comparison. `inPlace` keeps the current player on screen while the next window of a
+   * playing video loads (the player shows its own short loading line and plays on).
+   */
+  async function loadVideoComparison(
+    key: string,
+    forceCompatible = false,
+    windowPosition?: { time: number; rate: number },
+    inPlace = false,
+  ): Promise<void> {
     const oldRequest = videoRequestId;
     videoRequestId = '';
     if (oldRequest && api.isTauri()) void api.cancelVideoComparison(oldRequest).catch(() => {});
     const wasSection = videoComparisonKey.includes(':section:');
+    previewWindowPosition = windowPosition ?? null;
     videoComparisonKey = key;
-    if (key && !key.includes(':section:')) {
-      comparisonView = completedVideoOutput
-        ? slowResult || stabilisedVideoResult
-          ? 'enhanced'
-          : 'split'
-        : 'original';
+    const prefetched =
+      inPlace &&
+      windowPosition &&
+      windowPrefetch?.key === key &&
+      windowPrefetch.mediaId === selectedMedia?.id &&
+      windowPrefetch.forceCompatible === forceCompatible &&
+      windowPrefetch.window === previewWindowIndex(windowPosition.time)
+        ? windowPrefetch
+        : null;
+    windowPrefetch = null;
+    if (!windowPosition && key && !key.includes(':section:')) {
+      comparisonView = patchShown
+        ? 'original'
+        : completedVideoOutput
+          ? slowResult || stabilisedVideoResult
+            ? 'enhanced'
+            : 'split'
+          : 'original';
       if (completedVideoOutput && !wasSection) returnTo = null;
     }
-    videoComparison = null;
+    if (!inPlace) videoComparison = null;
     videoWaiting = false;
     videoComparisonError = '';
+    videoComparisonErrorRaw = '';
     videoPreparationProgress = null;
     videoPreparation = false;
-    if (!forceCompatible) playbackFallbackUsed = false;
-    if (!key || !api.isTauri() || !selectedMedia) return;
+    if (!forceCompatible && !windowPosition) playbackFallbackUsed = false;
+    if (!key || !selectedMedia) return;
+    if (
+      key.includes(':seq-source:') &&
+      selectedMedia.proxy?.state === 'ready' &&
+      selectedMedia.proxy.url
+    ) {
+      videoComparison = {
+        original_url: api.resolveSequenceProxyUrl(selectedMedia.proxy.url),
+        enhanced_url: '',
+        playback_note: '',
+      };
+      return;
+    }
+    if (
+      key.includes(':seq-pair:') &&
+      selectedMedia.proxy?.state === 'ready' &&
+      selectedMedia.proxy.url &&
+      videoResultProxy?.state === 'ready' &&
+      videoResultProxy.url
+    ) {
+      videoComparison = {
+        original_url: api.resolveSequenceProxyUrl(selectedMedia.proxy.url),
+        enhanced_url: api.resolveSequenceProxyUrl(videoResultProxy.url),
+        playback_note: '',
+      };
+      return;
+    }
+    if (!api.isTauri()) {
+      if (inPlace) videoComparison = null;
+      return;
+    }
     const mediaId = selectedMedia.id;
-    const requestId = crypto.randomUUID();
+    const requestId = prefetched?.requestId ?? crypto.randomUUID();
     videoRequestId = requestId;
     videoPreparationStarted = Date.now();
     videoPreparationElapsed = 0;
-    videoPreparation = true;
+    // In place, the banner (progress and Stop) only shows when the next window is slow.
+    if (inPlace) {
+      inPlaceLoading = requestId;
+      setTimeout(() => {
+        if (!disposed && inPlaceLoading === requestId) videoPreparation = true;
+      }, 1000);
+    } else videoPreparation = true;
     try {
       playbackListener ??= api.listenVideoComparisonProgress((data) => {
         if (
@@ -2349,52 +2701,151 @@
         throw error;
       });
       if (disposed || requestId !== videoRequestId) return;
-      const sources = await api.prepareVideoComparison(
-        mediaId,
-        requestId,
-        forceCompatible,
-        key.includes(':section:') && sectionClip ? sectionClip.jobId : videoResultId,
-        ...(videoEngineBusy ? ([true] as const) : []),
-      );
+      // Back from a section preview, the video's player asks for the window of its return time.
+      const playhead =
+        windowPosition?.time ?? (!key.includes(':section:') ? returnTo?.time : undefined);
+      const playbackArgs: [boolean?, number?] =
+        playhead !== undefined ? [videoEngineBusy, playhead] : videoEngineBusy ? [true] : [];
+      const sources = await (prefetched?.sources ??
+        api.prepareVideoComparison(
+          mediaId,
+          requestId,
+          forceCompatible,
+          key.includes(':section:') && sectionClip ? sectionClip.jobId : videoResultId,
+          ...playbackArgs,
+        ));
       if (disposed || requestId !== videoRequestId || mediaId !== selectedMedia?.id) return;
       videoComparison = sources;
     } catch (error) {
       if (disposed || requestId !== videoRequestId) return;
+      if (inPlace) videoComparison = null;
       if (isDeferredPlayback(error)) {
         videoWaiting = true;
       } else {
-        videoComparisonError = `${
-          key.endsWith(':source') ? 'Video playback' : 'Completed video comparison'
-        } is unavailable: ${String(error)}`;
+        videoComparisonError = key.endsWith(':source')
+          ? $t('viewer.video.playbackUnavailable')
+          : $t('viewer.video.comparisonUnavailable');
+        videoComparisonErrorRaw = error;
       }
     } finally {
       if (requestId === videoRequestId) videoPreparation = false;
+      if (inPlaceLoading === requestId) inPlaceLoading = '';
     }
   }
+  let inPlaceLoading = '';
 
   function compatiblePlayback(): void {
     if (playbackFallbackUsed || !videoComparisonKey || !api.isTauri()) return;
     playbackFallbackUsed = true;
-    void loadVideoComparison(videoComparisonKey, true);
+    const position = videoPlayer?.playerState();
+    void loadVideoComparison(
+      videoComparisonKey,
+      true,
+      position && position.time > 0 ? position : undefined,
+    );
   }
 
   function cancelPlaybackPreparation(): void {
     const request = videoRequestId;
     videoRequestId = '';
     videoPreparation = false;
+    // A next window that was loading in place: the player it would have replaced goes too.
+    if (inPlaceLoading) videoComparison = null;
+    inPlaceLoading = '';
     videoWaiting = false;
     videoComparisonError = videoComparisonKey.endsWith(':source')
-      ? 'Playback conversion cancelled.'
-      : 'Playback conversion cancelled. Your saved export is still available.';
+      ? $t('viewer.video.stoppedPlaybackCopy')
+      : $t('viewer.video.stoppedPlaybackCopyKept');
+    videoComparisonErrorRaw = '';
     if (request) void api.cancelVideoComparison(request).catch(() => {});
+  }
+
+  /** New media selected: fit it in Split while keeping the last divider position (FINAL U1 / F-3). */
+  function resetMediaViewport(): void {
+    comparisonView = slowResult || stabilisedVideoResult ? 'enhanced' : 'split';
+    fitView();
   }
 
   /** New media or a new result: fit it and return to a centred split. */
   export function resetView(): void {
     compare = 50;
-    comparisonView = 'split';
+    comparisonView = slowResult || stabilisedVideoResult ? 'enhanced' : 'split';
     fitView();
   }
+
+  /** Land in Split when the open photo's result arrives, keeping pan, zoom and the last divider. */
+  export function landInSplit(): void {
+    if (!slowResult) comparisonView = 'split';
+  }
+
+  // Expand mode keeps room round the photo: a quarter of its size on each side (half once a side
+  // passes 20 %), and always the whole new size. The room changes when a drag ends or a value is
+  // typed, never during a drag. A result in view (Split, Result, its own framing) shows no frame;
+  // Original brings it back. While the photo is processed the planned area stays, without handles.
+  let expandRoom = 1;
+  // Entering Expand, or opening another photo in it, on a photo with a result shows the
+  // Original once, so the frame and its handles are in view (GUI R2 C2-07). A view chosen
+  // afterwards stays.
+  let expandOriginalFor = '';
+  $: {
+    const key =
+      expandActive && selectedMedia?.kind === 'image' && canCompare ? selectedMedia.id : '';
+    if (key !== expandOriginalFor) {
+      expandOriginalFor = key;
+      if (key && !singleFrame && comparisonView !== 'original') comparisonView = 'original';
+    }
+  }
+  $: expandSourceInView = !singleFrame && (!canCompare || shownView === 'original');
+  $: expandShownHere = Boolean(
+    expandActive &&
+    selectedMedia?.kind === 'image' &&
+    expandSourceInView &&
+    (!expandLocked || $expandSides[selectedMedia.id]),
+  );
+  $: expandingHere = expandShownHere && !expandLocked;
+  function refreshExpandMargin(): void {
+    const media = selectedMedia;
+    const sides = media ? $expandSides[media.id] : undefined;
+    const planned = media && sides ? plannedRoom(media, sides) : 1;
+    const next =
+      media && media.kind === 'image' && expandShownHere
+        ? expandingHere
+          ? Math.max(1 + 2 * viewMargin(media, sides ?? NO_SIDES), planned)
+          : planned
+        : 1;
+    if (next === expandRoom) return;
+    expandRoom = next;
+    updateViewport();
+  }
+  $: (expandingHere, expandShownHere, selectedMedia?.id, refreshExpandMargin());
+  // Without handles a change of the expansion (Clear, a shape) refits the view at once.
+  $: if (!expandingHere && selectedMedia) {
+    void $expandSides[selectedMedia.id];
+    refreshExpandMargin();
+  }
+  $: expandTooSmallHere = Boolean(
+    selectedMedia?.kind === 'image' &&
+    selectedMedia.width > 0 &&
+    selectedMedia.height > 0 &&
+    (expandPhotoTooSmall(selectedMedia) ||
+      (sideLimit(selectedMedia, 'left') === 0 && sideLimit(selectedMedia, 'top') === 0)),
+  );
+  $: expandHere = selectedMedia ? ($expandSides[selectedMedia.id] ?? NO_SIDES) : NO_SIDES;
+  $: expandHint = !expandingHere
+    ? ''
+    : expandTooSmallHere
+      ? $t('expand.panel.tooSmall')
+      : isEmpty(expandHere)
+        ? $t('expand.hint.start')
+        : selectedMedia && atSideLimit(selectedMedia, expandHere)
+          ? $t('expand.hint.cap')
+          : expandPhotoModelMissing(catalogModels)
+            ? $t('expand.hint.bicubic')
+            : '';
+  const reducedMotion = (): boolean =>
+    typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  $: expandStageMotion =
+    expandingHere && !reducedMotion() ? ';transition:width 200ms ease,height 200ms ease' : '';
 
   /** Fit keeps the divider where it was put. */
   export function fitView(): void {
@@ -2416,7 +2867,7 @@
     }
     previewNaturalWidth = Math.max(1, image.naturalWidth);
     previewNaturalHeight = Math.max(1, image.naturalHeight);
-    if (processing || patchBar) {
+    if (processing || patchBar || zoom !== 1 || panX !== 0 || panY !== 0) {
       updateViewport(false);
       return;
     }
@@ -2443,16 +2894,18 @@
     // and every result is drawn into that source-shaped stage.
     const sourceWidth = Math.max(
       1,
-      singleFrame?.width || selectedMedia?.width || previewNaturalWidth,
+      activeSingleFrame?.width || selectedMedia?.width || previewNaturalWidth,
     );
     const sourceHeight = Math.max(
       1,
-      singleFrame?.height || selectedMedia?.height || previewNaturalHeight,
+      activeSingleFrame?.height || selectedMedia?.height || previewNaturalHeight,
     );
-    const fitted = fitSize(
+    const room = expandRoom;
+    const whole = fitSize(
       { width: canvasWidth, height: canvasHeight },
       { width: sourceWidth, height: sourceHeight },
     );
+    const fitted = { width: whole.width / room, height: whole.height / room };
     stageWidth = fitted.width;
     stageHeight = fitted.height;
     const limits = zoomLimits({ width: sourceWidth, height: sourceHeight }, fitted);
@@ -2472,6 +2925,7 @@
       { width: stageWidth, height: stageHeight },
       nextZoom,
       patchTopInset(),
+      patchBar ? SQUARE_VIEW_MARGIN : 0,
     );
   }
 
@@ -2501,11 +2955,40 @@
     panX = nextPan.x;
     panY = nextPan.y;
   }
+
+  $: holdMParts = (() => {
+    const template = translateTemplate(
+      activeView === 'original' && !pairShown
+        ? 'viewer.holdM.forResult'
+        : 'viewer.holdM.forOriginal',
+      undefined,
+      $activeLocale,
+    );
+    const parts = template.split('{{key}}');
+    return { before: parts[0] ?? '', after: parts[1] ?? '' };
+  })();
 </script>
 
 <svelte:window
   on:keydown={windowKeyDown}
   on:keyup={windowKeyUp}
+  on:pointerdown={() => {
+    markRingShown = false;
+  }}
+  on:pointermove={(event) => {
+    if (!pointerOverCanvas || !canvasWell) return;
+    const rect = canvasWell.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    if (
+      event.clientX < rect.left ||
+      event.clientX >= rect.right ||
+      event.clientY < rect.top ||
+      event.clientY >= rect.bottom
+    ) {
+      pointerOverCanvas = false;
+      paintRing = null;
+    }
+  }}
   on:blur={() => {
     holdingOriginal = false;
     spaceHeld = false;
@@ -2514,21 +2997,63 @@
 
 <section bind:this={paneRoot} class="preview-pane" class:compact-hidden={compactHidden}>
   {#snippet viewSwitch()}
-    {#if canCompare}
-      <div class="view-switch" role="radiogroup" aria-label="Comparison view">
+    {#if showViewSwitchPill}
+      <div
+        class="view-switch seg-inline comparison-view-pill"
+        class:disabled={Boolean(viewSwitchDisabledReason)}
+        role="radiogroup"
+        tabindex="-1"
+        aria-label={$t('viewer.view.groupAria')}
+        title={viewSwitchDisabledReason || undefined}
+        on:pointerdown|stopPropagation
+        on:wheel|stopPropagation
+      >
         {#each comparisonViews as option (option.id)}
+          {@const optionDisabled =
+            Boolean(viewSwitchDisabledReason) ||
+            (slowResult && !sectionHasClip && option.id !== 'enhanced')}
           <button
+            type="button"
             role="radio"
-            aria-checked={comparisonView === option.id}
-            class:active={comparisonView === option.id}
-            disabled={slowResult && option.id !== 'enhanced'}
-            title={slowResult && option.id !== 'enhanced'
-              ? 'A slow-motion result plays on its own.'
-              : option.title}
-            on:click={() => (comparisonView = option.id)}>{option.label}</button
+            aria-checked={pillView === option.id}
+            class:active={pillView === option.id}
+            tabindex={pillView === option.id ? 0 : -1}
+            disabled={optionDisabled}
+            title={viewSwitchDisabledReason ||
+              (slowResult && !sectionHasClip && option.id !== 'enhanced'
+                ? $t('viewer.view.slowMotionDisabledTitle')
+                : sectionHasClip && option.id === 'original'
+                  ? $t('viewer.section.viewOriginalTitle')
+                  : option.title)}
+            on:keydown={radioGroupKeydown}
+            on:click={() => {
+              if (sectionHasClip) sectionView = option.id;
+              else comparisonView = option.id;
+            }}
           >
+            {option.label}
+          </button>
         {/each}
       </div>
+    {/if}
+  {/snippet}
+
+  {#snippet zoomHeader()}
+    {#if headerZoom}
+      <ViewerHud
+        placement="header"
+        label={$t('viewer.hud.previewZoomReadoutAria')}
+        {zoom}
+        {minZoom}
+        {maxZoom}
+        {actualPixelZoom}
+        onZoomOut={() => setZoom(zoom / 1.25)}
+        onZoomIn={() => setZoom(zoom * 1.25)}
+        onFit={fitView}
+        onActualSize={() => setZoom(actualPixelZoom)}
+        {viewerBackground}
+        {setViewerBackground}
+      />
     {/if}
   {/snippet}
 
@@ -2555,17 +3080,20 @@
         plan={patchPlan}
         bind:picked={patchPicked}
         {holdingOriginal}
+        pointerOver={pointerOverCanvas}
         spacePanning={spaceHeld}
-        downloadSize={patchDownloadSize}
+        painting={paintsHere}
+        keyInViewer={focusInViewer}
+        downloadProgress={patchDownloadProgress}
         expectedSeconds={patchEstimateSeconds}
         emptyReason={patchEmptyReason || undefined}
         backTo={patchBackTo}
         onBack={patchBack}
+        compareEnded={patchCompareEnded}
         openEnhance={patchOpenEnhanceOffered}
         onOpenEnhance={patchOpenEnhance}
         onMove={movePatchTo}
         onUpdate={updatePatch}
-        onDownload={downloadPatchModel}
         onRetry={updatePatch}
         onClose={closeByUser}
       />
@@ -2574,17 +3102,35 @@
 
   {#snippet patchButton()}
     {#if patchOffered && !hidePatchToggle}
+      {@const dlAction = patchNeedsDownload && !patchBlocked}
       <button
         type="button"
         class="patch-toggle"
-        aria-pressed={patchPressed}
+        aria-pressed={dlAction ? undefined : patchPressed}
         disabled={patchBlocked ||
           (Boolean(patchUnreadyReason) && !patchPressed) ||
-          (patchEmpty && !patchPressed)}
-        title={patchButtonTitle}
-        on:click={togglePatch}
-        >{selectedMedia?.kind === 'video' ? 'Preview square' : 'Preview on photo'}</button
+          (patchEmpty && !patchPressed) ||
+          Boolean(dlAction && offline)}
+        title={dlAction
+          ? offline
+            ? $t('viewer.patch.offline')
+            : patchDownloadSize
+              ? $t('viewer.patch.downloadThenPreviewTitle', { size: patchDownloadSize })
+              : $t('viewer.patch.downloadThenPreviewUnknownTitle')
+          : patchButtonTitle}
+        on:click={() => {
+          if (dlAction && onPatchDownloadAndPreview) onPatchDownloadAndPreview();
+          else togglePatch();
+        }}
       >
+        {dlAction
+          ? patchDownloadSize
+            ? $t('statusBar.downloadThenPreview', { size: patchDownloadSize })
+            : $t('statusBar.downloadThenPreviewUnknown')
+          : selectedMedia?.kind === 'video'
+            ? $t('viewer.patch.buttonVideo')
+            : $t('settings.general.previewPatch.label')}
+      </button>
     {/if}
   {/snippet}
 
@@ -2596,8 +3142,24 @@
         aria-pressed={sectionPressed}
         disabled={sectionBlocked || !videoPlayer || (sectionEmpty && !sectionPressed)}
         title={sectionButtonTitle}
-        on:click={toggleSection}>Preview section</button
+        on:click={toggleSection}
       >
+        {$t('statusBar.previewSection')}
+      </button>
+    {/if}
+  {/snippet}
+
+  {#snippet focusRestore()}
+    {#if photoFocus && onExitPhotoFocus}
+      <button
+        type="button"
+        class="photo-focus-restore"
+        aria-keyshortcuts="F"
+        title={$t('viewer.focus.showPanelsTitle')}
+        on:click={onExitPhotoFocus}
+      >
+        {$t('viewer.focus.showPanels')}
+      </button>
     {/if}
   {/snippet}
 
@@ -2608,49 +3170,73 @@
   >
     {@render tabs?.()}
     <div class="header-file" data-tauri-drag-region>
-      {#if selectedMedia}<span class="header-name"><FileName name={selectedMedia.name} /></span
-        >{/if}{#if !selectedMedia}<span class="header-size" data-tauri-drag-region
-          >No media selected</span
-        >{:else if selectedMedia.probe_status !== 'failed' && selectedMedia.width > 0 && selectedMedia.height > 0}<span
+      {#if selectedMedia}<span class="header-name">
+          <FileName name={selectedMedia.name} />
+        </span>{/if}{#if !selectedMedia}<span class="header-size" data-tauri-drag-region>
+          {$t('viewer.header.noMediaSelected')}
+        </span>{:else if selectedMedia.probe_status !== 'failed' && selectedMedia.width > 0 && selectedMedia.height > 0}<span
           class="header-size"
           data-tauri-drag-region
-          >{`${selectedMedia.width} × ${selectedMedia.height}${selectedMedia.kind === 'video' ? ' · Video' : ''}`}</span
-        >{:else if selectedMedia.kind === 'video'}<span class="header-size" data-tauri-drag-region
-          >Video</span
-        >{/if}
+        >
+          {selectedMedia.kind === 'video'
+            ? $t('viewer.header.dimensionsVideo', {
+                width: fmtInt(selectedMedia.width),
+                height: fmtInt(selectedMedia.height),
+              })
+            : `${selectedMedia.width} × ${selectedMedia.height}`}
+        </span>{:else if selectedMedia.kind === 'video'}<span
+          class="header-size"
+          data-tauri-drag-region
+        >
+          {$t('recipes.media.video')}
+        </span>{/if}
     </div>
     {#if selectedMedia && !painting}
       <span class="header-help">
         <HelpTip
-          label="Preview"
+          label={$t('shell.mainTabs.preview')}
           text={selectedMedia.kind === 'video'
-            ? 'Hold M to see the original, or the result while Original is shown. Space plays and pauses.'
-            : 'Hold M to see the original, or the result while Original is shown. Scroll to zoom and drag to move the picture.'}
+            ? playableSequence
+              ? $t('viewer.header.helpSequence')
+              : $t('viewer.header.helpVideo')
+            : $t('viewer.header.helpPhoto')}
         />
       </span>
     {/if}
     {#if painting}
-      <!-- While painting the head names the photo only. -->
+      {#if photoFocus && onExitPhotoFocus}
+        <div class="header-tools" data-tauri-drag-region>{@render focusRestore()}</div>
+      {/if}
     {:else if patchPressed || sectionPressed}
       <!-- While the preview is on, the bar has the steps; the head keeps the file and the button. -->
-      {@render patchButton()}
-      {@render sectionButton()}
+      <div class="header-tools" data-tauri-drag-region>
+        {@render focusRestore()}
+        {@render zoomHeader()}
+        {@render patchButton()}
+        {@render sectionButton()}
+      </div>
     {:else if stepChips.length > 0}
       <div class="header-steps" data-tauri-drag-region>
         <StepChips
           chips={stepChips}
-          label="Steps"
-          ariaLabel="Result after each step"
+          label={$t('recipes.stepsAria')}
+          ariaLabel={$t('viewer.header.resultAfterStepAria')}
           onSelect={selectStepChip}
         />
-        {@render viewSwitch()}
+        <div class="header-tools" data-tauri-drag-region>
+          {@render focusRestore()}
+          {@render zoomHeader()}
+          {@render patchButton()}
+          {@render sectionButton()}
+        </div>
+      </div>
+    {:else if headerZoom || (photoFocus && onExitPhotoFocus) || (patchOffered && !hidePatchToggle) || (sectionAvailable && !hideSectionToggle)}
+      <div class="header-tools" data-tauri-drag-region>
+        {@render focusRestore()}
+        {@render zoomHeader()}
         {@render patchButton()}
         {@render sectionButton()}
       </div>
-    {:else}
-      {@render viewSwitch()}
-      {@render patchButton()}
-      {@render sectionButton()}
     {/if}
   </div>
 
@@ -2663,11 +3249,15 @@
     class:painting={paintsHere && !spaceHeld}
     class:moving={paintsHere && spaceHeld}
     role="application"
-    aria-label="Media comparison canvas"
+    aria-label={$t('viewer.canvas.aria')}
     on:scroll={unscroll}
     on:wheel={onWheel}
     on:pointerenter={() => (pointerOverCanvas = true)}
     on:pointerleave={() => {
+      pointerOverCanvas = false;
+      paintRing = null;
+    }}
+    on:mouseleave={() => {
       pointerOverCanvas = false;
       paintRing = null;
     }}
@@ -2677,9 +3267,14 @@
     on:pointercancel={pointerUp}
   >
     {#if selectedMedia}
-      {#if comparisonError}<div class="viewer-banner error comparison-error" role="alert">
-          <p>Comparison unavailable: {comparisonError}</p>
-        </div>{:else if comparisonNote}<p class="viewer-note comparison-note" role="status">
+      {#if comparisonError}<InlineMessage
+          class="viewer-inline-message comparison-error"
+          overlay
+          raw={comparisonError}
+          message={$t('viewer.comparison.unavailable', {
+            message: plainError(comparisonError, undefined, $t).message,
+          })}
+        />{:else if comparisonNote}<p class="viewer-note comparison-note" role="status">
           {comparisonNote}
         </p>{/if}
       <!-- Always mounted: showing and hiding it must never restart its animation. -->
@@ -2696,10 +3291,20 @@
             originalSrc={videoComparison.original_url}
             sourceWidth={selectedMedia.width}
             sourceHeight={selectedMedia.height}
-            enhancedSrc={videoComparison.enhanced_url}
+            enhancedSrc={hasVideoResult ? videoComparison.enhanced_url : ''}
             combined={videoComparison.combined}
+            frameMatched={!!videoComparison.enhanced_url && !playableSequence}
             cropGuide={processing ? null : cropGuide}
-            fps={sectionClipShown ? selectedMedia.fps : videoFps}
+            fps={sectionClipShown
+              ? sequenceFps(selectedMedia)
+              : playableSequence && !completedVideoOutput
+                ? sequenceFps(selectedMedia)
+                : videoFps}
+            sequence={playableSequence}
+            sequenceFrames={playableSequence ? selectedMedia.frame_count : 0}
+            sourceFrames={!hasVideoResult && !playableSequence && !sectionClipShown
+              ? selectedMedia.frame_count
+              : 0}
             keptFrames={videoComparison.enhanced_url && !sectionClipShown
               ? (showingUnfinished?.frames ?? 0)
               : 0}
@@ -2708,10 +3313,22 @@
               : 0}
             bind:compare
             section={sectionPressed && !sectionClipShown ? sectionRange : null}
-            sectionFps={selectedMedia.fps}
+            sectionFps={sequenceFps(selectedMedia)}
             onSectionChange={setRange}
-            startTime={returnTo?.time ?? 0}
-            startRate={returnTo?.rate ?? 1}
+            startTime={previewWindowPosition?.time ?? returnTo?.time ?? 0}
+            startRate={previewWindowPosition?.rate ?? returnTo?.rate ?? 1}
+            windowStart={videoComparison.window_start}
+            fullDuration={videoComparison.full_duration}
+            onWindowSeek={(time, rate) =>
+              void loadVideoComparison(videoComparisonKey, playbackFallbackUsed, { time, rate })}
+            onWindowContinue={(time, rate) =>
+              void loadVideoComparison(
+                videoComparisonKey,
+                playbackFallbackUsed,
+                { time, rate },
+                true,
+              )}
+            onWindowPrefetch={prefetchVideoWindow}
             originalOffset={sectionClipShown ? (sectionClip?.offset ?? 0) : 0}
             loops={sectionClipShown}
             view={sectionClipShown
@@ -2722,6 +3339,7 @@
                 : sectionView
               : shownView}
             peeking={holdingOriginal && !painting}
+            resultLabel={showingLabel || $t('modelExample.resultFallback')}
             onCanvasPress={dismissHoldMHint}
             {viewerBackground}
             {setViewerBackground}
@@ -2731,7 +3349,7 @@
         {/key}
       {:else if sourcePreview}
         <SplitComparison
-          stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
+          stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})${expandStageMotion}`}
           split={splitActive}
           view={shownView}
           peeking={holdingOriginal && !painting}
@@ -2739,8 +3357,10 @@
           showing={showingSide}
           reference={referenceSide}
           showingAlt={referenceIsResult || showingLabel
-            ? `Showing: ${showingLabel || 'result'}`
-            : 'Enhanced result'}
+            ? $t('viewer.showingAlt', {
+                label: showingLabel || $t('viewer.showingAltFallback'),
+              })
+            : $t('modelExample.resultFallback')}
           divider={{ ...comparison, percent: dividerPercent }}
           dividerDown={comparisonPointerDown}
           dividerMove={comparisonPointerMove}
@@ -2752,13 +3372,16 @@
             bind:this={sourceImg}
             class="source-image"
             class:waiting-frame={waitingForVideoFrame}
-            class:contained={Boolean(singleFrame)}
-            class:covered={Boolean(singleFrame) && !holdingOriginal}
+            class:contained={Boolean(activeSingleFrame)}
+            class:covered={Boolean(activeSingleFrame) && !holdingOriginal}
             style={sourceImageClip}
             src={displayedSourcePreview}
             alt={processing && videoSourcePreview
-              ? `Source frame ${videoSourceFrame + 1} of ${selectedMedia.name}`
-              : `Preview of ${selectedMedia.name}`}
+              ? $t('viewer.sourceFrameAlt', {
+                  frame: fmtInt(videoSourceFrame + 1),
+                  name: selectedMedia.name,
+                })
+              : $t('viewer.previewOfAlt', { name: selectedMedia.name })}
             decoding="async"
             draggable="false"
             on:load={onPreviewLoad}
@@ -2820,7 +3443,7 @@
             bind:this={progressiveCanvas}
             class="progressive-image"
             class:visible={liveTilesShown}
-            aria-label="Progressive tiled preview"
+            aria-label={$t('viewer.progressiveCanvasAria')}
           ></canvas>
           {#if liveTilesShown && activeTileVisible}
             <div
@@ -2830,6 +3453,25 @@
             ></div>
           {/if}
         </SplitComparison>
+        {#if expandShownHere && selectedMedia}
+          {@const expandId = selectedMedia.id}
+          {@const pickedExpandShape = $expandShape[expandId] ?? 'free'}
+          <ExpandOverlay
+            media={{ width: selectedMedia.width, height: selectedMedia.height }}
+            stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})${expandStageMotion}`}
+            scale={(stageWidth * zoom) / Math.max(1, selectedMedia.width)}
+            sides={expandHere}
+            shape={pickedExpandShape !== 'free' && shapeTooLarge(selectedMedia, pickedExpandShape)
+              ? 'free'
+              : pickedExpandShape}
+            editing={expandingHere && !expandTooSmallHere}
+            onChange={(next) => setExpand(expandId, next)}
+            onCommit={refreshExpandMargin}
+          />
+          {#if expandHint}
+            <p class="viewer-note expand-hint">{expandHint}</p>
+          {/if}
+        {/if}
         {#if paintsHere && selectedMedia}
           <MaskPaint
             bind:this={maskPaint}
@@ -2842,6 +3484,10 @@
             strokes={paintHistory.strokes}
             {found}
             textLines={paintTarget.kind === 'text' ? textLines : []}
+            foundRegions={paintTarget.kind === 'remove' ? removeFindRegions : []}
+            omittedRegions={paintTarget.kind === 'remove' ? removeFindOmitted : new Set()}
+            onToggleRegion={onToggleStampRegion}
+            currentMark={activeFoundMark}
             size={brush}
             mode={paintMode}
             allowExclude={paintTarget.kind === 'text'}
@@ -2851,7 +3497,7 @@
           />
           <PaintBar
             mode={paintMode}
-            modes={brushModes(paintTarget, mac)}
+            modes={brushModes(paintTarget, mac, $t)}
             size={brush}
             limits={paintLimits}
             canUndo={paintHistory.past.length > 0}
@@ -2866,16 +3512,16 @@
             canInvert={invertedArea !== null}
             onPreview={paintTarget.kind === 'remove' ? onRemovePreview : undefined}
             previewBlocked={removePreviewBlocked}
-            name={targetName(paintTarget)}
+            name={targetName(paintTarget, $t)}
             tip={paintTarget.kind === 'repair'
-              ? repairTip(repairModel, repairModelMissing)
+              ? repairTip(repairModel, repairModelMissing, $t)
               : paintTarget.kind === 'remove'
-                ? removeTip(removeModelMissing, Boolean(onRemovePreview))
+                ? removeTip(removeModelMissing, selectedMedia?.remove_generative?.limit, $t)
                 : paintTarget.kind === 'text'
-                  ? textTip(mac, true)
+                  ? textTip(mac, true, $t)
                   : paintTarget.step === EDIT_MASK_STEP
-                    ? EDIT_MASK_TIP
-                    : areaTip(paintTarget.label)}
+                    ? editMaskTip($t)
+                    : areaTip(paintTarget.label, $t)}
           >
             {#if paintTarget.kind === 'text'}
               <TextFind
@@ -2885,12 +3531,18 @@
                 sensitivity={textSensitivity}
                 setSensitivity={onTextSensitivity}
                 retry={onRetryTextFind}
+                models={catalogModels}
+                settings={stepSettings}
+                updateSettings={updateStepSettings}
+                disabled={settingsLocked}
+                {activeDevice}
               />
             {/if}
             {#if paintTarget.kind === 'repair' && findOffered}
               <FindMarks
                 found={findFound}
                 painted={paintMarks(paintHistory.strokes)}
+                total={liveRepairMarks}
                 status={findStatus}
                 many={findMany}
                 searched={findSearched}
@@ -2901,12 +3553,40 @@
                 find={onFind}
                 stop={onStopFind}
                 clearFound={onClearFound}
+                models={catalogModels}
+                settings={stepSettings}
+                updateSettings={updateStepSettings}
+                disabled={settingsLocked}
+                {activeDevice}
               />
             {/if}
             {#if paintTarget.kind === 'remove'}
-              <RemoveFill method={removeMethod} blocked={removeBlocked} choose={onRemoveMethod} />
+              {#if removeFindOffered}
+                <RemoveFind
+                  status={removeFindStatus}
+                  regions={removeFindRegions}
+                  omitted={removeFindOmitted}
+                  message={removeFindMessage}
+                  detectorMissing={removeFindDetectorMissing}
+                  detectorSizeBytes={removeFindDetectorSize}
+                  image={paintImage}
+                  find={onFindStamps}
+                  stop={onStopFindStamps}
+                  paintOver={onPaintOverStamps}
+                  clearFound={onClearFoundStamps}
+                />
+              {/if}
+              <RemoveFill
+                method={removeMethod}
+                blocked={removeBlocked}
+                generativeTooLarge={selectedMedia?.remove_generative ?? null}
+                choose={onRemoveMethod}
+              />
             {/if}
           </PaintBar>
+          {#if paintTarget.kind === 'repair'}
+            <span class="visually-hidden" role="status">{markAnnouncement}</span>
+          {/if}
         {:else if editing && selectedMedia?.kind === 'image' && sourcePreview && peekStrokes.length > 0}
           <div class="mask-peek" class:on={peekMask} aria-hidden="true">
             <MaskPaint
@@ -2925,7 +3605,7 @@
           <div
             class="video-hud patch-video-hud"
             role="group"
-            aria-label="Video preview controls"
+            aria-label={$t('viewer.video.previewControlsAria')}
             on:pointerdown|stopPropagation
             on:wheel|stopPropagation
           >
@@ -2934,7 +3614,7 @@
               currentTime={patchScrubFrame / patchVideoFps}
               duration={patchMaxFrame / patchVideoFps}
               playbackRate={patchPlaybackRate}
-              label="video"
+              label={$t('viewer.video.defaultTargetVideo')}
               toggle={togglePatchVideoPlay}
               seek={(seconds) => commitPatchFrame(Math.round(seconds * patchVideoFps))}
               nextRate={nextPatchPlaybackRate}
@@ -2944,29 +3624,23 @@
               frames={patchMaxFrame + 1}
               frame={patchScrubFrame}
               seekFrame={(index) => commitPatchFrame(index)}
+              sequence={playableSequence}
             />
-            <div class="zoom-hud" role="group" aria-label="Preview zoom">
-              <button
-                aria-label="Zoom out"
-                disabled={zoom <= minZoom}
-                on:click={() => setZoom(zoom / 1.25)}>−</button
-              >
-              <span title={`Dynamic maximum ${Math.round(maxZoom * 100)}%`}
-                >{Math.round(zoom * 100)}%</span
-              >
-              <button
-                aria-label="Zoom in"
-                disabled={zoom >= maxZoom}
-                on:click={() => setZoom(zoom * 1.25)}>+</button
-              >
-              <button class:active={Math.abs(zoom - 1) < 0.001} on:click={fitView}>Fit</button>
-              <button
-                class:active={Math.abs(zoom - actualPixelZoom) < 0.001}
-                title="One source pixel per screen pixel"
-                on:click={() => setZoom(actualPixelZoom)}>1:1</button
-              >
-              <BackgroundSwitch value={viewerBackground} set={setViewerBackground} />
-            </div>
+            <ViewerHud
+              placement="bar"
+              label={$t('viewer.hud.previewZoomAria')}
+              {zoom}
+              {minZoom}
+              {maxZoom}
+              {actualPixelZoom}
+              onZoomOut={() => setZoom(zoom / 1.25)}
+              onZoomIn={() => setZoom(zoom * 1.25)}
+              onFit={fitView}
+              onActualSize={() => setZoom(actualPixelZoom)}
+              {viewerBackground}
+              {setViewerBackground}
+              stopEvents={false}
+            />
           </div>
         {/if}
         {#if loading}<div class="pair-loading">
@@ -2990,77 +3664,67 @@
               lit={tilesLit('reference', referenceUnfinished)}
             />{/if}
         {/if}
-        {#if selectedMedia?.kind !== 'video'}<div
-            class="zoom-hud"
-            class:shown={pointerOverCanvas}
-            role="group"
-            aria-label="Preview zoom"
-            on:pointerdown|stopPropagation
-            on:wheel|stopPropagation
-          >
-            <button
-              aria-label="Zoom out"
-              disabled={zoom <= minZoom}
-              on:click={() => setZoom(zoom / 1.25)}>−</button
-            >
-            <span title={`Dynamic maximum ${Math.round(maxZoom * 100)}%`}
-              >{Math.round(zoom * 100)}%</span
-            >
-            <button
-              aria-label="Zoom in"
-              disabled={zoom >= maxZoom}
-              on:click={() => setZoom(zoom * 1.25)}>+</button
-            >
-            <button class:active={Math.abs(zoom - 1) < 0.001} on:click={fitView}>Fit</button>
-            <button
-              class:active={Math.abs(zoom - actualPixelZoom) < 0.001}
-              title="One source pixel per screen pixel"
-              on:click={() => setZoom(actualPixelZoom)}>1:1</button
-            >
-            <BackgroundSwitch value={viewerBackground} set={setViewerBackground} />
-          </div>{/if}
+        {#if selectedMedia?.kind !== 'video'}<ViewerHud
+            placement="hud"
+            headerActive={headerZoom}
+            shown={pointerOverCanvas}
+            label={$t('viewer.hud.previewZoomAria')}
+            {zoom}
+            {minZoom}
+            {maxZoom}
+            {actualPixelZoom}
+            onZoomOut={() => setZoom(zoom / 1.25)}
+            onZoomIn={() => setZoom(zoom * 1.25)}
+            onFit={fitView}
+            onActualSize={() => setZoom(actualPixelZoom)}
+            {viewerBackground}
+            {setViewerBackground}
+          />{/if}
       {:else}
         {#if deferredPreview}
           <div class="canvas-empty preview-error">
-            <MediaIllustration still playBadge={selectedMedia.kind === 'video'} />
-            <h2>Preview unavailable</h2>
-            <p role="status">
-              This preview needs the engine, which is busy with the video. It will load when the
-              video is done.
-            </p>
+            <EmptyState
+              title={$t('viewer.deferred.title')}
+              line={$t('viewer.deferred.line')}
+              status
+            >
+              {#snippet picture()}
+                <MediaIllustration still playBadge={selectedMedia.kind === 'video'} />
+              {/snippet}
+            </EmptyState>
           </div>
         {:else if selectedMedia.probe_status === 'pending'}
           {#key selectedMedia.id}<PreviewActivity media={selectedMedia} />{/key}
         {:else}
           <div class="canvas-empty preview-error">
-            <MediaIllustration still playBadge={selectedMedia.kind === 'video'} />
-            <h2>Preview unavailable</h2>
-            <p role="alert">
-              {selectedMedia.error ||
-                'No preview could be created. Try again or choose another file.'}
-            </p>
-            <button
-              class="button"
-              on:click={() => {
-                previewRetryMediaId = '';
-                void repairSelectedPreview();
-              }}>Try again</button
+            <EmptyState
+              title={$t('viewer.error.cantOpenFile', { name: selectedMedia.name })}
+              line={probeErrorSentence(selectedMedia) || $t('viewer.error.noPreviewFallback')}
+              tone="error"
+              actions={probeErrorAllowsRetry(selectedMedia)
+                ? [
+                    {
+                      label: $t('common.tryAgain'),
+                      onClick: () => {
+                        previewRetryMediaId = '';
+                        void repairSelectedPreview();
+                      },
+                    },
+                  ]
+                : []}
             >
+              {#snippet picture()}
+                <MediaIllustration still playBadge={selectedMedia.kind === 'video'} />
+              {/snippet}
+            </EmptyState>
           </div>
         {/if}
         {@render patchView()}
       {/if}
       {#if sectionPressed && sectionRange}
-        <SectionBar
-          range={sectionRange}
-          phase={sectionState}
-          view={sectionView}
-          onView={(view) => (sectionView = view)}
-          onRun={onSectionRun}
-          onStop={onSectionStop}
-          onClose={closeSectionByUser}
-        />
+        <SectionBar range={sectionRange} phase={sectionState} onClose={closeSectionByUser} />
       {/if}
+      {@render viewSwitch()}
       {#each marks as { side, mark } (side)}
         {#if mark.tiles && !videoComparison}
           <button
@@ -3069,8 +3733,8 @@
             class:right={side === 'showing' && referenceIsResult}
             class:paired={referenceIsResult}
             aria-pressed={tilesPinned[side] === mark.id}
-            aria-label={`${mark.label}. Show the finished tiles`}
-            title="Show the finished tiles · click to keep them shown"
+            aria-label={$t('viewer.unfinished.showTilesAria', { label: mark.label })}
+            title={$t('viewer.unfinished.showTilesTitle')}
             on:pointerdown|stopPropagation
             on:pointerenter={() => (tilesHovered = side)}
             on:pointerleave={() => (tilesHovered = '')}
@@ -3083,8 +3747,8 @@
                 [side]: tilesPinned[side] === mark.id ? '' : mark.id,
               })}
           >
-            <svg viewBox="0 0 11 11" aria-hidden="true"
-              ><rect x="0.5" y="0.5" width="4" height="4" /><rect
+            <svg viewBox="0 0 11 11" aria-hidden="true">
+              <rect x="0.5" y="0.5" width="4" height="4" /><rect
                 x="6.5"
                 y="0.5"
                 width="4"
@@ -3095,22 +3759,32 @@
                 y="6.5"
                 width="4"
                 height="4"
-              /></svg
-            >{mark.label}
+              />
+            </svg>{mark.label}
           </button>
         {:else}
           <span
             class="unfinished-chip"
             class:right={side === 'showing' && referenceIsResult}
             class:paired={referenceIsResult}
-            role="status">{mark.label}</span
+            role="status"
           >
+            {mark.label}
+          </span>
         {/if}
       {/each}
-      {#if processing && stepLabel && !holdingOriginal && !resultPreview && !pairShown}
+      {#if processing && shownStepLabel && !holdingOriginal && !resultPreview && !pairShown}
         <div class="step-label" aria-hidden="true">
-          <span class="activity-dot"></span><span>{stepLabel}</span>
+          <span class="activity-dot"></span><span>{shownStepLabel}</span>
         </div>
+      {/if}
+      {#if activeSequenceProxy && selectedMedia}
+        <PreviewActivity
+          media={selectedMedia}
+          sequenceProxy={activeSequenceProxy}
+          onStop={() => onCancelSequenceProxy?.(selectedMedia.id)}
+          onMake={() => onMakeSequenceProxy?.(selectedMedia.id)}
+        />
       {/if}
       {#if videoPreparation}
         <div
@@ -3119,50 +3793,67 @@
           on:pointerdown|stopPropagation
         >
           <span class="playback-spinner" aria-hidden="true"></span>
-          <span
-            >{videoPreparationProgress?.stage ?? 'Preparing video comparison…'} · {videoPreparationElapsed}
-            s
+          <span>
+            {$t('viewer.video.prepElapsed', {
+              stage: videoPreparationProgress?.stage ?? $t('viewer.video.preparingComparison'),
+              seconds: fmtInt(videoPreparationElapsed),
+            })}
             {#if videoPreparationProgress}
-              · {videoPreparationProgress.frame}{videoPreparationProgress.total > 0
-                ? ` / ~${videoPreparationProgress.total} frames`
-                : ' frames'}
+              · {videoPreparationProgress.total > 0
+                ? $t('viewer.video.prepFramesApprox', {
+                    frame: fmtInt(videoPreparationProgress.frame),
+                    total: fmtInt(videoPreparationProgress.total),
+                  })
+                : $t('viewer.video.prepFrames', {
+                    frame: fmtInt(videoPreparationProgress.frame),
+                  })}
             {/if}
           </span>
-          <button class="button" on:click={cancelPlaybackPreparation}>Cancel preview</button>
+          <button class="button" on:click={cancelPlaybackPreparation}>
+            {$t('viewer.video.cancelPreview')}
+          </button>
         </div>
       {/if}
-      {#if videoComparison?.playback_note}
+      {#if videoComparison?.window_start !== undefined}
+        <p class="viewer-note playback-note" role="status">{$t('viewer.video.playbackWindow')}</p>
+      {:else if videoComparison?.playback_note}
         <p class="viewer-note playback-note" role="status">{videoComparison.playback_note}</p>
       {/if}
       {#if videoWaiting}
         <p class="viewer-note playback-note" role="status">
-          Playback loads when the current video is done.
+          {$t('viewer.video.playbackLoadsWhenDone')}
         </p>
       {:else if videoComparisonError}
-        <div class="viewer-banner error video-comparison-load-error" role="alert">
-          <p>{videoComparisonError}</p>
-          <button
-            type="button"
-            class="button"
-            on:pointerdown|stopPropagation
-            on:click={() => void loadVideoComparison(videoComparisonKey)}>Try again</button
-          >
-        </div>
+        <InlineMessage
+          class="viewer-inline-message video-comparison-load-error"
+          overlay
+          message={videoComparisonError}
+          raw={videoComparisonErrorRaw}
+          onTryAgain={() => void loadVideoComparison(videoComparisonKey)}
+        />
       {/if}
       {#if holdMHintVisible}
         <p class="viewer-note hold-m-hint" aria-hidden="true">
-          Hold <kbd>M</kbd> for the {activeView === 'original' && !pairShown
-            ? 'result'
-            : 'original'}
+          {holdMParts.before}<kbd>M</kbd>{holdMParts.after}
         </p>
       {/if}
     {:else}
-      <EmptyStage {addFiles} {dropping} {openWorkflows} />
+      <EmptyStage {addFiles} {addFolder} {dropping} {openWorkflows} {openWhatsNew} />
     {/if}
   </div>
 </section>
 
 <style>
+  /* Expand's hint, where the bar used to be: centred near the top of the viewer. */
+  /* Top centre, where the bar was; one line while it fits, wrapped in a narrow viewer. */
+  .expand-hint {
+    top: 16px;
+    bottom: auto;
+    left: 50%;
+    width: max-content;
+    transform: translateX(-50%);
+    text-align: center;
+  }
   .pair-loading {
     position: absolute;
     inset: 0;
@@ -3181,16 +3872,19 @@
     align-items: center;
     gap: 7px;
     max-width: calc(100% - 32px);
-    padding: 4px 8px;
+    padding: var(--space-2) var(--space-4);
     overflow: hidden;
     border: 1px solid var(--chip-border);
     border-radius: var(--radius);
     background: var(--chip-bg);
     color: var(--chip-text);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
     line-height: 1.3;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+  .canvas-well:has(:global(.divider-labels)) .unfinished-chip {
+    top: calc(16px + 11px * var(--ui-scale) * 1.3 + 10px + 8px);
   }
   .canvas-well:has(:global(.patch-bar)) .unfinished-chip {
     top: 52px;
@@ -3246,7 +3940,7 @@
   .preview-error {
     width: 100%;
     max-width: 520px;
-    padding: 0 24px;
+    padding: 0 var(--space-7);
     overflow-wrap: anywhere;
   }
   /* The band is a layer as wide as the picture, moved by transform on the compositor. */
@@ -3308,11 +4002,11 @@
     z-index: 2;
     pointer-events: none;
     opacity: 0;
-    transition: opacity 160ms ease-out;
+    transition: opacity var(--dur-2) var(--ease);
   }
   .mask-peek.on {
     opacity: 1;
-    transition: opacity 100ms ease-in;
+    transition: opacity var(--dur-1) var(--ease);
   }
   @media (prefers-reduced-motion: reduce) {
     .active-tile,

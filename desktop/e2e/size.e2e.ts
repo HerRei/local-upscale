@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { contentButton, openApp, showPane } from './app';
 import { hostCalls, type Scenario } from './fake-host';
 import { ready } from './fixtures';
 
@@ -24,12 +24,14 @@ test.describe('Size decides', () => {
     await fix(page, 'Blur').click();
     await page.getByRole('radio', { name: 'Same size' }).click();
 
-    const content = page.getByRole('combobox', { name: 'Content' });
+    const content = contentButton(page);
     await expect(content).toBeVisible();
     await expect(content).toBeDisabled();
-    for (const label of ['Photo', 'Illustration']) {
-      await expect(content.getByRole('option', { name: new RegExp(`^${label}`) })).toHaveCount(1);
-    }
+    await expect(content).toHaveAccessibleName(/^Content, Photo/);
+    await expect(content).toHaveAttribute(
+      'title',
+      'Content chooses the upscaler. Nothing is enlarged at Same size.',
+    );
     await expect(page.locator('.field-value')).toHaveText('1600 × 1067');
     await page.locator('.foot-plan').click();
     const stages = page.getByRole('list', { name: 'Stages' });
@@ -38,7 +40,7 @@ test.describe('Size decides', () => {
 
     // Noise + Blur aren't installed in `scenario`, so the primary button downloads then restores.
     const start = page.locator('.status-actions button.primary.start');
-    await expect(start).toHaveText(/Restore selected|then restore$/);
+    await expect(start).toHaveText(/^Restore$|then restore$/);
 
     // Click Start (with installed models in a fresh scenario) to check start_jobs payload.
     await openApp(page, {
@@ -46,7 +48,7 @@ test.describe('Size decides', () => {
       installed: [
         'span_photo_x4',
         'denoise_realplksr_1x',
-        'nafnet_reds_deblur',
+        'nafnet_gopro_deblur',
         'nafnet_sidd_width64',
       ],
     });
@@ -54,25 +56,31 @@ test.describe('Size decides', () => {
     await fix(page, 'Noise').click();
     await fix(page, 'Blur').click();
     await page.getByRole('radio', { name: 'Same size' }).click();
-    await expect(page.getByRole('button', { name: 'Restore selected' })).toBeVisible();
-    await page.getByRole('button', { name: 'Restore selected' }).click();
+    await expect(page.getByRole('button', { name: 'Restore' })).toBeVisible();
+    await page.getByRole('button', { name: 'Restore' }).click();
     await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
     const { input } = (await hostCalls(page, 'start_jobs'))[0].args as {
       input: { task: string; output_scale: number; fix_stages: { fix: string }[] };
     };
     expect(input.task).toBe('denoise');
     expect(input.output_scale).toBe(1);
-    expect(input.fix_stages.map((s) => s.fix)).toEqual(['blur', 'noise']);
+    expect(input.fix_stages.map((s) => s.fix)).toEqual(['noise', 'blur']);
 
     // Click 4×: Upscale row and enabled Content come back, result is 6400 × 4268, both fixes stay on.
     await showPane(page, 'enhance');
     await page.getByRole('radio', { name: '4×' }).click();
     await expect(content).toBeVisible();
     await expect(content).toBeEnabled();
+    await content.click();
+    const contentMenu = page.getByRole('menu', { name: 'Content' });
     for (const label of ['Photo', 'Illustration']) {
-      await expect(content.getByRole('option', { name: new RegExp(`^${label}`) })).toHaveCount(1);
+      await expect(
+        contentMenu.getByRole('menuitemradio', { name: new RegExp(`^${label}`) }),
+      ).toHaveCount(1);
     }
-    await expect(page.locator('.field-value')).toHaveText('1600×1067 → 6400 × 4268');
+    await page.keyboard.press('Escape');
+    await expect(contentMenu).toHaveCount(0);
+    await expect(page.locator('.field-value')).toHaveText('1600 × 1067 → 6400 × 4268');
     await expect(fix(page, 'Noise')).toBeChecked();
     await expect(fix(page, 'Blur')).toBeChecked();
     await page.locator('.foot-plan').click();
@@ -86,7 +94,7 @@ test.describe('Size decides', () => {
     await expect(
       page.getByText('Nothing to run. Pick what to fix, or choose a larger size.'),
     ).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Restore selected' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Restore' })).toBeDisabled();
   });
 
   test('Best and Quick switch fix models and download sizes at Same size', async ({ page }) => {
@@ -95,18 +103,18 @@ test.describe('Size decides', () => {
     await fix(page, 'Noise').click();
     await page.getByRole('radio', { name: 'Same size' }).click();
 
-    const quick = page.getByRole('button', { name: /^Quick/ });
-    const best = page.getByRole('button', { name: /^Best/ });
+    const quick = page.getByRole('radio', { name: /^Quick/ });
+    const best = page.getByRole('radio', { name: /^Best/ });
     const stages = page.getByRole('list', { name: 'Stages' });
     await expect(quick).toHaveAttribute('title', /30 MB download/);
-    await expect(best).toHaveAttribute('title', /464 MB download/);
+    await expect(best).toHaveAttribute('title', /72 MB download/);
     await page.locator('.foot-plan').click();
     await expect(stages).toContainText('RealPLKSR Denoise');
     await page.keyboard.press('Escape');
 
     await best.click();
     await page.locator('.foot-plan').click();
-    await expect(stages).toContainText('NAFNet SIDD Width64');
+    await expect(stages).toContainText('SCUNet Color');
     await page.keyboard.press('Escape');
 
     await quick.click();
@@ -167,7 +175,7 @@ test('Custom: the plan line reads Upscale ×3.2 to 5120 × 3414 px', async ({ pa
     'Upscale ×3.2 to 5120 × 3414 px',
   );
   await expect(sizeBox(page).getByRole('status')).toHaveText('5120 × 3414 px · ×3.2');
-  await expect(page.locator('.field-value')).toHaveText('1600×1067 → 5120 × 3414');
+  await expect(page.locator('.field-value')).toHaveText('1600 × 1067 → 5120 × 3414');
   await page.keyboard.press('Escape');
   await expect(custom(page)).toHaveAttribute('aria-checked', 'true');
   const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
@@ -176,7 +184,7 @@ test('Custom: the plan line reads Upscale ×3.2 to 5120 × 3414 px', async ({ pa
   expect(saved.settings.target_size).toEqual({ kind: 'long_edge', pixels: 5120 });
   // A factor takes the size off again.
   await page.getByRole('radio', { name: '3×' }).click();
-  await expect(page.locator('.field-value')).toHaveText('1600×1067 → 4800 × 3201');
+  await expect(page.locator('.field-value')).toHaveText('1600 × 1067 → 4800 × 3201');
   await expect(custom(page)).toHaveAttribute('aria-checked', 'false');
   await expect(page.locator('.foot-plan')).toHaveAttribute('title', 'Upscale 3×');
 });

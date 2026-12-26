@@ -118,6 +118,14 @@ it('formats recorded details in order and leaves absent older fields out', () =>
   ]);
 });
 
+it('shows the actual CPU device of an automatic fallback in the saved result', () => {
+  const saved = { device: 'directml:0', actual_devices: ['cpu'] } as ResultSummary;
+  expect(resultDetails(saved)).toContain('Device: CPU');
+  expect(resultDetails({ ...saved, actual_devices: ['cpu', 'directml:0'] })).toContain(
+    'Device: CPU + directml:0',
+  );
+});
+
 describe('the lines of the details strip', () => {
   const facts = [
     'Models: NAFNet GoPro Deblur → SPAN ×4 NomosUni',
@@ -246,5 +254,56 @@ describe('boxColumns', () => {
     expect(boxColumns(4, 664, 579, 1.5)).toBe(2);
     expect(boxColumns(3, 1200, 400, 1.5)).toBe(3);
     expect(boxColumns(4, 1200, 400, 1.5)).toBe(4);
+  });
+
+  it('columns are worked out from the visible slots', async () => {
+    const mod = (await import('./compareOutputs')) as typeof import('./compareOutputs') & {
+      visibleSlots?: <T extends { key: string }>(
+        items: readonly T[],
+        hidden: ReadonlySet<string>,
+      ) => T[];
+    };
+    expect(mod.visibleSlots).toBeTypeOf('function');
+    const items = [{ key: 'orig' }, { key: 'span' }, { key: 'hat' }, { key: 'realesr' }];
+    const twoVisible = mod.visibleSlots!(items, new Set(['orig', 'realesr']));
+    expect(twoVisible.map((entry) => entry.key)).toEqual(['span', 'hat']);
+    expect(boxColumns(twoVisible as unknown as number, 664, 579, 1.5)).toBe(1);
+    const oneVisible = mod.visibleSlots!(items, new Set(['orig', 'span', 'hat']));
+    expect(oneVisible.map((entry) => entry.key)).toEqual(['realesr']);
+    expect(boxColumns(oneVisible as unknown as number, 1200, 400, 1.5)).toBe(1);
+    // If every key were hidden, visibleSlots falls back so at least one slot remains visible.
+    expect(
+      mod.visibleSlots!(items, new Set(items.map((entry) => entry.key))).length,
+    ).toBeGreaterThan(0);
+  });
+});
+
+describe('slider framing alignment and duplicate labels', () => {
+  it('blocks the slider when the first two items have different framing', () => {
+    const first = {
+      pick: { kind: 'original', media_id: 'a' } as ComparePick,
+      width: 1600,
+      height: 1067,
+      status: 'ready' as const,
+      framing_rounding: 1,
+    };
+    const cropped = {
+      pick: { kind: 'output', media_id: 'a', job_id: 'crop1' } as ComparePick,
+      width: 1000,
+      height: 1000,
+      status: 'ready' as const,
+      framing_rounding: 1,
+    };
+    const aligned = {
+      pick: { kind: 'output', media_id: 'a', job_id: 'up1' } as ComparePick,
+      width: 3200,
+      height: 2134,
+      status: 'ready' as const,
+      framing_rounding: 1,
+    };
+    expect(sliderBlock([first.pick, cropped.pick], 'image', undefined, [first, cropped])).toMatch(
+      /framing|boxes/i,
+    );
+    expect(sliderBlock([first.pick, aligned.pick], 'image', undefined, [first, aligned])).toBe('');
   });
 });

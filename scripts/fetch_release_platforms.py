@@ -73,12 +73,46 @@ def package_stems(folder: Path) -> set[str]:
     return stems
 
 
-def assets_for(stems: set[str], assets: list[dict]) -> list[dict]:
-    """Release assets of these packages, without signatures (the Mac makes those)."""
+def _is_lean_excluded(
+    name: str,
+    *,
+    include_portable: bool,
+    include_deb: bool,
+    include_sources: bool,
+) -> bool:
+    if not include_portable and (name.endswith("-portable.zip") or "-portable.zip." in name):
+        return True
+    if not include_deb and (name.endswith(".deb") or ".deb." in name):
+        return True
+    return not include_sources and (
+        name.endswith("-source-and-notices.tar.gz") or "-source-and-notices.tar.gz." in name
+    )
+
+
+def assets_for(
+    stems: set[str],
+    assets: list[dict],
+    *,
+    include_portable: bool = False,
+    include_deb: bool = False,
+    include_sources: bool = False,
+) -> list[dict]:
+    """Release assets of these packages, without signatures (the Mac makes those).
+
+    Lean fetch is the default: portable zips, `.deb` packages, and source bundles are omitted
+    unless requested so platform signing keeps peak disk well below 44 GiB.
+    """
     wanted = []
     for asset in assets:
         name = asset["name"]
         if name.endswith(".sig"):
+            continue
+        if _is_lean_excluded(
+            name,
+            include_portable=include_portable,
+            include_deb=include_deb,
+            include_sources=include_sources,
+        ):
             continue
         if any(name == stem or name.startswith(stem + ".") for stem in stems):
             wanted.append(asset)
@@ -140,20 +174,53 @@ def fetch_assets(tag: str, folder: Path, wanted: list[dict], repo: str) -> int:
     return fetched
 
 
-def main(argv: list[str] | None = None) -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--tag", required=True)
     parser.add_argument("--run", action="append", required=True, help="workflow run id")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--repo", default=REPO)
-    args = parser.parse_args(argv)
+    parser.add_argument(
+        "--include-portable",
+        action="store_true",
+        help="also fetch portable zips (*-portable.zip)",
+    )
+    parser.add_argument(
+        "--include-deb",
+        action="store_true",
+        help="also fetch Debian packages (*.deb)",
+    )
+    parser.add_argument(
+        "--include-sources",
+        action="store_true",
+        help="also fetch source bundles (*-source-and-notices.tar.gz)",
+    )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="fetch portable zips, .deb packages, and source bundles as well",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    include_portable = args.all or args.include_portable
+    include_deb = args.all or args.include_deb
+    include_sources = args.all or args.include_sources
     assets = json.loads(gh("release", "view", args.tag, "--repo", args.repo, "--json", "assets"))[
         "assets"
     ]
     folders = fetch_reports(args.run, args.out, args.repo)
     problems = []
     for folder in folders:
-        wanted = assets_for(package_stems(folder), assets)
+        wanted = assets_for(
+            package_stems(folder),
+            assets,
+            include_portable=include_portable,
+            include_deb=include_deb,
+            include_sources=include_sources,
+        )
         packages = [a for a in wanted if not a["name"].endswith((".json", ".sha256"))]
         if not packages:
             problems.append(f"{folder.name}: no package of this target is on {args.tag}")

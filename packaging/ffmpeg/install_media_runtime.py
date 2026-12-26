@@ -104,6 +104,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--source-cache", type=Path, help="defaults to <work-dir>/sources")
     parser.add_argument("--jobs", type=int, default=8)
     parser.add_argument("--skip-ffmpeg", action="store_true")
+    parser.add_argument(
+        "--software-only",
+        action="store_true",
+        help="Build FFmpeg without the optional royalty-free hardware components",
+    )
     parser.add_argument("--skip-opencv", action="store_true")
     arguments = parser.parse_args(argv)
     work = arguments.work_dir.resolve()
@@ -124,6 +129,7 @@ def main(argv: list[str] | None = None) -> int:
                 str(sources),
                 "--jobs",
                 str(arguments.jobs),
+                *([] if arguments.software_only else ["--enable-hw-codecs"]),
             ]
         )
         wheels.append(newest("av-*.whl", work / "dist"))

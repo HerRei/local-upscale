@@ -46,4 +46,6 @@ def test_denoise_recipes_rank_fast_and_maximum_fidelity_models():
     )
 
     assert quick[0].model_id == "denoise_realplksr_1x"
-    assert best[0].model_id == "nafnet_sidd_width64"
+    # Best noise defaults to SCUNet on every device (GD-3 b1: +4.1-4.9 dB PSNR-Y over
+    # NAFNet SIDD on noise, +1.5-3.4 dB on JPEG; 13 Dec real-photo check: 6/7 pairs won).
+    assert best[0].model_id == "scunet_color_real_psnr"

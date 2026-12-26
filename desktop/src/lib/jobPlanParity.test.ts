@@ -818,17 +818,20 @@ function buildCorpus(): ParityCase[] {
   const shipped = demoSnapshot().catalog.models.find(
     (model) => model.model_id === 'denoise_realplksr_1x',
   )!;
-  const taskModel = (modelId: string, task: string, downloadable: boolean): CatalogModel => ({
-    ...structuredClone(shipped),
-    model_id: modelId,
-    name: `Test ${modelId}`,
-    display_name: `Test ${modelId}`,
-    filename: `${modelId}.safetensors`,
-    purposes: [task],
-    fixes: [],
-    size_bytes: 4321,
-    automated_download_allowed: downloadable,
-  });
+  const taskModel = (modelId: string, task: string, downloadable: boolean): CatalogModel => {
+    const { availability: _, ...clone } = structuredClone(shipped);
+    return {
+      ...clone,
+      model_id: modelId,
+      name: `Test ${modelId}`,
+      display_name: `Test ${modelId}`,
+      filename: `${modelId}.safetensors`,
+      purposes: [task],
+      fixes: [],
+      size_bytes: 4321,
+      automated_download_allowed: downloadable,
+    };
+  };
   const extraModels = [
     taskModel('test_cutout_ready', 'test_cutout', true),
     taskModel('test_cutout_download', 'test_cutout', true),
@@ -1470,10 +1473,108 @@ function buildCorpus(): ParityCase[] {
     });
   }
 
+  // RAW denoise (Labs) brings an ONNX model of its own: its row waits for the download like a
+  // fix's; it runs before every other step stage (Dust & scratches, Low light), alone at Same
+  // size, never on a video. Quick and Best both name TreeNet; the X-Trans model named on the
+  // stage is the same row with its own download.
+  const rawDenoise = { step: 'raw_denoise', model_id: 'rawdenoise_treenet' };
+  const rawDenoiseCases: [string, Partial<UiSettings>, string[], string[]][] = [
+    ['missing', { task: 'upscale', step_stages: [rawDenoise] }, [], []],
+    ['installed', { task: 'upscale', step_stages: [rawDenoise] }, [], ['rawdenoise_treenet']],
+    [
+      'quick',
+      { task: 'upscale', quality: 'quick', step_stages: [rawDenoise] },
+      [],
+      ['rawdenoise_treenet'],
+    ],
+    [
+      'best-with-iso',
+      {
+        task: 'upscale',
+        quality: 'best',
+        step_stages: [{ ...rawDenoise, params: { iso: 6400 } }],
+      },
+      [],
+      ['rawdenoise_treenet'],
+    ],
+    [
+      'xtrans-named',
+      {
+        task: 'upscale',
+        step_stages: [{ step: 'raw_denoise', model_id: 'rawdenoise_treenet_xtrans' }],
+      },
+      [],
+      [],
+    ],
+    [
+      'with-repair-and-lowlight',
+      {
+        task: 'upscale',
+        fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+        fixes: ['noise'],
+        step_stages: [
+          { step: 'lowlight', model_id: 'cidnet_lowlight', params: { lowlight_strength: 0.5 } },
+          repair,
+          rawDenoise,
+        ],
+      },
+      ['repair'],
+      ['rawdenoise_treenet', 'cidnet_lowlight'],
+    ],
+    [
+      'restore-alone',
+      {
+        task: 'denoise',
+        selected_model_id: '',
+        output_scale: 1,
+        fix_stages: [],
+        fixes: [],
+        step_stages: [rawDenoise],
+      },
+      [],
+      ['rawdenoise_treenet'],
+    ],
+    [
+      'video',
+      { task: 'video', selected_video_model_id: 'frame_by_frame', step_stages: [rawDenoise] },
+      [],
+      ['rawdenoise_treenet'],
+    ],
+  ];
+  for (const [tag, patch, maskedSteps, installed] of rawDenoiseCases) {
+    push(`raw-denoise-${tag}`, {
+      maskedSteps,
+      features: ['image_raw_denoise', 'image_lowlight', 'image_repair'],
+      settingsPatch: { selected_model_id: 'span_photo_x4', output_scale: 4, ...patch },
+      installedIds: ['span_photo_x4', 'denoise_realplksr_1x', 'birefnet_general', ...installed],
+    });
+  }
+
   return cases;
 }
 
 describe('job_plan parity corpus', () => {
+  it('downloads both sensor models for RAW denoise from either quality preset', () => {
+    for (const quality of ['quick', 'best'] as const) {
+      const spec = makeCase(quality, {
+        settingsPatch: {
+          task: 'upscale',
+          quality,
+          step_stages: [{ step: 'raw_denoise', model_id: 'rawdenoise_treenet' }],
+        },
+        features: ['image_raw_denoise'],
+        installedIds: ['rawdenoise_treenet'],
+      });
+      expect(spec.expected_plan.find((stage) => stage.kind === 'raw_denoise')).toMatchObject({
+        model_id: 'rawdenoise_treenet',
+        download_ids: ['rawdenoise_treenet_xtrans'],
+        can_download: true,
+        installed: false,
+        size_bytes: 9_996_092,
+      });
+    }
+  });
+
   it('covers all required plan and start-input combinations with at least 300 cases', () => {
     const cases = buildCorpus();
     expect(cases.length).toBeGreaterThanOrEqual(300);
@@ -1499,6 +1600,7 @@ describe('job_plan parity corpus', () => {
         'remove',
         'dereflect',
         'lowlight',
+        'raw_denoise',
         'deinterlace',
         'stabilise',
         'test_cutout',

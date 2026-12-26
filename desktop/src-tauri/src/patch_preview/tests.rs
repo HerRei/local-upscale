@@ -1,3 +1,4 @@
+use crate::test_sparse::SparseLen;
 use std::sync::mpsc;
 
 use base64::Engine;
@@ -107,6 +108,7 @@ impl Harness {
             input,
             replace: None,
             alternative: None,
+            alternative_offers: None,
             stage_limit: None,
             force: false,
         }
@@ -183,8 +185,9 @@ fn a_patch_is_refused_while_a_job_runs_or_waits_and_nothing_is_sent() {
     lock(&harness.state.runtime).unwrap().active_job_id.clear();
     lock(&harness.state.database)
         .unwrap()
-        .admit_jobs(&["media"], |_| {
+        .admit_jobs(|_| {
             Ok(vec![NewJob {
+                chained_from: None,
                 id: "queued".into(),
                 media_id: "media".into(),
                 request_json: "{}".into(),
@@ -525,10 +528,13 @@ fn the_setting_decides_whether_a_request_is_refused_waits_or_runs() {
 }
 
 fn measured(harness: &Harness, noise: f64, upscale: f64) {
+    let device = lock(&harness.state.settings).unwrap().device_id.clone();
     let database = lock(&harness.state.database).unwrap();
-    database.record_patch_seconds(NOISE, "cpu", noise).unwrap();
     database
-        .record_patch_seconds(UPSCALER, "cpu", upscale)
+        .record_patch_seconds(NOISE, &device, noise)
+        .unwrap();
+    database
+        .record_patch_seconds(UPSCALER, &device, upscale)
         .unwrap();
 }
 
@@ -1187,9 +1193,11 @@ fn sample_media() -> crate::types::MediaItem {
         frame_count: 1,
         fps: 0.0,
         image_sequence: false,
+        beside_folder: None,
         sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
+        thumbnail_data_url: String::new(),
         probe_status: "ready".into(),
         hdr_format: String::new(),
         audio_warning: String::new(),
@@ -1200,6 +1208,16 @@ fn sample_media() -> crate::types::MediaItem {
         remove_marks: 0,
         remove_rev: 0,
         step_areas: Default::default(),
+        own_settings: None,
+        scan: None,
+        skip_reason: None,
+        source_format: None,
+        bits: None,
+        raw_cfa: None,
+        fits: None,
+        remove_generative: None,
+        proxy: None,
+        probe_error_code: None,
         repair_found: 0,
         error: String::new(),
         selected: false,
@@ -1384,6 +1402,7 @@ mod repair {
 }
 
 fn with_dereflect(mut input: StartBatchInput) -> StartBatchInput {
+    input.device = "mps".into();
     input.step_stages = vec![StepStageSelection {
         step: "dereflect".into(),
         model_id: Some("windowseat_q2".into()),
@@ -1397,6 +1416,18 @@ fn with_dereflect(mut input: StartBatchInput) -> StartBatchInput {
 /// files of the catalog's sizes: the host checks sizes, the engine checks contents).
 fn dereflect_harness() -> Harness {
     let harness = Harness::new();
+    lock(&harness.state.settings).unwrap().device_id = "mps".into();
+    lock(&harness.state.capabilities)
+        .unwrap()
+        .devices
+        .push(crate::types::DeviceInfo {
+            id: "mps".into(),
+            device_type: "mps".into(),
+            total_memory: 16 << 30,
+            free_memory: 12 << 30,
+            is_integrated: true,
+            ..Default::default()
+        });
     lock(&harness.state.engine)
         .unwrap()
         .as_mut()
@@ -1414,7 +1445,7 @@ fn dereflect_harness() -> Harness {
     for file in &q2.files {
         std::fs::File::create(folder.join(&file.filename))
             .unwrap()
-            .set_len(file.size_bytes)
+            .set_sparse_len(file.size_bytes)
             .unwrap();
     }
     harness

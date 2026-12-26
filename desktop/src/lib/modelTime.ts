@@ -1,4 +1,5 @@
 import { formatRoughDuration, spokenRoughDuration } from './format';
+import { formatNumber, translate, type Translator } from './i18n';
 import type { BenchmarkResult, DeviceInfo } from './types';
 
 /** One speed the engine's own record of finished jobs holds (`model_speeds`). */
@@ -77,34 +78,57 @@ export interface JobPhoto {
   height: number;
 }
 
-/** The job a model's time is for: the list's own, or the selected photo when one is open. */
+/**
+ * The job a model's time is for: the list's own, or the selected photo when one is open. A
+ * video job (`unit` `frame`) is timed for one frame of the video: `this frame, 768 × 576`.
+ */
 export function referenceFor(
   model: Pick<TimedModel, 'native_scale'>,
   jobPhoto?: JobPhoto,
+  tr: Translator = translate,
+  unit: 'photo' | 'frame' = 'photo',
 ): Reference {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   const scale = Math.max(1, model.native_scale);
   if (jobPhoto && jobPhoto.width > 0 && jobPhoto.height > 0) {
+    const size = { width: fmtInt(jobPhoto.width), height: fmtInt(jobPhoto.height) };
     return {
       megapixels: (jobPhoto.width * jobPhoto.height * scale * scale) / 1e6,
-      job: `this photo, ${jobPhoto.width} × ${jobPhoto.height}`,
-      spoken: 'this photo',
+      job:
+        unit === 'frame'
+          ? tr('modelLibrary.time.job.thisFrame', size)
+          : tr('modelLibrary.time.job.thisPhoto', size),
+      spoken:
+        unit === 'frame'
+          ? tr('modelLibrary.context.thisFrame')
+          : tr('modelLibrary.context.thisPhoto'),
     };
   }
   if (scale > 1) {
     return {
       megapixels: scale * scale,
-      job: `1 MP photo to ${scale * scale} MP`,
-      spoken: 'a 1 MP photo',
+      job: tr('modelLibrary.time.job.1mpTo', { outputMp: fmtInt(scale * scale) }),
+      spoken: tr('modelLibrary.time.spoken.a1mpPhoto'),
     };
   }
-  return { megapixels: 12, job: '12 MP photo', spoken: 'a 12 MP photo' };
+  return {
+    megapixels: 12,
+    job: tr('modelLibrary.time.job.12mp'),
+    spoken: tr('modelLibrary.time.spoken.a12mpPhoto'),
+  };
 }
 
 /** What a list's head says the times are for; empty for a list that has no single job. */
-export function timesHead(list: ListKind, hasJobPhoto: boolean): string {
-  if (list === 'job') return hasJobPhoto ? 'times for this photo' : '';
-  if (list === 'fix') return 'Times for a 12 MP photo';
-  return list === 'illustration' ? 'Times for a 1 MP picture' : 'Times for a 1 MP photo';
+export function timesHead(
+  list: ListKind,
+  hasJobPhoto: boolean,
+  tr: Translator = translate,
+): string {
+  if (list === 'job') return hasJobPhoto ? tr('modelLibrary.time.head.job') : '';
+  if (list === 'fix') return tr('modelLibrary.time.head.fix');
+  return list === 'illustration'
+    ? tr('modelLibrary.time.head.illustration')
+    : tr('modelLibrary.time.head.photos');
 }
 
 interface Anchor {
@@ -117,7 +141,8 @@ interface Anchor {
 }
 
 function usesCoreMl(backend: string): boolean {
-  return backend.endsWith('+coreml');
+  // `+coreml-auto` is a scoped Core ML run (Compact on the M1 Pro); Rust's speeds.rs counts both.
+  return backend.endsWith('+coreml') || backend.endsWith('+coreml-auto');
 }
 
 /** Per output megapixel, what the Benchmark measured on the selected device for each model. */
@@ -181,12 +206,13 @@ const FALLBACK_RELATIVE_TIME: Record<string, number> = {
 export function hardwareDurationMultiplier(deviceId: string, hardware?: HardwareContext): number {
   const dev = hardware?.device;
   const type = (dev?.type ?? deviceId).toLowerCase();
-  const name = (dev?.name ?? '').toLowerCase();
+  const name = (dev?.chip?.trim() || dev?.name || '').toLowerCase();
   if (type === 'cpu' || deviceId === 'cpu') {
     return 6.5;
   }
   if (type === 'mps' || deviceId === 'mps') {
-    const genBoost = /\bm4\b/.test(name)
+    // M5 uses M4's multiplier as a stand-in until measured.
+    const genBoost = /\bm[45]\b/.test(name)
       ? 0.72
       : /\bm3\b/.test(name)
         ? 0.84
@@ -201,13 +227,14 @@ export function hardwareDurationMultiplier(deviceId: string, hardware?: Hardware
   if (dev?.is_integrated) {
     return 2.2;
   }
+  const backendFactor = /^(directml|openvino)/.test(type) ? 1.5 : 1;
   const vramGb = (dev?.total_memory ?? 0) / 1024 ** 3;
-  if (vramGb >= 20) return 0.24;
-  if (vramGb >= 14) return 0.38;
-  if (vramGb >= 10) return 0.52;
-  if (vramGb >= 7) return 0.76;
-  if (vramGb > 0) return 1.15;
-  return 0.75;
+  if (vramGb >= 20) return 0.24 * backendFactor;
+  if (vramGb >= 14) return 0.38 * backendFactor;
+  if (vramGb >= 10) return 0.52 * backendFactor;
+  if (vramGb >= 7) return 0.76 * backendFactor;
+  if (vramGb > 0) return 1.15 * backendFactor;
+  return 0.75 * backendFactor;
 }
 
 /**
@@ -306,56 +333,92 @@ export function modelTime(input: TimeInput): ModelTime | undefined {
 
 /** A rating as the row and the details show it. */
 export interface TimeCell {
+  title?: string;
   /** `≈ 12 s`. */
   text: string;
-  /** `measured here`, `estimate`, `per frame`, `per edit`. */
+  /** Source and workload label. */
   basis: string;
   /** Read aloud in place of the two. */
   spoken: string;
   /** The duration alone, read aloud: `about 12 seconds`. */
   duration: string;
+  /** True for wide basis labels (`per edit · rough estimate`) that need compact typography. */
+  longBasis?: boolean;
 }
 
 export function timeCell(
   time: ModelTime,
   reference: Reference,
   options?: { forVideo?: boolean },
+  tr: Translator = translate,
 ): TimeCell | undefined {
   const perFrame = Boolean(options?.forVideo);
-  const text = formatRoughDuration(time.seconds, perFrame);
+  const text = formatRoughDuration(time.seconds, perFrame, tr);
   if (!text) return undefined;
   const isEstimate = time.basis === 'estimate' || time.basis === 'hardware';
   if (perFrame) {
-    const basis = isEstimate ? 'estimate per frame' : 'per frame';
-    const duration = spokenRoughDuration(time.seconds, true);
-    return { text, basis, spoken: `${duration}, ${basis}`, duration };
+    const basis =
+      time.basis === 'hardware'
+        ? tr('modelLibrary.time.cell.perFrameRough')
+        : isEstimate
+          ? tr('modelLibrary.time.cell.perFrameEstimate')
+          : tr('modelLibrary.time.cell.perFrameMeasured');
+    const duration = spokenRoughDuration(time.seconds, true, tr);
+    return {
+      text,
+      basis,
+      spoken: tr('modelLibrary.time.spoken.durationBasis', { duration, basis }),
+      duration,
+    };
   }
-  const basis = isEstimate ? 'estimate' : 'measured here';
-  const job = time.perRun ? 'a photo' : reference.spoken;
-  const duration = spokenRoughDuration(time.seconds);
-  return { text, basis, spoken: `${duration} for ${job}, ${basis}`, duration };
+  const basis =
+    time.basis === 'hardware'
+      ? tr('modelLibrary.time.cell.roughEstimate')
+      : isEstimate
+        ? tr('modelLibrary.time.cell.estimate')
+        : tr('modelLibrary.time.cell.measured');
+  const job = time.perRun ? tr('modelLibrary.time.spoken.aPhoto') : reference.spoken;
+  const duration = spokenRoughDuration(time.seconds, false, tr);
+  return {
+    text,
+    basis,
+    spoken: tr('modelLibrary.time.spoken.durationForJob', { duration, job, basis }),
+    duration,
+  };
 }
 
 /** The time of a video, interpolation, edit or photo-bundle model from the user's own saved jobs. */
-export function runCell(run: ModelRun): TimeCell | undefined {
+export function runCell(run: ModelRun, tr: Translator = translate): TimeCell | undefined {
   if (run.unit === 'photo') {
-    const text = formatRoughDuration(run.seconds);
+    const text = formatRoughDuration(run.seconds, false, tr);
     if (!text) return undefined;
-    const duration = spokenRoughDuration(run.seconds);
-    const job = run.detail.step === 'dereflect' ? 'a 12 MP photo' : 'a 1 MP photo';
+    const duration = spokenRoughDuration(run.seconds, false, tr);
+    const job =
+      run.detail.step === 'dereflect'
+        ? tr('modelLibrary.time.spoken.a12mpPhoto')
+        : tr('modelLibrary.time.spoken.a1mpPhoto');
+    const basis = tr('modelLibrary.time.cell.measured');
     return {
       text,
-      basis: 'measured here',
-      spoken: `${duration} for ${job}, measured here`,
+      basis,
+      spoken: tr('modelLibrary.time.spoken.durationForJob', { duration, job, basis }),
       duration,
     };
   }
   const perFrame = run.unit === 'frame';
-  const text = formatRoughDuration(run.seconds, perFrame);
+  const text = formatRoughDuration(run.seconds, perFrame, tr);
   if (!text) return undefined;
-  const per = perFrame ? 'per frame' : 'per edit';
-  const duration = spokenRoughDuration(run.seconds, perFrame);
-  return { text, basis: per, spoken: `${duration} ${per}`, duration };
+  const duration = spokenRoughDuration(run.seconds, perFrame, tr);
+  return {
+    text,
+    basis: perFrame
+      ? tr('modelLibrary.time.cell.perFrameMeasured')
+      : tr('modelLibrary.time.cell.perEditMeasured'),
+    spoken: perFrame
+      ? tr('modelLibrary.time.spoken.perFrameMeasured', { duration })
+      : tr('modelLibrary.time.spoken.perEditMeasured', { duration }),
+    duration,
+  };
 }
 
 export interface BundleEstimate {
@@ -364,98 +427,104 @@ export interface BundleEstimate {
   basisText: string;
 }
 
+export type BundleKind = 'video' | 'interpolation' | 'edit' | 'photo_bundle' | 'reflection';
+
 /**
- * Cold-start hardware speed estimate for Video, Interpolation, Edit, Kandinsky, and WindowSeat
- * before the user has run that model. Once run once, `saved_model_runs` replaces this forever.
+ * Seconds per frame of a video model on an M1 Pro before `hardwareDurationMultiplier`. FlashVSR+ is scaled from
+ * v1.1: on CUDA by one 1920×1024 clip on an RTX 4060 Ti (v1.1 79 s, Turbo 42 s, Base 63 s); Turbo on ROCm by
+ * the RX 9060 XT runs (29 frames 480×270 → 1080p: 0.71× v1.1 with the FP16 decoder, 0.75× with BF16; 45
+ * frames: 0.68-0.80×). Base measured 0.73-0.84× v1.1 there (45 frames), so its CUDA 0.8× holds on ROCm.
  */
-export function hardwareBundleEstimate(
-  kind: 'video' | 'interpolation' | 'edit' | 'photo_bundle' | 'reflection',
+/**
+ * Live ×2 (Labs) per 720p frame on an M1 Pro, hardware encoding included
+ * (`scripts/live_video_bench.py`). It runs on the Neural Engine, so the GPU multiplier and the
+ * 0.2 s floor of the diffusion models do not apply.
+ */
+export const LIVE_SECONDS_PER_FRAME = 0.05;
+
+export function videoColdSecondsPerFrame(modelId: string, deviceType = ''): number {
+  const id = modelId.toLowerCase();
+  if (id === 'localsr_live_x2_v1') return LIVE_SECONDS_PER_FRAME;
+  const rocm = deviceType.toLowerCase().startsWith('rocm');
+  if (id.includes('flashvsr_plus_turbo')) return rocm ? 18 : 13;
+  if (id.includes('flashvsr_plus_base')) return 20;
+  if (id.includes('flashvsr')) return 25;
+  if (id.includes('7b')) return id.includes('q4') ? 68 : 82;
+  if (id.includes('3b')) return id.includes('q4') ? 36 : 44;
+  return 38;
+}
+
+/**
+ * Cold-start seconds for one reference job of a bundle model: a 1080p frame (video,
+ * interpolation), a 720p frame (Live ×2), a 1 MP photo enlarged to 16 MP (photo bundles),
+ * a 12 MP photo (reflection) or one edit. Undefined where no estimate exists.
+ * `hardwareTiersDrift.test.ts` holds these against the measured runs in `hardwareMeasurements.json`.
+ */
+export function hardwareBundleSeconds(
+  kind: BundleKind,
   modelId: string,
   deviceId: string,
-  unitName: string,
   hardware?: HardwareContext,
   options?: { speed?: 'full' | 'lightning'; cpuOnly?: boolean },
-): BundleEstimate | undefined {
+): number | undefined {
   const mult = options?.cpuOnly ? 1.0 : hardwareDurationMultiplier(deviceId, hardware);
   const id = modelId.toLowerCase();
   if (kind === 'video') {
-    let baseM1PerFrame = 38;
-    if (id.includes('flashvsr')) baseM1PerFrame = 42;
-    else if (id.includes('7b')) baseM1PerFrame = id.includes('q4') ? 68 : 82;
-    else if (id.includes('3b')) baseM1PerFrame = id.includes('q4') ? 36 : 44;
-    const seconds = Math.max(0.2, baseM1PerFrame * mult);
-    const text = formatRoughDuration(seconds, true);
-    if (!text) return undefined;
-    const duration = spokenRoughDuration(seconds, true);
-    return {
-      cell: {
-        text,
-        basis: 'estimate per frame',
-        spoken: `${duration}, estimate per frame`,
-        duration,
-      },
-      job: '1080p target, estimate per frame',
-      basisText: `Hardware estimate for ${unitName}. Running this model once saves your real speed forever.`,
-    };
+    if (id === 'kandinsky_vsr_2_q8') return undefined;
+    if (id === 'localsr_live_x2_v1') return LIVE_SECONDS_PER_FRAME;
+    const baseM1PerFrame = videoColdSecondsPerFrame(id, hardware?.device?.type ?? deviceId);
+    return Math.max(0.2, baseM1PerFrame * mult);
   }
-  if (kind === 'interpolation') {
-    const seconds = Math.max(0.05, 0.38 * mult);
-    const text = formatRoughDuration(seconds, true);
-    if (!text) return undefined;
-    const duration = spokenRoughDuration(seconds, true);
-    return {
-      cell: {
-        text,
-        basis: 'estimate per frame',
-        spoken: `${duration}, estimate per frame`,
-        duration,
-      },
-      job: '1080p, estimate per frame made',
-      basisText: `Hardware estimate for ${unitName}. Running this model once saves your real speed forever.`,
-    };
+  if (kind === 'interpolation') return Math.max(0.05, 0.38 * mult);
+  if (kind === 'photo_bundle' && id === 'seedvr2_recover_3b_q4') {
+    // Recover (Labs): 25 s model load per photo + 16 MP of result. Seconds per output MP:
+    // Tesla T4 9.6-10.4 (CUDA, scaled by the card class against the T4's 0.38), Radeon VII
+    // 20-22 (ROCm, any card: the RX 9060 XT is not measured), M1 Pro 50 (16 GB, lane 441: 1 MP
+    // in ~64 s, 12 MP in 601 s, 4 MP in 1.1 MP passes 420 s). Mirrors estimate.rs.
+    const type = (hardware?.device?.type ?? deviceId).toLowerCase();
+    const perMp = type === 'rocm' ? 22 : type.startsWith('cuda') ? (10.5 * mult) / 0.38 : 50 * mult;
+    return 25 + 16 * perMp;
   }
   if (kind === 'photo_bundle') {
-    const baseM1 = id.includes('bf16') ? 115 : 80;
-    const seconds = Math.max(5, baseM1 * mult);
-    const text = formatRoughDuration(seconds);
-    if (!text) return undefined;
-    const duration = spokenRoughDuration(seconds);
-    return {
-      cell: {
-        text,
-        basis: 'estimate',
-        spoken: `${duration} for a 1 MP photo, estimate`,
-        duration,
-      },
-      job: '1 MP photo to 16 MP',
-      basisText: `Hardware estimate for ${unitName}. Running this model once saves your real speed forever.`,
-    };
+    // VOSR 2.0 was measured at ~34.7 s for 4096^2 (25 tiles) on RX 9060 XT (ratio 0.38):
+    // 3.65 s/tile * 25 tiles = 91.25 s at M1 Pro baseline (1.0).
+    // ImageSR at 4× uses about 30 tiles; the M1 Pro's newer MLX path took
+    // 20–21 s/tile. Streamed small cards need extra time for host transfers and banded
+    // decode.
+    const discrete = deviceId.startsWith('cuda') && !hardware?.device?.is_integrated;
+    const streaming =
+      !id.includes('vosr') &&
+      discrete &&
+      (hardware?.device?.total_memory ?? Infinity) < 8 * 1024 ** 3
+        ? 1.6
+        : 1;
+    // On a graphics card ImageSR gains more on the M1 Pro than the classic models do: the RX
+    // 9060 XT took 2.6 s a 1024 px tile (lane 400) where the M1 Pro takes 20–21 s, and a
+    // 0.75 MP photo at 4× took 34.7 s in all (examples.json). Halved, it stays on the slow
+    // side of both until other cards are measured.
+    const diffusionCard = discrete && !id.includes('vosr') ? 0.5 : 1;
+    const baseM1 = id.includes('vosr') ? 25 * 3.65 : id.includes('bf16') ? 900 : 650;
+    return Math.max(5, baseM1 * mult * streaming * diffusionCard);
   }
   if (kind === 'reflection') {
-    const baseM1 = id.includes('q4') ? 125 : id.includes('q3') ? 105 : 85;
-    const seconds = Math.max(5, baseM1 * mult);
-    const text = formatRoughDuration(seconds);
-    if (!text) return undefined;
-    const duration = spokenRoughDuration(seconds);
-    return {
-      cell: {
-        text,
-        basis: 'estimate',
-        spoken: `${duration} for a 12 MP photo, estimate`,
-        duration,
-      },
-      job: '12 MP photo',
-      basisText: `Hardware estimate for ${unitName}. Running this model once saves your real speed forever.`,
-    };
+    const baseM1 = id.includes('q4') ? 400 : id.includes('q3') ? 320 : 300;
+    return Math.max(5, baseM1 * mult);
   }
   // kind === 'edit'
   let baseSeconds = 90;
-  if (options?.cpuOnly || id.includes('mage_flow')) {
+  if (options?.cpuOnly && id.includes('flux2_klein')) {
+    // FLUX.2 klein 4B on the CPU route at 512 px: the 8-thread time measured with real weights
+    // (175 s for Q4_0 on a loaded Core Ultra 7 270K Plus), for eight-core desktops. Mirrors
+    // estimate.rs::klein_cpu_seconds.
+    baseSeconds = id.includes('q8') ? 210 : 180;
+  } else if (options?.cpuOnly || id.includes('mage_flow')) {
     baseSeconds = 90;
   } else if (id.includes('flux2_klein')) {
     baseSeconds = (id.includes('q8') ? 95 : 65) * mult;
   } else if (id.includes('flux3_image_klein')) {
     baseSeconds = (id.includes('q8') ? 190 : 140) * mult;
+  } else if (id.includes('kandinsky_5_i2i')) {
+    baseSeconds = 530 * mult;
   } else if (id.includes('qwen')) {
     const quantMult = id.includes('q8')
       ? 1.35
@@ -469,22 +538,86 @@ export function hardwareBundleEstimate(
   } else {
     baseSeconds = 120 * mult;
   }
-  const seconds = Math.max(5, baseSeconds);
-  const text = formatRoughDuration(seconds);
+  return Math.max(5, baseSeconds);
+}
+
+/**
+ * Cold-start hardware speed estimate for Video, Interpolation, Edit, Kandinsky, and WindowSeat
+ * before the user has run that model. Once run once, `saved_model_runs` replaces this forever.
+ */
+export function hardwareBundleEstimate(
+  kind: BundleKind,
+  modelId: string,
+  deviceId: string,
+  unitName: string,
+  hardware?: HardwareContext,
+  options?: { speed?: 'full' | 'lightning'; cpuOnly?: boolean },
+  tr: Translator = translate,
+): BundleEstimate | undefined {
+  const seconds = hardwareBundleSeconds(kind, modelId, deviceId, hardware, options);
+  if (seconds === undefined) return undefined;
+  const basisText = tr('modelLibrary.time.basis.hardware', { unit: unitName });
+  if (kind === 'video' || kind === 'interpolation') {
+    const text = formatRoughDuration(seconds, true, tr);
+    if (!text) return undefined;
+    const duration = spokenRoughDuration(seconds, true, tr);
+    const live = kind === 'video' && modelId.toLowerCase() === 'localsr_live_x2_v1';
+    return {
+      cell: {
+        text,
+        basis: tr('modelLibrary.time.cell.perFrameRough'),
+        spoken: tr('modelLibrary.time.spoken.perFrameRough', { duration }),
+        duration,
+      },
+      job: live
+        ? tr('modelLibrary.time.job.liveCold')
+        : kind === 'video'
+          ? tr('modelLibrary.time.job.videoCold')
+          : tr('modelLibrary.time.job.interpCold'),
+      basisText: live ? tr('modelLibrary.time.basis.liveMeasured') : basisText,
+    };
+  }
+  const text = formatRoughDuration(seconds, false, tr);
   if (!text) return undefined;
-  const duration = spokenRoughDuration(seconds);
+  const duration = spokenRoughDuration(seconds, false, tr);
+  if (kind === 'photo_bundle' || kind === 'reflection') {
+    const basis = tr('modelLibrary.time.cell.roughEstimate');
+    return {
+      cell: {
+        text,
+        basis,
+        spoken: tr('modelLibrary.time.spoken.durationForJob', {
+          duration,
+          job:
+            kind === 'photo_bundle'
+              ? tr('modelLibrary.time.spoken.a1mpPhoto')
+              : tr('modelLibrary.time.spoken.a12mpPhoto'),
+          basis,
+        }),
+        duration,
+      },
+      job:
+        kind === 'photo_bundle'
+          ? tr('modelLibrary.time.job.1mpTo', {
+              outputMp: formatNumber(16, { useGrouping: false }),
+            })
+          : tr('modelLibrary.time.job.12mp'),
+      basisText,
+    };
+  }
   return {
     cell: {
       text,
-      basis: 'estimate per edit',
-      spoken: `${duration}, estimate per edit`,
+      basis: tr('modelLibrary.time.cell.perEditRough'),
+      spoken: tr('modelLibrary.time.spoken.perEditRough', { duration }),
       duration,
+      longBasis: true,
     },
     job:
       options?.speed === 'lightning'
-        ? '4 steps, estimate per edit'
-        : 'default steps, estimate per edit',
-    basisText: `Hardware estimate for ${unitName}. Running this model once saves your real speed forever.`,
+        ? tr('modelLibrary.time.job.editLightning')
+        : tr('modelLibrary.time.job.editDefault'),
+    basisText,
   };
 }
 
@@ -503,15 +636,42 @@ export function runOf(
 export function runJob(
   kind: 'video' | 'interpolation' | 'edit' | 'photo_bundle' | 'reflection',
   run: ModelRun,
+  tr: Translator = translate,
 ): string {
+  const fmtInt = (n: number | undefined) =>
+    n === undefined ? '' : formatNumber(n, { useGrouping: false });
   const { width, height, target_resolution: target, max_dimension: size, steps } = run.detail;
   if (kind === 'video') {
-    return `per frame · ${width} × ${height}${target ? ` to ${target}p` : ''}`;
+    return target
+      ? tr('modelLibrary.time.job.videoRunTarget', {
+          width: fmtInt(width),
+          height: fmtInt(height),
+          target: fmtInt(target),
+        })
+      : tr('modelLibrary.time.job.videoRun', {
+          width: fmtInt(width),
+          height: fmtInt(height),
+        });
   }
-  if (kind === 'interpolation') return `per frame made · ${width} × ${height}`;
-  if (kind === 'photo_bundle') return '1 MP photo to 16 MP';
-  if (kind === 'reflection') return '12 MP photo';
-  return `per edit · ${size} px, ${steps} steps`;
+  if (kind === 'interpolation') {
+    return tr('modelLibrary.time.job.interpRun', {
+      width: fmtInt(width),
+      height: fmtInt(height),
+    });
+  }
+  if (kind === 'photo_bundle') {
+    return tr('modelLibrary.time.job.1mpTo', {
+      outputMp: formatNumber(16, { useGrouping: false }),
+    });
+  }
+  if (kind === 'reflection') return tr('modelLibrary.time.job.12mp');
+  return tr('modelLibrary.time.job.editRun', {
+    size: fmtInt(size),
+    steps: tr('modelExample.partnerSteps', {
+      count: steps ?? 0,
+      formatted: fmtInt(steps),
+    }),
+  });
 }
 
 /** The sentence under the fit line that says where a classic model's time comes from. */
@@ -519,29 +679,84 @@ export function timeBasisText(
   time: ModelTime | undefined,
   unit: string,
   anchorName: string,
+  tr: Translator = translate,
 ): string {
   if (!time) {
-    return 'No time yet. It appears after one job with this model, or after the Benchmark in Settings.';
+    return tr('modelLibrary.time.basis.none');
   }
   if (time.basis === 'hardware') {
-    return `Hardware estimate for ${unit}. Running this model once saves your real speed forever.`;
+    return tr('modelLibrary.time.basis.hardware', { unit });
   }
   if (time.perRun) {
-    return `Measured in your own jobs on ${unit}. The time does not depend on the photo's size.`;
+    return tr('modelLibrary.time.basis.perRun', { unit });
   }
   if (time.basis === 'estimate') {
-    return `Estimate, from how fast ${anchorName} ran on ${unit}. One job with this model replaces it.`;
+    return tr('modelLibrary.time.basis.estimate', { anchor: anchorName, unit });
   }
   return time.basis === 'benchmark'
-    ? `Measured by the Benchmark on ${unit}.`
-    : `Measured in your own jobs on ${unit}.`;
+    ? tr('modelLibrary.time.basis.benchmark', { unit })
+    : tr('modelLibrary.time.basis.jobs', { unit });
 }
 
 /** The sentence for a video, bundle or edit model. */
-export function runBasisText(run: ModelRun | undefined, unit: string, without?: ModelRun): string {
-  if (!run) return 'No time yet. It appears after two jobs with this model.';
+export function runBasisText(
+  run: ModelRun | undefined,
+  unit: string,
+  without?: ModelRun,
+  tr: Translator = translate,
+): string {
+  if (!run) return tr('modelLibrary.time.basis.noneRun');
   if (without && run.detail.speed === 'lightning') {
-    return `With it ${formatRoughDuration(run.seconds)}, without ${formatRoughDuration(without.seconds)}, for a ${run.detail.max_dimension} px edit on ${unit}.`;
+    return tr('modelLibrary.time.basis.lightningCompare', {
+      withTime: formatRoughDuration(run.seconds, false, tr),
+      withoutTime: formatRoughDuration(without.seconds, false, tr),
+      size:
+        run.detail.max_dimension !== undefined
+          ? formatNumber(run.detail.max_dimension, { useGrouping: false })
+          : '',
+      unit,
+    });
   }
-  return `Measured in your own jobs on ${unit} and saved for future sessions.`;
+  return tr('modelLibrary.time.basis.jobsSaved', { unit });
+}
+
+/**
+ * SPEC §12: Quote the right kind of time with its unit visible, or fall back honestly when no
+ * defensible estimate exists (never reusing a GPU estimate on CPU fallback or an unmeasured
+ * DirectML multiplier).
+ */
+export function formatPlanEstimateLine(
+  kind: 'photo' | 'frame' | 'video',
+  seconds: number | undefined,
+  options?: { runsInParts?: boolean },
+  tr: Translator = translate,
+): string {
+  const suffix = options?.runsInParts ? tr('modelLibrary.time.plan.runsInPartsSuffix') : '';
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) {
+    const fallback =
+      kind === 'photo'
+        ? tr('modelLibrary.time.plan.dependsPhoto')
+        : tr('modelLibrary.time.plan.dependsVideo');
+    return `${fallback}${suffix}`;
+  }
+  const formatted = formatRoughDuration(seconds, kind === 'frame', tr);
+  if (!formatted) {
+    const fallback =
+      kind === 'photo'
+        ? tr('modelLibrary.time.plan.dependsPhoto')
+        : tr('modelLibrary.time.plan.dependsVideo');
+    return `${fallback}${suffix}`;
+  }
+  const underOne = kind !== 'frame' && seconds < 1;
+  const clean = formatted.replace(/^≈ /, '');
+  const base = underOne
+    ? kind === 'photo'
+      ? tr('modelLibrary.time.plan.underPhoto', { time: clean })
+      : tr('modelLibrary.time.plan.underVideo', { time: clean })
+    : kind === 'photo'
+      ? tr('modelLibrary.time.plan.aboutPhoto', { time: clean })
+      : kind === 'frame'
+        ? tr('modelLibrary.time.plan.aboutFrame', { time: clean })
+        : tr('modelLibrary.time.plan.aboutVideo', { time: clean });
+  return `${base}${suffix}`;
 }

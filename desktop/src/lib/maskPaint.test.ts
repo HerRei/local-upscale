@@ -7,6 +7,7 @@ import {
   commit,
   defaultBrushSize,
   EDIT_MASK_STEP,
+  editMaskTip,
   emptyHistory,
   inverted,
   MAX_NUMBERS,
@@ -145,26 +146,34 @@ describe('paint targets', () => {
     expect(paintKey({ kind: 'repair' }, 'a')).toBe(paintKey({ kind: 'repair' }, 'a'));
   });
 
-  it('the Dust & scratches tip is what the bar said before', () => {
-    expect(repairTip(false, '')).toContain('suits small marks on sky, walls, and skin');
+  const SHORTCUTS = '\n\nB paint · E erase · [ ] brush size · hold M: hide paint';
+
+  it('the Dust & scratches tip names MI-GAN and its download only with the fill model', () => {
+    expect(repairTip(false, '')).toBe(
+      `Paint over each speck, scratch or spot; it fills from the pixels beside it. Wide marks and marks over fine detail smear.${SHORTCUTS}`,
+    );
     expect(repairTip(false, '')).not.toContain('MI-GAN');
-    expect(repairTip(true, '28 MB')).toContain('a small model, MI-GAN');
-    expect(repairTip(true, '28 MB')).toContain(' The first start downloads 28 MB.');
+    expect(repairTip(true, '28 MB')).toContain('Wide marks are filled by MI-GAN');
+    expect(repairTip(true, '28 MB')).toContain(` The first start downloads 28 MB.${SHORTCUTS}`);
     expect(repairTip(true, '')).not.toContain('downloads');
   });
 
-  it('the Remove objects tip is the spec’s and names the download only while MI-GAN is missing', () => {
+  it('the Remove objects tip names the download only while MI-GAN is missing', () => {
     expect(removeTip('')).toBe(
-      'Paint slightly past the edge of what should go, including its shadow. Thin items like cables fill from nearby pixels, and larger ones fill with MI-GAN before other fixes run, where detailed backgrounds can look invented. B paints, E erases, [ and ] resize the brush, and holding M hides paint. Each photo keeps its own marks.',
+      `Paint slightly past what should go, shadow included. Larger objects are filled by MI-GAN; detailed backgrounds can look invented. Generative is for small objects: up to 15% of the photo each.${SHORTCUTS}`,
     );
-    expect(removeTip('28 MB')).toMatch(/ The first start downloads 28 MB\.$/);
+    expect(removeTip('28 MB')).toContain(` The first start downloads 28 MB.${SHORTCUTS}`);
+    expect(removeTip('', 0.159)).toContain(
+      ' Generative is for small objects: up to 15% of the photo each.',
+    );
+    expect(removeTip('', 0)).not.toContain('Generative');
   });
 
-  it('the tip names Preview only when offered', () => {
-    expect(removeTip('', false)).not.toContain('Preview');
-    expect(removeTip('', true)).toContain(
-      'can look invented. Preview ends painting and shows the fill on a square of the photo. B paints',
-    );
+  it('every paint tip ends with the shortcut line as its own paragraph', () => {
+    for (const tip of [repairTip(false, ''), removeTip(''), areaTip('Noise'), editMaskTip()]) {
+      expect(tip.split('\n\n')).toHaveLength(2);
+      expect(tip.endsWith(SHORTCUTS)).toBe(true);
+    }
   });
 
   it('the centre is the middle of the last paint stroke and ignores erase strokes', () => {
@@ -293,7 +302,7 @@ describe('the area of a step', () => {
 
   it("the area bar's tip names the row", () => {
     expect(areaTip('Noise')).toBe(
-      'Paint where Noise applies, with a soft edge and the rest of the photo left untouched. An unpainted photo runs Noise everywhere. B paints, E erases, [ and ] resize the brush, and holding M hides paint.',
+      'Paint where Noise applies; the rest of the photo stays untouched. With no paint, Noise runs everywhere.\n\nB paint · E erase · [ ] brush size · hold M: hide paint',
     );
   });
 
@@ -320,9 +329,9 @@ describe('the area of a step', () => {
     expect(strokeMode('erase', true)).toBe('erase');
     expect(strokeMode('paint', true, false)).toBe('erase');
 
-    expect(textTip(false, false)).toContain('hold Alt for Not text');
+    expect(textTip(false, false)).toContain('hold Alt to mark false matches as Not text');
     expect(textTip(false, false)).not.toContain('Careful, Normal, and Thorough');
-    expect(textTip(true, true)).toContain('hold Option for Not text');
+    expect(textTip(true, true)).toContain('hold Option to mark false matches as Not text');
     expect(textTip(true, true)).toContain('Careful, Normal, and Thorough');
   });
 

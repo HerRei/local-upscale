@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp } from './app';
+import { openApp, waitForLayout } from './app';
 import { emit, hostCalls } from './fake-host';
 import { ready, videoUnfinished, withLongDetails, withUnfinished } from './fixtures';
 
@@ -45,6 +45,7 @@ async function expectOver(marks: Locator, stage: Locator): Promise<void> {
 
 /** Below 920 px the panes are pages; the Media button also carries the number of inputs. */
 async function showPane(page: Page, pane: 'media' | 'preview'): Promise<void> {
+  await waitForLayout(page);
   const button = page
     .getByRole('navigation', { name: 'Workspace' })
     .getByRole('button', { name: pane === 'media' ? /^Media/ : 'Viewer' });
@@ -54,6 +55,14 @@ async function showPane(page: Page, pane: 'media' | 'preview'): Promise<void> {
 const outputsTab = (page: Page) => page.getByRole('tab', { name: /^Outputs/ });
 const pick = (page: Page, label: string, input = 'Alpine lake 1.jpg') =>
   page.getByRole('checkbox', { name: `${label}, ${input}` }).check();
+
+/** W-19 starts with Compare details folded below 720 px height; unfold when testing expanded details. */
+async function ensureCompareDetailsOpen(page: Page): Promise<void> {
+  const detailsBtn = page
+    .locator('.compare-pane')
+    .getByRole('button', { name: 'Details', exact: true });
+  if ((await detailsBtn.getAttribute('aria-pressed')) === 'false') await detailsBtn.click();
+}
 
 test('stopping a photo with finished tiles asks whether to keep them', async ({ page }) => {
   await openApp(page, {
@@ -69,14 +78,20 @@ test('stopping a photo with finished tiles asks whether to keep them', async ({ 
   await expect(page.locator('.status-detail')).toContainText('10 of 35 tiles');
   await page.getByRole('button', { name: 'Cancel' }).click();
   const dialog = page.getByRole('dialog', { name: 'Stop Alpine lake 1.jpg?' });
-  await expect(dialog).toContainText(
+  // What is finished, then that the job runs on while the question is open.
+  const messages = dialog.locator('.modal-message');
+  await expect(messages).toHaveText([
     '10 of 35 tiles are finished. If you keep it, the photo is saved at full size with the rest left as in the original.',
-  );
+    'LocalSR keeps working while you choose, so Keep finished part keeps what is done by then.',
+  ]);
   // The question fits its dialog at the smallest window too.
   await page.setViewportSize({ width: 880, height: 640 });
-  const [inner, outer] = [await box(dialog.locator('.modal-message')), await box(dialog)];
-  expect(inner.x).toBeGreaterThanOrEqual(outer.x);
-  expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width);
+  const outer = await box(dialog);
+  for (const message of await messages.all()) {
+    const inner = await box(message);
+    expect(inner.x).toBeGreaterThanOrEqual(outer.x);
+    expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width);
+  }
   await dialog.getByRole('button', { name: 'Keep finished part' }).click();
   await expect(dialog).toHaveCount(0);
   await expect
@@ -157,6 +172,7 @@ test.describe('an unfinished photo', () => {
     await pick(page, 'HAT-S ×4');
     await page.getByRole('button', { name: 'Compare these 2' }).click();
     await showPane(page, 'preview');
+    await ensureCompareDetailsOpen(page);
     const compare = page.locator('.compare-pane');
     const marks = compare.locator('.unfinished-tiles');
     await expect(marks).toHaveCount(1);
@@ -192,6 +208,7 @@ test.describe('the details under Compare', () => {
         await pick(page, label);
       await page.getByRole('button', { name: 'Compare these 2' }).click();
       await showPane(page, 'preview');
+      await ensureCompareDetailsOpen(page);
       const strip = page.locator('.compare-details');
       await expect(strip).toBeVisible();
       const two = (await box(strip)).height;
@@ -218,7 +235,7 @@ test.describe('the details under Compare', () => {
       }
 
       // What was cut opens above the strip, whole and inside the pane, from More.
-      const more = strip.getByRole('button', { name: 'All details of slot 4' });
+      const more = strip.getByRole('button', { name: 'More details of slot 4' });
       await more.focus();
       await page.keyboard.press('Enter');
       const full = strip.locator('.details-full');
@@ -269,6 +286,7 @@ test.describe('the details under Compare', () => {
       await pick(page, label);
     await page.getByRole('button', { name: 'Compare these 2' }).click();
     await showPane(page, 'preview');
+    await ensureCompareDetailsOpen(page);
     const strip = page.locator('.compare-details');
     await expect(strip).toBeVisible();
     expect((await box(strip)).height).toBeLessThanOrEqual(TALLEST * 1.3);
@@ -285,6 +303,7 @@ test.describe('an unfinished video', () => {
     await pick(page, 'Stopped result', 'Alpine lake.mp4');
     await page.getByRole('button', { name: 'Compare these 2' }).click();
     await showPane(page, 'preview');
+    await ensureCompareDetailsOpen(page);
     const compare = page.locator('.compare-pane');
     const videos = compare.locator('video');
     await expect
@@ -471,7 +490,7 @@ test.describe('unfinished results @visual', () => {
     await expect(pane.locator('.unfinished-tiles')).toBeVisible();
     await settle(page);
     await expect(page).toHaveScreenshot('unfinished-photo.png');
-    await pane.getByRole('radio', { name: 'Enhanced' }).click();
+    await pane.getByRole('radio', { name: 'Result' }).click();
     await pane.locator('.unfinished-chip').click();
     await settle(page);
     await expect(page).toHaveScreenshot('unfinished-photo-tiles.png');
@@ -490,8 +509,9 @@ test.describe('unfinished results @visual', () => {
       await pick(page, label);
     await page.getByRole('button', { name: 'Compare these 4' }).click();
     await showPane(page, 'preview');
+    await ensureCompareDetailsOpen(page);
     const strip = page.locator('.compare-details');
-    await strip.getByRole('button', { name: 'All details of slot 2' }).click();
+    await strip.getByRole('button', { name: 'More details of slot 2' }).click();
     await expect(strip.locator('.details-full')).toBeVisible();
     await settle(page);
     await expect(page).toHaveScreenshot('compare-details-long.png');

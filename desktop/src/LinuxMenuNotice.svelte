@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from './lib/i18n';
+
   export let busy = false;
   export let onAdd: () => void;
   export let onDismiss: () => void;
@@ -19,14 +21,15 @@
     </svg>
   </div>
   <div class="text">
-    <span>Add LocalSR to your applications menu?</span>
+    <span>{$t('linuxMenuNotice.prompt')}</span>
   </div>
   <div class="buttons">
-    <button class="notice-button primary" type="button" disabled={busy} on:click={onAdd}
-      >Add to menu</button
-    >
-    <button class="notice-button" type="button" disabled={busy} on:click={onDismiss}>Not now</button
-    >
+    <button class="button primary compact" type="button" disabled={busy} on:click={onAdd}>
+      {$t('linuxMenuNotice.add')}
+    </button>
+    <button class="button compact" type="button" disabled={busy} on:click={onDismiss}>
+      {$t('common.notNow')}
+    </button>
   </div>
 </div>
 
@@ -35,7 +38,7 @@
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
-    gap: 12px;
+    gap: var(--space-5);
     padding: 10px 14px;
     border-bottom: 1px solid var(--border);
     background: var(--panel);
@@ -64,38 +67,32 @@
   }
   .text span {
     color: var(--text);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .buttons {
     display: flex;
-    gap: 6px;
+    gap: var(--space-3);
     flex-wrap: wrap;
   }
-  .notice-button {
-    padding: 6px 11px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--raised);
-    color: var(--text);
-    font-size: calc(12px * var(--ui-scale));
+  .buttons :global(.button) {
+    min-height: 0;
+    padding: var(--space-3) 11px;
+    font-weight: 400;
   }
-  .notice-button.primary {
+  .buttons :global(.button.primary) {
     border-color: var(--accent);
-    background: var(--accent);
-    color: var(--on-accent);
+    box-shadow: none;
     font-weight: 600;
   }
-  .notice-button:disabled {
-    opacity: 0.5;
-    cursor: default;
+  .buttons :global(.button.primary:disabled) {
+    background: var(--accent);
+    color: var(--on-accent);
   }
-  @media (max-width: 1279px) {
-    .gpu-download-notice {
-      grid-template-columns: auto minmax(0, 1fr);
-    }
-    .buttons {
-      grid-column: 1 / -1;
-      justify-content: flex-end;
-    }
+  :global(:root:not([data-layout='wide'])) .gpu-download-notice {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  :global(:root:not([data-layout='wide'])) .buttons {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
   }
 </style>

@@ -1,3 +1,5 @@
+import { translate, type Translator } from './i18n';
+
 export type FfmpegPlatform = 'macos' | 'windows' | 'linux';
 
 export function detectPlatform(userAgent = navigator.userAgent): FfmpegPlatform {
@@ -14,6 +16,10 @@ export function systemPlatform(platform = navigator.platform): FfmpegPlatform {
 }
 
 /** What the system calls the app that shows files and folders. */
-export function fileManagerName(platform: FfmpegPlatform): string {
-  return platform === 'macos' ? 'Finder' : platform === 'windows' ? 'Explorer' : 'the file manager';
+export function fileManagerName(platform: FfmpegPlatform, tr: Translator = translate): string {
+  return platform === 'macos'
+    ? 'Finder'
+    : platform === 'windows'
+      ? tr('common.fileManager.windows')
+      : tr('common.fileManager.linux');
 }

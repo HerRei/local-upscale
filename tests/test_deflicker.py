@@ -20,7 +20,7 @@ from localsr.core.deflicker import (
     resolve_deflicker_device,
 )
 from localsr.core.video_io import TimedVideoFrame, decode_timed_frames
-from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+from localsr.core.video_pipeline import VideoJobConfig, _deflicker_frames, run_video_job
 
 
 def _luma(rgb: np.ndarray) -> np.ndarray:
@@ -91,6 +91,57 @@ def test_deflicker_reduces_static_region_shimmer_by_at_least_35_percent():
     )
     reduction = (raw_shimmer - proc_shimmer) / raw_shimmer
     assert reduction >= 0.35
+
+
+def _pan_clip(
+    count: int, step: int, seed: int
+) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
+    """A slow pan of ``step`` output px (``step / 2`` source px) per frame.
+
+    Returns the source frames, the ground-truth output windows and the raw output: the
+    ground truth plus per-frame shimmer, as a GAN upscaler gives on every frame.
+    """
+    rng = np.random.default_rng(seed)
+    wide = _make_textured_frame(240, 320 + step * count, seed=seed)
+    gt = [np.ascontiguousarray(wide[:, step * t : step * t + 320]) for t in range(count)]
+    src = [cv2.resize(g, (160, 120), interpolation=cv2.INTER_AREA) for g in gt]
+    raw = [
+        np.clip(g.astype(np.float32) + rng.normal(0.0, 6.0, g.shape), 0.0, 255.0)
+        .round()
+        .astype(np.uint8)
+        for g in gt
+    ]
+    return src, gt, raw
+
+
+def _aligned_flicker(frames: list[np.ndarray], step: int) -> float:
+    """Per-pixel temporal luma std after undoing the pan (the ground truth scores 0)."""
+    count = len(frames)
+    width = 320 - step * (count - 1)
+    stack = np.stack(
+        [
+            _luma(f)[8:-8, step * (count - 1 - t) : step * (count - 1 - t) + width]
+            for t, f in enumerate(frames)
+        ]
+    )
+    return float(stack.std(axis=0).mean())
+
+
+def test_deflicker_follows_a_slow_pan_instead_of_smearing_it():
+    """Stage B must calm shimmer on a panning shot too, not blend each frame with the old position."""
+    count, step = 16, 2
+    src, gt, raw = _pan_clip(count, step, seed=11)
+
+    proc = _run_pairs(src, raw, device_str="cpu")
+
+    late = range(4, count)
+    raw_psnr = float(np.mean([_psnr(raw[t], gt[t]) for t in late]))
+    proc_psnr = float(np.mean([_psnr(proc[t], gt[t]) for t in late]))
+    raw_flicker = _aligned_flicker(raw[4:], step)
+    proc_flicker = _aligned_flicker(proc[4:], step)
+    # Blending with the old position smears the pan below the raw frames (RC2: -1.1 dB).
+    assert proc_psnr >= raw_psnr + 3.0, (raw_psnr, proc_psnr)
+    assert proc_flicker <= 0.75 * raw_flicker, (raw_flicker, proc_flicker)
 
 
 def test_deflicker_reduces_source_flicker_and_improves_psnr():
@@ -459,3 +510,149 @@ def test_deflicker_imports_and_runs_without_opencv_optical_flow(monkeypatch):
             core_pkg.deflicker = saved
         else:
             sys.modules.pop("localsr.core.deflicker", None)
+
+
+def test_deflicker_window_radius_changes_output():
+    """Configured deflicker_window radius changes smoothing rather than being ignored."""
+    base = _make_textured_frame(96, 128, seed=11)
+    base_luma = float(_luma(base).mean())
+    count = 40
+    # 2-frame plateau flicker: window=1 only sees +/-1 neighbour (so each frame shares its
+    # level with one neighbour), while window=5 spans multiple cycles and tracks the baseline.
+    gains = [1.15 if (t // 2) % 2 == 0 else 0.85 for t in range(count)]
+    frames = [np.clip(base.astype(np.float32) * g, 0, 255).round().astype(np.uint8) for g in gains]
+
+    out_w1 = list(
+        _deflicker_frames(
+            zip(frames, frames, strict=True),
+            window=1,
+            cancel_event=threading.Event(),
+            device_str="cpu",
+        )
+    )
+    out_w5 = list(
+        _deflicker_frames(
+            zip(frames, frames, strict=True),
+            window=5,
+            cancel_event=threading.Event(),
+            device_str="cpu",
+        )
+    )
+
+    assert len(out_w1) == len(out_w5) == count
+    assert any(not np.array_equal(a, b) for a, b in zip(out_w1, out_w5, strict=True))
+    err_w1 = float(
+        np.mean([abs(float(_luma(f).mean()) - base_luma) / base_luma for f in out_w1[5:-5]])
+    )
+    err_w5 = float(
+        np.mean([abs(float(_luma(f).mean()) - base_luma) / base_luma for f in out_w5[5:-5]])
+    )
+    assert err_w5 < err_w1 * 0.6
+
+
+def test_deflicker_preserves_camera_flash_peak_luma():
+    """Sudden 1- or 2-frame camera flash spikes keep their peak and mean brightness."""
+    base = _make_textured_frame(96, 128, seed=12)
+    count = 30
+    frames = [base.copy() for _ in range(count)]
+    for t in (14, 15):
+        flash = np.clip(base.astype(np.float32) * 1.5, 0, 255).round().astype(np.uint8)
+        flash[12:36, 16:48] = 253
+        frames[t] = flash
+
+    proc = _run_pairs(frames, frames, device_str="cpu")
+    for t in (14, 15):
+        peak_luma = float(_luma(proc[t]).max()) / 255.0
+        mean_ratio = float(_luma(proc[t]).mean()) / float(_luma(frames[t]).mean())
+        assert peak_luma >= 0.95, f"frame {t} peak luma crushed to {peak_luma:.3f}"
+        assert mean_ratio >= 0.95, f"frame {t} mean luma ratio crushed to {mean_ratio:.3f}"
+
+    # Single-frame bright flash also keeps its peak luma.
+    single = [base.copy() for _ in range(25)]
+    single[12] = np.clip(base.astype(np.float32) * 1.8, 0, 255).round().astype(np.uint8)
+    single[12][10:30, 10:30] = 253
+    proc_single = _run_pairs(single, single, device_str="cpu")
+    assert float(_luma(proc_single[12]).max()) / 255.0 >= 0.95
+
+
+def test_deflicker_twenty_percent_flicker_improves_over_old_clamp():
+    """Calibrated Stage A estimator and wider clamp suppress severe 20%+ flicker cleanly."""
+    base = _make_textured_frame(96, 128, seed=13)
+    base_luma = float(_luma(base).mean())
+    count = 60
+
+    def frame_diff_ratio(seq: list[np.ndarray]) -> float:
+        lumas = np.array([float(_luma(f).mean()) for f in seq])
+        return float(np.mean(np.abs(np.diff(lumas))) / np.mean(lumas))
+
+    def luma_err(seq: list[np.ndarray]) -> float:
+        return float(np.mean([abs(float(_luma(f).mean()) - base_luma) / base_luma for f in seq]))
+
+    # 1) Severe 25% sine flicker (7 Hz at 30 fps): old 0.8-1.25 clamp leaves ~5.1% frame diff.
+    sine_gains = 1.0 + 0.25 * np.sin(2.0 * np.pi * 7.0 * np.arange(count) / 30.0)
+    sine_frames = [
+        np.clip(base.astype(np.float32) * g, 0, 255).round().astype(np.uint8) for g in sine_gains
+    ]
+    sine_proc = _run_pairs(sine_frames, sine_frames, device_str="cpu")
+    assert frame_diff_ratio(sine_proc) < 0.032
+
+    # 2) Severe alternating step flicker (0.72 / 1.28): old clamp leaves ~6.1% luma error & >11% diff.
+    step_gains = [0.72 if t % 2 == 0 else 1.28 for t in range(count)]
+    step_frames = [
+        np.clip(base.astype(np.float32) * g, 0, 255).round().astype(np.uint8) for g in step_gains
+    ]
+    step_proc = _run_pairs(step_frames, step_frames, device_str="cpu")
+    assert luma_err(step_proc) < 0.045
+    assert frame_diff_ratio(step_proc) < 0.035
+
+    # 3) Random 20% flicker with window=5: old fixed +-3 + 0.8-1.25 clamp leaves ~5.7% luma error
+    # and ~4.6% frame diff.
+    rng = np.random.default_rng(42)
+    rand_gains = np.clip(1.0 + rng.normal(0.0, 0.20, size=count), 0.5, 1.6)
+    rand_frames = [
+        np.clip(base.astype(np.float32) * g, 0, 255).round().astype(np.uint8) for g in rand_gains
+    ]
+    rand_proc = list(
+        _deflicker_frames(
+            zip(rand_frames, rand_frames, strict=True),
+            window=5,
+            cancel_event=threading.Event(),
+            device_str="cpu",
+        )
+    )
+    assert luma_err(rand_proc) < 0.040
+    assert frame_diff_ratio(rand_proc) < 0.030
+
+
+def test_deflicker_window_lookahead_and_gain_clamp_bounds():
+    """Configured window governs look-ahead buffering, and gain clamp bounds extreme outliers."""
+    from localsr.core.deflicker import STAGE_A_GAIN_MAX, STAGE_A_GAIN_MIN
+
+    base = _make_textured_frame(64, 96, seed=14)
+    frames = [base.copy() for _ in range(10)]
+    cancel = threading.Event()
+
+    def upstream():
+        for frame in frames:
+            yield (frame, frame)
+        cancel.set()
+        raise InterruptedError("stopped")
+
+    discarded: list[np.ndarray] = []
+    with pytest.raises(InterruptedError):
+        for frame in deflicker_stream(
+            upstream(), window=5, cancel_event=cancel, keep=lambda: False
+        ):
+            assert isinstance(frame, np.ndarray)
+            discarded.append(frame)
+    # 5-frame look-ahead holds back frames 5..9 when discarding.
+    assert len(discarded) == 5
+
+    # Extreme dark dip (0.25x) must stay bounded by STAGE_A_GAIN_MAX rather than blowing up.
+    outlier_frames = [base.copy() for _ in range(15)]
+    outlier_frames[7] = np.clip(base.astype(np.float32) * 0.25, 0, 255).round().astype(np.uint8)
+    diagnostics: list[tuple[np.ndarray, bool]] = []
+    _run_pairs(outlier_frames, outlier_frames, device_str="cpu", diagnostics=diagnostics)
+    for gain, _cut in diagnostics:
+        assert float(gain.min()) >= STAGE_A_GAIN_MIN - 1e-6
+        assert float(gain.max()) <= STAGE_A_GAIN_MAX + 1e-6

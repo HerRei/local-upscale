@@ -25,3 +25,9 @@ def test_calibration_file_exists_where_the_engine_reads_it():
 
     assert diagnosis.CALIBRATION_PATH == ROOT / "src" / "localsr" / "core" / NAME
     assert diagnosis.CALIBRATION_PATH.is_file()
+
+
+def test_opencv_face_haar_cascades_are_in_the_frozen_worker():
+    spec = (ROOT / "packaging" / "tauri_worker.spec").read_text(encoding="utf-8")
+    assert "haarcascade_frontalface_default.xml" in spec
+    assert "haarcascade_frontalface_alt2.xml" in spec

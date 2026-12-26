@@ -1,0 +1,59 @@
+[
+  {
+    "file": "face_kim_clean.jpg",
+    "kind": "clean_guide",
+    "guide_task": "faces/face_kim/clean",
+    "title": "File:Jonny Kim official portrait.jpg",
+    "licence": "Public domain",
+    "commons_page": "https://commons.wikimedia.org/wiki/File:Jonny_Kim_official_portrait.jpg",
+    "image_url": "https://upload.wikimedia.org/wikipedia/commons/1/10/Jonny_Kim_official_portrait.jpg",
+    "sha256": "e76ec64105eeee1bb9093248baf61f50d23310eaeadc62f491f40a06ab00b0b8"
+  },
+  {
+    "file": "arch_speyer_clean.jpg",
+    "kind": "clean_guide",
+    "guide_task": "architecture/arch_speyer/clean",
+    "title": "File:South facade of the Speyer Cathedral (9).jpg",
+    "licence": "CC0",
+    "commons_page": "https://commons.wikimedia.org/wiki/File:South_facade_of_the_Speyer_Cathedral_(9).jpg",
+    "image_url": "https://upload.wikimedia.org/wikipedia/commons/f/f4/South_facade_of_the_Speyer_Cathedral_%289%29.jpg",
+    "sha256": "da62dd00fa80b735774a724126efea232ec919b65b96a76421297dfc1fb27e99"
+  },
+  {
+    "file": "fol_oak_clean.jpg",
+    "kind": "clean_guide",
+    "guide_task": "foliage/fol_oak/clean",
+    "title": "File:New oak leaves with female flowers.jpg",
+    "licence": "CC0",
+    "commons_page": "https://commons.wikimedia.org/wiki/File:New_oak_leaves_with_female_flowers.jpg",
+    "image_url": "https://upload.wikimedia.org/wikipedia/commons/8/83/New_oak_leaves_with_female_flowers.jpg",
+    "sha256": "9f8a7243bd90f209c5365940281ac10b1d30543eeeca9ef1febfa0218d1ab56e"
+  },
+  {
+    "file": "site_noise_cat.png",
+    "kind": "site_noise",
+    "guide_task": "site_noise/cat/site",
+    "unsplash_id": "2Ccbg5Hlx0U",
+    "licence": "Unsplash licence (localsr.com/compare)",
+    "sha256": "2ac0b60403adfb8c1836a267eabe245bfbbcad7f14d6bb6b5b89878a58850ee7"
+  },
+  {
+    "file": "site_noise_shop.png",
+    "kind": "site_noise",
+    "guide_task": "site_noise/shop/site",
+    "unsplash_id": "Q6-z_J7aJhQ",
+    "licence": "Unsplash licence (localsr.com/compare)",
+    "sha256": "485c6804cc550fe2a38c246fd7ca2a762eceb08d2133e8fc3244c9bc9b6b0bc7"
+  },
+  {
+    "file": "fabric_madras_clean.png",
+    "kind": "clean_texture",
+    "guide_task": "ladder fabric-madras/clean (fit split): 4x reduced, crop x 192-384, y 1152-1344",
+    "title": "File:Pink and Yellow Madras Checks Fabric.jpg",
+    "author": "Shweta Venkateswaran",
+    "licence": "CC0",
+    "commons_page": "https://commons.wikimedia.org/wiki/File:Pink_and_Yellow_Madras_Checks_Fabric.jpg",
+    "image_url": "https://upload.wikimedia.org/wikipedia/commons/2/21/Pink_and_Yellow_Madras_Checks_Fabric.jpg",
+    "sha256": "8418324bd146880198f368831a04c509c2d3552d9766877028f62f9e159036fb"
+  }
+]

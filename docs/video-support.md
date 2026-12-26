@@ -1,24 +1,25 @@
 # Video support and local acceptance
 
 Standard video processes each frame and exports SDR. The beta also offers
-HLG/PQ preservation with HAT as a Labs option. SeedVR2, de-flicker and video face
-processing have their own Labs limits. Platform coverage is in [Platforms](platforms.md) and
-the verified formats are listed in [Testing](testing.md).
+HLG/PQ preservation with HAT as a Labs option. SeedVR2, FlashVSR, frame interpolation and
+de-flicker are Labs too; [Known limitations](../KNOWN_LIMITATIONS.md#labs-features) gives the
+reason for each. Platform coverage is in [Platforms](platforms.md) and the verified formats are
+listed in [Testing](testing.md). [Edge cases](#edge-cases) collects the finer limits.
 
 ## Media contract
 
-- LocalSR includes only royalty-free or patent-expired media formats; see [media formats and licensing](licensing-media.md). Decode SDR and BT.2020 non-constant-luminance HLG/PQ through PyAV. The desktop defaults to Automatic (hardware HEVC for SDR MP4 on macOS, AV1 otherwise); the Python API defaults to AV1 in MP4. Export AV1 (MP4 or MKV), VP9 (MP4 or MKV) or lossless FFV1 (MKV) as 8-bit YUV420P (the default), or 10-bit YUV420P10LE for preserved HDR and for the 10-bit SDR setting. On macOS, H.264, HEVC and AAC go through the system codecs (`localsr-media`, AVFoundation). Other formats LocalSR does not include (WMV, DivX, FLV, H.263), and every such format on Windows and Linux, use an FFmpeg the user installed, found automatically or selected under **Settings → Storage** (with a shortcut in Advanced settings); otherwise they fail with an actionable message. A queued video uses the FFmpeg selected there when it starts. 10-bit SDR export is described under [10-bit SDR and editing intermediates](#10-bit-sdr-and-editing-intermediates).
+- LocalSR includes only royalty-free or patent-expired media formats; see [media formats and licensing](licensing-media.md). Decode SDR and BT.2020 non-constant-luminance HLG/PQ through PyAV. The desktop defaults to Automatic (probed system HEVC for SDR MP4 on macOS and supported Windows PCs, AV1 otherwise); the Python API defaults to AV1 in MP4. Export AV1 (MP4 or MKV), VP9 (MP4 or MKV) or lossless FFV1 (MKV) as 8-bit YUV420P (the default), or 10-bit YUV420P10LE for preserved HDR and for the 10-bit SDR setting. On macOS and Windows, H.264, HEVC and AAC can go through the probed system codecs (`localsr-media`, AVFoundation or Media Foundation). Windows requires the Media Foundation components and an available HEVC transform for HEVC. Other formats LocalSR does not include (WMV, DivX, FLV, H.263), or formats for which the system codecs are unavailable, use an FFmpeg the user installed and selected under **Settings → Storage** (with a shortcut in Advanced settings) or confirmed with **Use system FFmpeg** in the notice on Linux; otherwise they fail with an actionable message. A queued video uses the FFmpeg selected there when it starts. 10-bit SDR export is described under [10-bit SDR and editing intermediates](#10-bit-sdr-and-editing-intermediates).
 - Preserve each frame's presentation timestamp and interval by default, including variable frame rate. Trims are inclusive frame indices; audio starts at the actual selected timestamp. Unknown/non-increasing timestamps fail explicitly.
 - Normalize 90°, 180°, 270° rotation and orthogonal mirrors before inference, previews, and export. Camera MOV track translations are rebased to the rotated image bounds. Perspective, scaling and non-right-angle transforms still fail explicitly.
-- Decodable audio the output container accepts is copied unchanged (MP4: MP3, Opus, FLAC, ALAC, AC-3; MKV: any decodable track). Other decodable audio is converted to 48 kHz Opus, preserving timing and channel layout. Copied audio has packet-level trim precision; converted audio has sample-level trimming plus Opus encoder padding. Unsupported subtitles and audio that can neither be copied nor decoded produce a warning and are omitted, unless a user-installed FFmpeg converts them.
+- Decodable audio the output container accepts is copied unchanged (MP4: MP3, Opus, FLAC, ALAC, AC-3; MKV: any decodable track). Other decodable audio is converted to 48 kHz Opus, preserving timing and channel layout. Copied audio has packet-level trim precision; converted audio has sample-level trimming plus Opus encoder padding. Text subtitles (SubRip, ASS/SSA, WebVTT, MP4 timed text) keep their language and title on every route: MKV holds them, and bitmap subtitles (PGS, DVB), as they are; MP4 and MOV get MP4 timed text (`mov_text`), and styling is dropped. Bitmap subtitles in an MP4 or MOV export, other unsupported subtitles, and audio that can neither be copied nor decoded produce a note and are omitted, unless a user-installed FFmpeg converts them.
 - An explicit API/CLI FPS override changes speed by assigning evenly spaced timestamps and omits audio/subtitles. Desktop jobs send no override. They preserve source timing.
-- The HDR control chooses **Preserve HLG/PQ · 10-bit · Labs** or **Convert to SDR · 8-bit** before Start. Preserved HDR exports 10-bit AV1, VP9 or FFV1, or HEVC Main 10 through a user-installed FFmpeg. The video format setting defaults to Automatic and also offers explicit AV1, VP9, FFV1, H.264 or HEVC; H.264 and HEVC use the macOS codecs or a user-installed FFmpeg. Existing preferences default to conversion. Direct worker/API jobs keep `hdr_mode="reject"` by default; opt into `"tone_map"` or `"preserve"`. The source is unchanged.
+- The HDR control chooses **Preserve HLG/PQ · 10-bit · Labs** or **Convert to SDR · 8-bit** before Start. Preserved HDR exports 10-bit AV1, VP9 or FFV1, or HEVC Main 10 through a capable system encoder or a user-installed FFmpeg. The video format setting defaults to Automatic and also offers explicit AV1, VP9, FFV1, H.264 or HEVC; H.264 and HEVC use the system codecs or a user-installed FFmpeg. Existing preferences default to conversion. Direct worker/API jobs keep `hdr_mode="reject"` by default; opt into `"tone_map"` or `"preserve"`. The source is unchanged.
 - Selecting SeedVR2 or another incompatible catalog model switches to SDR and disables the HDR preservation option. Custom image checkpoints retain that option; the worker checks that the loaded architecture is compatible with the HAT preservation adapter.
-- Output creation never replaces a file: if one appeared at the name while the job ran, the job fails for that item and the existing file is untouched. The finished result lies next to its final name and is never copied into it. A hard link or, where the file system has none (exFAT/FAT sticks, some network shares), an atomic no-replace rename gives it the name at once. Where neither exists, an empty placeholder holds the name until the result is renamed over it; if the process dies in between, that empty file stays under the final name. When stopped during frame processing, AV1, VP9, direct FFV1 and streamed macOS system encoder exports keep the finished frames as a playable file with a `_partial` duration suffix. Audio is cut to the kept length. H.264 and HEVC exports that use an FFV1 master still discard unfinished output when stopped. A stop during audio preparation or final saving can also leave no output. Once published, a job counts as completed.
+- Output creation never replaces a file: if one appeared at the name while the job ran, the job fails for that item and the existing file is untouched. The finished result lies next to its final name and is never copied into it. A hard link or, where the file system has none (exFAT/FAT sticks, some network shares), an atomic no-replace rename gives it the name at once. Where neither exists, an empty placeholder holds the name until the result is renamed over it; if the process dies in between, that empty file stays under the final name. When stopped during frame processing, AV1, VP9, direct FFV1 and streamed system encoder exports keep the finished frames as a playable file with a `_partial` duration suffix. Audio is cut to the kept length. H.264 and HEVC exports that use an FFV1 master still discard unfinished output when stopped. A stop during audio preparation or final saving can also leave no output. Once published, a job counts as completed.
 
 Packet durations are restored from the source presentation intervals after encoding, so variable frame rate and the last held frame survive AV1, VP9 and FFV1 export. H.264/HEVC exports written by a user-installed FFmpeg use its passthrough timing mode.
 
-Automatic MP4 export tries macOS HEVC first. Rendered frames and their exact
+Automatic MP4 export tries the probed system HEVC encoder first when available. Rendered frames and their exact
 timestamps are cached in private temporary storage up to 256 MiB of frame data.
 If the system encoder refuses while the complete prefix is cached, bundled AV1
 replays it without rerunning the model and the completed job notes identify AV1.
@@ -28,9 +29,15 @@ a full disk stop the job. Explicit H.264/HEVC choices still fail with guidance
 to choose Automatic or AV1. MOV has no AV1 fallback because that container accepts
 only HEVC or ProRes.
 
+The Labs settings offer opt-in hardware AV1 encoding on Windows/Linux and hardware
+decoding where the media runtime supports it. LocalSR probes the device and the
+actual output size or source before using the accelerated path, and falls back
+to the CPU codec when that probe fails. The settings take effect after restarting
+LocalSR. AV1 and VP9 output quality and decode parity vary with the GPU and driver.
+
 ## MOV, HEVC and Apple ProRes
 
-On macOS the container menu offers **MOV** for every export; Windows and Linux offer it for the 10-bit HEVC and ProRes 422 HQ routes below. The video format menu then lists only the codecs the chosen container holds: MOV takes HEVC or Apple ProRes 422, while MP4 and MKV keep their usual choices (ProRes needs MOV, FFV1 needs MKV). Choosing MOV switches an incompatible format to HEVC, and choosing ProRes switches the container to MOV. Both are written by the Mac's own AVFoundation encoders through `localsr-media`; Elsewhere the worker announces them in its media capabilities (`system_codecs.encode` lists `prores`) and rejects a request for the 8-bit forms when the system codecs are absent. ProRes 422 is an editing format: files are several times larger than HEVC, the quality setting does not apply, and HDR preservation is not available for it (choose HEVC). In a whole clip, audio that MOV holds unchanged (such as AAC, ALAC, MP3 or AC-3) is copied; other audio becomes 16-bit PCM at 48 kHz: PCM itself, Opus, and FLAC, the soundtrack LocalSR keeps of a source only macOS decodes. Trimmed, HDR and odd-size exports go through the lossless master, and the Mac encodes their soundtrack to AAC. A user-installed FFmpeg writes only the 10-bit HEVC and ProRes 422 HQ MOV files described below. The command line takes `--video-container mov` with `--video-codec hevc|prores`.
+On macOS the container menu offers **MOV** for every export. Windows and Linux offer it, with ProRes 422 HQ, once an FFmpeg you installed is selected under **Settings → Storage** (LocalSR never uses an FFmpeg it only finds on the computer); until then the Container tip says so. That FFmpeg writes the 10-bit HEVC and ProRes 422 HQ routes below. The video format menu then lists only the codecs the chosen container holds: MOV takes HEVC or Apple ProRes 422, while MP4 and MKV keep their usual choices (ProRes needs MOV, FFV1 needs MKV). Choosing MOV switches an incompatible format to HEVC, and choosing ProRes switches the container to MOV. Both are written by the Mac's own AVFoundation encoders through `localsr-media`; Elsewhere the worker announces them in its media capabilities (`system_codecs.encode` lists `prores`) and rejects a request for the 8-bit forms when the system codecs are absent. ProRes 422 is an editing format: files are several times larger than HEVC, the quality setting does not apply, and HDR preservation is not available for it (choose HEVC). In a whole clip, audio that MOV or MP4 holds natively (such as AAC, ALAC, MP3 or AC-3) is copied; other audio (such as PCM, Opus, and FLAC, the soundtrack LocalSR keeps of a source only the system codecs decode) is encoded to AAC by the system helper once the picture finishes (falling back to 16-bit PCM in MOV or copied FLAC in MP4 on older helpers without `mux`). Trimmed and HDR exports stream their picture to the encoder and the Mac adds their soundtrack once the last frame is in: AAC and AC-3 surround is copied, other sound is encoded to AAC with its language, as stereo or 5.1 (7.1 becomes 5.1, with a note), and the subtitles are added as above; odd-size exports go through the lossless master. Windows does the same for its H.264 and HEVC MP4 exports through Media Foundation: the helper adds the AAC soundtrack to the finished picture without touching the picture's samples or HDR10 metadata. A user-installed FFmpeg writes only the 10-bit HEVC and ProRes 422 HQ MOV files described below. The command line takes `--video-container mov` with `--video-codec hevc|prores`.
 
 ## 10-bit SDR and editing intermediates
 
@@ -44,11 +51,12 @@ pipeline keeps floating-point RGB through restoration and resizing, using FP32
 for inference. High-depth export requires de-flicker, interpolation and Colour
 to be off.
 
-HEVC Main 10 uses VideoToolbox on macOS for MP4 and MOV, or `libx265` in an
-installed FFmpeg. For editing, `--video-container mov --video-codec prores_hq`
+HEVC Main 10 uses VideoToolbox on macOS for MP4 and MOV, Media Foundation on Windows for MP4 when its probe passes, or the HEVC encoder in an installed FFmpeg. For editing, `--video-container mov --video-codec prores_hq`
 writes 10-bit ProRes 422 HQ through AVFoundation or `prores_ks` in an installed
-FFmpeg. ProRes 422 HQ needs no quality setting. Both formats use a lossless
-intermediate on the Main 10 and HQ routes. The macOS codec writes AAC audio and
+FFmpeg. ProRes 422 HQ needs no quality setting. Both routes stream frames straight
+into the encoder (falling back to a lossless intermediate only for odd frame sizes,
+FFmpeg builds without the NUT muxer, or two-pass PQ light measurement). The system codec writes AAC audio (5.1 surround stays 5.1; Windows and Macs
+write 7.1 as 5.1 and say so; AAC and AC-3 surround that MP4 holds is copied instead) and
 the FFmpeg ProRes route prefers PCM. The original ProRes 422 choice (`prores`)
 continues to use macOS AVFoundation.
 
@@ -133,7 +141,7 @@ scene light (HLG) or display light (PQ). This conservative constraint can introd
 block-boundary texture and is **not perceptual HDR validation or HDR training**.
 The two face forks keep their existing SDR training/selection claims and rights.
 
-Export quantizes once to 10-bit AV1, VP9 or FFV1 (or HEVC Main 10 through macOS's encoder or a user-installed
+Export quantizes once to 10-bit AV1, VP9 or FFV1 (or HEVC Main 10 through a capable system encoder or a user-installed
 FFmpeg with `hvc1` in MP4), tags BT.2020 primaries / non-constant-luminance matrix / limited
 range and the original HLG or PQ transfer. The worker checks for a 10-bit encoder before loading
 the model. No fabricated
@@ -212,7 +220,7 @@ the PyTorch model. Real-weight worker runs on Linux CPU have exercised both
 orders with audio; Mac MPS performance and memory, system HEVC timing and the
 desktop controls still need acceptance on macOS.
 
-### Stabilise · Labs
+### Stabilise
 
 Stabilise is off by default. A ticked **Stabilise** row, first under **Fix**, evens out the
 camera's path (`src/localsr/core/stabilise.py`). The choice is the smoothing: **Light**
@@ -285,20 +293,44 @@ the parameter overhead alone was about 1 % (`Notes/070-work/vtemp`).
 
 ### De-flicker
 
-De-flicker is off by default and remains Labs. Since 0.6.0 it decides everything from the original video, not from the upscaled frames, and works with every frame-by-frame model (`src/localsr/core/deflicker.py`):
+De-flicker is off by default and remains Labs: on test clips it removed about 40 % of the still-area shimmer (below). Since 0.6.0 it decides everything from the original video, not from the upscaled frames, and works with every frame-by-frame model (`src/localsr/core/deflicker.py`):
 
 - **Source flicker.** Each frame is compared with its three neighbours on each side, aligned by optical flow on a small copy (longer side at most 320 px). Per block of a 16 × 12 grid the median brightness ratio gives a smooth gain map, which is applied to the output. A median keeps real light changes as steps; a small dead zone leaves clean clips untouched; gains stay within 0.8 to 1.25.
-- **Shimmer in still areas.** Where the original does not change (judged on a copy of at most 640 px, against its noise level), the output is blended with the previous output frame; a global brightness change is carried over instead of blended away. Motion gets no blending.
+- **Shimmer.** Where the original does not change (judged on a copy of at most 640 px, against its noise level), the output is blended with the previous output frame; a global brightness change is carried over instead of blended away. Since 0.8.0 the previous frame first follows the original's optical flow on that copy, so slow pans and camera shake are steadied too instead of being blended with where the picture was a frame earlier (which softened pans). Flow under 0.15 px of the copy counts as still, so still shots are not resampled. Fast motion, objects that appear or disappear and new picture at the edges get no blending.
 - Scene cuts reset both parts. The output-size work runs on the GPU when the job uses one.
-- Cost, measured on an M1 Pro: about 37 ms per frame at 1080p output and 45 ms at 4K (the earlier median filter: 250 ms and 880 ms).
+- Cost, measured on an M1 Pro: about 37 ms per frame at 1080p output and 45 ms at 4K (the earlier median filter: 250 ms and 880 ms). The motion-following blend of 0.8.0 adds about 15 ms per frame: 64 ms against 46-49 ms at 2880 × 1920 output in the same run, on a Mac shared with other jobs.
 
 On test clips it removed about 40 % of the still-area shimmer (the earlier median filter: about 30 %), most of an injected exposure flicker (PSNR against the clean clip 31.2 → 35.3 dB), and left a 35 % light step and hard cuts unchanged.
 
+With LocalSR Quick on clips made from 30 still photos (12 frames, x4; FT1 plus a pan and a moving object), the motion-following blend calms the shimmer by 36 % on a slow pan (before it: 20 %), by 31 % under camera shake with grain (13 %) and by 21 % under clean shake (1 %), with PSNR-Y 0.2 to 0.3 dB higher than before there. Still shots stay as before (37 to 54 % less shimmer, the same PSNR-Y), and a moving object shows no ghosting. On clean shake the calmer texture costs some LPIPS (0.273 → 0.300; before it 0.291).
+
 SeedVR2 uses the same timed decoding and encoding contract. The worker applies trim bounds, preserves compatible audio on trims, and enforces output frame counts across context overlap. Unsupported image-engine tile, halo, precision, safe-memory, and de-flicker controls are hidden for this engine in the desktop UI.
+
+### Live ×2 on the Neural Engine and Kandinsky VSR 2.0 (Labs)
+
+On Apple silicon Macs, turning on **Live ×2** in **Settings → Labs** adds `localsr_live_x2_v1` (78,060 parameters, PolyForm Shield 1.0.0) to the video models. It doubles videos up to 1280×720 in one streamed pass with decoding, the Neural Engine and VideoToolbox H.264/HEVC encoding running side by side (about 20 fps on an M1 Pro), preserving source audio and cancellation.
+
+**Kandinsky VSR 2.0** (Labs) runs temporal diffusion video upscaling on Apple silicon, NVIDIA CUDA (Windows and Linux) and AMD ROCm (Linux and the Windows ROCm Labs edition), using automatic low-memory plans, streamed execution, out-of-memory step-down and a staged weight cache.
 
 ### FlashVSR v1.1 (Labs)
 
-FlashVSR v1.1 Tiny processes 37-frame windows (with 8 frames of run-up from the previous window) in one diffusion step and decodes with its own TCDecoder. It runs on Apple silicon Macs with 16 GB or more unified memory through MLX, and on AMD ROCm (Linux) and NVIDIA CUDA (Linux and Windows) with 12 GB or more VRAM through PyTorch using pure-PyTorch block-sparse gather attention (no Triton or runtime compiler). Large frames are split automatically into 128-aligned tiles sized to available GPU memory, and outputs follow the chosen resolution up to 4× directly (larger sizes resize the 4× output). DirectML, Intel XPU, OpenVINO, and CPU are not supported for FlashVSR, and HDR preservation remains disabled. CUDA has not been run on NVIDIA hardware yet.
+FlashVSR v1.1 Tiny processes 37-frame windows (with 8 frames of run-up from the previous window) in one diffusion step and decodes with its own TCDecoder. It runs on Apple silicon Macs with 8 GB or more unified memory through MLX (compact 4-bit mode on 8 GB Macs), and on AMD ROCm (Linux and the Windows ROCm Labs edition) and NVIDIA CUDA (Linux and Windows) with 12 GB or more VRAM through PyTorch using LocalSR's block-sparse attention dispatcher (FlexAttention, Triton, or pure-PyTorch gather attention; the packaged builds leave Triton out, so Triton attention needs a source install). Large frames are split automatically into 128-aligned tiles sized to available GPU memory, and outputs follow the chosen resolution up to 4× directly (larger sizes resize the 4× output). DirectML, Intel XPU, OpenVINO, and CPU are not supported for FlashVSR, and HDR preservation remains disabled.
+
+### FlashVSR+ Turbo and Base (Labs)
+
+FlashVSR+ ([OpenImagingLab/FlashVSR_Plus](https://github.com/OpenImagingLab/FlashVSR_Plus)) uses the FlashVSR v1.1 network with new weights. It runs in the same PyTorch engine (engine kind `flashvsr`, chosen by `model_id`), with the same tiling, memory budget, gather attention and color fix. The port changes only what FlashVSR+ changes:
+
+- The stream runs 4-latent chunks after a one-frame warm-up, so it takes 16n + 1 frames. The catalog window is 45 frames (49 padded), with 8 frames of overlap.
+- Sparse attention ranks the blocks of both temporal windows in a chunk together (top-k ratio 2.5), and the KV cache keeps the last 3 temporal windows.
+- Turbo uses sliding local attention (3×3 blocks, one cached temporal window) in every layer except 0, 6, 12, 18 and 24. Base uses global sparse attention in all 30 layers.
+
+It runs on NVIDIA CUDA and AMD ROCm only. The MLX engine has v1.1 only, so the library marks FlashVSR+ as unavailable on a Mac (`unsupported_backends: ["mps"]`). FlashVSR+'s BSA kernels, temporal compression and segment decoding are not ported; sparse attention uses LocalSR's `rocm_attention.py` dispatcher (including FlexAttention/Triton where enabled).
+
+Checked on an RTX 4060 Ti (16 GB, Windows 11, PyTorch 2.13 cu130, gather attention):
+
+- On Vid4 calendar (640×512, 41 frames, seed 1, no color fix), the port's output differs from FlashVSR+'s own output by 43.6 dB PSNR-Y for Base and 41.1 dB for Turbo. FlashVSR+'s two kernels (Triton and SDPA) differ from each other by 44 dB and 46 dB. A layer-by-layer comparison shows only gradual bfloat16 drift.
+- FlashVSR v1.1 output stays bit-identical after the change.
+- 480×256 → 1920×1024, 33 frames, 3 tiles: Turbo 42 s (8.0 GB peak), Base 63 s (9.7 GB peak), against 79 s for v1.1.
 
 The 3B FP16 and FP8 variants support NVIDIA CUDA and AMD ROCm through the
 [vendored upstream implementation](https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler).
@@ -381,7 +413,7 @@ test, not evidence that a full 4K/8K job is practical or that the restoration is
 perceptually faithful. Use the frame-by-frame engine when SeedVR2 exceeds the
 available memory or time budget.
 
-Video face processing remains Labs because reused masks are not motion tracking. Checkpoint distribution rights are a separate application gate.
+Faces on video tracks each face (found every sixth frame and followed in between) and stays Labs for its quality; see [Models](models/README.md#faces-and-other-steps).
 
 ## Visual local benchmark
 
@@ -435,3 +467,68 @@ quality. We chose 4.26 for its stronger text and line-art result and small
 advantage on testsrc2, accepting a small mandelbrot regression and the measured
 CPU cost. The upstream author recommends 4.25 for most scenes. Checkpoint
 provenance and verified hashes are in [model licenses](model-licenses.md).
+
+## Edge cases
+
+These came from [Known limitations](../KNOWN_LIMITATIONS.md), which keeps only the limits most
+people meet.
+
+- **Network sources.** The built-in video decoder opens local files only; it does not fetch
+  network playlist segments.
+- **Linux comparison at mixed frame rates.** On Linux, comparing videos with different frame
+  rates can show one side a frame early after a frame step or seek (GStreamer in WebKitGTK);
+  playback and same-rate comparisons stay in step.
+- **Interlacing.** Interlacing is deinterlaced when the file is tagged, when a field order is set
+  by hand in the Scan row, or when the scan check finds it. The scan check reads only the first
+  120 frames (about four seconds): a video that opens on a still title says "unclear" and is kept
+  as it is, and one that mixes film and video later on is treated as what its start is. Film
+  (inverse telecine) undoes a regular 3:2 pulldown to 23.976 fps, and runs only on frames at 29.97
+  or 30 fps (by the file's rate and its timestamps); a broken cadence (edits made after the
+  pulldown) leaves a few frames deinterlaced instead of matched. At other rates the check pairs
+  fields that match but drops no frame, and 2:2 or other pulldowns are not undone. A pulldown that
+  was field-matched already but kept its repeated frame (one in five) is found as film from that
+  repeat. A video LocalSR cannot decode is checked on its first 120 frames, which the system codecs
+  or your FFmpeg convert first; a check stops after 60 s. A clip the system decoder opens
+  carries no field flags, so Double rate there assumes top field first: set the order by hand if
+  motion jumps back and forth.
+- **`.mov` files.** The extension says little about compatibility: the codec, colour metadata,
+  transforms and audio tracks all matter. Spatial audio and unsupported tracks are dropped with a
+  warning.
+- **Formats not offered.** ProRes 4444 and DNxHD/DNxHR are not offered. Image sequences accept and
+  export 8- and 16-bit integer PNG and TIFF only (no EXR, no alpha-preserving sequence export),
+  unprofiled stills are treated as SDR RGB, and separate 48 kHz PCM WAV soundtracks are written on
+  export and not re-attached on import. Sequence output is checked with ffprobe and decoders.
+- **Slow motion in other programs.** A player that ignores frame times and trusts the header plays
+  slow motion right; an editor that assumes a constant rate on a variable-rate source may not.
+- **Temporal denoise.** It holds back up to four frames on each side while it looks ahead and never
+  averages across a cut. Fast motion, motion blur, objects that turn or are uncovered, and flicker
+  that changes whole frames are kept as they are rather than averaged, so noise stays on them and a
+  moving object is only denoised where it moved little. A clip with almost no noise is left almost
+  unchanged, and noise that is the same in neighbouring frames (compression blocks, a fixed-pattern
+  sensor) is not noise to it. On 4K video, motion estimation took about 1.36 s per frame at
+  strength 75 and 1.65 s at 100 on an M1 Pro, with about 1.4 to 1.5 GB of RAM.
+- **Film grain.** The live preview while a video exports shows the frames before the grain.
+- **SDR to HDR** is a fixed, standard curve (Report ITU-R BT.2446-1 Method C), not a model: it
+  brightens highlights by their level alone, so it cannot tell a lamp from a white wall, and large
+  clipped areas (an overexposed sky) become large bright areas at high strength. Colours stay
+  within BT.709; nothing is made more saturated than the source. The source is taken to be BT.709
+  (also for BT.601 standard-definition video, whose primaries differ slightly). It runs with the
+  frame-by-frame engine only and needs a 10-bit export (HEVC, AV1, VP9 or FFV1; not H.264 or
+  ProRes). HDR10 metadata: HEVC gets the mastering display and the measured MaxCLL/MaxFALL; AV1
+  gets the mastering display only (its encoder starts before the light levels are known); VP9 and
+  FFV1 carry the BT.2020/PQ colour tags only. HEVC through your FFmpeg gets the metadata from x265
+  only, not from a hardware encoder: an FFmpeg whose only HEVC encoder is a hardware one (checked
+  with `hevc_videotoolbox` in FFmpeg 9.1) writes neither the mastering display nor MaxCLL/MaxFALL,
+  and such an export keeps the lossless master. The system encoders (macOS, and Windows with a
+  HEVC Main 10 encoder) stream such an export when a tiny test export shows that they keep
+  MaxCLL/MaxFALL only in the movie's `clli` box, which LocalSR fills in after the last frame;
+  otherwise the export keeps the lossless master. HLG export on macOS is tagged Dolby Vision 8.4 by the system
+  encoder. A video that is already HDR skips the step: it stays HDR when HDR is kept, and is saved
+  as SDR when the HDR setting converts to SDR.
+- **Dehalo and Natural sharpen** run at the final output size after Text and Faces, for SDR only
+  (refused when HDR is preserved, including mixed SDR/PQ clips). On video, Natural sharpen resets
+  its noise average at scene cuts using a 32×32 luma thumbnail difference rather than container cut
+  metadata. On 16-bit photos, luminance weights follow linear matrix ICC profiles; non-linear or LUT
+  profiles fall back to Rec.709 weights.
+- **Time estimates** are measured from completed tiles and frames, so they appear only after the
+  first results and change with the scene.

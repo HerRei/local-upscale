@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import io
 import json
+import re
 import sys
 import tarfile
 import zipfile
@@ -15,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import backend_wheelhouse
 from prepare_engine_payload import prepare
 from release_targets import ROOT, targets, validate_manifest
+
+from localsr.core import video_engines
 
 
 def test_engine_payload_streams_bounded_parts_with_exact_contents(tmp_path: Path):
@@ -73,15 +76,34 @@ def test_registry_covers_all_backends():
         ("windows", "CPU"),
         ("windows", "CUDA"),
         ("windows", "DirectML"),
+        ("windows", "AMD-ROCm"),
         ("linux", "CPU"),
         ("linux", "CUDA"),
         ("linux", "AMD-ROCm"),
+        ("linux", "Intel-XPU"),
+        ("windows", "Intel-XPU"),
         ("macos", "MPS"),
+        ("macos", "CPU"),
     }
-    # Intel XPU stays in the source but is not distributed until Intel's runtime
-    # redistribution terms are cleared.
+    xpu = next(t for t in entries if t["id"] == "linux-x86_64-xpu")
+    assert xpu["tier"] == "B"
+    assert xpu["labs"] is True
+    assert xpu["update"] == {"backend": "xpu", "kind": "native"}
+    windows_rocm = next(t for t in entries if t["id"] == "windows-x86_64-rocm")
+    assert windows_rocm["tier"] == "B"
+    assert windows_rocm["labs"] is True
+    assert windows_rocm["external_engine"] is True
+    assert windows_rocm["update"] == {"backend": "rocm", "kind": "native"}
+    windows_xpu = next(t for t in entries if t["id"] == "windows-x86_64-xpu")
+    assert (windows_xpu["tier"], windows_xpu["labs"], windows_xpu["index"]) == ("B", True, "xpu")
+    assert windows_xpu["update"] == {"backend": "xpu", "kind": "native"}
+    intel_mac = next(t for t in entries if t["id"] == "macos-x86_64-cpu")
+    assert intel_mac["tier"] == "B"
+    assert intel_mac["labs"] is True
+    assert intel_mac["update"] == {"backend": "cpu", "kind": "native"}
+    # Windows ARM64 QNN stays in the source while its runtime terms remain withheld.
     registry = json.loads((ROOT / "ci" / "tauri-targets.json").read_text())
-    assert [t["backend"] for t in registry["withheld_targets"]] == ["Intel-XPU"]
+    assert [t["backend"] for t in registry["withheld_targets"]] == ["QNN"]
     manifest = json.loads((ROOT / "ci" / "tauri-release-artifacts.json").read_text())
     validate_manifest(manifest)
     manifest["artifacts"].pop()
@@ -102,32 +124,163 @@ def test_installed_cpu_probe_rejects_gpu_runtime_identity(flavor: str, monkeypat
         probe("CPU")
 
 
+@pytest.mark.parametrize(
+    "lock_path", sorted((ROOT / "requirements/locks").glob("*.txt")), ids=lambda path: path.stem
+)
+def test_backend_locks_satisfy_kandinsky_vsr_runtime(lock_path, monkeypatch):
+    # Exercise the actual runtime version gate against each lock's metadata.
+    # CUDA/ROCm can run KVSR; the other modern locks share the Diffusers runtime.
+    # Intel macOS is permanently frozen at PyTorch 2.2.2, where KVSR is deliberately unavailable.
+    versions = dict(re.findall(r"^(torch|diffusers|gguf)==([^\s;]+)", lock_path.read_text(), re.M))
+
+    def locked_version(package):
+        if package not in versions:
+            raise video_engines.PackageNotFoundError(package)
+        return versions[package]
+
+    monkeypatch.setattr(video_engines, "version", locked_version)
+    issue = video_engines.kandinsky_vsr_runtime_issue()
+    if lock_path.stem == "macos-x86_64-cpu":
+        assert issue is not None and "PyTorch" in issue, versions
+    else:
+        assert issue is None, versions
+
+
+def test_macos_intel_backend_lock_exists_and_pins_torch22_stack(monkeypatch, tmp_path: Path):
+    import lock_backend_requirements
+
+    source_in = ROOT / "requirements/backend-macos-intel.in"
+    assert source_in.is_file(), f"missing {source_in}"
+    in_text = source_in.read_text(encoding="utf-8")
+    for pin in (
+        "torch==2.2.2",
+        "torchvision==0.17.2",
+        "numpy==1.26.4",
+        "onnxruntime==1.23.2",
+        "rawpy==0.25.1",
+        "rotary-embedding-torch==0.8.9",
+        "av==18.1.1",
+    ):
+        assert pin in in_text, f"{source_in.name} missing {pin}"
+
+    lock_path = ROOT / "requirements/locks/macos-x86_64-cpu.txt"
+    assert lock_path.is_file(), f"missing {lock_path}"
+    lock_text = lock_path.read_text(encoding="utf-8")
+    assert "--hash=sha256:" in lock_text
+    assert "--extra-index-url https://download.pytorch.org/whl/" not in lock_text
+    for pin in (
+        "\ntorch==2.2.2 ",
+        "\ntorchvision==0.17.2 ",
+        "\nnumpy==1.26.4 ",
+        "\nonnxruntime==1.23.2 ",
+        "\nrawpy==0.25.1 ",
+        "\nrotary-embedding-torch==0.8.9 ",
+        "\nav==18.1.1 ",
+        "\nopencv-python-headless==4.10.0.84 ",
+    ):
+        assert pin in lock_text, f"{lock_path.name} missing {pin.strip()}"
+    for forbidden in (
+        "coremltools==",
+        "mlx==",
+        "onnxruntime-directml==",
+        "onnxruntime-ep-openvino==",
+        "onnxruntime-qnn==",
+    ):
+        assert forbidden not in lock_text, f"{lock_path.name} must not include {forbidden}"
+
+    # Verify lock_backend_requirements.py resolves macos-x86_64-cpu for x86_64-apple-darwin.
+    commands: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        commands.append(list(cmd))
+        out_path = Path(cmd[cmd.index("--output-file") + 1])
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text("--index-url https://pypi.org/simple\n\ntorch==2.2.2 \\\n")
+
+    monkeypatch.setattr(lock_backend_requirements, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        lock_backend_requirements.subprocess, "check_output", lambda *a, **k: "uv 0.14.0"
+    )
+    monkeypatch.setattr(lock_backend_requirements.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        sys, "argv", ["lock_backend_requirements.py", "--target", "macos-x86_64-cpu"]
+    )
+    lock_backend_requirements.main()
+    assert len(commands) == 1
+    cmd = commands[0]
+    assert (
+        "--python-platform" in cmd
+        and cmd[cmd.index("--python-platform") + 1] == "x86_64-apple-darwin"
+    )
+    assert "requirements/backend-macos-intel.in" in cmd
+    assert (
+        "--override" in cmd
+        and cmd[cmd.index("--override") + 1] == "requirements/backend-macos-intel.in"
+    )
+    assert "--torch-backend" not in cmd
+    written = (tmp_path / "requirements/locks/macos-x86_64-cpu.txt").read_text(encoding="utf-8")
+    assert written.startswith("# Generated by scripts/lock_backend_requirements.py; uv 0.14.0.\n")
+    assert "download.pytorch.org" not in written
+
+
 def test_backend_locks_have_the_named_torch_flavor_and_native_dependencies():
-    for target in targets():
+    release_targets = targets()
+    release_targets.append(
+        {"id": "windows-arm64-qnn", "platform": "windows", "backend": "QNN", "index": "cpu"}
+    )
+    for target in release_targets:
         if target["platform"] == "macos" or target.get("engine_target"):
             continue  # The .deb ships its engine target's worker, checked under that id.
         lock = (ROOT / "requirements/locks" / f"{target['id']}.txt").read_text()
-        flavor = "cpu" if target["backend"] == "DirectML" else target["index"]
-        version = "2.13.0"
-        assert f"torch=={version}+{flavor}" in lock
+        flavor = "cpu" if target["backend"] in {"DirectML", "QNN"} else target["index"]
+        if target["id"] == "windows-x86_64-rocm":
+            # AMD's ROCm 10.2.0 build for Windows, with the DirectML edition's ONNX Runtime.
+            assert "\ntorch==2.15.0+rocm10.2.0 " in lock
+            assert "\ntorchvision==0.29.2+rocm10.2.0 " in lock
+            assert "\nonnxruntime-directml==1.24.4 " in lock
+            assert "--extra-index-url https://stable.repo.amd.com/rocm/whl-next/" in lock
+        elif target["backend"] == "AMD-ROCm":
+            assert f"\ntorch==2.13.0+{flavor} " in lock
+            assert f"\ntorchvision==0.28.0+{flavor} " in lock
+        elif target["backend"] == "QNN":
+            assert "\ntorch==2.13.0+cpu " in lock
+            assert "\ntorchvision==0.28.0+8fb8771 " in lock
+        elif target["id"] == "linux-x86_64-cuda12-legacy":
+            # The newest PyTorch with CUDA 12 kernels for Pascal and Volta (sm_60, sm_70).
+            assert "\ntorch==2.14.1+cu126 " in lock
+            assert "\ntorchvision==0.29.1+cu126 " in lock
+        else:
+            assert f"\ntorch==2.15.0+{flavor} " in lock
+            assert f"\ntorchvision==0.29.2+{flavor} " in lock
         assert "--hash=sha256:" in lock
-        if target["backend"] == "DirectML":
+        if target["backend"] == "DirectML" or target["id"] == "windows-x86_64-rocm":
             assert "onnxruntime-directml==1.24.4" in lock
             assert "onnx==1.22.0" in lock
+            assert "ml-dtypes==0.5.4" in lock
+            assert "numpy==1.26.4" in lock
             assert "torch-directml==" not in lock
             # Both ONNX Runtime wheels install the same package; plain ORT would replace
             # DirectML's. The OpenVINO plugin registers into the DirectML build.
             assert "\nonnxruntime==" not in lock
             assert "onnxruntime-ep-openvino==1.8.1" in lock
-        if target["backend"] != "DirectML":
-            # Every other edition, the GPU ones included, reaches Intel NPUs. ONNX Runtime
+        elif target["backend"] == "QNN":
+            # Snapdragon NPU standalone plugin requires base onnxruntime and cannot coexist
+            # with onnxruntime-directml or x86-only OpenVINO.
+            assert "onnxruntime==1.31.1" in lock
+            assert "onnxruntime-qnn==2.9.0" in lock
+            assert "onnx==1.23.2" in lock
+            assert "onnxruntime-directml" not in lock
+            assert "onnxruntime-ep-openvino" not in lock
+        elif target["backend"] != "Intel-XPU":
+            # The other distributed editions also support Intel NPUs. ONNX Runtime
             # lists them on Linux only from 1.28 on (/sys/class/accel).
             assert "onnxruntime==1.31.1" in lock
             assert "onnxruntime-ep-openvino==1.8.1" in lock
             assert "onnxruntime-directml" not in lock
         if target["id"] == "linux-x86_64-cuda":
             assert "nvidia-cublas==" in lock
-            assert "nvidia-cuda-runtime==13." in lock
+            assert "nvidia-cuda-runtime==13.2." in lock
+            assert "nvidia-cudnn-cu13==9.26.0.51" in lock
         if target["id"] == "linux-x86_64-xpu":
             assert "intel-sycl-rt==" in lock
 

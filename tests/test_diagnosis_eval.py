@@ -165,6 +165,39 @@ def test_gate_71_passes_a_faithful_ranking_and_fails_false_clean_findings():
     assert not result["noise_spearman_loo"]["pass"] and not passed
 
 
+def test_gate_71_reports_the_precision_of_sure_findings_beside_the_ranking():
+    """The second bar (the owner's open decision): how often a sure finding is right, how many
+    clear or strong pictures get one, and how many clean pictures get one. It is reported and
+    never changes the pass of 7.1."""
+    clean = {"set": "synthetic", "loo": {"noise": 0.0, "jpeg": 0.0}}
+    clean["labels"] = {"noise": "none", "jpeg": "none"}
+    rows = [(dict(clean), payload(0.05, 0.0)) for _ in range(20)]
+    # One clean picture read as noisy but not sure, one read as noisy and sure (a false finding).
+    rows[0] = (rows[0][0], payload(0.5, 0.0, sure=False))
+    rows[1] = (rows[1][0], payload(0.5, 0.0))
+    for k in range(10):
+        item = {
+            "set": "synthetic",
+            "loo": {"noise": 1.0 + k, "jpeg": 0.0},
+            "labels": {"noise": "clear", "jpeg": "none"},
+        }
+        # Six of ten clear pictures read clear and sure, two strong but not sure, two slight.
+        severity, sure = (0.5, True) if k < 6 else (0.8, False) if k < 8 else (0.25, True)
+        rows.append((item, payload(severity, 0.0, sure=sure)))
+    passed_before = evaluation.gate_71(rows)[0]
+    _, result = evaluation.gate_71(rows)
+    bar = result["noise_sure"]
+    # Sure findings above none: the false clean one, six clear and two slight on clear pictures.
+    assert bar["findings"] == 9
+    assert bar["right"] == 8
+    assert bar["precision"] == pytest.approx(8 / 9, abs=1e-4)
+    assert bar["found"] == "6/10"
+    assert bar["found_share"] == pytest.approx(0.6)
+    assert bar["clean_false"] == "1/20"
+    assert "jpeg_sure" in result
+    assert evaluation.gate_71(rows)[0] == passed_before
+
+
 def test_gate_72_ladders_mix_lookalikes_and_unseen_devices():
     rows = []
     for iso, severity in ((100, 0.0), (400, 0.1), (1600, 0.3), (6400, 0.8)):
@@ -240,6 +273,19 @@ def test_measure_resumes_from_its_cache(tmp_path, monkeypatch):
     direct = evaluation.diagnosis.check_photo(items[0]["path"])
     direct.pop("elapsed_seconds")
     assert rows[0][1] == direct
+
+    current = records["a"]["signals"]
+    cached = evaluation._signals_of(current)
+    assert cached.face_detector_source == current["face_detector_source"]
+    legacy = {key: value for key, value in current.items() if key != "face_detector_source"}
+    assert (
+        evaluation._signals_of({**legacy, "face_detector_ran": True}).face_detector_source
+        == "unknown"
+    )
+    assert (
+        evaluation._signals_of({**legacy, "face_detector_ran": False}).face_detector_source
+        == "none"
+    )
 
 
 def test_ap_data_real_manifest_is_read_as_it_is(tmp_path):

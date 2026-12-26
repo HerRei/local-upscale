@@ -5,6 +5,7 @@ import struct
 import subprocess
 import threading
 from fractions import Fraction
+from pathlib import Path
 from types import SimpleNamespace
 
 import av
@@ -351,7 +352,7 @@ def test_temporal_multiple_chunks_and_short_tail(tmp_path, monkeypatch):
 
     class Engine(IdentityEngine):
         def process_frames(self, frames, **kwargs):
-            calls.append(len(frames))
+            calls.append((len(frames), kwargs["temporal_overlap"]))
             return frames
 
     worker = SimpleNamespace(cancel_event=threading.Event(), _emit_live_preview=lambda _: None)
@@ -365,9 +366,9 @@ def test_temporal_multiple_chunks_and_short_tail(tmp_path, monkeypatch):
         },
         lambda *_: Engine(),
     )
-    assert max(calls) == 9  # one model window, including context
-    assert calls[-1] == 3  # one fresh frame plus two frames of context
-    assert sum(calls) - 2 * (len(calls) - 1) == 73
+    assert max(count for count, _ in calls) == 9  # one model window, including context
+    assert calls[-1] == (9, 8)  # one fresh frame backfilled with eight frames of context
+    assert sum(count - ctx for count, ctx in calls) == 73
     assert timestamps(output) == pytest.approx(timestamps(source), abs=0.001)
 
 
@@ -653,3 +654,272 @@ def test_external_ffmpeg_preserves_vfr_timestamps(tmp_path, video_codec):
     assert len(inter_times) == len(source_times)
     assert all(left < right for left, right in zip(inter_times, inter_times[1:], strict=False))
     assert inter_times == pytest.approx(source_times, abs=0.001)
+
+
+def test_cuda_seedvr2_worker_uses_the_planned_temporal_window(tmp_path, monkeypatch):
+    source = make_vfr(tmp_path / "source.mp4")
+    received = []
+
+    class PlannedEngine(IdentityEngine):
+        max_temporal_window = 9
+        adaptive_temporal_window = True
+
+        def process_frames(self, frames, **kwargs):
+            received.append((len(frames), kwargs["batch_size"], kwargs["temporal_overlap"]))
+            return super().process_frames(frames, **kwargs)
+
+    def build(*_args, **options):
+        assert options.get("total_frames") == 10
+        return PlannedEngine()
+
+    monkeypatch.setattr("localsr.worker.server.send_message", lambda _: None)
+    WorkerServer._run_temporal_video_job(
+        SimpleNamespace(cancel_event=threading.Event(), _emit_live_preview=lambda _: None),
+        "cuda-plan",
+        {
+            "video_path": str(source),
+            "output_video_path": str(tmp_path / "output.mp4"),
+            "device": "cuda:0",
+            "model_kind": "seedvr2",
+            "temporal_window": 5,
+            "temporal_overlap": 0,
+        },
+        build,
+    )
+    assert received == [(9, 9, 0), (9, 9, 8)]
+
+
+def _write_timed_png_sequence(folder, intervals, *, nominal_fps="24", size=(64, 48)):
+    import json
+
+    from PIL import Image
+
+    folder.mkdir(parents=True, exist_ok=True)
+    width, height = size
+    for idx in range(len(intervals)):
+        rgb = np.full((height, width, 3), (idx * 37 + 20) % 256, dtype=np.uint8)
+        Image.fromarray(rgb).save(folder / f"frame_{idx + 1:04d}.png")
+    metadata = {
+        "version": 1,
+        "first_frame": "frame_0001.png",
+        "frame_rate": nominal_fps,
+        "frame_count": len(intervals),
+        "frame_durations": [str(value) for value in intervals],
+    }
+    (folder / "sequence.json").write_text(json.dumps(metadata), encoding="utf-8")
+    return folder / "frame_0001.png"
+
+
+@pytest.mark.parametrize(
+    "intervals",
+    [
+        (Fraction("0.5"), Fraction("0.5")),
+        (
+            Fraction("0.5"),
+            Fraction("0.125"),
+            Fraction("0.375"),
+            Fraction("0.25"),
+            Fraction("0.1"),
+            Fraction("0.65"),
+        ),
+        (Fraction(1, 3), Fraction(2, 3), Fraction(1, 6), Fraction(5, 6)),
+        tuple(Fraction(n, 10) for n in (1, 5, 2, 1, 4, 1, 3, 2, 1, 7)),
+        (Fraction("0.0416667"), Fraction("0.0833333"), Fraction("0.5")),
+    ],
+    ids=[
+        "pye09-two-frame",
+        "unequal-with-bframes",
+        "rational-thirds",
+        "ten-frame-delayed-tail",
+        "high-denominator-capped",
+    ],
+)
+def test_sequence_proxy_preserves_variable_frame_timing(tmp_path, intervals, proxy_codec_inventory):
+    from localsr.core.sequence_proxy import make_sequence_proxy
+
+    first = _write_timed_png_sequence(tmp_path / "seq", intervals, nominal_fps="24")
+    proxy = tmp_path / "cache" / "proxy.mp4"
+    result = make_sequence_proxy(first, proxy, max_dimension=128)
+    if proxy_codec_inventory == "release":
+        proxy = proxy.with_suffix(".webm")
+    assert Path(result.output_path) == proxy
+
+    expected_pts = []
+    cumulative = Fraction(0)
+    for interval in intervals:
+        expected_pts.append(float(cumulative))
+        cumulative += interval
+    expected_duration = float(cumulative)
+
+    assert result.frame_count == len(intervals)
+    assert result.duration_seconds == pytest.approx(expected_duration, abs=0.002)
+
+    out_times = timestamps(proxy)
+    assert len(out_times) == len(intervals)
+    assert out_times == pytest.approx(expected_pts, abs=0.001)
+
+    # Inspect the container's sample durations directly. FFmpeg's parser can replace
+    # the packet durations with a guessed constant rate even when mux timing is correct.
+    with av.open(str(proxy), options={"fflags": "+noparse+nofillin"}) as container:
+        stream = container.streams.video[0]
+        if proxy_codec_inventory == "release":
+            # The WebM track default duration must also match the last frame:
+            # WebKit uses it to estimate the end of variable-rate playback.
+            assert float(1 / stream.average_rate) == pytest.approx(float(intervals[-1]), abs=0.001)
+        packets = [
+            pkt
+            for pkt in container.demux(stream)
+            if pkt.size > 0 and pkt.pts is not None and pkt.time_base is not None
+        ]
+        assert len(packets) == len(intervals)
+        packets_by_pts = sorted(packets, key=lambda pkt: float(pkt.pts * pkt.time_base))
+        packet_durations = [float((pkt.duration or 0) * pkt.time_base) for pkt in packets_by_pts]
+        packet_ends = [
+            float((pkt.pts + (pkt.duration or 0)) * pkt.time_base) for pkt in packets_by_pts
+        ]
+        last_packet_duration = packet_durations[-1]
+        stream_duration = float(stream.duration * stream.time_base) if stream.duration else 0.0
+        container_duration = float(container.duration) / 1_000_000.0 if container.duration else 0.0
+
+    assert packet_durations == pytest.approx([float(v) for v in intervals], abs=0.002)
+    assert last_packet_duration == pytest.approx(float(intervals[-1]), abs=0.002)
+    assert packet_ends[-1] == pytest.approx(expected_duration, abs=0.002)
+    assert stream_duration == pytest.approx(expected_duration, abs=0.002)
+    assert container_duration == pytest.approx(expected_duration, abs=0.002)
+    assert probe_video(str(proxy)).duration_seconds == pytest.approx(expected_duration, abs=0.002)
+
+
+def test_sequence_proxy_variable_timing_bypasses_ffmpeg_image2(
+    tmp_path, monkeypatch, proxy_codec_inventory
+):
+    from localsr.core import sequence_proxy
+    from localsr.core.external_ffmpeg import ExternalFFmpeg
+    from localsr.worker.sequence_proxy import run_sequence_proxy
+
+    fake = ExternalFFmpeg(
+        path="/nonexistent/ffmpeg",
+        version="7.0",
+        encoders=frozenset({"libx264"}),
+    )
+    monkeypatch.setattr(sequence_proxy, "_resolve_h264_ffmpeg", lambda _ext: (fake, "libx264"))
+
+    def forbid_image2(*_args, **_kwargs):
+        raise AssertionError("FFmpeg image2 path must not run for variable-interval sequences")
+
+    monkeypatch.setattr(sequence_proxy, "_encode_via_ffmpeg_image2", forbid_image2)
+
+    intervals = (Fraction("0.5"), Fraction("0.125"), Fraction("0.375"))
+    first = _write_timed_png_sequence(tmp_path / "seq", intervals, nominal_fps="24")
+    proxy = tmp_path / "cache" / "proxy_pyav.mp4"
+    result = run_sequence_proxy(
+        {
+            "request_id": 1,
+            "media_path": str(first),
+            "output_path": str(proxy),
+            "external_ffmpeg": fake.path,
+            "max_dimension": 128,
+        },
+        send=lambda _message: None,
+    )
+    if proxy_codec_inventory == "release":
+        proxy = proxy.with_suffix(".webm")
+    assert Path(result.output_path) == proxy
+    assert result.duration_seconds == pytest.approx(1.0, abs=0.002)
+    assert timestamps(proxy) == pytest.approx([0.0, 0.5, 0.625], abs=0.001)
+    assert probe_video(str(proxy)).duration_seconds == pytest.approx(1.0, abs=0.002)
+    if proxy_codec_inventory == "release":
+        with av.open(str(proxy)) as container:
+            assert container.streams.video[0].average_rate == Fraction(8, 3)
+
+
+def test_linux_sequence_proxy_is_vp9_webm_even_with_a_user_ffmpeg(tmp_path, monkeypatch):
+    """PA-13: on Linux the playback copy is always the bundled VP9 WebM. The AppImage's
+    GStreamer has no H.264 decoder (and a .deb without gst-libav neither), so the H.264 MP4 a
+    user's FFmpeg (or a PyAV build with libx264) writes would not play in the window."""
+    import sys
+
+    from PIL import Image
+
+    from localsr.core import sequence_proxy
+    from localsr.core.external_ffmpeg import ExternalFFmpeg
+
+    fake = ExternalFFmpeg(
+        path="/nonexistent/ffmpeg",
+        version="7.0",
+        encoders=frozenset({"libx264"}),
+    )
+    monkeypatch.setattr(sequence_proxy, "_resolve_h264_ffmpeg", lambda _ext: (fake, "libx264"))
+
+    def forbid_image2(*_args, **_kwargs):
+        raise AssertionError("Linux playback copies must not go through the user's FFmpeg")
+
+    monkeypatch.setattr(sequence_proxy, "_encode_via_ffmpeg_image2", forbid_image2)
+    folder = tmp_path / "seq"
+    folder.mkdir()
+    for idx in range(4):
+        rgb = np.full((48, 64, 3), idx * 50 + 20, dtype=np.uint8)
+        Image.fromarray(rgb).save(folder / f"frame_{idx + 1:04d}.png")
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    result = sequence_proxy.make_sequence_proxy(
+        folder / "frame_0001.png",
+        tmp_path / "cache" / "proxy.mp4",
+        fps=24.0,
+        max_dimension=128,
+        external_ffmpeg=fake.path,
+    )
+    assert Path(result.output_path) == tmp_path / "cache" / "proxy.webm"
+    with av.open(result.output_path) as container:
+        assert container.streams.video[0].codec_context.name in {"vp9", "libvpx-vp9"}
+        assert sum(1 for _ in container.decode(video=0)) == 4
+
+
+def test_sequence_proxy_variable_timing_mpeg4_time_base_cap(tmp_path, monkeypatch):
+    from localsr.core import sequence_proxy
+
+    if "mpeg4" not in av.codecs_available:
+        pytest.skip("mpeg4 encoder unavailable")
+
+    real_codecs = av.codecs_available
+    monkeypatch.setattr(av, "codecs_available", real_codecs - {"libx264", "h264"})
+    # The MPEG-4 fallback is the Mac/Windows route; Linux always writes VP9 WebM (PA-13).
+    monkeypatch.setattr(sequence_proxy, "_webkitgtk_playback", lambda: False)
+
+    intervals = (Fraction("0.0416667"), Fraction("0.0833333"), Fraction("0.5"))
+    assert sequence_proxy._variable_time_base(intervals, "mpeg4") == Fraction(1, 65_535)
+    assert sequence_proxy._variable_time_base(intervals, "libx264") == Fraction(1, 1_000_000)
+
+    first = _write_timed_png_sequence(tmp_path / "seq", intervals, nominal_fps="24")
+    proxy = tmp_path / "cache" / "proxy_mpeg4.mp4"
+    result = sequence_proxy.make_sequence_proxy(first, proxy, max_dimension=128)
+    expected_duration = float(sum(intervals))
+    assert result.duration_seconds == pytest.approx(expected_duration, abs=0.002)
+    assert timestamps(proxy) == pytest.approx([0.0, 0.0416667, 0.125], abs=0.001)
+    assert probe_video(str(proxy)).duration_seconds == pytest.approx(expected_duration, abs=0.002)
+
+
+def test_sequence_proxy_explicit_fps_override_uses_constant_rate(
+    tmp_path, monkeypatch, proxy_codec_inventory
+):
+    from localsr.core import sequence_proxy
+
+    if proxy_codec_inventory == "release":
+        monkeypatch.setattr(sequence_proxy, "_resolve_h264_ffmpeg", lambda _ext: None)
+    intervals = (
+        Fraction("0.5"),
+        Fraction("0.125"),
+        Fraction("0.375"),
+        Fraction("0.25"),
+    )
+    first = _write_timed_png_sequence(tmp_path / "seq", intervals, nominal_fps="24")
+    proxy = tmp_path / "cache" / "proxy_cfr.mp4"
+    result = sequence_proxy.make_sequence_proxy(first, proxy, fps=10.0, max_dimension=128)
+    if proxy_codec_inventory == "release":
+        proxy = proxy.with_suffix(".webm")
+    assert Path(result.output_path) == proxy
+
+    expected_duration = len(intervals) / 10.0
+    assert result.fps == pytest.approx(10.0)
+    assert result.duration_seconds == pytest.approx(expected_duration, abs=0.002)
+    assert timestamps(proxy) == pytest.approx([i / 10.0 for i in range(len(intervals))], abs=0.001)
+    assert probe_video(str(proxy)).duration_seconds == pytest.approx(expected_duration, abs=0.002)

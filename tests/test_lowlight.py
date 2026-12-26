@@ -267,12 +267,16 @@ def test_the_analysis_size_follows_the_device_budget(monkeypatch):
     assert lowlight.analysis_size(900, 1200, lowlight.ANALYSIS_PIXELS) == (900, 1200)
 
     # The Apple GPU: the allocator cap of the engine, a share of the recommended working set.
-    monkeypatch.setattr(torch.mps, "recommended_max_memory", lambda: 12_713_115_648)
+    # An Apple silicon engine: the Intel Mac edition never reports MPS (CI smoke on Intel).
+    monkeypatch.setattr("localsr.core.hardware.is_intel_mac_edition", lambda **_: False)
+    monkeypatch.setattr(torch.backends.mps, "is_built", lambda: True)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    monkeypatch.setattr(torch.mps, "recommended_max_memory", lambda: 12_713_115_648, raising=False)
     mps = torch.device("mps")
     full, small = lowlight.ANALYSIS_PIXELS, lowlight.SMALL_ANALYSIS_PIXELS
     assert lowlight.analysis_pixels(mps, safe_memory=False) == full  # 7.9 GB
     assert lowlight.analysis_pixels(mps, safe_memory=True) == small  # 6.6 GB
-    monkeypatch.setattr(torch.mps, "recommended_max_memory", lambda: 22_906_503_168)
+    monkeypatch.setattr(torch.mps, "recommended_max_memory", lambda: 22_906_503_168, raising=False)
     assert lowlight.analysis_pixels(mps, safe_memory=True) == full
 
     # A CUDA or ROCm GPU: the engine's headroom of its total memory.
@@ -490,6 +494,9 @@ def test_it_runs_after_repair_and_before_the_fixes(monkeypatch, tmp_path):
 
     from localsr.worker import image_job
 
+    # The harness approves an unverified .pth checkpoint, which the Intel Mac edition refuses
+    # by design (tests/test_checkpoint_security.py); this test is about the step order.
+    monkeypatch.setattr("localsr.core.hardware.is_intel_mac_edition", lambda **_: False)
     harness = Harness(monkeypatch, tmp_path)
     with Image.open(harness.image) as opened:
         photo = np.asarray(opened.convert("RGB")).copy()
@@ -705,3 +712,62 @@ def test_the_handler_shows_only_the_render_strips_and_leaves_the_picture_as_it_w
     for phase, (_x, _top, _w, rows), pixels, *_rest in regions:
         if phase == "completed":
             assert pixels.dtype == np.uint8 and pixels.shape == (3, rows, 80)
+
+
+def test_plan_lowlight_backend_thresholds_boundaries_and_busy_hosts():
+    gib = 1024**3
+    exact_cuda_floor = 5 * gib  # 4.5 GiB / 0.90 = 5.0 GiB
+
+    # 6 GB CUDA / ROCm: admitted at lighter analysis (budget 5.4 GiB < 7 GB full threshold).
+    for kind in ("cuda", "rocm"):
+        plan = lowlight.plan_lowlight(kind, 6 * gib, free_bytes=int(5.4 * gib))
+        assert plan.admitted is True
+        assert plan.lighter is True
+        assert plan.pixels == lowlight.SMALL_ANALYSIS_PIXELS
+        assert plan.execution_device == kind
+
+    # Exact boundary and one byte below on CUDA.
+    at_floor = lowlight.plan_lowlight("cuda", exact_cuda_floor, free_bytes=exact_cuda_floor)
+    assert at_floor.admitted is True and at_floor.lighter is True
+    below_floor = lowlight.plan_lowlight(
+        "cuda", exact_cuda_floor - 1, free_bytes=exact_cuda_floor - 1
+    )
+    assert below_floor.admitted is False and below_floor.reason == "installed_gpu_too_small"
+
+    # 8 GB CUDA: admitted at full analysis (7.2 GiB = 7.73 GB >= 7 GB).
+    cuda8 = lowlight.plan_lowlight("cuda", 8 * gib, free_bytes=int(7.2 * gib))
+    assert cuda8.admitted is True and cuda8.lighter is False
+    assert cuda8.pixels == lowlight.ANALYSIS_PIXELS
+
+    # Busy 6 GB CUDA card: blocked with alternative, never promises CPU fallback on CUDA.
+    busy_cuda = lowlight.plan_lowlight("cuda", 6 * gib, free_bytes=3 * gib)
+    assert busy_cuda.admitted is False and busy_cuda.reason == "busy_gpu"
+
+    # 8 GB Mac (~5.33 GiB Metal working set): 5.33 * 0.62 = 3.30 GiB < 4.5 GiB -> blocked.
+    mac8 = lowlight.plan_lowlight("mps", int(5.33 * gib), free_bytes=int(5.33 * gib))
+    assert mac8.admitted is False and mac8.reason == "installed_mac_too_small"
+
+    # 16 GB Mac (~11.84 GiB Metal working set): admitted at full analysis; busy Mac blocked.
+    mac16 = lowlight.plan_lowlight("mps", int(11.84 * gib), free_bytes=int(11.2 * gib))
+    assert mac16.admitted is True and mac16.lighter is False
+    busy_mac16 = lowlight.plan_lowlight("mps", int(11.84 * gib), free_bytes=3 * gib)
+    assert busy_mac16.admitted is False and busy_mac16.reason == "busy_mac"
+
+    # Intel XPU stays on its own tested GPU rule (7450 MiB).
+    assert lowlight.plan_lowlight("xpu", 6 * gib, free_bytes=6 * gib).admitted is False
+    assert lowlight.plan_lowlight("xpu", 8 * gib, free_bytes=8 * gib).admitted is True
+
+    # CPU (and DirectML / OpenVINO / QNN routed to CPU): 8 GB lighter,
+    # 12 GB lighter, 16 GB full, busy 16 GB host blocked.
+    cpu8 = lowlight.plan_lowlight("cpu", 8 * gib, free_bytes=int(5.6 * gib))
+    assert cpu8.admitted is True and cpu8.lighter is True
+    cpu12 = lowlight.plan_lowlight("cpu", 12 * gib, free_bytes=int(8.4 * gib))
+    assert cpu12.admitted is True and cpu12.lighter is True
+    cpu16 = lowlight.plan_lowlight("cpu", 16 * gib, free_bytes=int(11.2 * gib))
+    assert cpu16.admitted is True and cpu16.lighter is False
+    busy_cpu = lowlight.plan_lowlight("cpu", 16 * gib, free_bytes=3 * gib)
+    assert busy_cpu.admitted is False and busy_cpu.reason == "host_shortage"
+    directml16 = lowlight.plan_lowlight(
+        "directml:0", 6 * gib, host_total_bytes=16 * gib, host_free_bytes=int(11.2 * gib)
+    )
+    assert directml16.admitted is True and directml16.execution_device == "cpu"

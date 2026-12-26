@@ -19,7 +19,7 @@ from .dit import WAN_1_3B_CONFIG
 from .lq_proj import Causal_LQ4x_Proj
 from .model import WanModel
 from .rope import build_freqs_3d, sinusoidal_embedding_1d
-from .tcdecoder import TAEHV, build_tcdecoder
+from .tcdecoder import TAEHV, build_tcdecoder, decoder_dtype
 
 # Modified for LocalSR: load posi_prompt.safetensors via mx.load instead of posi_prompt.pth.
 _DEFAULT_PROMPT_PATH = Path(__file__).resolve().parents[1] / "posi_prompt.safetensors"
@@ -85,6 +85,7 @@ def model_fn_wan_video(
     t_mod: Optional[mx.array] = None,
     t: Optional[mx.array] = None,
     local_range: int = 9,
+    eval_blocks: bool = False,
 ):
     """Streaming forward step for WanModel matching diffsynth.pipelines.flashvsr_tiny."""
     x, (f, h, w) = dit.patchify(x)
@@ -126,6 +127,8 @@ def model_fn_wan_video(
                 pre_cache_v=pre_cache_v[block_id] if pre_cache_v is not None else None,
                 local_range=local_range,
             )
+            if eval_blocks:
+                mx.eval(x, last_pre_cache_k, last_pre_cache_v)
             if pre_cache_k is not None:
                 pre_cache_k[block_id] = last_pre_cache_k
             if pre_cache_v is not None:
@@ -161,11 +164,15 @@ class FlashVSRTinyPipeline:
         dit: Optional[WanModel] = None,
         tcdecoder: Optional[TAEHV] = None,
         dtype: Union[str, mx.Dtype] = mx.bfloat16,
+        load_projector: Optional[Callable[[], Causal_LQ4x_Proj]] = None,
+        load_decoder: Optional[Callable[[], TAEHV]] = None,
     ):
         self.dtype = resolve_dtype(dtype)
         self.scheduler = FlowMatchScheduler(shift=5, sigma_min=0.0, extra_one_step=True)
         self.dit = dit
         self.TCDecoder = tcdecoder
+        self._load_projector = load_projector
+        self._load_decoder = load_decoder
         self.ColorCorrector = ColorCorrectorWavelet(levels=5)
         self.height_division_factor = 16
         self.width_division_factor = 16
@@ -182,6 +189,8 @@ class FlashVSRTinyPipeline:
         dtype: Union[str, mx.Dtype] = "bfloat16",
         init_cross_kv: bool = True,
         prompt_path: Optional[Union[str, os.PathLike]] = None,
+        quantization_bits: Optional[int] = None,
+        stage_weights: bool = False,
     ) -> "FlashVSRTinyPipeline":
         """Load WanModel, Causal_LQ4x_Proj, and TCDecoder from a FlashVSR-v1.1 directory."""
         root = Path(model_dir)
@@ -195,25 +204,72 @@ class FlashVSRTinyPipeline:
                 raise FileNotFoundError(f"Missing model file: {p}")
 
         dit = WanModel(**WAN_1_3B_CONFIG)
-        load_torch_state_dict(dit, dit_path, dtype=target, strict=True)
+        tcd_dtype = decoder_dtype(target)
 
-        lq_proj = Causal_LQ4x_Proj(in_dim=3, out_dim=WAN_1_3B_CONFIG["dim"], layer_num=1)
-        load_torch_state_dict(lq_proj, lq_path, dtype=target, strict=True)
-        dit.LQ_proj_in = lq_proj
+        if quantization_bits is None and not stage_weights:
+            lq_proj = Causal_LQ4x_Proj(in_dim=3, out_dim=WAN_1_3B_CONFIG["dim"], layer_num=1)
+            tcdecoder = build_tcdecoder(
+                new_channels=(512, 256, 128, 128),
+                dtype=tcd_dtype,
+                new_latent_channels=16 + 768,
+            )
 
-        tcdecoder = build_tcdecoder(
-            new_channels=(512, 256, 128, 128),
-            dtype=target,
-            new_latent_channels=16 + 768,
-        )
-        tcd_sd = load_checkpoint_state_dict(tcd_path)
-        tcd_sd = tcdecoder.patch_tgrow_layers(tcd_sd)
-        load_torch_state_dict(tcdecoder, tcd_sd, dtype=target, strict=False)
-        del tcd_sd
-        gc.collect()
-        mx.clear_cache()
+            from .. import mlx_cache
 
-        pipe = cls(dit=dit, tcdecoder=tcdecoder, dtype=target)
+            loaded_from_cache = False
+            if mlx_cache.cache_enabled() and target == mx.bfloat16:
+                loaded_from_cache = mlx_cache.load_cached_into_modules(
+                    root, dit, lq_proj, tcdecoder
+                )
+            if not loaded_from_cache:
+                load_torch_state_dict(dit, dit_path, dtype=target, strict=True)
+                load_torch_state_dict(lq_proj, lq_path, dtype=target, strict=True)
+                tcd_sd = load_checkpoint_state_dict(tcd_path)
+                tcd_sd = tcdecoder.patch_tgrow_layers(tcd_sd)
+                load_torch_state_dict(tcdecoder, tcd_sd, dtype=tcd_dtype, strict=False)
+                del tcd_sd
+                gc.collect()
+                mx.clear_cache()
+
+            dit.fuse_qkv_projections()
+            dit.LQ_proj_in = lq_proj
+
+            pipe = cls(dit=dit, tcdecoder=tcdecoder, dtype=target)
+        else:
+            load_torch_state_dict(
+                dit, dit_path, dtype=target, strict=True, quantization_bits=quantization_bits
+            )
+            dit.fuse_qkv_projections()
+
+            def load_projector():
+                projector = Causal_LQ4x_Proj(in_dim=3, out_dim=WAN_1_3B_CONFIG["dim"], layer_num=1)
+                load_torch_state_dict(
+                    projector, lq_path, dtype=target, strict=True, mmap=stage_weights
+                )
+                return projector
+
+            def load_decoder():
+                decoder = build_tcdecoder(
+                    new_channels=(512, 256, 128, 128),
+                    dtype=tcd_dtype,
+                    new_latent_channels=16 + 768,
+                )
+                state = decoder.patch_tgrow_layers(
+                    load_checkpoint_state_dict(tcd_path, mmap=stage_weights)
+                )
+                load_torch_state_dict(decoder, state, dtype=tcd_dtype, strict=False)
+                mx.eval(decoder.parameters())
+                return decoder
+
+            if stage_weights:
+                pipe = cls(
+                    dit=dit, dtype=target, load_projector=load_projector, load_decoder=load_decoder
+                )
+            else:
+                dit.LQ_proj_in = load_projector()
+                pipe = cls(dit=dit, tcdecoder=load_decoder(), dtype=target)
+            gc.collect()
+            mx.clear_cache()
         if init_cross_kv:
             pipe.init_cross_kv(prompt_path=prompt_path)
         return pipe
@@ -284,6 +340,42 @@ class FlashVSRTinyPipeline:
         key = mx.random.key(seed) if seed is not None else None
         return mx.random.normal(shape, dtype=target, key=key)
 
+    @staticmethod
+    def _project_step(
+        projector: Optional[Causal_LQ4x_Proj], video: Optional[mx.array], step: int
+    ) -> Optional[List[mx.array]]:
+        if projector is None or video is None:
+            return None
+        starts = (0, 1, 5, 9, 13, 17, 21) if step == 0 else (step * 8 + 17, step * 8 + 21)
+        projected = []
+        for start in starts:
+            stop = 1 if start == 0 else start + 4
+            current = projector.stream_forward(video[:, :, start:stop, :, :])
+            mx.eval(
+                *(current if current is not None else ()),
+                *[c for c in projector.cache.values() if c is not None],
+            )
+            if current is not None:
+                projected.append(current)
+        if not projected:
+            return None
+        return [
+            mx.concatenate(parts, axis=1) if len(parts) > 1 else parts[0]
+            for parts in zip(*projected, strict=True)
+        ]
+
+    def _project_window(self, video: mx.array, steps: int) -> List[Optional[List[mx.array]]]:
+        # Materialize projections before dropping weights and causal convolution state.
+        projector = self._load_projector()
+        try:
+            projected = [self._project_step(projector, video, step) for step in range(steps)]
+            mx.eval(projected)
+            return projected
+        finally:
+            projector.clear_cache()
+            del projector
+            mx.clear_cache()
+
     def __call__(
         self,
         height: int = 480,
@@ -302,6 +394,7 @@ class FlashVSRTinyPipeline:
         color_fix_method: str = "adain",
         return_latents: bool = False,
         progress_callback: Optional[Callable[[int, int], None]] = None,
+        output_frames: Optional[int] = None,
     ) -> mx.array:
         assert cfg_scale == 1.0, "cfg_scale must be 1.0"
         if self.prompt_emb_posi is None or "context" not in self.prompt_emb_posi:
@@ -337,6 +430,11 @@ class FlashVSRTinyPipeline:
         if self.TCDecoder is not None:
             self.TCDecoder.clean_mem()
 
+        staged_lq = (
+            self._project_window(LQ_video, process_total_num)
+            if self._load_projector is not None and LQ_video is not None
+            else None
+        )
         latents_total: List[mx.array] = []
         lq_cur_idx = 0
         pre_cache_k: List[Optional[mx.array]] = [None] * len(self.dit.blocks)
@@ -347,61 +445,20 @@ class FlashVSRTinyPipeline:
 
         try:
             for cur_process_idx in range(process_total_num):
+                lq_latents = (
+                    staged_lq[cur_process_idx]
+                    if staged_lq is not None
+                    else self._project_step(lq_proj, LQ_video, cur_process_idx)
+                )
+                if staged_lq is not None:
+                    staged_lq[cur_process_idx] = None
                 if cur_process_idx == 0:
-                    pre_cache_k = [None] * len(self.dit.blocks)
-                    pre_cache_v = [None] * len(self.dit.blocks)
-                    lq_latents = None
-                    inner_loop_num = 7
-                    for inner_idx in range(inner_loop_num):
-                        if LQ_video is not None and lq_proj is not None:
-                            clip = LQ_video[
-                                :, :, max(0, inner_idx * 4 - 3) : (inner_idx + 1) * 4 - 3, :, :
-                            ]
-                            cur = lq_proj.stream_forward(clip)
-                            mx.eval(
-                                *(cur if cur is not None else ()),
-                                *[c for c in lq_proj.cache.values() if c is not None],
-                            )
-                        else:
-                            cur = None
-                        if cur is None:
-                            continue
-                        if lq_latents is None:
-                            lq_latents = cur
-                        else:
-                            for layer_idx in range(len(lq_latents)):
-                                lq_latents[layer_idx] = mx.concatenate(
-                                    [lq_latents[layer_idx], cur[layer_idx]], axis=1
-                                )
-                    lq_cur_idx = (inner_loop_num - 1) * 4 - 3
+                    lq_cur_idx = 21
                     cur_latents = latents[:, :, :6, :, :]
                 else:
-                    lq_latents = None
-                    inner_loop_num = 2
-                    for inner_idx in range(inner_loop_num):
-                        if LQ_video is not None and lq_proj is not None:
-                            start_f = cur_process_idx * 8 + 17 + inner_idx * 4
-                            end_f = cur_process_idx * 8 + 21 + inner_idx * 4
-                            cur = lq_proj.stream_forward(LQ_video[:, :, start_f:end_f, :, :])
-                            mx.eval(
-                                *(cur if cur is not None else ()),
-                                *[c for c in lq_proj.cache.values() if c is not None],
-                            )
-                        else:
-                            cur = None
-                        if cur is None:
-                            continue
-                        if lq_latents is None:
-                            lq_latents = cur
-                        else:
-                            for layer_idx in range(len(lq_latents)):
-                                lq_latents[layer_idx] = mx.concatenate(
-                                    [lq_latents[layer_idx], cur[layer_idx]], axis=1
-                                )
-                    lq_cur_idx = cur_process_idx * 8 + 21 + (inner_loop_num - 2) * 4
-                    cur_latents = latents[
-                        :, :, 4 + cur_process_idx * 2 : 6 + cur_process_idx * 2, :, :
-                    ]
+                    lq_cur_idx = cur_process_idx * 8 + 21
+                    start = 4 + cur_process_idx * 2
+                    cur_latents = latents[:, :, start : start + 2, :, :]
 
                 noise_pred_posi, pre_cache_k, pre_cache_v = model_fn_wan_video(
                     self.dit,
@@ -419,6 +476,7 @@ class FlashVSRTinyPipeline:
                     t_mod=self.t_mod,
                     t=self.t,
                     local_range=local_range,
+                    eval_blocks=self._load_projector is not None,
                 )
 
                 cur_latents = cur_latents - noise_pred_posi
@@ -439,6 +497,7 @@ class FlashVSRTinyPipeline:
             mx.eval(latents)
         finally:
             latents_total = []
+            staged_lq = None
             pre_cache_k = []
             pre_cache_v = []
             lq_latents = None
@@ -449,23 +508,39 @@ class FlashVSRTinyPipeline:
             gc.collect()
             mx.clear_cache()
 
-        if self.TCDecoder is None or return_latents:
+        if return_latents:
+            return latents
+        decoder = self._load_decoder() if self._load_decoder is not None else self.TCDecoder
+        if decoder is None:
             return latents
 
         try:
             cond = LQ_video[:, :, :lq_cur_idx, :, :] if LQ_video is not None else None
-            frames = self.TCDecoder.decode_video(
+            if output_frames is not None:
+                # The decoder is causal and each latent grows to four frames, with
+                # the initial three frames trimmed. Keep all DiT inputs unchanged:
+                # the first six latents attend to one another.
+                latent_count = (output_frames + 6) // 4
+                if output_frames < 1 or latent_count > latents.shape[2]:
+                    raise ValueError("Requested output exceeds the decoded frame range.")
+                latents = latents[:, :, :latent_count]
+                if cond is not None:
+                    cond = cond[:, :, : 4 * latent_count - 3]
+            frames = decoder.decode_video(
                 latents.transpose(0, 2, 1, 3, 4),
                 parallel=False,
                 show_progress_bar=False,
                 cond=cond,
             )
             frames = frames.transpose(0, 2, 1, 3, 4) * 2.0 - 1.0
+            if output_frames is not None:
+                frames = frames[:, :, :output_frames]
             mx.eval(frames)
         finally:
             latents = None  # type: ignore[assignment]
             cond = None
-            self.TCDecoder.clean_mem()
+            decoder.clean_mem()
+            del decoder
             mx.clear_cache()
 
         if color_fix and LQ_video is not None:

@@ -16,6 +16,10 @@ import {
   sequenceRateOptions,
   SEQUENCE_INPUT_FEATURE,
   SCAN_FILM_FEATURE,
+  STANDARD_STEP_MODEL,
+  stepModels,
+  stepModelSelection,
+  stepModelValue,
   withStepStage,
   type ScanChoice,
 } from './stepRows';
@@ -366,5 +370,78 @@ describe('Dust & scratches model', () => {
     expect(
       ask({ plan: [{ kind: 'repair', role: 'step', label: 'x', installed: false } as never] }),
     ).toBeUndefined();
+  });
+
+  it('skips coming-soon step models for repairModel and backgroundModel', () => {
+    const snapshot = demoSnapshot();
+    const repair = repairModel(snapshot.catalog.models, features);
+    const bg = backgroundModel(snapshot.catalog.models);
+    expect(repair).toBeDefined();
+    expect(bg).toBeDefined();
+    const masked = snapshot.catalog.models.map((model) =>
+      model.model_id === repair!.model_id || model.model_id === bg!.model_id
+        ? { ...model, availability: 'coming_soon' as const }
+        : model,
+    );
+    expect(repairModel(masked, features)).toBeUndefined();
+    expect(backgroundModel(masked)).toBeUndefined();
+  });
+
+  it('stepModels, stepModelValue, and stepModelSelection order models and handle defaults', () => {
+    const base = demoSnapshot().catalog.models[0];
+    const mk = (id: string, patch: Partial<typeof base> = {}) => ({
+      ...structuredClone(base),
+      model_id: id,
+      name: id,
+      display_name: id,
+      purposes: ['flicker'],
+      preset_eligible: false,
+      availability: 'available' as const,
+      ...patch,
+    });
+    const list = [
+      mk('soon_b', { display_name: 'Zeta', availability: 'coming_soon' }),
+      mk('avail_b', { display_name: 'Beta' }),
+      mk('avail_a', { display_name: 'Alpha' }),
+      mk('soon_a', { display_name: 'Aardvark', availability: 'coming_soon' }),
+    ];
+
+    expect(stepModels('deflicker', list).map((m) => m.model_id)).toEqual([
+      'avail_a',
+      'avail_b',
+      'soon_a',
+      'soon_b',
+    ]);
+    expect(stepModelValue({}, 'deflicker', list)).toBe('');
+    expect(
+      stepModelValue(
+        { step_stages: [{ step: 'deflicker', model_id: 'soon_a' }] },
+        'deflicker',
+        list,
+      ),
+    ).toBe('');
+    expect(
+      stepModelSelection(
+        { step_stages: [{ step: 'deflicker', model_id: 'avail_a' }] },
+        'deflicker',
+        '',
+        list,
+      ),
+    ).toEqual([]);
+
+    const withDefault = list.map((m) =>
+      m.model_id === 'avail_b' ? { ...m, preset_eligible: true } : m,
+    );
+    expect(stepModelValue({}, 'deflicker', withDefault)).toBe('avail_b');
+    expect(stepModelSelection({}, 'deflicker', '', withDefault)).toEqual([
+      { step: 'deflicker', model_id: STANDARD_STEP_MODEL },
+    ]);
+    expect(
+      stepModelValue(
+        { step_stages: [{ step: 'deflicker', model_id: STANDARD_STEP_MODEL }] },
+        'deflicker',
+        withDefault,
+      ),
+    ).toBe('');
   });
 });

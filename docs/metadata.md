@@ -58,6 +58,23 @@ there (a copyright sign becomes "(c)", accents are dropped, characters with no A
 RAW editors read it first. A date that is not a real EXIF date and time ("2026-05-01") is left out.
 A photo that is not a camera RAW cannot be saved as a DNG: the app saves it as a 16-bit
 TIFF instead, and the engine refuses the combination.
+
+What a DNG keeps (from [Known limitations](../KNOWN_LIMITATIONS.md)): the picture developed from
+the RAW file, carried back into the camera's colours. A RAW editor can change exposure, white
+balance and tone freely, but the highlights LibRaw clipped when it brightened the picture (about
+1 % of the pixels) and colours outside sRGB are gone, and the noise reduction and sharpening are
+baked in. The file is uncompressed (about 6 bytes per pixel) and limited to 4 GB, so a photo
+larger than about 700 megapixels at its output size cannot be saved as a DNG. A DNG made from a
+DNG source, or from a camera LibRaw has no colour matrix for, carries no camera profile of its
+own: the colours are right, but the editor shows its white balance as 6500 K. The camera maker's
+default crop is carried as the DNG's crop for the cameras LibRaw knows it for (Sony, Fujifilm and
+others), not for photos that came as DNG or that LibRaw turns. Compare shows a DNG result up to
+179 megapixels at full size and says so above that (the preview still works). The file is checked
+with exiftool, LibRaw and Apple's RAW engine.
+
+HEIC/HEIF and JPEG XL photos open on macOS only, where the system decodes them; Windows and Linux
+would need an HEVC decoder LocalSR does not ship. Animated GIFs and HEIC bursts use their first
+image.
 See `docs/architecture/image_bit_depth.md` for how the colours are recovered.
 
 This product includes DNG technology under license by Adobe.

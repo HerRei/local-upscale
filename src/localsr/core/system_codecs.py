@@ -21,32 +21,42 @@ import sys
 import tempfile
 import threading
 import time
-import wave
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
-
-import av
-import numpy as np
+from typing import TYPE_CHECKING
 
 from .child_processes import start as start_child
 from .external_ffmpeg import ExternalFFmpegError
 from .media_codecs import MOV_CODECS, encode_spec, stream_decodable
 from .pixel_budget import require_pixel_budget
-from .video_normalization import square_pixel_width
+
+if TYPE_CHECKING:
+    import av
 
 ENVIRONMENT_VARIABLE = "LOCALSR_MEDIA_HELPER"
 HELPER_NAME = "localsr-media"
 STREAM_TAG = "localsr-media/1"
 FRAME_HEADER = struct.Struct("<qiI")
+MAX_SYSTEM_AAC_RATE = 48000
+# macOS helpers from this version write 5.1 and 7.1 AAC and decode surround as it is.
+SURROUND_HELPER_VERSION = 5
+# The layouts LocalSR hands the helpers as WAV, in FFmpeg's (= WAVE's) channel order.
+WAV_LAYOUT_CHANNELS = {"mono": 1, "stereo": 2, "5.1": 6, "7.1": 8}
+WAV_CHANNEL_MASKS = {"5.1": 0x3F, "7.1": 0x63F}
+_PCM_SUBFORMAT = bytes.fromhex("0100000000001000800000aa00389b71")
 SYSTEM_ENCODERS = {
     "h264": "h264_videotoolbox",
     "hevc": "hevc_videotoolbox",
     "prores": "prores_videotoolbox",
     "prores_hq": "prores_videotoolbox",
+}
+WINDOWS_SYSTEM_ENCODERS = {
+    "h264": "h264_mf",
+    "hevc": "hevc_mf",
 }
 
 # FFmpeg's names for colour tags, as the helper reports them, to AVCOL_* values.
@@ -94,28 +104,36 @@ class SystemCodecsError(ExternalFFmpegError):
     """A failed or unavailable system-codec conversion."""
 
 
+def _helper_executable_name() -> str:
+    return f"{HELPER_NAME}.exe" if sys.platform == "win32" else HELPER_NAME
+
+
 def helper_candidates() -> list[Path]:
     """Where the helper lives: next to the frozen worker, or in a source checkout's build tree."""
     override = os.environ.get(ENVIRONMENT_VARIABLE, "").strip()
     if override:
         return [Path(override).expanduser()]
+    binary_name = _helper_executable_name()
     candidates: list[Path] = []
     if getattr(sys, "frozen", False):
-        candidates.append(Path(sys.executable).resolve().parent / HELPER_NAME)
+        candidates.append(Path(sys.executable).resolve().parent / binary_name)
     root = Path(__file__).resolve().parents[3]
-    candidates.append(root / "build" / "media-helper" / HELPER_NAME)
+    candidates.append(root / "build" / "media-helper" / binary_name)
     return candidates
 
 
-def _helper_version(path: Path) -> int | None:
+def _helper_identity(path: Path) -> SystemCodecs | None:
     try:
         result = subprocess.run(
             [str(path), "version"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
             check=False,
+            creationflags=_creation_flags(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -125,29 +143,72 @@ def _helper_version(path: Path) -> int | None:
         info = json.loads(result.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         return None
-    if info.get("helper") != HELPER_NAME or info.get("stream") != STREAM_TAG:
+    if (
+        not isinstance(info, dict)
+        or info.get("helper") != HELPER_NAME
+        or info.get("stream") != STREAM_TAG
+    ):
         return None
-    return int(info.get("version") or 0) or None
+    try:
+        version = int(info.get("version") or 0)
+    except (TypeError, ValueError):
+        return None
+    if not version:
+        return None
+    default_label = "Windows" if sys.platform == "win32" else "macOS"
+    label = str(info.get("platform") or default_label)
+    system = SystemCodecs(str(path), version, label)
+    if sys.platform == "win32":
+        if label != "Windows":
+            return None
+        try:
+            result = system._run(["selftest"], timeout=60)
+            if result.get("ok") is not True:
+                return None
+            decoders = result.get("decoders") or {}
+            if not isinstance(decoders, dict):
+                return None
+            return SystemCodecs(
+                str(path),
+                version,
+                label,
+                tuple(codec for codec in ("h264", "hevc", "aac") if decoders.get(codec) is True),
+            )
+        except SystemCodecsError:
+            return None
+    return system
 
 
 _detected: dict[str, SystemCodecs | None] = {}
 _detect_lock = threading.Lock()
-_encode_probe: dict[tuple[str, str, int, int, float, str], bool] = {}
+_encode_probe: dict[tuple[str, str, int, int, float, str, bool, int], bool] = {}
+_audio_encode_probe: dict[tuple[str, int, int], bool] = {}
+_late_light_probe: dict[str, bool] = {}
+
+
+def _aac_sample_rate(rate: int | None, *, windows: bool = False) -> int:
+    """Sample rate for macOS system AAC: clamp rates above 48 kHz to 48 kHz."""
+    actual = int(rate or MAX_SYSTEM_AAC_RATE)
+    if (windows and actual not in {44100, 48000}) or actual <= 0 or actual > MAX_SYSTEM_AAC_RATE:
+        return MAX_SYSTEM_AAC_RATE
+    return actual
 
 
 def detect_system_codecs(*, refresh: bool = False) -> SystemCodecs | None:
     """This platform's system-codec helper, or ``None``. Cached for the process."""
-    if sys.platform != "darwin" and not os.environ.get(ENVIRONMENT_VARIABLE):
+    if sys.platform not in {"darwin", "win32"} and not os.environ.get(ENVIRONMENT_VARIABLE):
         return None
     with _detect_lock:
         if not refresh and "helper" in _detected:
             return _detected["helper"]
+        if refresh:
+            _encode_probe.clear()
+            _audio_encode_probe.clear()
         found = None
         for candidate in helper_candidates():
-            if candidate.is_file() and os.access(candidate, os.X_OK):
-                version = _helper_version(candidate)
-                if version:
-                    found = SystemCodecs(str(candidate), version)
+            if candidate.is_file() and (sys.platform == "win32" or os.access(candidate, os.X_OK)):
+                found = _helper_identity(candidate)
+                if found is not None:
                     break
         _detected["helper"] = found
         return found
@@ -174,6 +235,8 @@ def _fill_plane(plane, data: bytes, row_bytes: int, rows: int) -> None:
     if plane.line_size == row_bytes and plane.buffer_size == row_bytes * rows:
         plane.update(data)
         return
+    import numpy as np
+
     padded = np.zeros(plane.buffer_size, dtype=np.uint8)
     view = padded[: plane.line_size * rows].reshape(rows, plane.line_size)
     view[:, :row_bytes] = np.frombuffer(data, dtype=np.uint8).reshape(rows, row_bytes)
@@ -183,12 +246,16 @@ def _fill_plane(plane, data: bytes, row_bytes: int, rows: int) -> None:
 def _tight_plane(plane, row_bytes: int, rows: int) -> bytes:
     if plane.line_size == row_bytes:
         return bytes(plane)[: row_bytes * rows]
+    import numpy as np
+
     view = np.frombuffer(plane, dtype=np.uint8)[: plane.line_size * rows]
     return view.reshape(rows, plane.line_size)[:, :row_bytes].tobytes()
 
 
 def frame_from_payload(payload: bytes, width: int, height: int, pixel_format: str) -> av.VideoFrame:
     """Rebuild a PyAV frame from the helper's tightly packed planes."""
+    import av
+
     geometry = _plane_geometry(width, height, pixel_format)
     expected = sum(row_bytes * rows for row_bytes, rows in geometry)
     if len(payload) != expected:
@@ -215,6 +282,9 @@ def rotate_planar(frame: av.VideoFrame, turns: int, flipped: bool) -> av.VideoFr
     """Apply a right-angle rotation and optional mirror to a planar YUV frame."""
     if not turns and not flipped:
         return frame
+    import av
+    import numpy as np
+
     dtype = np.uint16 if frame.format.name.endswith("10le") else np.uint8
     planes = []
     for plane in frame.planes:
@@ -269,7 +339,10 @@ class _Pictures:
     orientation, with the source's colour tags and timestamps."""
 
     def __init__(self, header: dict) -> None:
+        import numpy as np
+
         from .video_io import display_turns
+        from .video_normalization import square_pixel_width
 
         self.width, self.height = int(header["width"]), int(header["height"])
         self.aspect = _aspect_ratio(header)
@@ -349,6 +422,8 @@ class _IntermediateAudio:
     """FLAC audio of the lossless intermediate, muxed in step with the video."""
 
     def __init__(self, container, audio: dict) -> None:
+        import av
+
         self.container = container
         self.source = av.open(str(audio["path"]), options={"protocol_whitelist": "file"})
         source_stream = self.source.streams.audio[0]
@@ -432,6 +507,7 @@ class SystemCodecs:
     path: str
     version: int
     label: str = "macOS"
+    decoders: tuple[str, ...] = ("h264", "hevc", "aac")
 
     @property
     def name(self) -> str:
@@ -444,6 +520,8 @@ class SystemCodecs:
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout,
                 check=False,
                 creationflags=_creation_flags(),
@@ -454,7 +532,10 @@ class SystemCodecs:
             detail = result.stderr.strip().splitlines()[-1:] or [f"exit {result.returncode}"]
             raise SystemCodecsError(detail[0])
         try:
-            return json.loads(result.stdout.strip().splitlines()[-1])
+            response = json.loads(result.stdout.strip().splitlines()[-1])
+            if not isinstance(response, dict):
+                raise ValueError("expected a JSON object")
+            return response
         except (ValueError, IndexError) as error:
             raise SystemCodecsError("The system codec helper returned no result.") from error
 
@@ -466,34 +547,188 @@ class SystemCodecs:
         *,
         fps: float = 0.0,
         color: str = "",
+        hdr: bool = False,
+        video_bit_depth: int = 8,
     ) -> bool:
-        """Whether this computer can write ``video_codec`` at this frame size. Only ProRes
-        is in doubt: some Macs (virtual machines) lack its encoder or refuse some sizes.
-        ``fps`` and ``color`` ("primaries,transfer,matrix" in FFmpeg names) are what the
-        export will send, because the encoder judges the full settings; empty means the
-        helper's defaults (no fps hint, BT.709 SDR). Asked once per combination and run."""
-        if video_codec not in {"prores", "prores_hq"}:
+        """Whether this computer can write the codec at the requested size and format.
+
+        The probe uses the export's fps, colour tags, and bit depth; results are cached
+        for the process. Older macOS helpers only probe ProRes.
+        """
+        windows = self.label == "Windows"
+        probes_video = windows or self.version >= 3
+        if probes_video:
+            if video_codec == "aac":
+                return self.can_encode_audio(48000)
+            if video_codec not in (WINDOWS_SYSTEM_ENCODERS if windows else SYSTEM_ENCODERS):
+                return False
+        elif video_codec not in {"prores", "prores_hq"}:
             return True
         if video_codec == "prores_hq" and self.version < 2:
             return False
-        key = (self.path, video_codec, int(width), int(height), float(fps), color)
+        key = (
+            self.path,
+            video_codec,
+            int(width),
+            int(height),
+            float(fps),
+            color,
+            hdr,
+            video_bit_depth,
+        )
         with _detect_lock:
             if key in _encode_probe:
                 return _encode_probe[key]
         try:
             command = ["canencode", "--width", str(int(width)), "--height", str(int(height))]
-            if video_codec == "prores_hq":
+            if probes_video or video_codec == "prores_hq":
                 command += ["--codec", video_codec]
+            if probes_video:
+                if hdr:
+                    command += ["--hdr", "PQ"]
+                if video_bit_depth == 10:
+                    command += ["--bit-depth", "10"]
             if fps > 0:
                 command += ["--fps", repr(float(fps))]
             if color:
                 command += ["--color", color]
-            answer = bool(self._run(command, timeout=30).get("prores", True))
+            answer = bool(
+                self._run(command, timeout=30).get(
+                    video_codec if video_codec in {"h264", "hevc"} else "prores", not probes_video
+                )
+            )
         except SystemCodecsError:
-            answer = True  # an older helper cannot say; the export reports the failure
+            answer = not probes_video  # Older Mac helpers cannot say.
         with _detect_lock:
             _encode_probe[key] = answer
         return answer
+
+    @property
+    def muxes_soundtracks(self) -> bool:
+        """Whether the helper can add PCM soundtracks to an already encoded picture
+        (``mux``: the macOS helper from version 4, the Windows helper from version 3)."""
+        return self.version >= {"macOS": 4, "Windows": 3}.get(self.label, sys.maxsize)
+
+    def mux_soundtracks(
+        self,
+        video: Path,
+        audio: Sequence[Path],
+        destination: Path,
+        *,
+        container: str,
+        cancel_event: threading.Event | None = None,
+    ) -> None:
+        """Copy ``video``'s compressed samples and encode the WAV soundtracks beside them,
+        as ``encode_frames`` would have with the same WAVs."""
+        arguments = [
+            "mux",
+            "--video",
+            str(video),
+            "--output",
+            str(destination),
+            "--container",
+            container,
+        ]
+        for item in audio:
+            arguments += ["--audio", str(item)]
+        with self._process(arguments, cancel_event=cancel_event) as process:
+            self._wait(process, cancel_event, "soundtrack mux")
+            if process.returncode != 0:
+                raise self._failure(process, "soundtrack mux")
+
+    def content_light_finalizable(self) -> bool:
+        """Whether a PQ export's MaxCLL/MaxFALL can be written after its last frame: the
+        encoder must keep the content light level only in the movie's ``clli`` box (a
+        tiny export with the placeholder checks it once per helper and process). The
+        Windows helper takes part from the version whose ``mux`` keeps the picture's
+        sample description, so a soundtrack added afterwards keeps that box."""
+        if not (self.label == "macOS" or (self.label == "Windows" and self.version >= 3)):
+            return False
+        with _detect_lock:
+            if self.path in _late_light_probe:
+                return _late_light_probe[self.path]
+        import numpy as np
+
+        from .late_light import placeholder_metadata, quicktime_placeholder_only_in_clli
+        from .sdr_to_hdr import ContentLight, HdrMetadata
+        from .video_io import TimedVideoFrame
+
+        frames = [
+            TimedVideoFrame(
+                index,
+                np.full((64, 64, 3), 0.25 * (index + 1), np.float32),
+                Fraction(index, 25),
+                Fraction(1, 25),
+                Fraction(1, 25),
+            )
+            for index in range(2)
+        ]
+        try:
+            with tempfile.TemporaryDirectory(prefix="localsr-media-") as scratch:
+                output = Path(scratch) / "light.mp4"
+                self.encode_frames(
+                    iter(frames),
+                    output,
+                    video_codec="hevc",
+                    container="mp4",
+                    crf=23,
+                    fps=25,
+                    master_pixel_format="yuv420p10le",
+                    hdr_format="PQ",
+                    hdr_metadata=placeholder_metadata(HdrMetadata(ContentLight())),
+                    color={"primaries": "bt2020", "transfer": "smpte2084", "matrix": "bt2020nc"},
+                    full_range=False,
+                )
+                answer = quicktime_placeholder_only_in_clli(output)
+        except (SystemCodecsError, OSError, ValueError):
+            answer = False
+        with _detect_lock:
+            _late_light_probe[self.path] = answer
+        return answer
+
+    def can_encode_audio(self, sample_rate: int, channels: int = 2) -> bool:
+        """Whether this computer's AAC encoder accepts this audio rate and channel count
+        (1, 2, or 6 or 8 for 5.1 and 7.1). macOS helpers before version 5 write at most
+        stereo, whatever their probe says."""
+        windows = self.label == "Windows"
+        strict = windows or self.version >= 3
+        rate = _aac_sample_rate(sample_rate, windows=windows)
+        count = int(channels or 2)
+        ch = count if count <= 2 else 6 if count <= 6 else 8
+        if ch > 2 and not windows and self.version < SURROUND_HELPER_VERSION:
+            return False
+        key = (self.path, rate, ch)
+        with _detect_lock:
+            if key in _audio_encode_probe:
+                return _audio_encode_probe[key]
+        try:
+            answer = bool(
+                self._run(
+                    ["canencode", "--audio-rate", str(rate), "--audio-channels", str(ch)],
+                    timeout=30,
+                ).get("aac", not strict)
+            )
+        except SystemCodecsError:
+            answer = not strict
+        with _detect_lock:
+            _audio_encode_probe[key] = answer
+        return answer
+
+    def wav_layout(self, sample_rate: int, channels: int) -> str:
+        """The channel layout a track of ``channels`` goes to the AAC encoder in: the
+        source's own where the encoder takes it (surround as 5.1 or 7.1), else the nearest
+        it does take; mono goes as stereo to an encoder that refuses mono (PA-19)."""
+        count = int(channels or 2)
+        if count == 1:
+            keep = self.can_encode_audio(sample_rate, 1) or not self.can_encode_audio(
+                sample_rate, 2
+            )
+            return "mono" if keep else "stereo"
+        if count > 2:
+            for layout in ("5.1",) if count <= 6 else ("7.1", "5.1"):
+                if self.can_encode_audio(sample_rate, WAV_LAYOUT_CHANNELS[layout]):
+                    return layout
+        return "stereo"
 
     def probe(self, path: str) -> dict:
         return self._run(["probe", str(path)], timeout=120)
@@ -526,12 +761,41 @@ class SystemCodecs:
         container: str = "mp4",
         video_bit_depth: int = 8,
     ) -> str:
+        is_windows = self.label.lower() == "windows"
+        encoders = WINDOWS_SYSTEM_ENCODERS if is_windows else SYSTEM_ENCODERS
+        if is_windows and video_codec in {"prores", "prores_hq"}:
+            raise SystemCodecsError(
+                "Apple ProRes is not provided by Windows system codecs. Choose HEVC, H.264 or AV1."
+            )
         if self.version < 2 and (video_codec == "prores_hq" or (video_bit_depth == 10 and not hdr)):
-            raise SystemCodecsError("High-bit-depth SDR requires an updated macOS media helper.")
-        if video_codec not in SYSTEM_ENCODERS:
+            raise SystemCodecsError(
+                f"High-bit-depth SDR requires an updated {self.label} media helper."
+            )
+        if video_codec not in encoders:
             raise SystemCodecsError(f"{self.name} do not encode {video_codec}.")
         if hdr and video_codec != "hevc":
             raise SystemCodecsError("HDR export needs HEVC.")
+        if is_windows:
+            if container != "mp4":
+                raise SystemCodecsError(
+                    "Windows system codecs write H.264 and HEVC into MP4. Choose MP4, "
+                    "or select an FFmpeg you installed for MKV or MOV."
+                )
+            if not self.can_encode(video_codec, hdr=hdr, video_bit_depth=video_bit_depth):
+                if hdr or video_bit_depth == 10:
+                    raise SystemCodecsError(
+                        "Windows needs a HEVC Main 10 encoder for 10-bit export. "
+                        "Install the HEVC Video Extensions or choose AV1."
+                    )
+                if video_codec == "hevc":
+                    raise SystemCodecsError(
+                        "Windows has no usable HEVC encoder. Install the HEVC Video Extensions "
+                        "from the Microsoft Store, or choose H.264 or AV1."
+                    )
+                raise SystemCodecsError(
+                    "Windows has no usable H.264 encoder. Install the Media Feature Pack or choose AV1."
+                )
+            return encoders[video_codec]
         if container == "mov":
             if video_codec not in MOV_CODECS:
                 raise SystemCodecsError(f"MOV holds HEVC or Apple ProRes, not {video_codec}.")
@@ -542,7 +806,15 @@ class SystemCodecs:
                 f"{self.name} write H.264 into MP4 and HEVC into MP4 or MOV. Choose MP4, or select an "
                 "FFmpeg you installed for MKV."
             )
-        return SYSTEM_ENCODERS[video_codec]
+        if (
+            self.version >= 3
+            and video_codec in {"h264", "hevc"}
+            and not self.can_encode(video_codec, hdr=hdr, video_bit_depth=video_bit_depth)
+        ):
+            raise SystemCodecsError(
+                f"macOS cannot encode {video_codec.upper()} with these settings. Choose AV1."
+            )
+        return encoders[video_codec]
 
     @contextmanager
     def _process(
@@ -654,14 +926,18 @@ class SystemCodecs:
         audio: bool | None = None,
         cancel_event: threading.Event | None = None,
         progress: Callable[[int], None] | None = None,
+        time_window: tuple[float, float] | None = None,
     ) -> None:
         """Write a lossless FFV1/FLAC MKV of ``path`` decoded by the system codecs.
 
         ``video=False`` converts only the soundtrack; ``frames`` limits the video to
         its first frames (a one-frame file serves the preview probe). The soundtrack
         is included unless ``frames`` is set; ``audio`` overrides that.
+        ``time_window`` limits both streams to a padded presentation interval.
         """
         if video:
+            from .video_normalization import square_pixel_width
+
             track = self.probe(path).get("video") or {}
             raw_w, raw_h = int(track.get("width") or 0), int(track.get("height") or 0)
             require_pixel_budget(raw_w, raw_h)
@@ -675,6 +951,16 @@ class SystemCodecs:
             prefix="localsr-media-", dir=destination.parent
         ) as scratch:
             arguments = ["decode", str(path)]
+            if time_window is not None:
+                start, length = time_window
+                # AVAssetReader may clip a preroll frame to the range start.
+                # Pad past the decoder's PTS tolerance so it can discard that frame.
+                arguments += [
+                    "--start-seconds",
+                    str(max(0, start - 0.010)),
+                    "--duration-seconds",
+                    str(length + 0.020),
+                ]
             if frames:
                 arguments += ["--max-frames", str(frames)]
             if with_audio:
@@ -691,6 +977,8 @@ class SystemCodecs:
                     soundtracks = [first_audio] if first_audio else []
                 else:
                     soundtracks = [item for item in raw_tracks if item]
+                import av
+
                 count = 0
                 with av.open(str(destination), "w", format="matroska") as container:
                     video_writer = (
@@ -796,11 +1084,13 @@ class SystemCodecs:
         progress: Callable[[int], None] | None = None,
         hdr_metadata=None,
         video_bit_depth: int = 8,
+        soundtrack: bool = True,
     ) -> None:
         """Encode a LocalSR FFV1 master into H.264/HEVC (and AAC) with the system encoders.
 
         ``hdr_metadata`` goes to VideoToolbox as the mastering display and content light
-        level SEI payloads.
+        level SEI payloads. ``soundtrack`` false: the picture only, for a soundtrack that
+        is copied in afterwards.
         """
         del width, height  # the master's own dimensions are used
         self.encoder_for(
@@ -812,7 +1102,17 @@ class SystemCodecs:
         with tempfile.TemporaryDirectory(
             prefix="localsr-media-", dir=Path(destination).parent
         ) as scratch:
-            wavs = self._master_audios(source, Path(scratch) / "audio.wav", cancel_event)
+            wavs = (
+                self._master_audios(
+                    source,
+                    Path(scratch) / "audio.wav",
+                    cancel_event,
+                    windows=self.label == "Windows",
+                    layout=self.wav_layout,
+                )
+                if soundtrack
+                else []
+            )
             arguments = [
                 "encode",
                 "--output",
@@ -834,6 +1134,8 @@ class SystemCodecs:
                     arguments += ["--content-light", light.hex()]
             for wav in wavs:
                 arguments += ["--audio", str(wav)]
+            import av
+
             process_kwargs = {"cancel_event": cancel_event} if cancel_event is not None else {}
             with (
                 av.open(str(source), options={"protocol_whitelist": "file"}) as master,
@@ -899,15 +1201,33 @@ class SystemCodecs:
         full_range: bool | None = None,
         sar: tuple[int, int] | None = None,
         cancel_event: threading.Event | None = None,
+        master_pixel_format: str | None = None,
+        hdr_format: str = "",
+        hdr_metadata=None,
     ) -> int:
         """Stream timed RGB frames straight into the system's hardware encoder.
 
-        Unlike ``transcode_output`` there is no lossless master: each frame is
-        converted to NV12 and piped to the helper as soon as it is restored.
+        Each restored frame is converted to NV12, P010 or P210 and sent to the
+        helper. A master pixel format requests the same planar conversion and
+        encoder settings as the file-based route.
         """
-        from .video_io import resolve_sdr_color
+        import av
 
-        self.encoder_for(video_codec, container=container)
+        from .video_io import _raw_export_pixels, resolve_sdr_color
+
+        pixel_format = "nv12"
+        if master_pixel_format is not None:
+            pixel_format = {"yuv420p": "nv12", "yuv420p10le": "p010le", "yuv422p10le": "p210le"}[
+                master_pixel_format
+            ]
+            self.encoder_for(
+                video_codec,
+                container=container,
+                hdr=bool(hdr_format),
+                video_bit_depth=10 if pixel_format != "nv12" else 8,
+            )
+        else:
+            self.encoder_for(video_codec, container=container)
         arguments = [
             "encode",
             "--output",
@@ -919,8 +1239,23 @@ class SystemCodecs:
             "--quality",
             f"{_quality(crf):.3f}",
         ]
-        if video_codec != "prores":
+        if master_pixel_format is None and video_codec != "prores":
             arguments.append("--no-reordering")
+        if hdr_format:
+            arguments += ["--hdr", hdr_format]
+            color = {
+                "primaries": "bt2020",
+                "transfer": "smpte2084" if hdr_format == "PQ" else "arib-std-b67",
+                "matrix": "bt2020nc",
+            }
+            full_range = False
+            if hdr_metadata is not None:
+                mastering, light = hdr_metadata.sei_payloads()
+                if mastering is not None:
+                    arguments += ["--mastering-display", mastering.hex()]
+                if light is not None:
+                    arguments += ["--content-light", light.hex()]
+        reformatter = av.video.reformatter.VideoReformatter()
         if audio is not None:
             audio_paths = [audio] if isinstance(audio, (str, os.PathLike)) else list(audio)
             for item in audio_paths:
@@ -956,7 +1291,7 @@ class SystemCodecs:
                             "stream": STREAM_TAG,
                             "width": width,
                             "height": height,
-                            "format": "nv12",
+                            "format": pixel_format,
                             "timescale": timescale,
                             "full_range": active_full_range,
                             "color": active_color,
@@ -971,6 +1306,19 @@ class SystemCodecs:
                             header["sar"] = [int(sar[0]), int(sar[1])]
                         stdin.write(json.dumps(header).encode("utf-8") + b"\n")
                     pts = int(round((frame.timestamp - origin) * timescale))
+                    if master_pixel_format is not None:
+                        picture = _raw_export_pixels(
+                            frame.rgb, master_pixel_format, hdr_format, frame.color, reformatter
+                        )
+                        payload = payload_from_frame(picture, pixel_format)
+                        stdin.write(
+                            FRAME_HEADER.pack(
+                                pts, int(round(frame.duration * timescale)), len(payload)
+                            )
+                        )
+                        stdin.write(payload)
+                        count += 1
+                        continue
                     picture = av.VideoFrame.from_ndarray(frame.rgb, format="rgb24")
                     dst_matrix = {
                         "bt709": av.video.reformatter.Colorspace.ITU709,
@@ -1021,7 +1369,9 @@ class SystemCodecs:
         self, source: Path, wav: Path, cancel_event: threading.Event | None
     ) -> Path | list[Path] | None:
         """Decode a source's audio tracks to PCM WAV aligned to its video, for ``encode_frames``."""
-        paths = self._master_audios(source, wav, cancel_event)
+        paths = self._master_audios(
+            source, wav, cancel_event, windows=self.label == "Windows", layout=self.wav_layout
+        )
         if not paths:
             return None
         return paths[0] if len(paths) == 1 else paths
@@ -1036,6 +1386,66 @@ class SystemCodecs:
         return paths[0] if paths else None
 
     @classmethod
+    def _master_audios_with_languages(
+        cls,
+        source: Path,
+        wav: Path,
+        cancel_event: threading.Event | None,
+        *,
+        limit: int = 0,
+        windows: bool = False,
+        layout: Callable[[int, int], str] | None = None,
+        start_seconds: Fraction | float | None = None,
+        max_seconds: float | None = None,
+        stream_indices: set[int] | None = None,
+    ) -> list[tuple[int, Path, str | None]]:
+        """Decode the master's decodable audio tracks to 16-bit PCM WAV files, returning
+        ``(stream_index, wav_path, language)`` only for tracks that produced audio samples."""
+        import av
+
+        with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
+            selected = [
+                (stream.index, stream.metadata.get("language"))
+                for stream in master.streams
+                if stream.type == "audio"
+                and stream_decodable(stream)
+                and (stream_indices is None or stream.index in stream_indices)
+            ]
+            if limit > 0:
+                selected = selected[:limit]
+            if not selected:
+                return []
+            if start_seconds is not None:
+                video_start = Fraction(start_seconds)
+            else:
+                video = next((stream for stream in master.streams if stream.type == "video"), None)
+                video_start = (
+                    (video.start_time or 0) * (video.time_base or Fraction(1, 1000))
+                    if video is not None
+                    else Fraction(0)
+                )
+        written_tracks: list[tuple[int, Path, str | None]] = []
+        for index, language in selected:
+            target = (
+                wav
+                if not written_tracks
+                else wav.with_name(f"{wav.stem}.{len(written_tracks)}{wav.suffix}")
+            )
+            out = cls._decode_audio_stream(
+                source,
+                index,
+                target,
+                video_start,
+                cancel_event,
+                windows=windows,
+                layout=layout,
+                max_seconds=max_seconds,
+            )
+            if out is not None:
+                written_tracks.append((index, out, language))
+        return written_tracks
+
+    @classmethod
     def _master_audios(
         cls,
         source: Path,
@@ -1043,36 +1453,29 @@ class SystemCodecs:
         cancel_event: threading.Event | None,
         *,
         limit: int = 0,
+        windows: bool = False,
+        layout: Callable[[int, int], str] | None = None,
+        start_seconds: Fraction | float | None = None,
+        max_seconds: float | None = None,
+        stream_indices: set[int] | None = None,
     ) -> list[Path]:
         """Decode the master's decodable audio tracks to 16-bit PCM WAV files, aligned to
-        the video's start."""
-        with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
-            indices = [
-                stream.index
-                for stream in master.streams
-                if stream.type == "audio" and stream_decodable(stream)
-            ]
-            if limit > 0:
-                indices = indices[:limit]
-            if not indices:
-                return []
-            video = next((stream for stream in master.streams if stream.type == "video"), None)
-            video_start = (
-                (video.start_time or 0) * (video.time_base or Fraction(1, 1000))
-                if video is not None
-                else Fraction(0)
+        the video's start. ``layout(rate, channels)`` names each file's channel layout
+        (see :meth:`wav_layout`); without it, mono stays mono and the rest is stereo."""
+        return [
+            path
+            for _, path, _ in cls._master_audios_with_languages(
+                source,
+                wav,
+                cancel_event,
+                limit=limit,
+                windows=windows,
+                layout=layout,
+                start_seconds=start_seconds,
+                max_seconds=max_seconds,
+                stream_indices=stream_indices,
             )
-        written_paths: list[Path] = []
-        for index in indices:
-            target = (
-                wav
-                if not written_paths
-                else wav.with_name(f"{wav.stem}.{len(written_paths)}{wav.suffix}")
-            )
-            out = cls._decode_audio_stream(source, index, target, video_start, cancel_event)
-            if out is not None:
-                written_paths.append(out)
-        return written_paths
+        ]
 
     @staticmethod
     def _decode_audio_stream(
@@ -1081,19 +1484,47 @@ class SystemCodecs:
         wav: Path,
         video_start: Fraction,
         cancel_event: threading.Event | None,
+        *,
+        windows: bool = False,
+        layout: Callable[[int, int], str] | None = None,
+        max_seconds: float | None = None,
     ) -> Path | None:
+        import av
+
         with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
             audio = master.streams[stream_index]
-            channels = 1 if audio.codec_context.layout.nb_channels == 1 else 2
-            rate = int(audio.rate or 48000)
-            sample_bytes = channels * 2
-            resampler = av.AudioResampler(
-                format="s16", layout="mono" if channels == 1 else "stereo", rate=rate
+            source_channels = audio.codec_context.layout.nb_channels
+            name = (
+                layout(int(audio.rate or 48000), source_channels)
+                if layout is not None
+                else "mono"
+                if source_channels == 1
+                else "stereo"
             )
+            channels = WAV_LAYOUT_CHANNELS[name]
+            rate = _aac_sample_rate(audio.rate, windows=windows)
+            sample_bytes = channels * 2
+            max_bytes = (
+                max(0, round(float(max_seconds) * rate)) * sample_bytes
+                if max_seconds is not None and max_seconds > 0
+                else None
+            )
+            pad_cap_bytes = max_bytes
+            if pad_cap_bytes is None and master.streams.video:
+                video = master.streams.video[0]
+                if video.duration and video.time_base:
+                    vid_secs = float(video.duration * video.time_base)
+                    if vid_secs > 0:
+                        pad_cap_bytes = round(vid_secs * rate) * sample_bytes
+                elif master.duration and master.duration > 0:
+                    pad_cap_bytes = (
+                        round((float(master.duration) / 1_000_000) * rate) * sample_bytes
+                    )
+            resampler = av.AudioResampler(format="s16", layout=name, rate=rate)
             skip = 0
             written = 0
 
-            def write_converted(converted: av.AudioFrame, output: wave.Wave_write) -> None:
+            def write_converted(converted: av.AudioFrame, output: _WavWriter) -> None:
                 nonlocal skip, written
                 if skip >= converted.samples:
                     skip -= converted.samples
@@ -1102,40 +1533,201 @@ class SystemCodecs:
                 if skip > 0:
                     raw = raw[skip * sample_bytes :]
                     skip = 0
+                if raw and max_bytes is not None:
+                    remaining = max_bytes - written
+                    if remaining <= 0:
+                        return
+                    if len(raw) > remaining:
+                        raw = raw[:remaining]
                 if raw:
                     output.writeframes(raw)
                     written += len(raw)
 
-            with wave.open(str(wav), "wb") as output:
-                output.setnchannels(channels)
-                output.setsampwidth(2)
-                output.setframerate(rate)
+            with _WavWriter(wav, rate, name) as output:
+                held = None
                 first = True
+                skip_track = False
+                silence_chunk_size = max(sample_bytes, ((1 << 20) // sample_bytes) * sample_bytes)
+
+                def frame_start(frame) -> Fraction:
+                    return (
+                        frame.pts * frame.time_base
+                        if frame.pts is not None and frame.time_base is not None
+                        else Fraction(str(frame.time or 0))
+                    )
+
+                def start_at(audio_start: Fraction) -> None:
+                    nonlocal skip_track, skip, written
+                    gap = audio_start - video_start
+                    if gap > Fraction(1, 1000):
+                        pad_bytes = round(gap * rate) * sample_bytes
+                        if pad_cap_bytes is not None and pad_bytes >= pad_cap_bytes - written:
+                            # Track begins at or beyond the video's end: skip it completely.
+                            skip_track = True
+                            return
+                        if pad_cap_bytes is not None:
+                            pad_bytes = min(pad_bytes, max(0, pad_cap_bytes - written))
+                        if pad_bytes > 0:
+                            zeros = bytes(min(pad_bytes, silence_chunk_size))
+                            remaining = pad_bytes
+                            while remaining > 0:
+                                if cancel_event is not None and cancel_event.is_set():
+                                    raise InterruptedError("video job cancelled")
+                                piece = min(remaining, len(zeros))
+                                output.writeframes(zeros if piece == len(zeros) else zeros[:piece])
+                                written += piece
+                                remaining -= piece
+                    elif gap < 0:
+                        skip = round(-gap * rate)
+
                 for frame in master.decode(audio):
                     if cancel_event is not None and cancel_event.is_set():
                         raise InterruptedError("video job cancelled")
+                    if skip_track or (max_bytes is not None and written >= max_bytes):
+                        break
                     if first:
+                        # Hold the first frame until the second shows where it really ends.
                         first = False
-                        audio_start = (
-                            frame.pts * frame.time_base
-                            if frame.pts is not None and frame.time_base is not None
-                            else Fraction(str(frame.time or 0))
-                        )
-                        gap = audio_start - video_start
-                        if gap > Fraction(1, 1000):
-                            pad = bytes(round(gap * rate) * sample_bytes)
-                            output.writeframes(pad)
-                            written += len(pad)
-                        elif gap < 0:
-                            skip = round(-gap * rate)
+                        held = frame
+                        continue
+                    if held is not None:
+                        # A trim keeps the whole block that straddles its start but clamps
+                        # that block's time to the start: where it overlaps the next
+                        # block, it began earlier by that much, and that head is dropped.
+                        audio_start = frame_start(held)
+                        if held.sample_rate and frame.pts is not None:
+                            ends_at = frame_start(frame)
+                            began = ends_at - Fraction(held.samples, held.sample_rate)
+                            if began < audio_start - Fraction(1, 1000):
+                                audio_start = began
+                        start_at(audio_start)
+                        if skip_track:
+                            held = None
+                            break
+                        for converted in resampler.resample(held):
+                            write_converted(converted, output)
+                        held = None
                     for converted in resampler.resample(frame):
                         write_converted(converted, output)
-                for converted in resampler.resample(None):
-                    write_converted(converted, output)
+                if (
+                    held is not None
+                    and not skip_track
+                    and (max_bytes is None or written < max_bytes)
+                ):
+                    start_at(frame_start(held))
+                    if not skip_track:
+                        for converted in resampler.resample(held):
+                            write_converted(converted, output)
+                if not skip_track:
+                    for converted in resampler.resample(None):
+                        write_converted(converted, output)
         if written == 0:
             wav.unlink(missing_ok=True)
             return None
         return wav
+
+
+def downmix_note(
+    source: Path,
+    system: SystemCodecs | None = None,
+    *,
+    stream_indices: set[int] | None = None,
+) -> str | None:
+    """The note for a source whose decoded tracks reach ``system``'s AAC encoder with
+    fewer channels than they have (see :meth:`SystemCodecs.wav_layout`); without a
+    helper, as stereo."""
+    import av
+
+    try:
+        with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
+            tracks = [
+                (int(stream.rate or 48000), stream.codec_context.layout.nb_channels)
+                for stream in master.streams
+                if stream.type == "audio"
+                and stream_decodable(stream)
+                and (stream_indices is None or stream.index in stream_indices)
+            ]
+    except (av.FFmpegError, OSError):
+        return None
+    lost = [
+        (channels, layout)
+        for rate, channels in tracks
+        if channels > 2
+        and WAV_LAYOUT_CHANNELS[
+            layout := system.wav_layout(rate, channels) if system is not None else "stereo"
+        ]
+        < channels
+    ]
+    if not lost:
+        return None
+    channels, layout = max(lost)
+    return f"The {channels}-channel audio was mixed down to {layout} on this export route."
+
+
+def decoded_audio_languages(source: Path) -> list[str | None]:
+    """The language of each track :meth:`SystemCodecs._master_audios` decodes, in order:
+    the helper writes its AAC tracks without one (PA-30)."""
+    import av
+
+    try:
+        with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
+            return [
+                stream.metadata.get("language")
+                for stream in master.streams
+                if stream.type == "audio" and stream_decodable(stream)
+            ]
+    except (av.FFmpegError, OSError):
+        return []
+
+
+class _WavWriter:
+    """16-bit PCM WAV; surround layouts get WAVE_FORMAT_EXTENSIBLE with their channel
+    mask, so the helper and FFmpeg read the channels as the layout they are."""
+
+    def __init__(self, path: Path, rate: int, layout: str) -> None:
+        self.path = Path(path)
+        self.rate = int(rate)
+        self.channels = WAV_LAYOUT_CHANNELS[layout]
+        self.mask = WAV_CHANNEL_MASKS.get(layout, 0)
+        self.data = 0
+        self.file = open(self.path, "wb")  # noqa: SIM115 - closed in __exit__
+        self.file.write(self._header())
+
+    def _header(self) -> bytes:
+        align = self.channels * 2
+        rates = struct.pack("<HHIIHH", 0, self.channels, self.rate, self.rate * align, align, 16)
+        if self.mask:
+            body = (
+                struct.pack("<H", 0xFFFE)
+                + rates[2:]
+                + struct.pack("<HHI", 22, 16, self.mask)
+                + _PCM_SUBFORMAT
+            )
+        else:
+            body = struct.pack("<H", 1) + rates[2:]
+        return (
+            b"RIFF"
+            + struct.pack("<I", 4 + 8 + len(body) + 8 + self.data)
+            + b"WAVEfmt "
+            + struct.pack("<I", len(body))
+            + body
+            + b"data"
+            + struct.pack("<I", self.data)
+        )
+
+    def writeframes(self, data: bytes) -> None:
+        self.file.write(data)
+        self.data += len(data)
+
+    def __enter__(self) -> _WavWriter:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        try:
+            self.file.seek(0)
+            self.file.write(self._header())
+        finally:
+            self.file.close()
 
 
 __all__ = [
@@ -1145,7 +1737,9 @@ __all__ = [
     "SYSTEM_ENCODERS",
     "SystemCodecs",
     "SystemCodecsError",
+    "decoded_audio_languages",
     "detect_system_codecs",
+    "downmix_note",
     "frame_from_payload",
     "helper_candidates",
     "payload_from_frame",

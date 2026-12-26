@@ -4,6 +4,7 @@
 import gc
 import os
 import re
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, Mapping, Sequence, Set, Tuple, Union
 
@@ -94,7 +95,9 @@ def convert_state_dict(
     return converted
 
 
-def load_checkpoint_state_dict(path: Union[str, os.PathLike]) -> Dict[str, Any]:
+def load_checkpoint_state_dict(
+    path: Union[str, os.PathLike], *, mmap: bool = False
+) -> Dict[str, Any]:
     """Load a safetensors or PyTorch (.ckpt/.pth/.pt) state dict from disk."""
     p = Path(path)
     if p.suffix == ".safetensors":
@@ -102,7 +105,9 @@ def load_checkpoint_state_dict(path: Union[str, os.PathLike]) -> Dict[str, Any]:
 
     import torch
 
-    loaded = torch.load(str(p), map_location="cpu", weights_only=True)
+    loaded = torch.load(
+        str(p), map_location="cpu", weights_only=True, mmap=mmap and zipfile.is_zipfile(p)
+    )
     if (
         isinstance(loaded, Mapping)
         and "state_dict" in loaded
@@ -144,7 +149,9 @@ def _stream_load_safetensors(
     expected: Mapping[str, mx.array],
     target: mx.Dtype,
     strict: bool,
-) -> Tuple[Dict[str, mx.array], list]:
+    quantized_weights: set[str],
+    bits: int | None,
+) -> Dict[str, mx.array]:
     from safetensors import safe_open
 
     converted: Dict[str, mx.array] = {}
@@ -154,18 +161,36 @@ def _stream_load_safetensors(
             map_pytorch_key(k): (k, tuple(f.get_slice(k).get_shape())) for k in pt_keys
         }
         _, common_keys = _validate_keys_and_shapes(expected, provided_shapes, strict)
+        pending: list[mx.array] = []
         for idx, mlx_key in enumerate(common_keys):
             pt_key, _ = provided_shapes[mlx_key]
             raw = f.get_tensor(pt_key)
             arr = _convert_tensor(pt_key, raw, target)
-            mx.eval(arr)
-            converted[mlx_key] = arr
-            del raw
+            if mlx_key in quantized_weights:
+                weight, scales, biases = mx.quantize(arr, group_size=64, bits=bits)
+                mx.eval(weight, scales, biases)
+                name = mlx_key.removesuffix(".weight")
+                converted.update(
+                    {mlx_key: weight, f"{name}.scales": scales, f"{name}.biases": biases}
+                )
+            elif bits is not None:
+                mx.eval(arr)
+                converted[mlx_key] = arr
+            else:
+                converted[mlx_key] = arr
+                pending.append(arr)
+            del raw, arr
             if (idx + 1) % 32 == 0:
+                if pending:
+                    mx.eval(*pending)
+                    pending.clear()
                 mx.clear_cache()
+        if pending:
+            mx.eval(*pending)
+            pending.clear()
     gc.collect()
     mx.clear_cache()
-    return converted, common_keys
+    return converted
 
 
 def _stream_load_torch_ckpt(
@@ -173,20 +198,27 @@ def _stream_load_torch_ckpt(
     expected: Mapping[str, mx.array],
     target: mx.Dtype,
     strict: bool,
+    mmap: bool,
 ) -> Tuple[Dict[str, mx.array], list]:
-    raw_sd = load_checkpoint_state_dict(path)
+    raw_sd = load_checkpoint_state_dict(path, mmap=mmap)
     provided_shapes = {map_pytorch_key(k): (k, tuple(v.shape)) for k, v in raw_sd.items()}
     _, common_keys = _validate_keys_and_shapes(expected, provided_shapes, strict)
     converted: Dict[str, mx.array] = {}
+    pending: list[mx.array] = []
     for idx, mlx_key in enumerate(common_keys):
         pt_key, _ = provided_shapes[mlx_key]
         raw = raw_sd.pop(pt_key)
         arr = _convert_tensor(pt_key, raw, target)
-        mx.eval(arr)
         converted[mlx_key] = arr
+        pending.append(arr)
         del raw
         if (idx + 1) % 32 == 0:
+            mx.eval(*pending)
+            pending.clear()
             mx.clear_cache()
+    if pending:
+        mx.eval(*pending)
+        pending.clear()
     raw_sd.clear()
     del raw_sd
     gc.collect()
@@ -199,6 +231,9 @@ def load_torch_state_dict(
     state_dict: Union[Mapping[str, Any], str, os.PathLike],
     dtype: Union[str, mx.Dtype] = "float32",
     strict: bool = True,
+    *,
+    quantization_bits: int | None = None,
+    mmap: bool = False,
 ) -> nn.Module:
     target = resolve_dtype(dtype)
     expected = dict(tree_flatten(module.parameters()))
@@ -206,9 +241,41 @@ def load_torch_state_dict(
     if isinstance(state_dict, (str, os.PathLike)):
         p = Path(state_dict)
         if p.suffix == ".safetensors":
-            converted, common_keys = _stream_load_safetensors(p, expected, target, strict)
+            quantized = {}
+            if quantization_bits is not None:
+                # Keep the fused self-attention QKV and compiled cross-attention Q/output
+                # projections in their original arithmetic. Pack the FFN and other linears.
+                suffixes = (
+                    ".ffn.layers.0",
+                    ".ffn.layers.2",
+                    ".self_attn.o",
+                    ".cross_attn.k",
+                    ".cross_attn.v",
+                )
+                for name, layer in module.named_modules():
+                    if isinstance(layer, nn.Linear) and name.endswith(suffixes):
+                        out_dim, in_dim = layer.weight.shape
+                        if in_dim % 64 == 0:
+                            quantized[name] = nn.QuantizedLinear(
+                                in_dim,
+                                out_dim,
+                                bias="bias" in layer,
+                                group_size=64,
+                                bits=quantization_bits,
+                            )
+            converted = _stream_load_safetensors(
+                p,
+                expected,
+                target,
+                strict,
+                {f"{name}.weight" for name in quantized},
+                quantization_bits,
+            )
+            if quantized:
+                module.update_modules(tree_unflatten(list(quantized.items())))
+            common_keys = list(converted)
         else:
-            converted, common_keys = _stream_load_torch_ckpt(p, expected, target, strict)
+            converted, common_keys = _stream_load_torch_ckpt(p, expected, target, strict, mmap)
     else:
         converted = convert_state_dict(state_dict, dtype=target)
         expected_keys = set(expected.keys())

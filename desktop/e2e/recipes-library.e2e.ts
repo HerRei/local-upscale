@@ -178,7 +178,7 @@ test.describe('Recipes library', () => {
     expect((await hostCalls(page, 'delete_recipe')).length).toBe(1);
 
     await row(page, 'Phone photos').click();
-    await sheet.getByRole('button', { name: 'Apply', exact: true }).click();
+    await sheet.getByRole('button', { name: 'Use', exact: true }).click();
     await expect(dialog(page)).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Recipes', exact: true })).toBeFocused();
   });
@@ -212,10 +212,10 @@ test.describe('Recipes library', () => {
     await page.keyboard.press('ArrowUp');
     await expect(rows.first()).toBeFocused();
     // The remaining rows are tab stops too; the actions follow them in order.
-    const apply = dialog(page).getByRole('button', { name: 'Apply', exact: true });
-    for (let i = 0; i < 6 && !(await apply.evaluate((el) => el === document.activeElement)); i++)
+    const use = dialog(page).getByRole('button', { name: 'Use', exact: true });
+    for (let i = 0; i < 6 && !(await use.evaluate((el) => el === document.activeElement)); i++)
       await page.keyboard.press('Tab');
-    await expect(apply).toBeFocused();
+    await expect(use).toBeFocused();
     for (const name of ['Pin', 'Duplicate', 'Rename', 'Delete']) {
       await page.keyboard.press('Tab');
       await expect(dialog(page).getByRole('button', { name, exact: true })).toBeFocused();
@@ -295,7 +295,7 @@ test.describe('Workflows', () => {
     page,
   }) => {
     await openApp(page, empty);
-    await page.getByRole('button', { name: 'or start from a workflow…' }).click();
+    await page.getByRole('button', { name: 'Start from a workflow…' }).click();
     const sheet = dialog(page);
     await expect(sheet.getByRole('button', { name: /^Recommended/ })).toHaveAttribute(
       'aria-pressed',
@@ -304,12 +304,12 @@ test.describe('Workflows', () => {
     await row(page, 'Old scan').click();
     await sheet.getByRole('button', { name: 'Use workflow' }).click();
     await expect(dialog(page)).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'or start from a workflow…' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Start from a workflow…' })).toBeVisible();
     await showPane(page, 'enhance');
     await expect(page.getByRole('radio', { name: '2×' })).toBeChecked();
     await expect(
-      page.getByRole('group', { name: 'Preset' }).getByRole('button', { name: 'Quick' }),
-    ).toHaveAttribute('aria-pressed', 'true');
+      page.getByRole('radiogroup', { name: 'Preset' }).getByRole('radio', { name: 'Quick' }),
+    ).toHaveAttribute('aria-checked', 'true');
     expect((await hostCalls(page, 'start_job')).length).toBe(0);
   });
 });
@@ -345,7 +345,7 @@ test.describe('Edit recipes', () => {
     expect(
       await detail.evaluate((element) => element.scrollHeight > element.clientHeight + 1),
     ).toBe(false);
-    for (const name of ['Apply', 'Unpin']) {
+    for (const name of ['Use', 'Unpin']) {
       const button = (await detail.getByRole('button', { name, exact: true }).boundingBox())!;
       const pane = (await detail.boundingBox())!;
       expect(button.y + button.height).toBeLessThanOrEqual(pane.y + pane.height);

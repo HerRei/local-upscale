@@ -1,10 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, openUpscalerLibrary, showPane } from './app';
 import { empty, glass, photoTimes, ready, upscale, withEdits, withOutputs } from './fixtures';
 import { emit, failDownload, finishDownload, hostCalls, progressDownload } from './fake-host';
 
 const mediaTabs = (page: Page) => page.getByRole('tablist', { name: 'Media' });
-const mainTabs = (page: Page) => page.getByRole('tablist', { name: 'Main pane' });
 const tick = (page: Page, label: string) => page.getByRole('checkbox', { name: label });
 
 test.describe('Inputs and Outputs tabs', () => {
@@ -49,7 +48,7 @@ test.describe('Inputs and Outputs tabs', () => {
     await expect(outputs.getByText('512 × 320 · PNG · 48 s')).toBeVisible();
     await expect(outputs.getByText('Quick · 4× · PNG · 31 s')).toBeVisible();
     await expect(
-      page.getByRole('button', { name: 'Show FLUX.2 klein 4B, Alpine lake 1.jpg' }).first(),
+      page.getByRole('button', { name: /^Show FLUX\.2 klein 4B\b.*Alpine lake 1\.jpg$/ }).first(),
     ).toHaveAttribute('title', 'Show this result\nMake it dusk');
     await tick(page, 'Original, Alpine lake 1.jpg').check();
     await edits.first().check();
@@ -103,14 +102,14 @@ test.describe('Inputs and Outputs tabs', () => {
   }) => {
     await openApp(page, withEdits);
     await mediaTabs(page).getByRole('tab', { name: 'Outputs 3' }).click();
-    const row = page.getByRole('button', { name: 'Show SPAN ×4, Alpine lake 1.jpg' });
+    const row = page.getByRole('button', { name: /^Show SPAN ×4\b.*Alpine lake 1\.jpg$/ });
     await row.click();
     await expect(row.locator('xpath=..')).toHaveClass(/selected/);
     await expect(page.locator('.result-image')).toBeVisible();
     await expect(page.locator('.divider-labels')).toContainText('SPAN ×4');
     await expect(page.getByText(/of 4 chosen/)).toHaveCount(0);
     const edit = page
-      .getByRole('button', { name: 'Show FLUX.2 klein 4B, Alpine lake 1.jpg' })
+      .getByRole('button', { name: /^Show FLUX\.2 klein 4B\b.*Alpine lake 1\.jpg$/ })
       .first();
     await tick(page, 'FLUX.2 klein 4B, Alpine lake 1.jpg').first().click();
     await expect(page.getByText(/^1 of 4 chosen/)).toBeVisible();
@@ -122,7 +121,7 @@ test.describe('Inputs and Outputs tabs', () => {
 
   test('both tabs have an empty state', async ({ page }) => {
     await openApp(page, empty);
-    await expect(page.getByText('Add media to begin')).toBeVisible();
+    await expect(page.getByText('No files yet')).toBeVisible();
     await mediaTabs(page)
       .getByRole('tab', { name: /^Outputs/ })
       .click();
@@ -155,36 +154,34 @@ test.describe('Compare', () => {
     page,
   }) => {
     await openOutputs(page);
-    const compareTab = mainTabs(page).getByRole('tab', { name: 'Compare' });
-    const previewTab = mainTabs(page).getByRole('tab', { name: 'Preview' });
-    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
-    await expect(compareTab).toBeDisabled();
+    await expect(page.getByRole('tablist', { name: 'Main pane' })).toHaveCount(0);
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
+    await expect(page.getByText('Tick two to compare')).toBeVisible();
     await tick(page, span).check();
     await expect(slots(page)).toHaveCount(0);
     await expect(page.getByRole('button', { name: /^Compare these/ })).toHaveCount(0);
-    await expect(compareTab).toBeDisabled();
+    await expect(page.getByText('Tick two to compare')).toBeVisible();
     await tick(page, hat).check();
     await expect(page.getByText('2 of 4 chosen')).toBeVisible();
     // Two picks offer the button, and the centre stays on the preview until opened.
     await expect(page.getByRole('button', { name: 'Compare these 2' })).toBeVisible();
-    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
-    await expect(compareTab).toHaveAttribute('aria-selected', 'false');
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
     await expect(page.getByRole('slider')).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Compare these 2' }).click();
-    await expect(compareTab).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.compare-pane')).toBeVisible();
     await expect(page.getByRole('button', { name: /^Compare these/ })).toHaveCount(0);
-    await previewTab.click();
-    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
+    await page.getByRole('button', { name: 'Done' }).click();
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Compare these 2' })).toBeVisible();
 
     await page.getByRole('button', { name: 'Compare these 2' }).click();
     await page.keyboard.press('Escape');
-    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
     await page.getByRole('button', { name: 'Compare these 2' }).click();
     await tick(page, hat).uncheck();
-    await expect(previewTab).toHaveAttribute('aria-selected', 'true');
-    await expect(compareTab).toBeDisabled();
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
+    await expect(page.getByText('Tick two to compare')).toBeVisible();
     await expect(page.getByText('1 of 4 chosen')).toBeVisible();
   });
 
@@ -195,10 +192,7 @@ test.describe('Compare', () => {
     await expect(page.getByText('2 of 4 chosen')).toBeVisible();
     await page.getByRole('button', { name: 'Compare these 2' }).click();
 
-    await expect(mainTabs(page).getByRole('tab', { name: 'Compare' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
+    await expect(page.locator('.compare-pane')).toBeVisible();
     await expect(
       page.getByRole('slider', { name: /Divider between slot 1 and slot 2/ }),
     ).toBeVisible();
@@ -238,6 +232,13 @@ test.describe('Compare', () => {
     await expect(page.getByRole('slider')).toHaveCount(0);
     await expect(slots(page)).toHaveCount(3);
 
+    // W-19 starts with the Media list hidden below 1100 px when Compare opens with 3+ slots.
+    const mediaBtn = page
+      .locator('.compare-pane')
+      .getByRole('button', { name: 'Media', exact: true });
+    if ((await mediaBtn.count()) > 0 && (await mediaBtn.getAttribute('aria-pressed')) === 'false')
+      await mediaBtn.click();
+
     await mediaTabs(page)
       .getByRole('tab', { name: /^Outputs/ })
       .click();
@@ -252,18 +253,15 @@ test.describe('Compare', () => {
     for (const label of [original, span, hat]) await tick(page, label).check();
     await page.getByRole('button', { name: 'Compare these 3' }).click();
 
-    await page.getByRole('button', { name: 'Remove SPAN ×4 from the compare' }).click();
+    await page.getByRole('button', { name: 'Remove SPAN ×4 from Compare' }).click();
     await expect(slots(page)).toHaveCount(2);
-    await page.getByRole('button', { name: 'Remove HAT-S ×4 from the compare' }).click();
-    await expect(mainTabs(page).getByRole('tab', { name: 'Preview' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
-    await expect(mainTabs(page).getByRole('tab', { name: 'Compare' })).toBeDisabled();
+    await page.getByRole('button', { name: 'Remove HAT-S ×4 from Compare' }).click();
+    await expect(page.locator('.compare-pane')).toHaveCount(0);
     await expect(slots(page)).toHaveCount(0);
     await mediaTabs(page)
       .getByRole('tab', { name: /^Outputs/ })
       .click();
+    await expect(page.getByText('Tick two to compare')).toBeVisible();
     await expect(page.getByText('1 of 4 chosen')).toBeVisible();
   });
 });
@@ -317,14 +315,13 @@ test.describe('Help buttons', () => {
     const tip = page.getByRole('button', { name: 'About Compare' });
     await tip.click();
     await expectShown(page, 'About Compare');
-    await page.mouse.move(0, 0);
-    await tip.focus();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveCount(0);
-    await tip.blur();
-    await page.keyboard.press('Tab');
     await tip.focus();
+    await page.keyboard.press('?');
     await expectShown(page, 'About Compare');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveCount(0);
   });
 
   test('the ? next to Try others shows its text inside the Plan sheet', async ({ page }) => {
@@ -340,27 +337,30 @@ test.describe('Clear', () => {
   test('asks first, Cancel and Escape keep the list, Clear empties it', async ({ page }) => {
     await openApp(page, withOutputs);
     await showPane(page, 'media');
-    const clear = page.getByRole('button', { name: 'Clear', exact: true });
+    const openClear = async () => {
+      await page.getByRole('button', { name: 'More media actions' }).click();
+      await page.getByRole('menuitem', { name: 'Clear', exact: true }).click();
+    };
     const dialog = page.getByRole('dialog');
-    await clear.click();
+    await openClear();
     await expect(dialog).toContainText('Clear all 2 items from the list?');
     await expect(dialog).toContainText('not deleted');
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(dialog).toHaveCount(0);
     expect(await hostCalls(page, 'clear_media')).toHaveLength(0);
-    await clear.click();
+    await openClear();
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     expect(await hostCalls(page, 'clear_media')).toHaveLength(0);
     await page.getByText('Alpine lake 2.jpg').first().waitFor();
-    await clear.click();
+    await openClear();
     await dialog.getByRole('button', { name: 'Clear', exact: true }).click();
     await expect(dialog).toHaveCount(0);
     await expect.poll(async () => (await hostCalls(page, 'clear_media')).length).toBe(1);
-    await expect(page.getByText('Add media to begin')).toBeVisible();
+    await expect(page.getByText('No files yet')).toBeVisible();
   });
 
-  test('Unpick all drops the picks without asking, Clear empties the Outputs list after asking', async ({
+  test('Unpick all drops the picks without asking, Clear list empties the Outputs list after asking', async ({
     page,
   }) => {
     await openApp(page, withOutputs);
@@ -372,13 +372,15 @@ test.describe('Clear', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByText(/of 4 chosen/)).toHaveCount(0);
     expect(await hostCalls(page, 'clear_results')).toHaveLength(0);
-    await page.getByRole('button', { name: 'Clear', exact: true }).click();
+    await page.getByRole('button', { name: 'More output actions' }).click();
+    await page.getByRole('menuitem', { name: 'Clear list', exact: true }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toContainText('Clear all 4 outputs from the list?');
     await expect(dialog).toContainText('The files stay in their folders');
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     expect(await hostCalls(page, 'clear_results')).toHaveLength(0);
-    await page.getByRole('button', { name: 'Clear', exact: true }).click();
+    await page.getByRole('button', { name: 'More output actions' }).click();
+    await page.getByRole('menuitem', { name: 'Clear list', exact: true }).click();
     await dialog.getByRole('button', { name: 'Clear', exact: true }).click();
     await expect.poll(async () => (await hostCalls(page, 'clear_results')).length).toBe(1);
   });
@@ -490,11 +492,11 @@ test.describe('the WindowSeat sizes', () => {
     await emit(page, 'native-menu-action', 'view.models');
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }).click();
-    const familyRow = library.getByRole('button', { name: /^WindowSeat\s*3 quantisations/ });
+    const familyRow = library.getByRole('button', { name: /^WindowSeat\s*3 sizes/ });
     await expect(familyRow).toBeVisible();
     await expect(familyRow).toContainText('Installed');
     await familyRow.click();
-    const quants = library.getByRole('list', { name: 'Quantisations' });
+    const quants = library.getByRole('list', { name: 'Sizes of this model' });
     const sizes = ['Small', 'Medium', 'Large'].map((name) =>
       quants.getByRole('button', { name: new RegExp(`^${name}, Q\\d`) }),
     );
@@ -509,9 +511,10 @@ test.describe('the WindowSeat sizes', () => {
         );
     for (const size of sizes) {
       await size.click();
-      await expect(library.getByLabel('Model details').getByRole('heading')).toContainText(
-        'WindowSeat · Q',
+      await expect(library.getByLabel('Model details').getByRole('heading')).toHaveText(
+        'WindowSeat',
       );
+      await expect(size).toHaveAttribute('aria-current', 'true');
       expect(await cutIn(library.locator('.row').filter({ hasText: 'Labs' }))).toEqual([]);
       expect(await cutIn(library.getByLabel('Model details'))).toEqual([]);
     }
@@ -543,30 +546,30 @@ test.describe('Model library examples', () => {
     expect(large).toEqual(small);
     // Three segments: the model's own picture and the other size, in place.
     const switchGroup = library.getByRole('radiogroup', { name: 'Example picture' });
-    await expect(switchGroup.getByRole('radio')).toHaveText(['Before', 'Large', 'Small']);
+    await expect(switchGroup.getByRole('radio')).toHaveText(['Original', 'Large', 'Small']);
     await switchGroup.getByRole('radio', { name: 'Small' }).click();
-    await expect(frame.locator('img')).toHaveAttribute('src', /hat-s-x4-after/);
+    await expect(frame.locator('img.example-after-img')).toHaveAttribute('src', /hat-s-x4-after/);
     expect(await frame.boundingBox()).toEqual(small);
   });
 
-  test('DDColor flips between Whole and Detail and Before holds in both', async ({ page }) => {
+  test('DDColor flips between Whole and Detail and Original holds in both', async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 700 });
     await openApp(page, ready);
     const library = await openLibrary(page, /^Fix noise, blur, JPEG, colour/);
     await library.getByRole('button', { name: /^DDColor/ }).click();
-    const picture = library.locator('.example-frame img');
+    const picture = library.locator('.example-frame img.example-after-img');
     await expect(picture).toHaveAttribute('src', /ddcolor-modelscope-whole-after/);
     const views = library.getByRole('radiogroup', { name: 'View' });
     await views.getByRole('radio', { name: 'Detail' }).click();
     await expect(picture).toHaveAttribute('src', /ddcolor-modelscope-after/);
-    // Press and hold shows Before, in the detail and in the whole picture.
+    // Press and hold away from the split handle shows Original, in the detail and in the whole picture.
     const box = (await library.locator('.example-frame').boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.5);
     await page.mouse.down();
     await expect(picture).toHaveAttribute('src', /colour-before/);
     await page.mouse.up();
     await views.getByRole('radio', { name: 'Whole' }).click();
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.5);
     await page.mouse.down();
     await expect(picture).toHaveAttribute('src', /colour-whole-before/);
     await page.mouse.up();
@@ -631,14 +634,17 @@ test.describe('Model library examples', () => {
     const library = await openLibrary(page, /^Video/);
     await library.getByRole('button', { name: /^SeedVR2-3B/ }).click();
     await library
-      .getByRole('list', { name: 'Quantisations' })
+      .getByRole('list', { name: 'Sizes of this model' })
       .getByRole('button', { name: /^Full detail/ })
       .click();
-    await expect(library.getByRole('heading', { name: 'SeedVR2-3B — Labs' })).toBeVisible();
-    await expect(library.locator('.example-frame img')).toHaveAttribute('src', /seedvr2-3b-after/);
+    await expect(library.getByRole('heading', { name: 'SeedVR2-3B' })).toBeVisible();
+    await expect(library.locator('.example-frame img.example-after-img')).toHaveAttribute(
+      'src',
+      /seedvr2-3b-after/,
+    );
     await expect(library.getByRole('button', { name: 'About this picture' })).toBeVisible();
-    await library.getByRole('button', { name: /^FlashVSR/ }).click();
-    await expect(library.locator('.example-frame img')).toHaveAttribute(
+    await library.getByRole('button', { name: /^FlashVSR v1\.1\b/ }).click();
+    await expect(library.locator('.example-frame img.example-after-img')).toHaveAttribute(
       'src',
       /flashvsr-v11-after/,
     );
@@ -646,7 +652,7 @@ test.describe('Model library examples', () => {
     await library.getByRole('button', { name: /^Edit with a prompt/ }).click();
     await library.getByRole('button', { name: /^Mage-Flow-Edit-Turbo/ }).click();
     await expect(library.getByRole('heading', { name: /^Mage-Flow-Edit-Turbo/ })).toBeVisible();
-    await expect(library.locator('.example-frame img')).toHaveAttribute(
+    await expect(library.locator('.example-frame img.example-after-img')).toHaveAttribute(
       'src',
       /mage-flow-edit-turbo-q6-k-after/,
     );
@@ -678,7 +684,7 @@ test.describe('Model library times and sizes', () => {
     const library = await openLibrary(page, /^Upscale photos/);
     const measured = library.getByRole('button', { name: /^RealPLKSR ×4 NomosWebPhoto/ });
     await expect(measured.locator('.time b')).toHaveText('≈ 25 s');
-    await expect(measured.locator('.time span').first()).toHaveText('measured here');
+    await expect(measured.locator('.time span').first()).toHaveText('measured');
     const estimated = library.getByRole('button', { name: /^HAT-L ×4 ImageNet/ });
     await expect(estimated.locator('.time b')).toHaveText('≈ 2 min');
     await expect(estimated.locator('.time span').first()).toHaveText('estimate');
@@ -732,14 +738,35 @@ test.describe('Model library times and sizes', () => {
     const library = await openLibrary(page, /^Video/);
     const row = library.getByRole('button', { name: /^FlashVSR v1\.1/ });
     await expect(row.locator('.time b')).toHaveText('≈ 1.4 s');
-    await expect(row.locator('.time span').first()).toHaveText('per frame');
+    await expect(row.locator('.time span').first()).toHaveText('per frame · measured');
     await row.click();
     await expect(library.getByLabel('Model details')).toContainText(
       'per frame · 480 × 270 to 1080p',
     );
   });
 
-  test('Tab goes from the switch to About this picture, the two size lines, then the license link', async ({
+  test('the details show the whole time line, rough estimate included (GUI round 2, #20)', async ({
+    page,
+  }) => {
+    await openApp(page, { ...ready, videoEngines: ['spandrel_image', 'flashvsr'] });
+    const library = await openLibrary(page, /^Video/);
+    await library.getByRole('button', { name: /^FlashVSR v1\.1/ }).click();
+    const fact = library
+      .getByLabel('Model details')
+      .locator('.facts > div')
+      .filter({ has: page.locator('dt', { hasText: 'Time here' }) });
+    const line = fact.locator('dd small');
+    await expect(line).toHaveText('1080p target · per frame · estimate');
+    // It wraps inside its cell instead of losing "estimate" to an ellipsis.
+    const fits = await line.evaluate((small) => {
+      const cell = small.closest('dd')!.getBoundingClientRect();
+      const box = small.getBoundingClientRect();
+      return small.scrollWidth <= small.clientWidth && box.right <= cell.right + 0.5;
+    });
+    expect(fits).toBe(true);
+  });
+
+  test('Tab goes from the switch to About this picture, the size controls, then the license link', async ({
     page,
   }) => {
     await openApp(page, { ...ready, relativeTime: {} });
@@ -748,21 +775,21 @@ test.describe('Model library times and sizes', () => {
     const group = library.getByRole('radiogroup', { name: 'Example picture' });
     await group.getByRole('radio', { name: 'Small' }).focus();
     const order: string[] = [];
-    for (let step = 0; step < 4; step += 1) {
+    for (let step = 0; step < 8; step += 1) {
       await page.keyboard.press('Tab');
-      order.push(
-        await page.evaluate(() => {
-          const element = document.activeElement as HTMLElement;
-          return element.getAttribute('aria-label') ?? element.textContent ?? '';
-        }),
-      );
+      const label = await page.evaluate(() => {
+        const element = document.activeElement as HTMLElement;
+        return element.getAttribute('aria-label') ?? element.textContent ?? '';
+      });
+      order.push(label);
+      if (label === 'Apache-2.0 ↗') break;
     }
-    expect(order).toEqual([
-      'About this picture',
-      'Small, HAT-S ×4, 81 MB, shown',
-      'Large, HAT-L ×4 ImageNet, 166 MB',
-      'Apache-2.0 ↗',
-    ]);
+    expect(order[0]).toBe('About this picture');
+    expect(order[order.length - 1]).toBe('Apache-2.0 ↗');
+    const sizeLabels = order.filter((label) => /^(Small|Large), HAT-/.test(label));
+    expect(sizeLabels).toHaveLength(2);
+    expect(sizeLabels[0]).toMatch(/^Small, HAT-S ×4, (?:Download )?81 MB, .*shown$/);
+    expect(sizeLabels[1]).toMatch(/^Large, HAT-L ×4 ImageNet, (?:Download )?166 MB/);
     // Enter selects the other size.
     await page.keyboard.press('Shift+Tab');
     await page.keyboard.press('Enter');
@@ -798,5 +825,169 @@ test.describe('Model library times and sizes', () => {
     expect((await frame.boundingBox())?.y).toBe(first?.y);
     const role = library.locator('.detail .title-block .role');
     expect(await role.evaluate((node) => node.getBoundingClientRect().height)).toBeLessThan(20);
+  });
+});
+
+test.describe('Coming soon models', () => {
+  const COMING_SOON_TIP =
+    'Not released yet. A model ships in a later update only if it beats what LocalSR uses today in a blind test. The licence shown is the planned one.';
+
+  test('a coming-soon model can be read but not downloaded', async ({ page }) => {
+    await openApp(page, {
+      ...ready,
+      expectedSizeBytes: { localsr_colour_v2: 240_000_000 },
+    });
+    await showPane(page, 'enhance');
+    await openUpscalerLibrary(page);
+    const library = page.getByRole('dialog', { name: 'Model library' });
+
+    // Never in For this job.
+    await expect(library.getByRole('button', { name: /^For this job/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(library.getByLabel('Models').locator('.row.soon')).toHaveCount(0);
+
+    await library.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }).click();
+    const list = library.getByLabel('Models');
+    const soonHead = list.locator('.list-head', { hasText: 'Coming soon' });
+    await expect(soonHead).toBeVisible();
+
+    await soonHead.getByRole('button', { name: 'About Coming soon' }).click();
+    const tip = page.getByRole('tooltip').filter({ visible: true });
+    await expect(tip).toHaveText(COMING_SOON_TIP);
+    await page.keyboard.press('Escape');
+    await expect(tip).toHaveCount(0);
+
+    const fixToggle = soonHead.getByRole('button', { name: /^Coming soon/ });
+    await expect(fixToggle).toHaveAttribute('aria-expanded', 'false');
+    await fixToggle.click();
+    await expect(fixToggle).toHaveAttribute('aria-expanded', 'true');
+
+    const row = list.getByRole('button', { name: 'LocalSR Colour v2, coming soon' });
+    await row.scrollIntoViewIfNeeded();
+    await expect(row).toContainText('Coming soon');
+    await expect(row.locator('.pill.soon')).toHaveCount(0);
+    await expect(row.locator('.pills .pill')).toHaveText('Planned licence: PolyForm Shield 1.0.0');
+    await expect(row.locator('.time')).toHaveCount(0);
+
+    // Click and keyboard selection both open the stand-in details pane with no download/use button.
+    await row.click();
+    const detail = library.getByLabel('Model details');
+    await expect(detail.getByRole('heading', { name: 'LocalSR Colour v2' })).toBeVisible();
+    await expect(detail.locator('.title-line .pill.soon')).toHaveText('Soon');
+    await expect(detail.getByText('Status')).toBeVisible();
+    await expect(detail.getByText('Coming soon')).toBeVisible();
+    await expect(detail.getByText('about 240 MB')).toBeVisible();
+    await expect(detail.getByText('PolyForm-Shield-1.0.0')).toHaveCount(0);
+    await expect(detail.getByText('Planned licence')).toBeVisible();
+    await expect(detail.getByText('PolyForm Shield 1.0.0', { exact: true })).toBeVisible();
+    await expect(detail.getByText('By')).toBeVisible();
+    await expect(detail.getByRole('button', { name: /^Download/ })).toHaveCount(0);
+    await expect(detail.getByRole('button', { name: 'Use for this job' })).toHaveCount(0);
+    await expect(detail.getByRole('button', { name: 'Try on this photo' })).toHaveCount(0);
+
+    await detail.getByRole('button', { name: 'About Status' }).click();
+    await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveText(COMING_SOON_TIP);
+    await page.keyboard.press('Escape');
+
+    // Keyboard Enter/Space on another stand-in selects it.
+    const astro = list.getByRole('button', { name: 'LocalSR Astro Deconvolution, coming soon' });
+    await astro.focus();
+    await page.keyboard.press('Enter');
+    await expect(
+      detail.getByRole('heading', { name: 'LocalSR Astro Deconvolution' }),
+    ).toBeVisible();
+    await expect(detail.getByText('Size')).toHaveCount(0);
+
+    // Stand-ins appear under Coming soon in every catalog group, never in Installed or Your own file.
+    for (const group of [
+      /^Upscale photos/,
+      /^Illustration/,
+      /^Video \(Labs\)/,
+      /^Audio/,
+      /^Edit with a prompt/,
+    ]) {
+      await library.getByRole('button', { name: group }).click();
+      const head = list.locator('.list-head', { hasText: 'Coming soon' });
+      await expect(head).toBeVisible();
+      const groupToggle = head.getByRole('button', { name: /^Coming soon/ });
+      if ((await groupToggle.getAttribute('aria-expanded')) === 'false') {
+        await groupToggle.click();
+      }
+      expect(await list.locator('.row.soon').count()).toBeGreaterThan(0);
+    }
+    for (const group of [/^Installed/, /^Your own file/]) {
+      await library.getByRole('button', { name: group }).click();
+      await expect(list.locator('.row.soon')).toHaveCount(0);
+    }
+  });
+
+  test('coming-soon library @visual', async ({ page }) => {
+    await openApp(page, {
+      ...ready,
+      expectedSizeBytes: { localsr_colour_v2: 240_000_000 },
+    });
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }).click();
+    const soonToggle = library.getByLabel('Models').getByRole('button', { name: /^Coming soon/ });
+    if ((await soonToggle.getAttribute('aria-expanded')) === 'false') {
+      await soonToggle.click();
+    }
+    const row = library.getByRole('button', { name: 'LocalSR Colour v2, coming soon' });
+    await row.scrollIntoViewIfNeeded();
+    await row.click();
+    await expect(
+      library.getByLabel('Model details').getByRole('heading', { name: 'LocalSR Colour v2' }),
+    ).toBeVisible();
+    await page.mouse.move(0, 0);
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await Promise.all([...document.images].map((img) => img.decode().catch(() => {})));
+    });
+    await expect(page).toHaveScreenshot('library-coming-soon.png');
+  });
+});
+
+test.describe('Library wording W-03', () => {
+  test('shows PolyForm Shield commercial-use note, Faces finder size, and enables too-heavy download', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...ready,
+      installed: [...(ready.installed ?? []), 'localsr_faces_x1'],
+    });
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Installed/ }).click();
+    await library.getByRole('button', { name: /^LocalSR Faces/ }).click();
+
+    const detail = library.getByLabel('Model details');
+    await expect(detail.getByText('69 MB + 3.8 MB face finder')).toBeVisible();
+    await expect(
+      detail.getByText('Allowed, except in a product that competes with LocalSR'),
+    ).toBeVisible();
+    await detail.getByRole('button', { name: 'About Commercial use' }).click();
+    await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveText(
+      'PolyForm Shield lets you use the model and its results, also for paid work, but not to build a competing upscaler or restorer.',
+    );
+    await page.keyboard.press('Escape');
+    expect(await detail.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+
+    // Too-heavy model size: Download stays enabled with explanatory title, Use stays disabled.
+    await openApp(page, { ...ready, memoryGb: 1 });
+    await showPane(page, 'enhance');
+    await openUpscalerLibrary(page);
+    const heavyLibrary = page.getByRole('dialog', { name: 'Model library' });
+    await heavyLibrary.getByRole('button', { name: /^HAT-L ×4 ImageNet/ }).click();
+    const heavyDetail = heavyLibrary.getByLabel('Model details');
+    const dlBtn = heavyDetail.getByRole('button', { name: 'Download 166 MB', exact: true });
+    await expect(dlBtn).toBeEnabled();
+    await expect(dlBtn).toHaveAttribute(
+      'title',
+      'Too heavy for this computer. You can still download it, for example to move it to another one.',
+    );
+    await expect(heavyDetail.getByRole('button', { name: 'Use for this job' })).toBeDisabled();
   });
 });

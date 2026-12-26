@@ -1,7 +1,9 @@
 pub mod app_archive_engine;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod appimage_gstreamer;
 mod autopilot;
+mod awake_clock;
+mod benchmark_speeds;
 mod cache_cleanup;
 mod cancellation;
 mod catalog;
@@ -12,6 +14,19 @@ mod crash_reports;
 mod crop_trace;
 mod database;
 mod dereflect;
+#[cfg(feature = "devdiag")]
+mod devdiag;
+mod device_identity;
+#[cfg(not(feature = "devdiag"))]
+mod devdiag {
+    macro_rules! record {
+        ($kind:expr, $id:expr $(,)?) => {{}};
+        ($kind:expr, $id:expr, $($key:expr => $val:expr),+ $(,)?) => {{}};
+    }
+    pub(crate) use record;
+}
+#[cfg(any(target_os = "linux", test))]
+mod diagnostics;
 mod disk_room;
 mod distribution;
 mod downloads;
@@ -21,12 +36,18 @@ mod engine_files;
 mod engine_manager;
 mod engine_payload;
 mod error;
+mod estimate;
 mod found_marks;
 mod free_space;
 mod gpu_notice;
 mod grants;
 mod hand_off;
 mod headless_smoke;
+#[cfg(test)]
+mod host_contracts_a_tests;
+#[cfg(test)]
+mod host_contracts_b_tests;
+mod host_open;
 mod integrations;
 mod job_plan;
 mod launch;
@@ -39,37 +60,56 @@ mod model_speeds;
 mod model_storage;
 mod name_pattern;
 mod native_menu;
+mod native_strings;
 mod output_names;
 mod patch_preview;
 mod paths;
+#[cfg(test)]
+mod perf_bench;
+mod photo_plan;
 mod pipe_lines;
 mod plugin_token;
 mod portable_copy;
 mod preview_cache;
 mod process_priority;
 mod process_tree;
+mod profile_lock;
 mod programs;
 mod protocol;
 mod queue_timing;
+mod reference_copies;
 mod regular_file;
 mod repair_mask;
 mod results;
 mod run_report;
 mod scan_check;
+mod sequence_proxy;
 mod settings;
+mod shared_files;
+mod snapshot_changes;
+mod speed_modes;
+mod speed_probe;
+mod speeds;
+mod stamps_find;
 mod state;
 mod stay_awake;
 mod step_results;
 mod steps;
 mod system_accent;
+mod system_dir;
 mod target_size;
+#[cfg(test)]
+mod test_sparse;
 mod text_detect;
+mod thumbnail;
+mod trash;
 mod tray;
 mod types;
 mod update_storage;
 mod updates;
 mod verified_dir;
 mod video_preview;
+mod webview_recovery;
 mod worker;
 
 use std::{
@@ -78,7 +118,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use launch::{ImmediateAction, LaunchIntent, LaunchPolicy, ParsedLaunch};
@@ -89,6 +129,57 @@ pub(crate) fn compiled_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
+#[cfg(any(all(target_os = "windows", feature = "devdiag"), test))]
+const WRY_DEFAULT_WEBVIEW2_BROWSER_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
+
+#[cfg(any(all(target_os = "windows", feature = "devdiag"), test))]
+fn resolve_devdiag_webview2_browser_args(
+    devdiag_env: Option<&str>,
+    existing: Option<&str>,
+    env_args: Option<&str>,
+) -> Option<String> {
+    if devdiag_env.map(str::trim) != Some("1") {
+        return None;
+    }
+    let extra = env_args.map(str::trim).filter(|value| !value.is_empty())?;
+    let base = existing
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(WRY_DEFAULT_WEBVIEW2_BROWSER_ARGS);
+    Some(format!("{base} {extra}"))
+}
+
+/// WebView2 Runtime 150+ ignores `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` in elevated host
+/// processes (including GitHub Actions' `runneradmin`), which drops Edge WebDriver's
+/// `--remote-debugging-port`. In `devdiag` Windows builds only, when `LOCALSR_DEVDIAG=1`,
+/// forward that variable through `WindowConfig.additional_browser_args` (WebView2's COM API
+/// option, which survives elevation) while keeping wry's default flags. Non-`devdiag`
+/// release builds never compile or apply this.
+#[cfg(any(all(target_os = "windows", feature = "devdiag"), test))]
+fn apply_devdiag_webview2_browser_args(
+    windows: &mut [tauri::utils::config::WindowConfig],
+    devdiag_env: Option<&str>,
+    env_args: Option<&str>,
+) {
+    #[cfg(all(target_os = "windows", feature = "devdiag"))]
+    {
+        for window in windows {
+            if let Some(merged) = resolve_devdiag_webview2_browser_args(
+                devdiag_env,
+                window.additional_browser_args.as_deref(),
+                env_args,
+            ) {
+                window.additional_browser_args = Some(merged);
+            }
+        }
+    }
+    #[cfg(not(all(target_os = "windows", feature = "devdiag")))]
+    {
+        let _ = (windows, devdiag_env, env_args);
+    }
+}
+
 /// The compiled context, with Tauri's own app folders in a portable copy's data folder: on
 /// Windows and Linux they hold the window's web data (WebView2's and WebKitGTK's profile).
 /// WKWebView keeps its data in the account's Library whatever the folders are.
@@ -97,6 +188,16 @@ fn app_context() -> tauri::Context<tauri::Wry> {
     if let Some(copy) = portable_copy::current().filter(|copy| copy.writable()) {
         context.config_mut().app.app_directories_override = Some(
             tauri::utils::config::AppDirectoriesOverride::Root(copy.webview_root()),
+        );
+    }
+    #[cfg(all(target_os = "windows", feature = "devdiag"))]
+    {
+        let devdiag_env = env::var("LOCALSR_DEVDIAG").ok();
+        let webview2_args = env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
+        apply_devdiag_webview2_browser_args(
+            &mut context.config_mut().app.windows,
+            devdiag_env.as_deref(),
+            webview2_args.as_deref(),
         );
     }
     context
@@ -206,16 +307,19 @@ pub fn run() {
     }
 
     crash_reports::install_hook();
-    let mut token_problem = None;
+    let mut early_notices = Vec::new();
     if let Ok(paths) = paths::AppPaths::discover() {
         let enabled = settings::load(&paths).0.crash_reports;
         crash_reports::configure_hook(&paths, enabled);
         crash_reports::cleanup(&paths);
+        // After the window crashed in a loop: this start draws no colour glyphs.
+        #[cfg(target_os = "linux")]
+        early_notices.extend(webview_recovery::apply_safe_start(&paths.next_root));
         // The plugins copy this token into their run files (`plugin_token.rs`); without it
         // they cannot work, which the window says once.
         if paths.portable_copy.is_none() {
             if let Err(error) = plugin_token::ensure(&paths.next_root) {
-                token_problem = Some(format!(
+                early_notices.push(format!(
                     "LocalSR could not make the key its Lightroom and Photoshop plugins use, in {}: {error}. The plugins will report a missing key until it can.",
                     paths.next_root.display()
                 ));
@@ -241,7 +345,7 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     macos_window::disable_state_restoration("com.localsr.desktop.next");
 
-    let application = match build_application(initial_args, cwd, parsed.smoke_test, token_problem) {
+    let application = match build_application(initial_args, cwd, parsed.smoke_test, early_notices) {
         Ok(application) => application,
         Err(error) if hand_off::is_hand_off_failure(&error) => {
             recover_from_failed_hand_off(&error, restarted)
@@ -250,6 +354,11 @@ pub fn run() {
     };
 
     application.run(|app, event| {
+        if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
+            if !matches!(code, Some(tauri::RESTART_EXIT_CODE)) && !request_quit(app, *code) {
+                api.prevent_exit();
+            }
+        }
         if matches!(&event, tauri::RunEvent::Exit) {
             let state = app.state::<Arc<AppState>>();
             let _ = step_results::release(&state);
@@ -262,6 +371,7 @@ pub fn run() {
             {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
+            worker::tidy_after_shutdown(&state);
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             if let Ok(mut server) = state.media_server.lock() {
                 server.take();
@@ -344,21 +454,29 @@ fn build_application(
     initial_args: Vec<OsString>,
     initial_cwd: PathBuf,
     smoke_test: bool,
-    token_problem: Option<String>,
+    early_notices: Vec<String>,
 ) -> tauri::Result<tauri::App> {
     let context = app_context();
-    let builder = tauri::Builder::default()
-        // This plugin must be registered first. A second file-manager launch
-        // is folded into the existing queue instead of starting a competing
-        // worker and SQLite connection.
-        .plugin(single_instance(&context.config().identifier))
+    let builder = tauri::Builder::default();
+    // This plugin must be registered first. A second file-manager launch
+    // is folded into the existing queue instead of starting a competing
+    // worker and SQLite connection.
+    #[cfg(target_os = "macos")]
+    let builder = if should_register_macos_single_instance(&context.config().identifier) {
+        builder.plugin(single_instance(&context.config().identifier))
+    } else {
+        builder
+    };
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(single_instance(&context.config().identifier));
+    let builder = builder
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_menu_event(|app, event| native_menu::dispatch(app, event.id().as_ref()))
         .on_window_event(|window, event| {
             grant_dropped_window_paths(window.app_handle(), event);
-            hide_instead_of_close(window, event);
+            handle_window_close(window, event);
             #[cfg(target_os = "macos")]
             if matches!(event, tauri::WindowEvent::Focused(true)) && window.label() == "main" {
                 macos_window::recover_or_repaint_main_webview(window.app_handle());
@@ -367,223 +485,288 @@ fn build_application(
         .on_webview_event(|webview, event| {
             grant_dropped_webview_paths(webview.app_handle(), event);
         });
+    // Reload once, then stop and say so if it dies again right away (webview_recovery.rs).
     #[cfg(target_os = "macos")]
-    let builder = builder.on_web_content_process_terminate(|webview| {
-        eprintln!("LocalSR webview content process terminated; reloading");
-        let _ = webview.reload();
+    let builder =
+        builder.on_web_content_process_terminate(webview_recovery::web_content_terminated);
+    let builder = builder.setup(move |app| {
+        let paths = paths::AppPaths::discover()?;
+        // Before the queue is opened: its start marks running jobs interrupted and sweeps
+        // their scratch, which must never happen to another running instance's jobs.
+        if !profile_lock::hold_at_start(&paths.next_root) {
+            stop_second_instance();
+        }
+        let state = Arc::new(AppState::from_paths(paths)?);
+        #[cfg(target_os = "macos")]
+        macos_window::route_native_quit(app.handle());
+
+        #[cfg(feature = "devdiag")]
+        if let Err(error) = devdiag::init_sink(&state.paths.next_root.join("devdiag")) {
+            eprintln!("LocalSR could not initialize devdiag sink: {error}");
+        }
+        devdiag::record!("startup", "host", "version" => env!("CARGO_PKG_VERSION"));
+        if let Err(error) = cache_cleanup::cleanup_at_start(&state) {
+            eprintln!("LocalSR could not clean the model cache: {error}");
+        }
+        // A Windows installer that finished while LocalSR was closed.
+        updates::confirm_pending_install(
+            &state.paths.next_root,
+            &app.package_info().version.to_string(),
+        );
+        worker::take_previous_gpu_crash(&state);
+        for notice in early_notices.clone() {
+            state.add_startup_notice(notice);
+        }
+        let policy = launch_policy();
+        let initial_intents =
+            launch::parse_os_arguments(initial_args.clone(), &initial_cwd, &policy).intents();
+        for intent in initial_intents {
+            let intent = accept_launch_intent(&state, intent, &policy);
+            lock(&state.launch_intents)?.push(intent);
+        }
+        #[cfg(target_os = "macos")]
+        if let Ok(mut early) = EARLY_OPENED_PATHS.lock() {
+            for paths in early.drain(..) {
+                for intent in launch::intents_for_opened_paths(&paths, &policy) {
+                    let intent = accept_launch_intent(&state, intent, &policy);
+                    lock(&state.launch_intents)?.push(intent);
+                }
+            }
+        }
+        app.manage(state.clone());
+        // The graphics card check (nvidia-smi can be slow) runs in the background;
+        // the window refreshes when it has the final answer.
+        let detecting_app = app.handle().clone();
+        gpu_notice::warm_engine_recommendation(&state.paths.next_root, move || {
+            state::emit_state_changed(&detecting_app)
+        });
+        authorize_asset_caches(&app.asset_protocol_scope(), &state.paths)?;
+        if !smoke_test {
+            show_startup_notices(app.handle(), &state);
+        }
+        *lock(&state.bundled_engine_path)? = worker::bundled_engine_executable(app.handle());
+        let pins = lock(&state.settings)?.recipe_pins.clone();
+        native_menu::install(app, &lock(&state.recipes)?, &pins)?;
+        tray::install(app.handle());
+        #[cfg(target_os = "macos")]
+        macos_window::configure_main_window(app.handle());
+        fit_main_window(app.handle());
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        webview_recovery::watch_main_webview(app.handle(), state.clone());
+        let startup_state = state.clone();
+        let startup_app = app.handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if !crate::distribution::managed_by_store() {
+                engine_manager::recover_engine_files_at_startup(&startup_state);
+                engine_manager::anchor_installed_engines_at_start(&startup_state, &startup_app);
+            }
+            worker::start_or_report(&startup_state, &startup_app);
+        });
+        if smoke_test {
+            start_smoke_monitor(app.handle().clone(), state);
+        }
+        Ok(())
     });
-    builder
-        .setup(move |app| {
-            let state = Arc::new(AppState::new()?);
-            if let Err(error) = cache_cleanup::cleanup_at_start(&state) {
-                eprintln!("LocalSR could not clean the model cache: {error}");
-            }
-            // A Windows installer that finished while LocalSR was closed.
-            updates::confirm_pending_install(
-                &state.paths.next_root,
-                &app.package_info().version.to_string(),
-            );
-            if let Some(problem) = token_problem.clone() {
-                state.add_startup_notice(problem);
-            }
-            let policy = launch_policy();
-            let initial_intents =
-                launch::parse_os_arguments(initial_args.clone(), &initial_cwd, &policy).intents();
-            for intent in initial_intents {
-                let intent = accept_launch_intent(&state, intent, &policy);
-                lock(&state.launch_intents)?.push(intent);
-            }
-            #[cfg(target_os = "macos")]
-            if let Ok(mut early) = EARLY_OPENED_PATHS.lock() {
-                for paths in early.drain(..) {
-                    for intent in launch::intents_for_opened_paths(&paths, &policy) {
-                        let intent = accept_launch_intent(&state, intent, &policy);
-                        lock(&state.launch_intents)?.push(intent);
-                    }
-                }
-            }
-            app.manage(state.clone());
-            // The graphics card check (nvidia-smi can be slow) runs in the background;
-            // the window refreshes when it has the final answer.
-            let detecting_app = app.handle().clone();
-            gpu_notice::warm_engine_recommendation(&state.paths.next_root, move || {
-                state::emit_state_changed(&detecting_app)
-            });
-            app.asset_protocol_scope()
-                .allow_directory(&state.paths.preview_root, false)
-                .map_err(|error| {
-                    crate::error::AppError::Config(format!(
-                        "could not authorize the preview cache: {error}"
-                    ))
-                })?;
-            if !smoke_test {
-                show_startup_notices(app.handle(), &state);
-            }
-            *lock(&state.bundled_engine_path)? = worker::bundled_engine_executable(app.handle());
-            let pins = lock(&state.settings)?.recipe_pins.clone();
-            native_menu::install(app, &lock(&state.recipes)?, &pins)?;
-            tray::install(app.handle());
-            #[cfg(target_os = "macos")]
-            macos_window::configure_main_window(app.handle());
-            fit_main_window(app.handle());
-            let startup_state = state.clone();
-            let startup_app = app.handle().clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                if !crate::distribution::managed_by_store() {
-                    engine_manager::recover_engine_files_at_startup(&startup_state);
-                    engine_manager::anchor_installed_engines_at_start(&startup_state, &startup_app);
-                }
-                worker::start_or_report(&startup_state, &startup_app);
-            });
-            if smoke_test {
-                start_smoke_monitor(app.handle().clone(), state);
-            }
-            Ok(())
-        })
-        .invoke_handler(tauri::generate_handler![
-            updates::update_status,
-            updates::skip_update,
-            updates::open_update_discover,
-            updates::open_store_updates,
-            updates::check_update,
-            updates::check_update_at_launch,
-            updates::download_update,
-            updates::install_update,
-            updates::cancel_update,
-            updates::discard_update,
-            updates::recover_update_settings,
-            engine_manager::refresh_engine_catalog,
-            engine_manager::install_engine,
-            engine_manager::cancel_engine_install,
-            engine_manager::use_engine,
-            engine_manager::verify_engine,
-            engine_manager::remove_engine,
-            engine_manager::choose_engine_manifest,
-            engine_manager::import_engine,
-            commands::open_bug_report,
-            commands::list_crash_reports,
-            commands::delete_crash_report,
-            commands::delete_all_crash_reports,
-            commands::record_frontend_error,
-            cache_cleanup::cache_size,
-            cache_cleanup::clear_cache,
-            commands::bootstrap,
-            commands::get_snapshot,
-            commands::open_model_license,
-            commands::open_example_source,
-            model_speeds::model_speeds,
-            scan_check::scan_check,
-            commands::take_launch_intents,
-            commands::add_request_media,
-            commands::approve_untrusted_launch_request,
-            commands::dismiss_untrusted_launch_request,
-            commands::scan_media_folder,
-            commands::add_media,
-            commands::import_image_sequence,
-            commands::set_image_sequence_fps,
-            commands::choose_media_files,
-            commands::choose_media_folder,
-            commands::choose_output_directory,
-            commands::preview_output_name,
-            commands::choose_model_directory,
-            commands::set_model_directory,
-            commands::reset_model_directory,
-            commands::dismiss_gpu_download_notice,
-            commands::dismiss_linux_menu_prompt,
-            commands::install_linux_menu,
-            commands::uninstall_linux_menu,
-            commands::choose_custom_model,
-            commands::checkpoint_consent,
-            commands::choose_benchmark_export,
-            commands::select_media,
-            commands::remove_media,
-            commands::clear_media,
-            commands::get_repair_strokes,
-            commands::set_repair_strokes,
-            commands::get_step_strokes,
-            commands::set_step_strokes,
-            found_marks::find_marks,
-            found_marks::cancel_find_marks,
-            found_marks::clear_found_marks,
-            found_marks::get_found_marks,
-            found_marks::get_found_mask,
-            text_detect::text_detect,
-            text_detect::cancel_text_detect,
-            commands::clear_results,
-            commands::save_settings,
-            commands::set_preference,
-            system_accent::system_accent,
-            commands::set_run_low_priority,
-            commands::set_privacy_choice,
-            commands::save_recipe,
-            commands::delete_recipe,
-            commands::plan_job,
-            commands::start_jobs,
-            commands::open_edit_link,
-            commands::start_edit,
-            commands::choose_edit_references,
-            commands::add_edit_references,
-            commands::remove_edit_references,
-            commands::start_benchmark,
-            commands::export_benchmark,
-            commands::fetch_benchmark_leaderboard,
-            commands::submit_benchmark_leaderboard,
-            commands::prepare_video_comparison,
-            commands::prepare_compare_video,
-            commands::cancel_video_comparison,
-            commands::request_image_comparison,
-            commands::request_compare,
-            commands::request_compare_regions,
-            commands::clear_compare_regions,
-            commands::request_preview_regions,
-            patch_preview::request_patch_preview,
-            patch_preview::cancel_patch_preview,
-            autopilot::request_diagnosis,
-            autopilot::use_suggestion,
-            autopilot::undo_suggestion,
-            commands::clear_preview_regions,
-            commands::note_preview_crop,
-            commands::retry_engine,
-            commands::retry_job_on_cpu,
-            commands::cancel_jobs,
-            commands::cancel_jobs_for_media,
-            commands::start_model_trials,
-            commands::estimate_model_trials,
-            commands::estimate_start,
-            commands::estimate_edit,
-            commands::list_media_results,
-            commands::list_all_media_results,
-            commands::refresh_capabilities,
-            commands::probe_path,
-            commands::download_model,
-            commands::cancel_download,
-            commands::remove_model,
-            commands::import_catalog_model,
-            commands::open_result,
-            commands::open_user_guide,
-            commands::open_download_page,
-            commands::reveal_data_folder,
-            commands::open_custom_model_tutorial,
-            commands::open_privacy_page,
-            commands::reveal_result,
-            commands::save_result_as,
-            commands::reveal_saved_copy,
-            commands::use_result_as_input,
-            commands::open_output_directory,
-            commands::detect_external_ffmpeg,
-            commands::choose_external_ffmpeg,
-            commands::choose_edit_runtime,
-            commands::choose_edit_model_file,
-            commands::save_custom_edit_model,
-            commands::open_ffmpeg_download_page,
-            commands::ffmpeg_install_hint,
-            commands::open_terminal_with_install_command,
-            commands::diagnostic_summary,
-            commands::integration_status,
-            commands::install_integrations,
-            commands::uninstall_integrations,
-        ])
-        .build(context)
+
+    macro_rules! localsr_invoke_handler {
+        ($($extra:path),* $(,)?) => {
+            tauri::generate_handler![
+                updates::update_status,
+                updates::skip_update,
+                updates::open_update_discover,
+                updates::open_store_updates,
+                updates::check_update,
+                updates::check_update_at_launch,
+                updates::download_update,
+                updates::install_update,
+                updates::cancel_update,
+                updates::discard_update,
+                updates::set_update_channel,
+                updates::recover_update_settings,
+                engine_manager::refresh_engine_catalog,
+                engine_manager::install_engine,
+                engine_manager::cancel_engine_install,
+                engine_manager::use_engine,
+                engine_manager::verify_engine,
+                engine_manager::remove_engine,
+                engine_manager::choose_engine_manifest,
+                engine_manager::import_engine,
+                engine_manager::install_mlx_component,
+                engine_manager::cancel_mlx_component_install,
+                engine_manager::remove_mlx_component,
+                engine_manager::nvidia_pack_status,
+                engine_manager::change_nvidia_pack,
+                engine_manager::cancel_nvidia_pack_install,
+                commands::open_bug_report,
+                commands::list_crash_reports,
+                commands::delete_crash_report,
+                commands::delete_all_crash_reports,
+                commands::record_frontend_error,
+                cache_cleanup::cache_size,
+                cache_cleanup::clear_cache,
+                commands::bootstrap,
+                commands::get_snapshot,
+                commands::get_snapshot_changes,
+                commands::open_model_license,
+                commands::open_example_source,
+                model_speeds::model_speeds,
+                photo_plan::photo_plan_preview,
+                scan_check::scan_check,
+                commands::take_launch_intents,
+                commands::add_request_media,
+                commands::approve_untrusted_launch_request,
+                commands::dismiss_untrusted_launch_request,
+                commands::scan_media_folder,
+                commands::add_folder,
+                commands::add_folder_as,
+                commands::add_media,
+                commands::import_image_sequence,
+                commands::set_image_sequence_fps,
+                sequence_proxy::make_sequence_proxy,
+                sequence_proxy::cancel_sequence_proxy,
+                commands::choose_media_files,
+                commands::choose_media_folder,
+                commands::choose_output_directory,
+                commands::preview_output_name,
+                commands::output_folder_room,
+                commands::choose_model_directory,
+                commands::set_model_directory,
+                commands::reset_model_directory,
+                commands::dismiss_gpu_download_notice,
+                commands::dismiss_linux_menu_prompt,
+                commands::install_linux_menu,
+                commands::uninstall_linux_menu,
+                commands::choose_custom_model,
+                commands::checkpoint_consent,
+                commands::choose_benchmark_export,
+                commands::select_media,
+                commands::remove_media,
+                commands::clear_media,
+                commands::get_repair_strokes,
+                commands::set_repair_strokes,
+                commands::get_step_strokes,
+                commands::set_step_strokes,
+                commands::set_media_settings,
+                found_marks::find_marks,
+                found_marks::cancel_find_marks,
+                found_marks::clear_found_marks,
+                found_marks::get_found_marks,
+                found_marks::get_found_mask,
+                text_detect::text_detect,
+                text_detect::cancel_text_detect,
+                stamps_find::find_stamps,
+                stamps_find::cancel_find_stamps,
+                commands::clear_results,
+                commands::hide_result,
+                commands::trash_result,
+                commands::trash_all_results,
+                commands::save_settings,
+                commands::set_preference,
+                commands::set_native_strings,
+                system_accent::system_accent,
+                commands::set_run_low_priority,
+                commands::set_privacy_choice,
+                commands::save_recipe,
+                commands::delete_recipe,
+                commands::plan_job,
+                commands::start_jobs,
+                commands::reorder_queue,
+                commands::remove_queued,
+                commands::open_edit_link,
+                commands::start_edit,
+                commands::preview_edit_memory,
+                commands::choose_edit_references,
+                commands::add_edit_references,
+                commands::remove_edit_references,
+                commands::start_benchmark,
+                benchmark_speeds::benchmark_plan,
+                benchmark_speeds::speed_rows,
+                benchmark_speeds::benchmark_share_model_speeds,
+                speeds::forget_speeds,
+                speed_probe::improve_estimate,
+                speed_probe::cancel_improve_estimate,
+                commands::export_benchmark,
+                commands::fetch_benchmark_leaderboard,
+                commands::submit_benchmark_leaderboard,
+                commands::prepare_video_comparison,
+                commands::prepare_compare_video,
+                commands::cancel_video_comparison,
+                commands::request_image_comparison,
+                commands::request_compare,
+                commands::set_compare_menu_mode,
+                commands::request_compare_regions,
+                commands::clear_compare_regions,
+                commands::request_preview_regions,
+                patch_preview::request_patch_preview,
+                patch_preview::cancel_patch_preview,
+                autopilot::request_diagnosis,
+                autopilot::use_suggestion,
+                autopilot::suggestion_cost,
+                autopilot::undo_suggestion,
+                commands::clear_preview_regions,
+                commands::note_preview_crop,
+                commands::retry_engine,
+                commands::retry_job_on_cpu,
+                commands::retry_job,
+                commands::retry_job_with,
+                commands::cancel_jobs,
+                commands::cancel_jobs_for_media,
+                commands::start_model_trials,
+                commands::estimate_model_trials,
+                commands::estimate_start,
+                estimate::model_times,
+                commands::estimate_edit,
+                commands::list_media_results,
+                commands::list_all_media_results,
+                commands::refresh_capabilities,
+                commands::clear_device_crash,
+                commands::probe_path,
+                commands::download_model,
+                commands::cancel_download,
+                commands::remove_model,
+                commands::import_catalog_model,
+                commands::open_result,
+                commands::open_user_guide,
+                commands::open_download_page,
+                commands::reveal_data_folder,
+                commands::open_custom_model_tutorial,
+                commands::open_intel_mac_help,
+                commands::open_privacy_page,
+                commands::open_licences_page,
+                commands::open_nvidia_licence,
+                commands::open_source_page,
+                commands::open_release_notes_page,
+                commands::open_leaderboard_page,
+                commands::benchmark_leaderboard_configured,
+                commands::reveal_result,
+                commands::save_result_as,
+                commands::reveal_saved_copy,
+                commands::use_result_as_input,
+                commands::open_output_directory,
+                commands::detect_external_ffmpeg,
+                commands::choose_external_ffmpeg,
+                commands::check_external_ffmpeg,
+                commands::choose_edit_runtime,
+                commands::choose_edit_model_file,
+                commands::save_custom_edit_model,
+                commands::open_ffmpeg_download_page,
+                commands::ffmpeg_install_hint,
+                commands::open_terminal_with_install_command,
+                commands::diagnostic_summary,
+                commands::integration_status,
+                commands::install_integrations,
+                commands::uninstall_integrations,
+                $($extra,)*
+            ]
+        };
+    }
+
+    #[cfg(feature = "devdiag")]
+    let builder = builder.invoke_handler(localsr_invoke_handler!(devdiag::devdiag_report));
+    #[cfg(not(feature = "devdiag"))]
+    let builder = builder.invoke_handler(localsr_invoke_handler!());
+
+    builder.build(context)
 }
 
 /// The single-instance plugin could not hand this launch to the instance that holds its
@@ -604,6 +787,82 @@ fn recover_from_failed_hand_off(error: &tauri::Error, restarted: bool) -> ! {
         ),
     }
     std::process::exit(1)
+}
+
+/// Observed `lstat` metadata for the macOS single-instance socket path in `/tmp`.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SingleInstancePathEntry {
+    is_socket: bool,
+    uid: u32,
+}
+
+/// The fixed `/tmp` socket path `tauri-plugin-single-instance` opens on macOS.
+#[cfg(any(target_os = "macos", test))]
+fn macos_single_instance_socket_path(identifier: &str) -> PathBuf {
+    let normalized = identifier.replace(['.', '-'], "_");
+    PathBuf::from(format!("/tmp/{normalized}_si.sock"))
+}
+
+/// Whether the macOS single-instance plugin may safely register against its `/tmp` socket.
+///
+/// Missing path or a Unix domain socket owned by `euid` is safe. Any entry owned by another uid
+/// (or a non-socket / symlink at the path) means another local account may be squatting on the
+/// fixed name, so skip the plugin and start normally rather than connecting and quitting.
+#[cfg(any(target_os = "macos", test))]
+fn allow_macos_single_instance(entry: Option<SingleInstancePathEntry>, euid: u32) -> bool {
+    match entry {
+        None => true,
+        Some(meta) => meta.is_socket && meta.uid == euid,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn should_register_macos_single_instance(identifier: &str) -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let path = macos_single_instance_socket_path(identifier);
+    let entry = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => Some(SingleInstancePathEntry {
+            is_socket: meta.file_type().is_socket(),
+            uid: meta.uid(),
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            eprintln!(
+                "LocalSR: could not inspect single-instance socket {}: {error}; \
+                 skipping single-instance plugin",
+                path.display()
+            );
+            return false;
+        }
+    };
+    let euid = unsafe { libc::geteuid() };
+    let allowed = allow_macos_single_instance(entry, euid);
+    if !allowed {
+        eprintln!(
+            "LocalSR: skipping single-instance plugin because {} is not a socket owned by uid \
+             {euid}",
+            path.display()
+        );
+    }
+    allowed
+}
+
+/// A second LocalSR on a profile that another running LocalSR holds (`profile_lock`):
+/// say so and end, before anything in the profile is touched.
+fn stop_second_instance() -> ! {
+    const TITLE: &str = "LocalSR is already running";
+    const TEXT: &str = "LocalSR is already open for this account, so this second start ends \
+        without touching its queue. Switch to the LocalSR window that is open, or quit it \
+        before you start LocalSR again.";
+    eprintln!("{TITLE}: {TEXT}");
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Info)
+        .set_title(TITLE)
+        .set_description(TEXT)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
+    std::process::exit(0);
 }
 
 /// One running LocalSR at a time. A second start of this copy hands its files to it. A start
@@ -670,6 +929,29 @@ fn report_second_copy(app: &tauri::AppHandle, other: &Path) {
         },
     );
     focus_main_window(app);
+}
+
+pub(crate) fn authorize_asset_caches(
+    scope: &tauri::scope::fs::Scope,
+    paths: &paths::AppPaths,
+) -> error::AppResult<()> {
+    scope
+        .allow_directory(&paths.preview_root, false)
+        .map_err(|error| {
+            crate::error::AppError::Config(format!(
+                "could not authorize the preview cache: {error}"
+            ))
+        })?;
+    // The optional sequence cache may not exist yet, or may be unavailable. Authorize it
+    // when a proxy is requested as well, so neither condition prevents app startup.
+    if paths.sequence_proxies_root.exists() {
+        if let Err(error) =
+            sequence_proxy::authorize_cache_directory(scope, &paths.sequence_proxies_root)
+        {
+            eprintln!("LocalSR could not authorize the sequence proxy cache: {error}");
+        }
+    }
+    Ok(())
 }
 
 fn parse_forwarded_arguments(argv: Vec<String>, cwd: &str, policy: &LaunchPolicy) -> ParsedLaunch {
@@ -798,19 +1080,276 @@ fn grant_dropped_webview_paths(app: &tauri::AppHandle, event: &tauri::WebviewEve
     }
 }
 
-/// On macOS, closing the window (Command-W or the close button) only hides it, as in other
-/// single-window Mac apps: the queue keeps running, and the Dock icon, Window > LocalSR or
-/// opening a file brings it back. Quit ends the app.
-fn hide_instead_of_close(window: &tauri::Window, event: &tauri::WindowEvent) {
-    #[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExitAction {
+    Allow,
+    Hide,
+    Wait,
+    Prompt,
+    KeepOpen,
+}
+
+#[derive(Clone, Copy)]
+enum ExitIntent {
+    Quit,
+    Close,
+    KeepRunning,
+}
+
+fn write_exit_decision(
+    intent: ExitIntent,
+    saving: bool,
+    waiting_or_running: bool,
+    pending: bool,
+    write_failed: bool,
+) -> ExitAction {
+    if cfg!(target_os = "macos") && matches!(intent, ExitIntent::Close) {
+        ExitAction::Hide
+    } else if pending || write_failed || matches!(intent, ExitIntent::KeepRunning) {
+        ExitAction::KeepOpen
+    } else if waiting_or_running {
+        ExitAction::Prompt
+    } else if saving {
+        ExitAction::Wait
+    } else {
+        ExitAction::Allow
+    }
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub(crate) enum QuitProgress {
+    #[default]
+    Idle,
+    Pending,
+    Approved,
+}
+
+pub(crate) fn quit_in_progress(state: &AppState) -> bool {
+    state
+        .quit
+        .lock()
+        .is_ok_and(|quit| *quit != QuitProgress::Idle)
+}
+
+fn quit_work(state: &AppState) -> error::AppResult<(bool, bool, u64)> {
+    let database = lock(&state.database)?;
+    let runtime = lock(&state.runtime)?;
+    let running = std::iter::once(&runtime.active_job_id)
+        .chain(&runtime.active_batch_job_ids)
+        .any(|id| !id.is_empty() && !runtime.saving.iter().any(|save| save.job_id == *id));
+    Ok((
+        !runtime.saving.is_empty(),
+        running || database.queued_job_count()? != 0,
+        state
+            .worker
+            .save_failures
+            .load(std::sync::atomic::Ordering::SeqCst),
+    ))
+}
+
+fn request_quit(app: &tauri::AppHandle, code: Option<i32>) -> bool {
+    let Some(state) = app.try_state::<Arc<AppState>>() else {
+        return true;
+    };
+    if state
+        .worker
+        .shutting_down
+        .load(std::sync::atomic::Ordering::SeqCst)
+        || code.is_some_and(|code| code != 0)
+    {
+        return true;
+    }
+    let Ok(mut quit) = lock(&state.quit) else {
+        return false;
+    };
+    if *quit == QuitProgress::Approved {
+        return true;
+    }
+    if write_exit_decision(
+        ExitIntent::Quit,
+        false,
+        false,
+        *quit == QuitProgress::Pending,
+        false,
+    ) == ExitAction::KeepOpen
+    {
+        return false;
+    }
+    let failures = state
+        .worker
+        .save_failures
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    *quit = QuitProgress::Pending;
+    let state = Arc::clone(&state);
+    let app = app.clone();
+    drop(quit);
+    // Admission can be validating files or changing engines. Leave the native
+    // event loop available while the quit request takes a consistent snapshot.
+    thread::spawn(move || resolve_quit(app, state, failures, deadline));
+    false
+}
+
+fn resolve_quit(app: tauri::AppHandle, state: Arc<AppState>, failures: u64, deadline: Instant) {
+    loop {
+        let Ok(scheduler) = lock(&state.scheduler) else {
+            finish_quit(&app, &state, false);
+            return;
+        };
+        let Ok((saving, running, save_failures)) = quit_work(&state) else {
+            drop(scheduler);
+            finish_quit(&app, &state, false);
+            return;
+        };
+        let action = write_exit_decision(
+            ExitIntent::Quit,
+            saving,
+            running,
+            false,
+            failures != save_failures,
+        );
+        if action == ExitAction::Allow {
+            if let Ok(mut quit) = lock(&state.quit) {
+                *quit = QuitProgress::Approved;
+            }
+            app.exit(0);
+            return;
+        }
+        drop(scheduler);
+        match action {
+            ExitAction::Prompt => prompt_for_quit(app, state, false),
+            ExitAction::KeepOpen => finish_quit(&app, &state, false),
+            ExitAction::Wait if Instant::now() >= deadline => prompt_for_quit(app, state, true),
+            ExitAction::Wait => {
+                thread::sleep(Duration::from_millis(25));
+                continue;
+            }
+            ExitAction::Hide | ExitAction::Allow => unreachable!(),
+        }
+        return;
+    }
+}
+
+fn quit_prompt_copy(
+    saving: bool,
+    strings: &crate::native_strings::NativeStrings,
+) -> (String, String, String, String, String) {
+    let title = strings
+        .get(
+            "native.dialog.quitTitle",
+            "Quit before the run is finished?",
+        )
+        .to_owned();
+    let (message, keep) = if saving {
+        (
+            strings
+                .get(
+                    "native.dialog.quitSavingMessage",
+                    "A photo is still being saved. Quitting now may lose this result.",
+                )
+                .to_owned(),
+            strings
+                .get("native.dialog.keepSaving", "Keep saving")
+                .to_owned(),
+        )
+    } else {
+        (
+            strings
+                .get(
+                    "native.dialog.quitRunningMessage",
+                    "Quitting stops the unfinished work. Finished files are kept.",
+                )
+                .to_owned(),
+            strings
+                .get("native.dialog.keepRunning", "Keep running")
+                .to_owned(),
+        )
+    };
+    let quit = strings
+        .get("native.dialog.quitAnyway", "Quit anyway")
+        .to_owned();
+    let cancel = strings.get("statusBar.action.cancel", "Cancel").to_owned();
+    (title, message, keep, quit, cancel)
+}
+
+fn prompt_for_quit(app: tauri::AppHandle, state: Arc<AppState>, saving: bool) {
+    use tauri_plugin_dialog::{
+        DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+    };
+
+    let strings = state.native_strings_snapshot();
+    let (title, message, keep, quit, cancel) = quit_prompt_copy(saving, &strings);
+    // The first native button is the default. Closing the dialog also keeps the app open.
+    let prompt_app = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let mut dialog = prompt_app
+            .dialog()
+            .message(message)
+            .title(title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::YesNoCancelCustom(
+                keep,
+                quit.clone(),
+                cancel,
+            ));
+        if let Some(window) = prompt_app.get_webview_window("main") {
+            let _ = window.show();
+            dialog = dialog.parent(&window);
+        }
+        dialog.show_with_result(move |answer| {
+            let intent = if answer == MessageDialogResult::Custom(quit) {
+                ExitIntent::Quit
+            } else {
+                ExitIntent::KeepRunning
+            };
+            let approved =
+                write_exit_decision(intent, false, false, false, false) == ExitAction::Allow;
+            finish_quit(&prompt_app, &state, approved);
+        });
+    });
+}
+
+fn finish_quit(app: &tauri::AppHandle, state: &Arc<AppState>, approved: bool) {
+    if approved {
+        if let Ok(_scheduler) = lock(&state.scheduler) {
+            if let Err(error) =
+                lock(&state.database).and_then(|db| db.cancel_queued_jobs_except(&[]))
+            {
+                eprintln!("LocalSR could not cancel waiting jobs before exiting: {error}");
+            }
+        }
+    }
+    let Ok(mut quit) = lock(&state.quit) else {
+        return;
+    };
+    *quit = if approved {
+        QuitProgress::Approved
+    } else {
+        QuitProgress::Idle
+    };
+    drop(quit);
+    if approved {
+        app.exit(0);
+    } else if let Err(error) = worker::dispatch_next(state, app) {
+        eprintln!("LocalSR could not resume its queue: {error}");
+    }
+}
+
+/// Keep the main window available until its quit request resolves. On macOS
+/// Close hides the window and leaves the queue running.
+fn handle_window_close(window: &tauri::Window, event: &tauri::WindowEvent) {
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         if window.label() == "main" {
             api.prevent_close();
-            let _ = window.hide();
+            if write_exit_decision(ExitIntent::Close, false, false, false, false)
+                == ExitAction::Hide
+            {
+                let _ = window.hide();
+            } else {
+                window.app_handle().exit(0);
+            }
         }
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = (window, event);
 }
 
 pub(crate) fn focus_main_window(app: &tauri::AppHandle) {
@@ -878,6 +1417,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lifecycle_quit_waits_for_the_rename_then_allows_exit() {
+        assert_eq!(
+            write_exit_decision(ExitIntent::Quit, true, false, false, false),
+            ExitAction::Wait
+        );
+        assert_eq!(
+            write_exit_decision(ExitIntent::Quit, false, false, false, false),
+            ExitAction::Allow
+        );
+    }
+
+    #[test]
+    fn lifecycle_quit_prompts_for_work_and_repeated_quit_keeps_one_request() {
+        assert_eq!(
+            write_exit_decision(ExitIntent::Quit, false, true, false, false),
+            ExitAction::Prompt
+        );
+        assert_eq!(
+            write_exit_decision(ExitIntent::Quit, true, false, true, false),
+            ExitAction::KeepOpen
+        );
+    }
+
+    #[test]
+    fn lifecycle_declining_a_prompt_keeps_the_window_open() {
+        assert_eq!(
+            write_exit_decision(ExitIntent::KeepRunning, true, true, true, false),
+            ExitAction::KeepOpen
+        );
+    }
+
+    #[test]
+    fn lifecycle_failed_save_keeps_the_window_open() {
+        assert_eq!(
+            write_exit_decision(ExitIntent::Quit, false, false, false, true),
+            ExitAction::KeepOpen
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn lifecycle_macos_close_hides_and_quit_still_waits() {
+        assert_eq!(
+            write_exit_decision(ExitIntent::Close, true, false, false, false),
+            ExitAction::Hide
+        );
+        assert_eq!(
+            write_exit_decision(ExitIntent::Quit, true, false, false, false),
+            ExitAction::Wait
+        );
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[test]
+    fn lifecycle_windows_linux_close_waits_and_honors_failure() {
+        assert_eq!(
+            write_exit_decision(ExitIntent::Close, true, false, false, false),
+            ExitAction::Wait
+        );
+        assert_eq!(
+            write_exit_decision(ExitIntent::Close, false, false, false, true),
+            ExitAction::KeepOpen
+        );
+    }
+
+    #[test]
     fn launch_requests_are_read_off_the_calling_thread_one_after_another() {
         let (sender, receiver) = std::sync::mpsc::channel();
         let caller = thread::current().id();
@@ -936,5 +1541,147 @@ mod tests {
         assert_eq!(smoke_terminal_exit_code("unavailable"), None);
         assert_eq!(smoke_terminal_exit_code("ready"), Some(0));
         assert_eq!(smoke_terminal_exit_code("failed"), Some(1));
+    }
+
+    #[test]
+    fn quit_prompt_copy_uses_localized_native_strings_with_english_fallback() {
+        let default_copy =
+            quit_prompt_copy(false, &crate::native_strings::NativeStrings::default());
+        assert_eq!(default_copy.0, "Quit before the run is finished?");
+        assert_eq!(
+            default_copy.1,
+            "Quitting stops the unfinished work. Finished files are kept."
+        );
+        assert_eq!(default_copy.2, "Keep running");
+        assert_eq!(default_copy.3, "Quit anyway");
+        assert_eq!(default_copy.4, "Cancel");
+
+        let de = crate::native_strings::NativeStrings::from_pairs(&[
+            ("native.dialog.quitTitle", "Vor dem Abschluss beenden?"),
+            (
+                "native.dialog.quitSavingMessage",
+                "Ein Foto wird noch gespeichert.",
+            ),
+            ("native.dialog.keepSaving", "Weiter speichern"),
+            ("native.dialog.quitAnyway", "Trotzdem beenden"),
+            ("statusBar.action.cancel", "Abbrechen"),
+        ]);
+        let saving_copy = quit_prompt_copy(true, &de);
+        assert_eq!(saving_copy.0, "Vor dem Abschluss beenden?");
+        assert_eq!(saving_copy.1, "Ein Foto wird noch gespeichert.");
+        assert_eq!(saving_copy.2, "Weiter speichern");
+        assert_eq!(saving_copy.3, "Trotzdem beenden");
+        assert_eq!(saving_copy.4, "Abbrechen");
+    }
+
+    #[test]
+    fn macos_single_instance_ownership_check_skips_foreign_or_non_socket_paths() {
+        assert_eq!(
+            macos_single_instance_socket_path("com.localsr.desktop-next"),
+            PathBuf::from("/tmp/com_localsr_desktop_next_si.sock")
+        );
+        let own_socket = SingleInstancePathEntry {
+            is_socket: true,
+            uid: 501,
+        };
+        let foreign_socket = SingleInstancePathEntry {
+            is_socket: true,
+            uid: 502,
+        };
+        let own_file = SingleInstancePathEntry {
+            is_socket: false,
+            uid: 501,
+        };
+        let foreign_file = SingleInstancePathEntry {
+            is_socket: false,
+            uid: 502,
+        };
+        assert!(allow_macos_single_instance(None, 501));
+        assert!(allow_macos_single_instance(Some(own_socket), 501));
+        assert!(!allow_macos_single_instance(Some(foreign_socket), 501));
+        assert!(!allow_macos_single_instance(Some(own_file), 501));
+        assert!(!allow_macos_single_instance(Some(foreign_file), 501));
+    }
+
+    #[test]
+    fn devdiag_webview2_browser_args_require_opt_in_and_preserve_wry_defaults() {
+        for off in [None, Some(""), Some("0"), Some("true"), Some("yes")] {
+            assert_eq!(
+                resolve_devdiag_webview2_browser_args(
+                    off,
+                    None,
+                    Some("--remote-debugging-port=9222"),
+                ),
+                None,
+                "must stay disabled for LOCALSR_DEVDIAG={off:?}"
+            );
+        }
+        assert_eq!(
+            resolve_devdiag_webview2_browser_args(Some("1"), None, None),
+            None
+        );
+        assert_eq!(
+            resolve_devdiag_webview2_browser_args(Some("1"), None, Some("   ")),
+            None
+        );
+        assert_eq!(
+            resolve_devdiag_webview2_browser_args(
+                Some("1"),
+                None,
+                Some(" --remote-debugging-port=0 "),
+            ),
+            Some(format!(
+                "{WRY_DEFAULT_WEBVIEW2_BROWSER_ARGS} --remote-debugging-port=0"
+            ))
+        );
+        assert_eq!(
+            resolve_devdiag_webview2_browser_args(
+                Some("1"),
+                Some("--existing-flag"),
+                Some("--remote-debugging-port=9222"),
+            ),
+            Some("--existing-flag --remote-debugging-port=9222".to_string())
+        );
+    }
+
+    #[test]
+    fn compiled_config_never_sets_remote_debugging_port_and_release_ignores_env() {
+        let mut context = compiled_context();
+        for window in &context.config().app.windows {
+            assert_eq!(window.additional_browser_args, None);
+        }
+        #[cfg(not(feature = "devdiag"))]
+        {
+            apply_devdiag_webview2_browser_args(
+                &mut context.config_mut().app.windows,
+                Some("1"),
+                Some("--remote-debugging-port=9222"),
+            );
+            for window in &context.config().app.windows {
+                assert_eq!(window.additional_browser_args, None);
+            }
+        }
+        #[cfg(all(target_os = "windows", feature = "devdiag"))]
+        {
+            apply_devdiag_webview2_browser_args(
+                &mut context.config_mut().app.windows,
+                None,
+                Some("--remote-debugging-port=9222"),
+            );
+            for window in &context.config().app.windows {
+                assert_eq!(window.additional_browser_args, None);
+            }
+            apply_devdiag_webview2_browser_args(
+                &mut context.config_mut().app.windows,
+                Some("1"),
+                Some("--remote-debugging-port=0"),
+            );
+            assert!(context.config().app.windows.iter().all(|window| {
+                window.additional_browser_args.as_deref()
+                    == Some(&format!(
+                        "{WRY_DEFAULT_WEBVIEW2_BROWSER_ARGS} --remote-debugging-port=0"
+                    ))
+            }));
+        }
     }
 }

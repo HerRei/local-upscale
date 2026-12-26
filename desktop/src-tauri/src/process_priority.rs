@@ -220,14 +220,29 @@ mod os {
         }
     }
 
+    /// This process's nice value, which the engine starts with unless it starts low.
+    pub(crate) fn own_nice() -> Option<i32> {
+        // SAFETY: getpriority reads this process's value; errno, cleared first, tells a
+        // real -1 apart from a failure.
+        unsafe {
+            *libc::__errno_location() = 0;
+            let value = libc::getpriority(libc::PRIO_PROCESS, 0);
+            (value != -1 || *libc::__errno_location() == 0).then_some(value)
+        }
+    }
+
+    /// Lowering takes effect at once. Switching back restores the host's nice value where
+    /// the kernel lets an unprivileged process raise it (CAP_SYS_NICE or RLIMIT_NICE);
+    /// elsewhere the engine keeps nice 10 until it starts again, as the Linux texts say.
     pub fn apply_to_pid(pid: u32, low_priority: bool) {
         if pid == 0 {
             return;
         }
         let mapping = priority_mapping(low_priority);
+        let nice = mapping.nice.or_else(own_nice);
         // SAFETY: plain syscalls on a numeric PID.
         unsafe {
-            if let Some(nice) = mapping.nice {
+            if let Some(nice) = nice {
                 if setpriority(PRIO_PGRP, pid, nice) != 0 {
                     let _ = setpriority(PRIO_PROCESS, pid, nice);
                 }
@@ -340,5 +355,53 @@ mod tests {
         let normal = os::priority_mapping(false);
         assert_eq!(normal.nice, None);
         assert_eq!(normal.ioprio, 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_switching_back_restores_the_hosts_nice_where_the_kernel_allows() {
+        fn nice_of(pid: u32) -> i32 {
+            let output = Command::new("ps")
+                .args(["-o", "nice=", "-p", &pid.to_string()])
+                .output()
+                .expect("ps");
+            String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .parse()
+                .expect("parse nice")
+        }
+
+        let own = os::own_nice().expect("own nice");
+        let mut command = Command::new("/bin/sleep");
+        command.arg("5");
+        configure_command(&mut command, true);
+        let mut child = command.spawn().expect("spawn sleep");
+        let pid = child.id();
+        assert_eq!(nice_of(pid), os::LOW_NICE.max(own));
+
+        apply_to_pid(pid, false);
+        // Raising a nice value back needs CAP_SYS_NICE, or an RLIMIT_NICE that reaches it.
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit fills `limit`; geteuid has no arguments.
+        let (soft, root) = unsafe {
+            libc::getrlimit(libc::RLIMIT_NICE, &mut limit);
+            (limit.rlim_cur, libc::geteuid() == 0)
+        };
+        let may_raise = root
+            || soft == libc::RLIM_INFINITY
+            || 20 - i64::try_from(soft).unwrap_or(i64::MAX) <= i64::from(own);
+        // A host already at nice 10 or above started the child there.
+        let expected = if may_raise || own >= os::LOW_NICE {
+            own
+        } else {
+            os::LOW_NICE
+        };
+        assert_eq!(nice_of(pid), expected, "may raise: {may_raise}");
+
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }

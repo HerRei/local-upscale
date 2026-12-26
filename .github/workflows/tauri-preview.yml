@@ -88,8 +88,8 @@ permissions:
 env:
   PIP_VERSION: "26.2.1"
   PIP_NO_CACHE_DIR: "1"
-  PYTORCH_VERSION: "2.13.0"
-  TORCHVISION_VERSION: "0.28.0"
+  PYTORCH_VERSION: "2.15.0"
+  TORCHVISION_VERSION: "0.29.2"
   PYINSTALLER_VERSION: "6.22.2"
 
 concurrency:
@@ -228,6 +228,8 @@ jobs:
       - name: Build the Svelte interface
         working-directory: desktop
         run: npm run build
+      - name: Verify release window build has no devdiag
+        run: python scripts/check_release_has_no_devdiag.py window desktop/dist
       - name: Check Rust formatting
         if: runner.os == 'Linux'
         working-directory: desktop/src-tauri

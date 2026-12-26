@@ -144,7 +144,8 @@ test.describe('Settings: hardware', () => {
     await expect(page.locator('#settings-device')).toHaveValue('cpu');
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog', { name: 'Settings' })).toHaveCount(0);
-    await page.getByRole('button', { name: 'Upscale selected' }).click();
+    await page.getByRole('button', { name: 'Upscale', exact: true }).click();
+    await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
     const start = (await hostCalls(page, 'start_jobs')).at(-1);
     expect((start?.args as { input: { device: string } }).input.device).toBe('cpu');
   });
@@ -177,6 +178,49 @@ test.describe('Settings: hardware', () => {
     await page.locator('#settings-device').selectOption('openvino:GPU');
     await expect.poll(async () => (await lastSaved(page)).device_id).toBe('openvino:GPU');
     await expect(page.locator('#settings-device')).toHaveValue('openvino:GPU');
+  });
+
+  test('a Snapdragon PC labels the NPU without its route and lists its models in the note', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...upscale,
+      devices: 'arm_qnn',
+      npuArchitectures: ['SPAN', 'PULSE', 'ESRGAN', 'NAFNet'],
+    });
+    await openPlanSheet(page);
+    expect(await optionTexts(page, '#device')).toEqual([
+      'Automatic',
+      'Snapdragon X Elite (CPU)',
+      'Hexagon NPU',
+    ]);
+    await expect(page.locator('#precision')).toHaveValue('fp16');
+    await emit(page, 'native-menu-action', 'app.settings');
+    const dialog = page.getByRole('dialog', { name: 'Settings' });
+    await dialog.getByRole('tab', { name: 'Performance' }).click();
+    await expect(dialog.locator('#settings-device')).toHaveValue('qnn:0');
+    await expect(dialog.locator('.settings-note')).toHaveText(
+      "The NPU runs SPAN, PULSE, Real-ESRGAN and NAFNet models; others run on the CPU. LocalSR prepares a model once for the NPU, which can take a few minutes, and checks once that its result matches the CPU's.",
+    );
+  });
+
+  test('a slower GPU explains the automatic CPU pick until the user picks a device', async ({
+    page,
+  }) => {
+    const note = 'LocalSR uses the CPU: it was faster than the GT 1030 in the speed check.';
+    await openApp(page, {
+      ...windows,
+      settings: { ...windows.settings, device_id: 'cpu' },
+      deviceChoice: { device_id: 'cpu', code: 'cpu_faster', slower_name: 'GT 1030' },
+    });
+    await openPlanSheet(page);
+    await expect(page.locator('#device')).toHaveAttribute('title', note);
+    await emit(page, 'native-menu-action', 'app.settings');
+    const dialog = page.getByRole('dialog', { name: 'Settings' });
+    await dialog.getByRole('tab', { name: 'Performance' }).click();
+    await expect(dialog.locator('.settings-note')).toHaveText(note);
+    await dialog.locator('#settings-device').selectOption('directml:0');
+    await expect(dialog.locator('.settings-note')).not.toContainText(note);
   });
 });
 
@@ -255,7 +299,8 @@ test('chooses the editing runtime through the host and sends that path to Start 
   await expect(page.getByRole('button', { name: 'Choose runtime…' })).toHaveCount(0);
   expect((await hostCalls(page, 'choose_edit_runtime')).length).toBe(1);
   await page.getByLabel('What to change', { exact: true }).fill('Add snow');
-  await page.getByRole('button', { name: 'Edit selected' }).click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect.poll(async () => (await hostCalls(page, 'start_edit')).length).toBe(1);
   const start = (await hostCalls(page, 'start_edit')).at(-1);
   expect((start?.args as { input: { runtime_path: string } }).input.runtime_path).toBe(
     '/chosen/sd-cli',
@@ -315,6 +360,7 @@ test.describe('Video audio cleanup', () => {
     await expect(page.getByRole('list', { name: 'Stages' })).toContainText('DeepFilterNet3');
     await page.keyboard.press('Escape');
 
+    await row.locator('.fix-value').click();
     const group = page.getByRole('radiogroup', { name: 'Audio model' });
     await expect(group).toContainText('Speech noise removal');
     await group.getByRole('radio', { name: /DPDFNet/ }).click();
@@ -322,11 +368,12 @@ test.describe('Video audio cleanup', () => {
       .poll(async () => (await lastSaved(page)).video_audio_model)
       .toBe('dpdfnet8_48khz_hr');
     await expect(group).toContainText('Stronger speech noise removal');
+    await page.keyboard.press('Escape');
     await openPlanSheet(page);
     await expect(page.getByRole('list', { name: 'Stages' })).toContainText('DPDFNet');
     await page.keyboard.press('Escape');
 
-    await page.getByRole('button', { name: 'Start selected video' }).click();
+    await page.getByRole('button', { name: 'Upscale', exact: true }).click();
     await expect
       .poll(
         async () =>
@@ -347,16 +394,16 @@ test.describe('Video audio cleanup', () => {
       settings: { ...video.settings, video_interpolation: 'off' },
     });
     await showPane(page, 'enhance');
-    await page
-      .locator('[data-step="audio_denoise"]')
-      .getByRole('checkbox', { name: 'Audio noise' })
-      .check();
+    const audioRow = page.locator('[data-step="audio_denoise"]');
+    await audioRow.getByRole('checkbox', { name: 'Audio noise' }).check();
+    await audioRow.locator('.fix-value').click();
     await page
       .getByRole('radiogroup', { name: 'Audio model' })
       .getByRole('radio', { name: /DPDFNet/ })
       .click();
+    await page.keyboard.press('Escape');
 
-    await page.getByRole('button', { name: /Download .* start video/i }).click();
+    await page.getByRole('button', { name: /Download .* upscale/i }).click();
     await expect
       .poll(
         async () =>

@@ -10,6 +10,7 @@ import {
   withEta,
 } from './eta-display';
 import { formatDuration } from './format';
+import { QueueThroughput } from './queue-timing';
 import type { JobRecord } from './types';
 
 describe('the countdown', () => {
@@ -235,6 +236,213 @@ describe('the status bar times', () => {
     expect(view.timing?.nextSeconds).toBeCloseTo(240, 5);
     expect(view.timing?.queueSeconds).toBeCloseTo(480, 5);
     expect(view.queue).toBe('8:00');
+  });
+});
+
+/**
+ * A run of `count` equal photos of two steps each, `length` seconds per photo, as the window
+ * sees it once a second. The engine's time left for the running photo is wrong in opposite
+ * ways in its two steps (step 1 knows only itself, step 2 the photo). `sleepAt` freezes the
+ * computer for `sleepFor` seconds at that moment of the run. With `hostClock` each snapshot
+ * carries the host's awake clock, which stops during the sleep. From `hiddenFrom` to
+ * `hiddenTo` (awake seconds) the window is hidden and looks in only every `lookEvery` seconds,
+ * as a WebView that stops a hidden page's timers. Returns, for each look after the run's first
+ * photos, the whole-queue time shown against the time truly left awake.
+ */
+function runQueue(options: {
+  count: number;
+  length: number;
+  sleepAt?: number;
+  sleepFor?: number;
+  hostClock?: boolean;
+  hiddenFrom?: number;
+  hiddenTo?: number;
+  lookEvery?: number;
+}) {
+  const {
+    count,
+    length,
+    sleepAt = -1,
+    sleepFor = 0,
+    hostClock = false,
+    hiddenFrom = -1,
+    hiddenTo = -1,
+    lookEvery = 1,
+  } = options;
+  const s = demoSnapshot();
+  const display = new EtaDisplay();
+  const looks: { truth: number; shown: number | null; index: number }[] = [];
+  let clock = 0;
+  let slept = false;
+  for (let index = 0; index < count; index++) {
+    for (let second = 0; second < length; second++) {
+      const awake = index * length + second;
+      if (!slept && sleepAt >= 0 && awake >= sleepAt) {
+        clock += sleepFor;
+        slept = true;
+      }
+      s.jobs = Array.from({ length: count }, (_, n) =>
+        job(`p${n}`, n < index ? 'completed' : n === index ? 'running' : 'queued', 1),
+      ).reverse();
+      const stepOne = second < length / 2;
+      Object.assign(s.runtime, {
+        active_job_id: `p${index}`,
+        progress: (second / length) * 100,
+        // Step 1 thinks the photo is short, step 2 that it is long.
+        estimated_remaining_seconds: stepOne ? length / 4 : length * 1.5 - second,
+        // The host counts the frozen time as time the photo ran.
+        elapsed_seconds: second + (slept && index === Math.floor(sleepAt / length) ? sleepFor : 0),
+      });
+      s.host_awake_seconds = hostClock ? 5000 + awake : undefined;
+      const hidden = awake >= hiddenFrom && awake < hiddenTo;
+      if (hidden && awake % lookEvery !== 0) {
+        clock += 1;
+        continue;
+      }
+      const view = etaView(s, display, clock);
+      looks.push({
+        truth: (count - index) * length - second,
+        shown: view.timing?.queueSeconds ?? null,
+        index,
+      });
+      clock += 1;
+    }
+  }
+  return looks;
+}
+
+describe('the whole-queue time of a running queue (A2-07)', () => {
+  it('follows whole photos, not the steps of the running one', () => {
+    const looks = runQueue({ count: 14, length: 10 }).filter(
+      (look) => look.index >= 4 && look.index < 13,
+    );
+    for (const look of looks) {
+      expect(look.shown).not.toBeNull();
+      expect(Math.abs(look.shown! - look.truth)).toBeLessThanOrEqual(look.truth * 0.15 + 10);
+    }
+  });
+
+  it('does not count a sleep of the computer as time the photos take', () => {
+    const looks = runQueue({ count: 14, length: 10, sleepAt: 65, sleepFor: 600 }).filter(
+      (look) => look.index >= 6 && look.index < 13,
+    );
+    for (const look of looks) {
+      expect(look.shown).not.toBeNull();
+      expect(Math.abs(look.shown! - look.truth)).toBeLessThanOrEqual(look.truth * 0.15 + 10);
+    }
+  });
+
+  it('does not count a sleep with the host awake clock either', () => {
+    const looks = runQueue({
+      count: 14,
+      length: 10,
+      sleepAt: 65,
+      sleepFor: 600,
+      hostClock: true,
+    }).filter((look) => look.index >= 6 && look.index < 13);
+    for (const look of looks) {
+      expect(look.shown).not.toBeNull();
+      expect(Math.abs(look.shown! - look.truth)).toBeLessThanOrEqual(look.truth * 0.15 + 10);
+    }
+  });
+
+  // PA-50: a hidden window on Windows or Linux may look in only now and then. The host's awake
+  // clock gives back the time between its looks, so the photos finished meanwhile are timed
+  // in full and the time left does not come out too short once the window shows again.
+  const hiddenRun = { count: 16, length: 20, hiddenFrom: 40, hiddenTo: 220, lookEvery: 60 };
+
+  it('keeps the whole-queue time right after the window was hidden, with the host awake clock', () => {
+    const looks = runQueue({ ...hiddenRun, hostClock: true }).filter(
+      (look) => look.index >= 12 && look.index < 15,
+    );
+    expect(looks.length).toBeGreaterThan(0);
+    for (const look of looks) {
+      expect(look.shown).not.toBeNull();
+      expect(Math.abs(look.shown! - look.truth)).toBeLessThanOrEqual(look.truth * 0.15 + 10);
+    }
+  });
+
+  it('comes out too short after a hidden stretch without the host awake clock', () => {
+    const looks = runQueue(hiddenRun).filter((look) => look.index >= 12 && look.index < 15);
+    expect(looks.some((look) => look.shown !== null && look.shown < look.truth * 0.7)).toBe(true);
+  });
+
+  it('does not record zero-second completions when hidden before the first photo finishes', () => {
+    const throughput = new QueueThroughput();
+    const state = (done: number) =>
+      Array.from({ length: 7 }, (_, n) =>
+        job(`p${n}`, n < done ? 'completed' : n === done ? 'running' : 'queued', 1),
+      ).reverse();
+    throughput.observe(state(0), 'p0', 0, 5000);
+    // Window is hidden until t = 60, when the first three 20-second photos have finished.
+    throughput.observe(state(3), 'p3', 60, 5060);
+    // 4th photo finishes at t = 80: must not average [0, 0, 20] into 6.67 s/job.
+    throughput.observe(state(4), 'p4', 80, 5080);
+    expect(throughput.rate('span:mps')).toBeNull();
+    throughput.observe(state(5), 'p5', 100, 5100);
+    expect(throughput.rate('span:mps')).toBeNull();
+    throughput.observe(state(6), 'p6', 120, 5120);
+    expect(throughput.rate('span:mps')).toBeCloseTo(20, 5);
+
+    const looks = runQueue({
+      count: 16,
+      length: 20,
+      hiddenFrom: 1,
+      hiddenTo: 61,
+      lookEvery: 60,
+      hostClock: true,
+    }).filter((look) => look.index >= 6 && look.index < 15);
+    expect(looks.length).toBeGreaterThan(0);
+    for (const look of looks) {
+      expect(look.shown).not.toBeNull();
+      expect(Math.abs(look.shown! - look.truth)).toBeLessThanOrEqual(look.truth * 0.15 + 10);
+    }
+  });
+
+  it('keeps the batch speed steady as multi-completion polls scroll out of the ring buffer', () => {
+    const throughput = new QueueThroughput();
+    const units = [1, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+    const state = (done: number) =>
+      units
+        .map((u, n) => job(`p${n}`, n < done ? 'completed' : n === done ? 'running' : 'queued', u))
+        .reverse();
+    throughput.observe(state(0), 'p0', 0, 1000);
+    // Photo 0 finishes at t = 20 and starts the clock.
+    throughput.observe(state(1), 'p1', 20, 1020);
+    // Hidden poll at t = 140 sees photos 1, 2, 3 (units 1 + 2 + 3 = 6 in 120 s => 20 s/unit).
+    throughput.observe(state(4), 'p4', 140, 1140);
+    expect(throughput.rate('span:mps')).toBeCloseTo(20, 5);
+    // Ten more 1-unit photos finish every 20 s, evicting photo 1 from the 12-job window.
+    for (let done = 5; done <= 14; done++) {
+      const awake = 140 + (done - 4) * 20;
+      throughput.observe(state(done), `p${done}`, awake, 1000 + awake);
+      expect(throughput.rate('span:mps'), `after ${done} completions`).toBeCloseTo(20, 5);
+    }
+  });
+
+  it('does not contaminate the next queue after a batch finishes in an idle snapshot', () => {
+    const throughput = new QueueThroughput();
+    // Batch 1: two 10-second photos, ending with an idle snapshot carrying the last completion.
+    throughput.observe([job('a1', 'queued', 1), job('a0', 'running', 1)], 'a0', 0, 1000);
+    throughput.observe([job('a1', 'running', 1), job('a0', 'completed', 1)], 'a1', 10, 1010);
+    throughput.observe([job('a1', 'completed', 1), job('a0', 'completed', 1)], '', 20, 1020);
+
+    // 300 seconds later, with no intermediate idle snapshot, Batch 2 starts (five 10 s photos).
+    const prev = [job('a1', 'completed', 1), job('a0', 'completed', 1)];
+    const batch2 = (done: number) => [
+      ...Array.from({ length: 5 }, (_, n) =>
+        job(`b${n}`, n < done ? 'completed' : n === done ? 'running' : 'queued', 1),
+      ).reverse(),
+      ...prev,
+    ];
+    throughput.observe(batch2(0), 'b0', 320, 1320);
+    throughput.observe(batch2(1), 'b1', 330, 1330);
+    throughput.observe(batch2(2), 'b2', 340, 1340);
+    throughput.observe(batch2(3), 'b3', 350, 1350);
+    // b0 must only start the clock, so only b1 and b2 are measured so far (< 3 samples).
+    expect(throughput.rate('span:mps')).toBeNull();
+    throughput.observe(batch2(4), 'b4', 360, 1360);
+    expect(throughput.rate('span:mps')).toBeCloseTo(10, 5);
   });
 });
 

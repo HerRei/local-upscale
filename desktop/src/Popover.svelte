@@ -1,6 +1,7 @@
 <script module lang="ts">
   let nextId = 0;
-  let closeActive: (() => void) | null = null;
+  let closeActiveRow: (() => void) | null = null;
+  let closeActiveSheet: (() => void) | null = null;
 </script>
 
 <script lang="ts">
@@ -15,11 +16,13 @@
   export let disabled = false;
   export let triggerClass = '';
   export let triggerLabel: string | undefined = undefined;
+  export let triggerDescribedBy: string | undefined = undefined;
   export let triggerTitle: string | undefined = undefined;
   export let triggerBusy: boolean | undefined = undefined;
   /** The trigger is a segment of a radio group (the Size row's Custom). */
   export let triggerRole: string | undefined = undefined;
   export let triggerChecked: boolean | undefined = undefined;
+  export let triggerTabIndex: number | undefined = undefined;
   /** Called for every key pressed on the trigger, after the popover's own handling. */
   export let triggerKeydown: ((event: KeyboardEvent) => void) | undefined = undefined;
 
@@ -31,15 +34,22 @@
   let surfaceEl: HTMLDivElement | undefined;
   let above = false;
   let maxHeight: number | undefined;
+  let maxWidth: number | undefined;
+  let shiftX = 0;
   let sheetBottom: number | undefined;
   let usedPointer = false;
   let pointerOnTrigger = false;
 
   function clearActive(): void {
-    if (closeActive === closeSelf) closeActive = null;
+    if (placement === 'sheet') {
+      if (closeActiveSheet === closeSelf) closeActiveSheet = null;
+    } else if (closeActiveRow === closeSelf) {
+      closeActiveRow = null;
+    }
   }
 
   function closeSelf(): void {
+    if (placement === 'sheet' && closeActiveRow) closeActiveRow();
     open = false;
     clearActive();
   }
@@ -51,8 +61,15 @@
   }
 
   function activateSelf(): void {
-    if (closeActive && closeActive !== closeSelf) closeActive();
-    closeActive = closeSelf;
+    if (placement === 'sheet') {
+      if (closeActiveRow) closeActiveRow();
+      if (closeActiveSheet && closeActiveSheet !== closeSelf) closeActiveSheet();
+      closeActiveSheet = closeSelf;
+    } else {
+      if (closeActiveRow && closeActiveRow !== closeSelf) closeActiveRow();
+      if (!triggerEl?.closest('.sheet') && closeActiveSheet) closeActiveSheet();
+      closeActiveRow = closeSelf;
+    }
     void positionSurface();
   }
 
@@ -71,6 +88,8 @@
   async function positionSurface(): Promise<void> {
     above = false;
     maxHeight = undefined;
+    maxWidth = undefined;
+    shiftX = 0;
     sheetBottom = undefined;
     await tick();
     if (!open || !surfaceEl || !triggerEl) return;
@@ -88,20 +107,46 @@
       return;
     }
 
-    let clip = { top: 0, bottom: window.innerHeight };
     const scroller = findScroller(surfaceEl);
-    if (scroller) clip = scroller.getBoundingClientRect();
-    const box = surfaceEl.getBoundingClientRect();
+    const scrollerRect = scroller ? scroller.getBoundingClientRect() : null;
+    const clipTop = Math.max(8, scrollerRect ? scrollerRect.top : 0);
+    const clipBottom = Math.min(
+      window.innerHeight - 8,
+      scrollerRect ? scrollerRect.bottom : window.innerHeight,
+    );
+    const clipLeft = Math.max(8, scrollerRect ? scrollerRect.left + 8 : 0);
+    const clipRight = Math.min(
+      window.innerWidth - 8,
+      scrollerRect ? scrollerRect.right - 8 : window.innerWidth,
+    );
+    const availWidth = Math.max(160, Math.floor(clipRight - clipLeft));
+    let box = surfaceEl.getBoundingClientRect();
+    if (box.width > availWidth) {
+      maxWidth = availWidth;
+      await tick();
+      if (!open || !surfaceEl || !triggerEl) return;
+      box = surfaceEl.getBoundingClientRect();
+    }
     const triggerBox = triggerEl.getBoundingClientRect();
-    const roomAbove = triggerBox.top - clip.top - 8;
-    const roomBelow = clip.bottom - triggerBox.bottom - 8;
-    if (box.bottom > clip.bottom) {
+    const roomAbove = triggerBox.top - clipTop - 8;
+    const roomBelow = clipBottom - triggerBox.bottom - 8;
+
+    // Keep the surface horizontally inside both the clipping scroller and the viewport.
+    if (box.width > 0) {
+      if (box.left < clipLeft) {
+        shiftX = Math.ceil(clipLeft - box.left);
+      } else if (box.right > clipRight) {
+        shiftX = Math.floor(clipRight - box.right);
+      }
+    }
+
+    if (box.bottom > clipBottom) {
       if (roomAbove >= box.height) {
         above = true;
       } else if (scroller) {
         // A scrolling panel scrolls to the surface (below) rather than cutting it short,
         // unless it is taller than the panel's visible part.
-        const visible = Math.floor(clip.bottom - clip.top - 16);
+        const visible = Math.floor(clipBottom - clipTop - 16);
         if (box.height > visible) maxHeight = Math.max(80, visible);
       } else if (roomAbove > roomBelow) {
         above = true;
@@ -111,7 +156,24 @@
       }
       await tick();
     }
-    if (scroller && surfaceEl) revealInScroller(surfaceEl, surfaceEl, scroller);
+    if (scroller && surfaceEl) {
+      revealInScroller(surfaceEl, surfaceEl, scroller);
+      // If scrolling still could not bring the entire surface into the viewport, fit it in place.
+      const afterBox = surfaceEl.getBoundingClientRect();
+      if (afterBox.bottom > window.innerHeight - 8 || afterBox.top < 8) {
+        const currentTrigger = triggerEl.getBoundingClientRect();
+        const afterAbove = currentTrigger.top - clipTop - 8;
+        const afterBelow = clipBottom - currentTrigger.bottom - 8;
+        if (afterAbove > afterBelow && afterAbove >= 80) {
+          above = true;
+          maxHeight = Math.max(80, Math.floor(afterAbove));
+        } else {
+          above = false;
+          maxHeight = Math.max(80, Math.floor(afterBelow));
+        }
+        await tick();
+      }
+    }
   }
 
   async function handleTriggerClick(event: MouseEvent): Promise<void> {
@@ -123,8 +185,6 @@
       close(false);
       return;
     }
-    if (closeActive && closeActive !== closeSelf) closeActive();
-    closeActive = closeSelf;
     open = true;
     await positionSurface();
     if (!open) return;
@@ -139,6 +199,18 @@
     }
   }
 
+  // An open surface is entered with the arrow keys from its trigger, as a menu button's menu is:
+  // a pointer opens it with the focus left on the trigger (GUI campaign A-06).
+  function enterOpenSurface(event: KeyboardEvent): void {
+    if (!open || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
+    const target =
+      surfaceEl?.querySelector<HTMLElement>('[data-autofocus]:not(:disabled)') ??
+      surfaceEl?.querySelector<HTMLElement>(FOCUSABLE);
+    if (!target) return;
+    event.preventDefault();
+    target.focus();
+  }
+
   function onWindowClick(event: MouseEvent): void {
     if (!open) return;
     const path = event.composedPath();
@@ -149,6 +221,8 @@
 
   function onWindowKeydown(event: KeyboardEvent): void {
     if (!open || event.defaultPrevented || event.key !== 'Escape') return;
+    // A row popover opened inside a sheet closes first on Escape, leaving the sheet open.
+    if (placement === 'sheet' && closeActiveRow) return;
     // That Escape belongs to the dialog on top.
     if (event.target instanceof Node && inModal(event.target)) return;
     event.preventDefault();
@@ -164,14 +238,14 @@
   }
 
   function onWindowFocusIn(event: FocusEvent): void {
-    if (!open) return;
+    if (!open || pointerOnTrigger) return;
     const target = event.target;
     if (!(target instanceof Node)) return;
     if (surfaceEl?.contains(target) || target === triggerEl || inModal(target)) return;
     close(false);
   }
 
-  function onWindowPointerUp(): void {
+  function onWindowPointerEnd(): void {
     if (!usedPointer && !pointerOnTrigger) return;
     setTimeout(() => {
       usedPointer = false;
@@ -180,11 +254,10 @@
   }
 
   function onSurfaceFocusOut(event: FocusEvent): void {
-    if (!open) return;
+    if (!open || pointerOnTrigger) return;
     const next = event.relatedTarget;
     if (!(next instanceof Node)) return;
     if (surfaceEl?.contains(next) || inModal(next)) return;
-    if (next === triggerEl && pointerOnTrigger) return;
     close(false);
   }
 </script>
@@ -193,7 +266,8 @@
   on:click={onWindowClick}
   on:keydown={onWindowKeydown}
   on:focusin={onWindowFocusIn}
-  on:pointerup={onWindowPointerUp}
+  on:pointerup={onWindowPointerEnd}
+  on:pointercancel={onWindowPointerEnd}
 />
 
 {#if placement === 'row'}
@@ -203,13 +277,16 @@
       type="button"
       class={triggerClass}
       {disabled}
-      aria-expanded={open}
+      aria-expanded={triggerRole === 'radio' ? undefined : open}
+      aria-haspopup={triggerRole === 'radio' ? 'dialog' : undefined}
       aria-controls={open ? panelId : undefined}
       aria-label={triggerLabel}
+      aria-describedby={triggerDescribedBy}
       title={triggerTitle}
       aria-busy={triggerBusy ? 'true' : undefined}
       role={triggerRole}
       aria-checked={triggerChecked}
+      tabindex={triggerTabIndex}
       on:pointerdown={() => {
         usedPointer = true;
         pointerOnTrigger = true;
@@ -217,6 +294,7 @@
       on:keydown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') usedPointer = false;
         triggerKeydown?.(event);
+        if (!event.defaultPrevented && triggerRole !== 'radio') enterOpenSurface(event);
       }}
       on:click={handleTriggerClick}
     >
@@ -232,8 +310,10 @@
         role="group"
         tabindex="-1"
         aria-label={label}
-        style:width={`${width}px`}
+        style:width={`calc(${width}px * var(--col-scale, 1))`}
+        style:max-width={maxWidth ? `${maxWidth}px` : undefined}
         style:max-height={maxHeight ? `${maxHeight}px` : undefined}
+        style:transform={shiftX ? `translateX(${shiftX}px)` : undefined}
         on:focusout={onSurfaceFocusOut}
       >
         <slot {close} />
@@ -249,6 +329,7 @@
     aria-expanded={open}
     aria-controls={open ? panelId : undefined}
     aria-label={triggerLabel}
+    aria-describedby={triggerDescribedBy}
     title={triggerTitle}
     aria-busy={triggerBusy ? 'true' : undefined}
     on:pointerdown={() => {

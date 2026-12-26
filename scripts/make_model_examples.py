@@ -171,7 +171,8 @@ def list_catalog() -> list[Listed]:
                 )
                 name = model.name.split(" — ", 1)[0]
             listed.append(Listed(model.model_id, catalog, name, fields, files, model))
-    for entry in json.loads(edit_catalog_path().read_text(encoding="utf-8")):
+    raw_edit = json.loads(edit_catalog_path().read_text(encoding="utf-8"))
+    for entry in raw_edit["models"] if isinstance(raw_edit, dict) else raw_edit:
         fields = {
             "family": entry.get("family", ""),
             "kind": entry.get("kind", "edit_model"),
@@ -402,6 +403,12 @@ def check(examples_dir: Path = EXAMPLES_DIR) -> list[str]:
             for key in ("prompt_title", "prompt", "base_model_id"):
                 if not str(made.get(key, "")).strip():
                     problems.append(f"{label}: an edit example needs made.{key}")
+        item = by_id.get(entry["model_id"])
+        if item is not None and needs_ai_edited_label(item):
+            if not str(entry["alt"]).startswith("AI-edited example:"):
+                problems.append(f"{label}: alt must start with AI-edited example:")
+            if not str(made.get("settings", "")).endswith(" · AI-edited"):
+                problems.append(f"{label}: made.settings must end with · AI-edited")
         if "placeholder" in json.dumps(entry).lower():
             problems.append(f"{label}: still a placeholder")
         crop = entry.get("crop")
@@ -888,6 +895,7 @@ class Run:
     timeout: float
     edit_runtime: str
     worker: Worker | None = None
+    accept_terms: bool = False
 
 
 def image_job(
@@ -1167,7 +1175,7 @@ def edit_job(run: Run, input_path: Path, output_path: Path) -> dict[str, Any]:
         "max_dimension": int(job.get("max_dimension", 512)),
         "steps": int(model.model.get("default_steps", 40)),
         "seed": int(job.get("seed", 42)),
-        "accepted_terms": False,
+        "accepted_terms": run.accept_terms,
         "scratch_directory": str(run.work / "caches" / "work"),
     }
     if lora_path is not None:
@@ -1177,6 +1185,10 @@ def edit_job(run: Run, input_path: Path, output_path: Path) -> dict[str, Any]:
 
 # ---------------------------------------------------------------------------------------------
 # One example
+
+
+def needs_ai_edited_label(listed: Listed) -> bool:
+    return listed.fields.get("family") == "flux-3-image-klein"
 
 
 def display_settings(run: Run, scale: int) -> str:
@@ -1215,6 +1227,8 @@ def display_settings(run: Run, scale: int) -> str:
             f"Edit · {name}{with_base} · “{job['prompt_title']}” prompt · "
             f"{job.get('max_dimension', 512)} px · {steps} steps · seed {job.get('seed', 42)}"
         )
+    if needs_ai_edited_label(run.listed):
+        text += " · AI-edited"
     return text
 
 
@@ -1429,8 +1443,11 @@ def make_example(run: Run, sources: dict[str, Any], cache: Path, output: dict[st
                 quality["whole"],
                 lossless,
             )
+    alt = recipe["alt"].format(name=run.listed.name, scale=scale)
+    if needs_ai_edited_label(run.listed):
+        alt = f"AI-edited example: {alt.removeprefix('Example: ')}"
     entry.update(
-        alt=recipe["alt"].format(name=run.listed.name, scale=scale),
+        alt=alt,
         source={
             "id": source["id"],
             "title": source["title"],
@@ -1805,6 +1822,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--include-heavy", action="store_true", help="run heavy and no-download recipes too"
     )
+    parser.add_argument(
+        "--accept-terms",
+        action="store_true",
+        help="confirm acceptance of model terms for models with terms_acceptance_required",
+    )
     parser.add_argument("--sheet", type=Path, help="also write a contact sheet PNG")
     args = parser.parse_args(argv)
 
@@ -1872,6 +1894,7 @@ def main(argv: list[str] | None = None) -> int:
                 device,
                 args.timeout,
                 args.edit_runtime,
+                accept_terms=args.accept_terms,
             )
             try:
                 needed = [item.model_id] + [

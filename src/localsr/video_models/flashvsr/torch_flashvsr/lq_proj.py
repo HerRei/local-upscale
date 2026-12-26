@@ -49,6 +49,10 @@ class CausalConv3d(nn.Conv3d):
             x = torch.cat([cache_x, x], dim=2)
             padding[4] -= cache_x.shape[2]
         x = F.pad(x, padding, mode="replicate")
+        if self.weight.is_contiguous(memory_format=torch.channels_last_3d) and not x.is_contiguous(
+            memory_format=torch.channels_last_3d
+        ):
+            x = x.contiguous(memory_format=torch.channels_last_3d)
         return super().forward(x)
 
 
@@ -176,4 +180,47 @@ class Causal_LQ4x_Proj(nn.Module):
         for i in range(self.layer_num):
             outputs.append(self.linear_layers[i](out_x))
         self.clip_idx += 1
+        return outputs
+
+    def stream_forward_batched(self, video_clips: torch.Tensor):
+        """Process one or more consecutive 4-frame clips in a single causal conv pass.
+
+        When ``clip_idx == 0``, expects ``video_clips`` to hold ``1 + 4 * K`` frames (frame 0
+        plus ``K`` 4-frame clips, e.g. 25 frames for chunk 0). Subsequent calls expect ``4 * K``
+        frames (e.g. 8 frames for chunk 1+). Mathematically identical to calling
+        ``stream_forward`` clip-by-clip and concatenating outputs along dim 1.
+        """
+        if self.clip_idx == 0:
+            first_clip = video_clips[:, :, :1, :, :]
+            first_frame = first_clip.repeat(1, 1, 3, 1, 1)
+            clip0 = torch.cat([first_frame, first_clip], dim=2)
+            x0 = self.pixel_shuffle(clip0)
+            cache1_x = x0[:, :, -CACHE_T:, :, :].clone()
+            x0 = self.conv1(x0, self.cache["conv1"])
+            self.cache["conv1"] = cache1_x
+            x0 = self.norm1(x0)
+            x0 = self.act1(x0)
+            self.cache["conv2"] = x0[:, :, -CACHE_T:, :, :].clone()
+            self.clip_idx += 1
+            rest = video_clips[:, :, 1:, :, :]
+            if rest.shape[2] == 0:
+                return None
+        else:
+            rest = video_clips
+
+        n_clips = rest.shape[2] // 4
+        x = self.pixel_shuffle(rest)
+        cache1_x = x[:, :, -CACHE_T:, :, :].clone()
+        x = self.conv1(x, self.cache["conv1"])
+        self.cache["conv1"] = cache1_x
+        x = self.norm1(x)
+        x = self.act1(x)
+        cache2_x = x[:, :, -CACHE_T:, :, :].clone()
+        x = self.conv2(x, self.cache["conv2"])
+        self.cache["conv2"] = cache2_x
+        x = self.norm2(x)
+        x = self.act2(x)
+        out_x = rearrange(x, "b c f h w -> b (f h w) c")
+        outputs = [layer(out_x) for layer in self.linear_layers]
+        self.clip_idx += n_clips
         return outputs

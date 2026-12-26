@@ -68,12 +68,9 @@ describe('finishRows', () => {
     expect(finishRows('video', [], ['text']).map((row) => row.id)).toEqual([]);
   });
 
-  it('carries Labs on Faces and Text only', () => {
+  it('carries Labs on Faces only', () => {
     const rows = finishRows('image', [...ALL_FEATURES, 'image_faces'], [], ['faces']);
-    expect(rows.filter((row) => row.tag === 'Labs').map((row) => row.id)).toEqual([
-      'text',
-      'faces',
-    ]);
+    expect(rows.filter((row) => row.tag === 'Labs').map((row) => row.id)).toEqual(['faces']);
   });
 
   it('the default entry of each step', () => {
@@ -189,23 +186,22 @@ describe('Film grain values', () => {
 });
 
 describe('finishTip', () => {
-  it('names only the rows that are offered', () => {
-    const photo = finishTip('image', ['text', 'dehalo', 'sharpen', 'grain']);
-    expect(photo.startsWith('What is done to the finished picture, after the fixes')).toBe(true);
-    expect(photo).toContain('Text keeps lettering readable');
-    expect(photo).toContain('Natural sharpen makes edges crisper without rims');
-    expect(photo).not.toContain('Faces restores');
-    expect(photo.endsWith('None of them is saved in a recipe.')).toBe(true);
-    expect(finishTip('image', ['dehalo'])).not.toContain('Film grain');
+  it('is one sentence about the section and repeats no row', () => {
+    const photo = finishTip('image');
+    expect(photo).toBe(
+      'Last steps on the finished picture, at its final size, after fixes and enlargement. Each row has its own ?.',
+    );
+    for (const row of ['Faces', 'Text', 'Dehalo', 'Natural sharpen', 'Film grain', 'recipe']) {
+      expect(photo).not.toContain(row);
+    }
+    expect(photo.split(/\s+/).length).toBeLessThanOrEqual(25);
   });
 
-  it('says video, the file size of grain and the HDR limit for a video', () => {
-    const video = finishTip('video', ['dehalo', 'sharpen', 'grain']);
+  it('says video for a video', () => {
+    const video = finishTip('video');
     expect(video).toContain('the finished video');
-    expect(video).not.toContain('Text keeps');
-    expect(video).toContain('Grain makes the file larger: at strength 30 about four times.');
-    expect(video).toContain('They are not available while HDR is preserved.');
-    expect(finishTip('video', ['dehalo'])).not.toContain('Grain makes the file larger');
+    expect(video).not.toContain('Grain');
+    expect(video.split(/\s+/).length).toBeLessThanOrEqual(25);
   });
 });
 
@@ -256,11 +252,11 @@ describe("the Faces row's model", () => {
     const model = faceModel(catalog);
     expect(faceNeed(model, device(1))).toEqual({
       where: 'this Mac',
-      need: 'about 3.4 GB of memory',
+      need: 'about 1.6 GB of memory',
     });
     expect(faceNeed(model, device(1, 'cuda'))).toEqual({
       where: 'this device',
-      need: 'about 3.4 GB of graphics memory',
+      need: 'about 1.6 GB of graphics memory',
     });
   });
 
@@ -272,18 +268,11 @@ describe("the Faces row's model", () => {
   });
 
   it('is blocked where it is too heavy, before the HDR reason', () => {
-    const heavy = 'Not available on this Mac: Faces needs about 3.4 GB of memory.';
+    const heavy = 'Not available on this Mac: Faces needs about 1.6 GB of memory.';
     expect(finishBlock({ id: 'faces' }, context({ faceHeavy: heavy }))).toBe(heavy);
     expect(
       finishBlock({ id: 'faces' }, context({ media: 'video', hdrSource: true, faceHeavy: heavy })),
     ).toBe(heavy);
-  });
-
-  it('Finish tip gains the Text value sentence only with text_mask', () => {
-    expect(finishTip('image', ['text'], false)).not.toContain('Its value shows the lines');
-    expect(finishTip('image', ['text'], true)).toContain(
-      'Its value shows the lines found on the open photo and lets you add or take out text.',
-    );
   });
 
   it('textValue and textValueTitle reflect strokes and queue counts', () => {
@@ -298,5 +287,25 @@ describe("the Faces row's model", () => {
     expect(textValueTitle({ marks: 0, marked: 1, photos: 3, open: true })).toBe(
       'See the text LocalSR finds on this photo, and correct it. 1 of 3 photos has marks.',
     );
+  });
+
+  it('faceModel skips a coming-soon face model entry', () => {
+    const models = demoSnapshot().catalog.models;
+    const face = faceModel(models);
+    expect(face).toBeDefined();
+    const masked = models.map((model) =>
+      model.model_id === face!.model_id
+        ? { ...model, availability: 'coming_soon' as const }
+        : model,
+    );
+    expect(faceModel(masked)).toBeUndefined();
+  });
+
+  it('admits Faces on 2 GB and 3 GB GPUs using one face per batch', () => {
+    const model = faceModel(catalog);
+    expect(model?.vram_estimate_mb).toBe(1500);
+    expect(faceFit(model, device(2 * 1024 ** 3, 'cuda'))).toBe('runs');
+    expect(faceFit(model, device(3 * 1024 ** 3, 'cuda'))).toBe('runs');
+    expect(faceFit(model, device(4 * 1024 ** 3, 'cuda'))).toBe('runs');
   });
 });

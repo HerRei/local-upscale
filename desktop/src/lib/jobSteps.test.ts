@@ -308,6 +308,26 @@ describe('jobSteps', () => {
     expect(chips.map((chip) => chip.label)).toEqual(['Dust & scratches', '2×']);
     expect(chips[0].title).toBe('The picture after the marks were repaired');
   });
+
+  it('a step skipped before the start is not counted', () => {
+    const steps: JobStep[] = [
+      step({ kind: 'repair', state: 'skipped', skipped_before_start: true }),
+      step({ kind: 'upscale', model_id: 'span_photo_x4', state: 'running' }),
+    ];
+    expect(stepLabel(steps, settings, false)).toBe('Step 1 of 1 · Upscale 4×');
+    expect(planMarks(steps, ['Upscale 4×'])).toEqual([]);
+
+    const threeSteps: JobStep[] = [
+      step({ kind: 'repair', state: 'skipped', skipped_before_start: true }),
+      step({ kind: 'restore', fix: 'noise', state: 'done', kept: true }),
+      step({ kind: 'upscale', model_id: 'span_photo_x4', state: 'running' }),
+    ];
+    expect(stepLabel(threeSteps, settings, false)).toBe('Step 2 of 2 · Upscale 4×');
+    expect(planMarks(threeSteps, ['Noise', 'Upscale 4×'])).toEqual([
+      { name: 'Noise', state: 'done' },
+      { name: 'Upscale 4×', state: 'running' },
+    ]);
+  });
 });
 
 describe('jobSteps, Kandinsky ImageSR at the same size', () => {

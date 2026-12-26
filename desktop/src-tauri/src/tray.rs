@@ -9,6 +9,7 @@ use tauri::{
     AppHandle, Manager, Runtime,
 };
 
+use crate::native_strings::NativeStrings;
 use crate::state::lock;
 
 pub const TRAY_ID: &str = "localsr-tray";
@@ -30,6 +31,7 @@ const MENU_QUIT_ID: &str = "tray.quit";
 struct MenuShape {
     paused: bool,
     reveal: bool,
+    locale_generation: u64,
 }
 
 /// The menu the tray shows now, with its shape.
@@ -48,6 +50,7 @@ pub struct TraySnapshot {
     pub worker_status: String,
     pub last_output_path: String,
     pub title: Option<String>,
+    pub locale_generation: u64,
 }
 
 pub fn format_tray_title(active_job_id: &str, progress: f64) -> Option<String> {
@@ -64,14 +67,104 @@ fn clamp_progress_percent(progress: f64) -> u32 {
     progress.round().clamp(0.0, 100.0) as u32
 }
 
+#[cfg(test)]
 pub fn derive_action_label(status_title: &str, request_json: Option<&str>) -> String {
+    derive_action_label_with(status_title, request_json, &NativeStrings::default())
+}
+
+/// Translate the host's finite job-phase vocabulary for native chrome.
+pub(crate) fn localized_action_label<'a>(raw: &'a str, strings: &'a NativeStrings) -> &'a str {
+    let key = match raw {
+        "Noise" => "benchmark.role.noise",
+        "Blur" => "benchmark.role.blur",
+        "Colour" => "benchmark.role.colour",
+        "Compression" => "modelCatalog.step.compression",
+        "Reflections" => "modelCatalog.step.dereflect",
+        "Dust & scratches" => "modelCatalog.step.repair",
+        "Background" => "modelCatalog.step.background",
+        "Low light" => "modelCatalog.step.lowlight",
+        "Film grain" => "modelCatalog.step.grain",
+        "Text" => "modelCatalog.step.text",
+        "Audio noise" => "modelCatalog.step.audioNoise",
+        "De-flicker" => "modelCatalog.step.deflicker",
+        "Editing" => "native.tray.action.editing",
+        "Checking model files" => "workerStage.verifyingModel",
+        "Converting the source with your FFmpeg" => "workerStage.externalDecode",
+        "Encoding with your FFmpeg" => "workerStage.externalEncode",
+        "Loading audio model" => "workerStage.loadingAudioDenoise",
+        "Audio cleanup" => "workerStage.audioDenoise",
+        "Loading video model" => "workerStage.loadingModel",
+        "De-flickering" => "workerStage.deflickering",
+        "Reading video frames" => "workerStage.readingFrames",
+        "Preparing clip" => "workerStage.preparingClip",
+        "Encoding clip" => "workerStage.encoding",
+        "Enhancing clip" => "workerStage.enhancing",
+        "Decoding enhanced clip" => "workerStage.decoding",
+        "Finishing clip" => "workerStage.finishing",
+        "Saving video" => "workerStage.saving",
+        "Processing video" => "workerStage.processingVideo",
+        "Adding colour" => "backend.stage.colourPreparing",
+        "Saving the finished part" => "backend.stage.partialFinalizing",
+        "Loading frame interpolation" => "backend.stage.loadingInterpolation",
+        "Removing JPEG artifacts" => "backend.stage.deblock",
+        "Restoring" => "backend.stage.restore",
+        "Upscaling" => "backend.stage.upscale",
+        "Preparing edit" => "backend.stage.edit",
+        "Restoring faces" => "backend.stage.face",
+        "Deinterlacing" => "backend.stage.deinterlace",
+        "Stabilising" => "backend.stage.stabilise",
+        "Cleaning RAW noise" => "backend.stage.rawDenoise",
+        "Removing objects" => "backend.stage.remove",
+        "Repairing marks" => "backend.stage.repair",
+        "Removing reflections" => "backend.stage.dereflect",
+        "Brightening" => "backend.stage.lowlight",
+        "Removing background" => "backend.stage.background",
+        "Removing halos" => "backend.stage.dehalo",
+        "Sharpening" => "backend.stage.sharpen",
+        "Denoising over time" => "backend.stage.temporalDenoise",
+        "Restoring text" => "backend.stage.text",
+        "Adding grain" => "backend.stage.grain",
+        "Converting to HDR" => "backend.stage.hdr",
+        "Filling large marks" => "backend.stage.fill",
+        "Faces" => "backend.stage.faces",
+        "Enhancing video" => "statusBar.status.enhancingVideo",
+        "Benchmark running" => "statusBar.status.benchmarkRunning",
+        "Benchmark preparing" => "benchmark.running.preparing",
+        "Fix" => "recipes.plan.fix",
+        "Edit" => "statusBar.action.edit",
+        _ => return raw,
+    };
+    strings.get(key, raw)
+}
+
+pub fn derive_action_label_with(
+    status_title: &str,
+    request_json: Option<&str>,
+    strings: &NativeStrings,
+) -> String {
     let trimmed = status_title.trim();
     if trimmed.starts_with("Cancelling") {
-        return "Cancelling".into();
+        return strings
+            .get("native.tray.action.cancelling", "Cancelling")
+            .to_owned();
     }
     if let Some((prefix, rest)) = trimmed.split_once(" · ") {
         if rest.starts_with("stage ") && !prefix.is_empty() {
-            return prefix.to_owned();
+            return localized_action_label(prefix, strings).to_owned();
+        }
+        if let Some((step, total)) = prefix
+            .strip_prefix("Step ")
+            .and_then(|text| text.split_once(" of "))
+        {
+            return strings.format(
+                "worker.detail.stepTitle",
+                "Step {{step}} of {{total}} · {{name}}",
+                &[
+                    ("step", step),
+                    ("total", total),
+                    ("name", localized_action_label(rest, strings)),
+                ],
+            );
         }
     }
     if matches!(
@@ -81,16 +174,24 @@ pub fn derive_action_label(status_title: &str, request_json: Option<&str>) -> St
         if let Some(json) = request_json {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(json) {
                 match value["type"].as_str().unwrap_or_default() {
-                    "edit_job_request" => return "Editing".into(),
+                    "edit_job_request" => {
+                        return strings
+                            .get("native.tray.action.editing", "Editing")
+                            .to_owned();
+                    }
                     "video_job_request" => {
                         let task = value["data"]["task"]
                             .as_str()
                             .or_else(|| value["data"]["video_task"].as_str())
                             .unwrap_or_default();
                         return if task == "denoise" {
-                            "Restoring".into()
+                            strings
+                                .get("native.tray.action.restoring", "Restoring")
+                                .to_owned()
                         } else {
-                            "Enhancing".into()
+                            strings
+                                .get("native.tray.action.enhancing", "Enhancing")
+                                .to_owned()
                         };
                     }
                     "job_request" => {
@@ -99,29 +200,44 @@ pub fn derive_action_label(status_title: &str, request_json: Option<&str>) -> St
                             list.iter().any(|stage| stage["kind"] == "upscale")
                         });
                         if has_upscale {
-                            return "Upscaling".into();
+                            return strings
+                                .get("native.tray.action.upscaling", "Upscaling")
+                                .to_owned();
                         }
                         if stages.is_some_and(|list| !list.is_empty())
                             || value["data"]["output_scale"].as_u64() == Some(1)
                         {
-                            return "Restoring".into();
+                            return strings
+                                .get("native.tray.action.restoring", "Restoring")
+                                .to_owned();
                         }
-                        return "Upscaling".into();
+                        return strings
+                            .get("native.tray.action.upscaling", "Upscaling")
+                            .to_owned();
                     }
                     _ => {}
                 }
             }
         }
         return if trimmed == "Enhancing" {
-            "Enhancing".into()
+            strings
+                .get("native.tray.action.enhancing", "Enhancing")
+                .to_owned()
         } else {
-            "Processing".into()
+            strings
+                .get("native.tray.action.processing", "Processing")
+                .to_owned()
         };
     }
-    trimmed.to_owned()
+    localized_action_label(trimmed, strings).to_owned()
 }
 
+#[cfg(test)]
 pub fn format_current_job_line(snapshot: &TraySnapshot) -> String {
+    format_current_job_line_with(snapshot, &NativeStrings::default())
+}
+
+pub fn format_current_job_line_with(snapshot: &TraySnapshot, strings: &NativeStrings) -> String {
     if !snapshot.active_job_id.is_empty() {
         if !snapshot.active_media_name.is_empty() {
             return format!(
@@ -135,27 +251,55 @@ pub fn format_current_job_line(snapshot: &TraySnapshot) -> String {
         );
     }
     if snapshot.paused {
-        return "Queue paused".into();
+        return strings
+            .get("native.tray.queuePaused", "Queue paused")
+            .to_owned();
     }
     if snapshot.waiting_count > 0 {
         return if snapshot.worker_status == "ready" {
-            "Starting next job…".into()
+            strings
+                .get("native.tray.startingNextJob", "Starting next job…")
+                .to_owned()
         } else {
-            "Waiting for engine…".into()
+            strings
+                .get("native.tray.waitingForEngine", "Waiting for engine…")
+                .to_owned()
         };
     }
     match snapshot.worker_status.as_str() {
-        "starting" | "negotiating" | "restarting" => "Starting engine…".into(),
-        "failed" | "unavailable" => "Engine unavailable".into(),
-        _ => "Idle".into(),
+        "starting" | "negotiating" | "restarting" => strings
+            .get("native.tray.startingEngine", "Starting engine…")
+            .to_owned(),
+        "failed" | "unavailable" => strings
+            .get("native.tray.engineUnavailable", "Engine unavailable")
+            .to_owned(),
+        _ => strings.get("native.tray.idle", "Idle").to_owned(),
     }
 }
 
+#[cfg(test)]
 pub fn format_waiting_line(waiting_count: usize) -> String {
+    format_waiting_line_with(waiting_count, &NativeStrings::default())
+}
+
+pub fn format_waiting_line_with(waiting_count: usize, strings: &NativeStrings) -> String {
     match waiting_count {
-        0 => "No files waiting".into(),
-        1 => "1 file waiting".into(),
-        count => format!("{count} files waiting"),
+        0 => strings
+            .get("native.tray.waitingZero", "No files waiting")
+            .to_owned(),
+        1 => strings.format(
+            "native.tray.waiting_one",
+            "{{count}} file waiting",
+            &[("count", "1")],
+        ),
+        count => {
+            let count_text = count.to_string();
+            strings.format(
+                "native.tray.waiting_other",
+                "{{count}} files waiting",
+                &[("count", &count_text)],
+            )
+        }
     }
 }
 
@@ -168,30 +312,52 @@ fn menu_shape(snapshot: &TraySnapshot) -> MenuShape {
     MenuShape {
         paused: snapshot.paused,
         reveal: !snapshot.last_output_path.is_empty(),
+        locale_generation: snapshot.locale_generation,
     }
 }
 
 /// Changes the lines of the shown menu; false when an item is missing.
-fn update_menu_in_place<R: Runtime>(menu: &Menu<R>, snapshot: &TraySnapshot) -> bool {
+fn update_menu_in_place<R: Runtime>(
+    menu: &Menu<R>,
+    snapshot: &TraySnapshot,
+    strings: &NativeStrings,
+) -> bool {
     let item = |id: &str| menu.get(id).and_then(|kind| kind.as_menuitem().cloned());
-    let (pause_id, _) = pause_resume_item(snapshot.paused);
+    let (pause_id, _) = pause_resume_item_with(snapshot.paused, strings);
     let (Some(current), Some(waiting), Some(pause)) =
         (item(MENU_STATUS_ID), item(MENU_WAITING_ID), item(pause_id))
     else {
         return false;
     };
-    current.set_text(format_current_job_line(snapshot)).is_ok()
+    current
+        .set_text(format_current_job_line_with(snapshot, strings))
+        .is_ok()
         && waiting
-            .set_text(format_waiting_line(snapshot.waiting_count))
+            .set_text(format_waiting_line_with(snapshot.waiting_count, strings))
             .is_ok()
         && pause.set_enabled(pause_resume_enabled(snapshot)).is_ok()
 }
 
-pub fn pause_resume_item(paused: bool) -> (&'static str, &'static str) {
+#[cfg(test)]
+pub fn pause_resume_item(paused: bool) -> (&'static str, String) {
+    pause_resume_item_with(paused, &NativeStrings::default())
+}
+
+pub fn pause_resume_item_with(paused: bool, strings: &NativeStrings) -> (&'static str, String) {
     if paused {
-        (MENU_RESUME_ID, "Resume queue")
+        (
+            MENU_RESUME_ID,
+            strings
+                .get("native.tray.resumeQueue", "Resume Queue")
+                .to_owned(),
+        )
     } else {
-        (MENU_PAUSE_ID, "Pause queue")
+        (
+            MENU_PAUSE_ID,
+            strings
+                .get("native.tray.pauseQueue", "Pause Queue")
+                .to_owned(),
+        )
     }
 }
 
@@ -337,20 +503,31 @@ fn tray_icon_image<R: Runtime>(app: &AppHandle<R>, _monochrome: bool) -> Option<
 fn build_tray_menu<R: Runtime>(
     app: &AppHandle<R>,
     snapshot: &TraySnapshot,
+    strings: &NativeStrings,
 ) -> tauri::Result<Menu<R>> {
     // The status lines read as text, not greyed out: macOS draws a disabled item grey.
     // Choosing one shows LocalSR, where that work is.
-    let current =
-        MenuItemBuilder::with_id(MENU_STATUS_ID, format_current_job_line(snapshot)).build(app)?;
-    let waiting =
-        MenuItemBuilder::with_id(MENU_WAITING_ID, format_waiting_line(snapshot.waiting_count))
-            .build(app)?;
-    let (pause_id, pause_label) = pause_resume_item(snapshot.paused);
+    let current = MenuItemBuilder::with_id(
+        MENU_STATUS_ID,
+        format_current_job_line_with(snapshot, strings),
+    )
+    .build(app)?;
+    let waiting = MenuItemBuilder::with_id(
+        MENU_WAITING_ID,
+        format_waiting_line_with(snapshot.waiting_count, strings),
+    )
+    .build(app)?;
+    let (pause_id, pause_label) = pause_resume_item_with(snapshot.paused, strings);
     let pause_resume = MenuItemBuilder::with_id(pause_id, pause_label)
         .enabled(pause_resume_enabled(snapshot))
         .build(app)?;
-    let show = MenuItemBuilder::with_id(MENU_SHOW_ID, "Show LocalSR").build(app)?;
-    let quit = MenuItemBuilder::with_id(MENU_QUIT_ID, "Quit").build(app)?;
+    let show = MenuItemBuilder::with_id(
+        MENU_SHOW_ID,
+        strings.get("native.tray.showApp", "Show LocalSR"),
+    )
+    .build(app)?;
+    let quit = MenuItemBuilder::with_id(MENU_QUIT_ID, strings.get("native.tray.quit", "Quit"))
+        .build(app)?;
 
     let mut builder = MenuBuilder::new(app)
         .item(&current)
@@ -359,9 +536,9 @@ fn build_tray_menu<R: Runtime>(
         .item(&pause_resume);
     if !snapshot.last_output_path.is_empty() {
         let reveal_label = if cfg!(target_os = "macos") {
-            "Show Last Result in Finder"
+            strings.get("native.tray.revealLastMac", "Show Last Result in Finder")
         } else {
-            "Show Last Result"
+            strings.get("native.tray.revealLast", "Show Last Result")
         };
         let reveal = MenuItemBuilder::with_id(MENU_REVEAL_LAST_ID, reveal_label).build(app)?;
         builder = builder.item(&reveal);
@@ -369,7 +546,10 @@ fn build_tray_menu<R: Runtime>(
     builder.separator().item(&show).item(&quit).build()
 }
 
-fn snapshot_from_state(state: &crate::state::AppState) -> Option<TraySnapshot> {
+fn snapshot_from_state(
+    state: &crate::state::AppState,
+    strings: &NativeStrings,
+) -> Option<TraySnapshot> {
     let (visible, monochrome) = {
         let settings = lock(&state.settings).ok()?;
         (
@@ -377,6 +557,7 @@ fn snapshot_from_state(state: &crate::state::AppState) -> Option<TraySnapshot> {
             settings.menu_bar_icon_monochrome,
         )
     };
+    let locale_generation = strings.generation();
     if !visible {
         return Some(TraySnapshot {
             visible: false,
@@ -390,6 +571,7 @@ fn snapshot_from_state(state: &crate::state::AppState) -> Option<TraySnapshot> {
             worker_status: String::new(),
             last_output_path: String::new(),
             title: None,
+            locale_generation,
         });
     }
     let (active_job_id, status_title, progress, paused, worker_status, last_output_path) = {
@@ -420,7 +602,7 @@ fn snapshot_from_state(state: &crate::state::AppState) -> Option<TraySnapshot> {
     let active_action = if active_job_id.is_empty() {
         String::new()
     } else {
-        derive_action_label(&status_title, request_json.as_deref())
+        derive_action_label_with(&status_title, request_json.as_deref(), strings)
     };
     let title = if cfg!(target_os = "macos") {
         format_tray_title(&active_job_id, progress)
@@ -440,10 +622,15 @@ fn snapshot_from_state(state: &crate::state::AppState) -> Option<TraySnapshot> {
         worker_status,
         last_output_path,
         title,
+        locale_generation,
     })
 }
 
-fn apply_snapshot<R: Runtime>(app: &AppHandle<R>, snapshot: &TraySnapshot) {
+fn apply_snapshot<R: Runtime>(
+    app: &AppHandle<R>,
+    snapshot: &TraySnapshot,
+    strings: &NativeStrings,
+) {
     let Ok(mut shown) = SHOWN_MENU.lock() else {
         return;
     };
@@ -470,10 +657,10 @@ fn apply_snapshot<R: Runtime>(app: &AppHandle<R>, snapshot: &TraySnapshot) {
             *cached == shape
                 && menu
                     .downcast_ref::<Menu<R>>()
-                    .is_some_and(|menu| update_menu_in_place(menu, snapshot))
+                    .is_some_and(|menu| update_menu_in_place(menu, snapshot, strings))
         });
         if !kept {
-            let Ok(menu) = build_tray_menu(app, snapshot) else {
+            let Ok(menu) = build_tray_menu(app, snapshot, strings) else {
                 return;
             };
             let _ = tray.set_menu(Some(menu.clone()));
@@ -483,7 +670,7 @@ fn apply_snapshot<R: Runtime>(app: &AppHandle<R>, snapshot: &TraySnapshot) {
         let _ = tray.set_title(snapshot.title.as_deref());
         return;
     }
-    let Ok(menu) = build_tray_menu(app, snapshot) else {
+    let Ok(menu) = build_tray_menu(app, snapshot, strings) else {
         return;
     };
     *shown = Some((shape, Box::new(menu.clone())));
@@ -517,7 +704,8 @@ pub fn sync<R: Runtime>(app: &AppHandle<R>) {
     let Some(state) = app.try_state::<std::sync::Arc<crate::state::AppState>>() else {
         return;
     };
-    let Some(snapshot) = snapshot_from_state(&state) else {
+    let strings = state.native_strings_snapshot();
+    let Some(snapshot) = snapshot_from_state(&state, &strings) else {
         return;
     };
     {
@@ -531,7 +719,8 @@ pub fn sync<R: Runtime>(app: &AppHandle<R>) {
     }
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        apply_snapshot(&handle, &snapshot);
+        crate::native_menu::set_start_label(&handle, !snapshot.active_job_id.is_empty());
+        apply_snapshot(&handle, &snapshot, &strings);
     });
 }
 
@@ -596,11 +785,12 @@ mod tests {
         std::fs::create_dir_all(&paths.next_root).unwrap();
         std::fs::create_dir_all(&paths.model_root).unwrap();
         let state = crate::state::AppState::from_paths(paths).unwrap();
-        assert!(!snapshot_from_state(&state).unwrap().visible);
+        let strings = NativeStrings::default();
+        assert!(!snapshot_from_state(&state, &strings).unwrap().visible);
         lock(&state.settings).unwrap().privacy_choice_made = true;
-        assert!(snapshot_from_state(&state).unwrap().visible);
+        assert!(snapshot_from_state(&state, &strings).unwrap().visible);
         lock(&state.settings).unwrap().show_in_menu_bar = false;
-        assert!(!snapshot_from_state(&state).unwrap().visible);
+        assert!(!snapshot_from_state(&state, &strings).unwrap().visible);
     }
 
     fn sample_snapshot() -> TraySnapshot {
@@ -616,6 +806,7 @@ mod tests {
             worker_status: "ready".into(),
             last_output_path: String::new(),
             title: None,
+            locale_generation: 0,
         }
     }
 
@@ -652,7 +843,10 @@ mod tests {
         snap.active_job_id.clear();
         snap.paused = true;
         assert_eq!(format_current_job_line(&snap), "Queue paused");
-        assert_eq!(pause_resume_item(false), (MENU_PAUSE_ID, "Pause queue"));
+        assert_eq!(
+            pause_resume_item(false),
+            (MENU_PAUSE_ID, "Pause Queue".to_owned())
+        );
         let mut idle = sample_snapshot();
         idle.active_job_id.clear();
         idle.waiting_count = 0;
@@ -666,7 +860,77 @@ mod tests {
             pause_resume_enabled(&idle),
             "a paused queue can always resume"
         );
-        assert_eq!(pause_resume_item(true), (MENU_RESUME_ID, "Resume queue"));
+        assert_eq!(
+            pause_resume_item(true),
+            (MENU_RESUME_ID, "Resume Queue".to_owned())
+        );
+    }
+
+    #[test]
+    fn tray_lines_use_localized_native_strings() {
+        let strings = NativeStrings::from_pairs(&[
+            ("native.tray.idle", "Bereit"),
+            ("native.tray.queuePaused", "Warteschlange pausiert"),
+            (
+                "native.tray.waitingZero",
+                "Keine Dateien in der Warteschlange",
+            ),
+            ("native.tray.waiting_one", "{{count}} Datei wartet"),
+            ("native.tray.waiting_other", "{{count}} Dateien warten"),
+            ("native.tray.pauseQueue", "Warteschlange pausieren"),
+            ("native.tray.resumeQueue", "Warteschlange fortsetzen"),
+            ("native.tray.action.upscaling", "Vergrößern"),
+        ]);
+        let mut snap = sample_snapshot();
+        assert_eq!(format_current_job_line_with(&snap, &strings), "Bereit");
+        assert_eq!(
+            format_waiting_line_with(0, &strings),
+            "Keine Dateien in der Warteschlange"
+        );
+        assert_eq!(format_waiting_line_with(1, &strings), "1 Datei wartet");
+        assert_eq!(format_waiting_line_with(4, &strings), "4 Dateien warten");
+        snap.paused = true;
+        assert_eq!(
+            format_current_job_line_with(&snap, &strings),
+            "Warteschlange pausiert"
+        );
+        assert_eq!(
+            pause_resume_item_with(false, &strings),
+            (MENU_PAUSE_ID, "Warteschlange pausieren".to_owned())
+        );
+        assert_eq!(
+            pause_resume_item_with(true, &strings),
+            (MENU_RESUME_ID, "Warteschlange fortsetzen".to_owned())
+        );
+        assert_eq!(
+            derive_action_label_with(
+                "Enhancing",
+                Some(r#"{"type":"job_request","data":{"stages":[{"kind":"upscale"}]}}"#),
+                &strings
+            ),
+            "Vergrößern"
+        );
+    }
+
+    #[test]
+    fn tray_translates_job_phases_from_host_status() {
+        let strings = NativeStrings::from_pairs(&[
+            ("native.tray.action.editing", "Bearbeiten"),
+            ("workerStage.saving", "Video wird gespeichert"),
+            ("workerStage.loadingModel", "Videomodell wird geladen"),
+            ("backend.stage.deblock", "JPEG-Artefakte werden entfernt"),
+        ]);
+        for (raw, localized) in [
+            ("Editing", "Bearbeiten"),
+            ("Saving video", "Video wird gespeichert"),
+            ("Loading video model", "Videomodell wird geladen"),
+            (
+                "Removing JPEG artifacts · stage 1/2",
+                "JPEG-Artefakte werden entfernt",
+            ),
+        ] {
+            assert_eq!(derive_action_label_with(raw, None, &strings), localized);
+        }
     }
 
     #[test]

@@ -10,14 +10,15 @@
 //! cleanly to the full engine parts download.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs::{self, File, OpenOptions},
-    io::{self, Cursor, Read, Seek, SeekFrom, Write},
+    io::{self, BufWriter, Cursor, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        mpsc, Arc, Condvar, Mutex as StdMutex,
     },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -555,16 +556,27 @@ pub struct RawListedFile {
     pub sha256: String,
 }
 
-pub(crate) fn file_mode_of(path: &Path) -> AppResult<u32> {
+fn file_mode_of_metadata(meta: &fs::Metadata) -> u32 {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = fs::symlink_metadata(path)?.permissions().mode();
-        Ok(if (mode & 0o111) != 0 {
+        if (meta.permissions().mode() & 0o111) != 0 {
             MODE_EXEC
         } else {
             MODE_FILE
-        })
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        MODE_FILE
+    }
+}
+
+pub(crate) fn file_mode_of(path: &Path) -> AppResult<u32> {
+    #[cfg(unix)]
+    {
+        Ok(file_mode_of_metadata(&fs::symlink_metadata(path)?))
     }
     #[cfg(not(unix))]
     {
@@ -573,17 +585,431 @@ pub(crate) fn file_mode_of(path: &Path) -> AppResult<u32> {
     }
 }
 
-/// The file whose bytes and mode stand for `path` in the chunk store. A link counts as the
-/// file it points to when that is a regular file inside the engine, as in
-/// `prepare_engine_payload.py`, which archives such a link as its target: PyInstaller links
-/// `_internal/libfoo.so` to a package's copy on Linux. Any other link is refused.
-fn chunk_source_path(engine_root: &Path, path: &Path) -> Option<PathBuf> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.file_type().is_symlink() {
-        return Some(path.to_path_buf());
+pub fn default_build_threads() -> usize {
+    thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+        .max(1)
+}
+
+pub(crate) struct PackedChunkStore {
+    pub packs: Vec<PackMeta>,
+    pub pack_paths: Vec<PathBuf>,
+    pub chunks: Vec<ChunkRecord>,
+}
+
+struct OpenPack {
+    index: u32,
+    file: BufWriter<File>,
+    offset: u64,
+}
+
+struct ChunkWorkItem {
+    seq: u32,
+    data_sha: String,
+    data: Vec<u8>,
+}
+
+struct CompressedChunkItem {
+    seq: u32,
+    data_sha: String,
+    data_len: u64,
+    compressed: Vec<u8>,
+    stored_sha: String,
+}
+
+struct PackWorkQueue {
+    items: VecDeque<ChunkWorkItem>,
+    closed: bool,
+}
+
+struct InFlightBudget {
+    dispatched: u64,
+    written: u64,
+}
+
+fn open_next_pack_file(
+    packs: &mut Vec<PackMeta>,
+    pack_paths: &mut Vec<PathBuf>,
+    out_dir: &Path,
+    pack_prefix: &str,
+    max_packs_err: &str,
+) -> AppResult<OpenPack> {
+    let num = packs.len() + 1;
+    if num > MAX_PACKS {
+        return Err(invalid(max_packs_err));
     }
-    let target = fs::canonicalize(path).ok()?;
-    target.starts_with(engine_root).then_some(target)
+    let name = format!("{pack_prefix}{num:04}");
+    let path = out_dir.join(&name);
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)?;
+    packs.push(PackMeta { name, size: 0 });
+    pack_paths.push(path);
+    Ok(OpenPack {
+        index: (num - 1) as u32,
+        file: BufWriter::with_capacity(256 * 1024, file),
+        offset: 0,
+    })
+}
+
+fn finish_open_pack(open_pack: &mut Option<OpenPack>, packs: &mut [PackMeta]) -> AppResult<()> {
+    if let Some(mut prev) = open_pack.take() {
+        prev.file.flush()?;
+        prev.file.get_ref().sync_all()?;
+        packs[prev.index as usize].size = prev.offset;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_compressed_chunk(
+    item: CompressedChunkItem,
+    packs: &mut Vec<PackMeta>,
+    pack_paths: &mut Vec<PathBuf>,
+    chunks: &mut Vec<ChunkRecord>,
+    open_pack: &mut Option<OpenPack>,
+    out_dir: &Path,
+    pack_prefix: &str,
+    pack_target_bytes: u64,
+    max_packs_err: &str,
+) -> AppResult<()> {
+    let stored_size = item.compressed.len() as u64;
+    // Roll to next pack if adding this chunk would exceed pack_target_bytes.
+    let need_new = match open_pack {
+        None => true,
+        Some(pack) => {
+            pack.offset > 0 && pack.offset.saturating_add(stored_size) > pack_target_bytes
+        }
+    };
+    if need_new {
+        finish_open_pack(open_pack, packs)?;
+        *open_pack = Some(open_next_pack_file(
+            packs,
+            pack_paths,
+            out_dir,
+            pack_prefix,
+            max_packs_err,
+        )?);
+    }
+    let current = open_pack.as_mut().expect("open pack");
+    let offset = current.offset;
+    current.file.write_all(&item.compressed)?;
+    current.offset = offset
+        .checked_add(stored_size)
+        .ok_or_else(|| invalid("Pack offset overflow"))?;
+
+    chunks.push(ChunkRecord(
+        item.data_sha,
+        item.data_len,
+        current.index,
+        offset,
+        stored_size,
+        item.stored_sha,
+    ));
+    Ok(())
+}
+
+/// Compress and pack unique chunks in deterministic submission order using `threads` workers.
+///
+/// Chunks are deduplicated on the caller thread so chunk IDs, pack rollover boundaries, and
+/// pack byte layouts stay identical to single-threaded packing regardless of `threads`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pack_chunks_with_threads<T, F>(
+    out_dir: &Path,
+    pack_prefix: &str,
+    zstd_level: i32,
+    pack_target_bytes: u64,
+    max_chunks_err: &str,
+    max_packs_err: &str,
+    threads: usize,
+    feed: F,
+) -> AppResult<(T, PackedChunkStore)>
+where
+    F: FnOnce(&mut dyn FnMut(Vec<u8>) -> AppResult<u32>) -> AppResult<T>,
+{
+    let worker_count = threads.max(1);
+    if worker_count == 1 {
+        let mut chunk_lookup: HashMap<String, u32> = HashMap::new();
+        let mut chunks: Vec<ChunkRecord> = Vec::new();
+        let mut packs: Vec<PackMeta> = Vec::new();
+        let mut pack_paths: Vec<PathBuf> = Vec::new();
+        let mut open_pack: Option<OpenPack> = None;
+        let mut compressor: Option<zstd::bulk::Compressor<'static>> = None;
+
+        let mut submit = |data: Vec<u8>| -> AppResult<u32> {
+            let data_sha = hex_sha256(&data);
+            if let Some(&existing_id) = chunk_lookup.get(&data_sha) {
+                return Ok(existing_id);
+            }
+            if chunks.len() >= MAX_CHUNKS {
+                return Err(invalid(max_chunks_err));
+            }
+            let comp = match compressor.as_mut() {
+                Some(comp) => comp,
+                None => compressor.insert(
+                    zstd::bulk::Compressor::new(zstd_level)
+                        .map_err(|e| invalid(format!("zstd compress failed: {e}")))?,
+                ),
+            };
+            let compressed = comp
+                .compress(&data)
+                .map_err(|e| invalid(format!("zstd compress failed: {e}")))?;
+            let data_len = data.len() as u64;
+            let stored_size = compressed.len() as u64;
+            if stored_size > data_len.saturating_add(MAX_STORED_OVERHEAD) {
+                return Err(invalid("Compressed chunk exceeded overhead limit"));
+            }
+            let stored_sha = hex_sha256(&compressed);
+            let id = chunks.len() as u32;
+            write_compressed_chunk(
+                CompressedChunkItem {
+                    seq: id,
+                    data_sha: data_sha.clone(),
+                    data_len,
+                    compressed,
+                    stored_sha,
+                },
+                &mut packs,
+                &mut pack_paths,
+                &mut chunks,
+                &mut open_pack,
+                out_dir,
+                pack_prefix,
+                pack_target_bytes,
+                max_packs_err,
+            )?;
+            chunk_lookup.insert(data_sha, id);
+            Ok(id)
+        };
+
+        let result = feed(&mut submit)?;
+        finish_open_pack(&mut open_pack, &mut packs)?;
+        return Ok((
+            result,
+            PackedChunkStore {
+                packs,
+                pack_paths,
+                chunks,
+            },
+        ));
+    }
+
+    let max_in_flight = (worker_count * 8).clamp(16, 128) as u64;
+    let aborted = AtomicBool::new(false);
+    let queue_lock = StdMutex::new(PackWorkQueue {
+        items: VecDeque::new(),
+        closed: false,
+    });
+    let queue_cvar = Condvar::new();
+    let budget_lock = StdMutex::new(InFlightBudget {
+        dispatched: 0,
+        written: 0,
+    });
+    let budget_cvar = Condvar::new();
+    let first_error: StdMutex<Option<AppError>> = StdMutex::new(None);
+    let (result_tx, result_rx) = mpsc::channel::<CompressedChunkItem>();
+
+    let record_error = |err: AppError| {
+        aborted.store(true, Ordering::Release);
+        let mut slot = first_error.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = Some(err);
+        }
+        drop(slot);
+        queue_cvar.notify_all();
+        budget_cvar.notify_all();
+    };
+
+    let (feed_result, packed) = thread::scope(|scope| {
+        let writer_aborted = &aborted;
+        let writer_budget_lock = &budget_lock;
+        let writer_budget_cvar = &budget_cvar;
+        let writer_record_error = &record_error;
+        let writer_handle = scope.spawn(move || -> PackedChunkStore {
+            let mut packs: Vec<PackMeta> = Vec::new();
+            let mut pack_paths: Vec<PathBuf> = Vec::new();
+            let mut chunks: Vec<ChunkRecord> = Vec::new();
+            let mut open_pack: Option<OpenPack> = None;
+            let mut pending: BTreeMap<u32, CompressedChunkItem> = BTreeMap::new();
+            let mut next_seq = 0u32;
+
+            while let Ok(item) = result_rx.recv() {
+                if writer_aborted.load(Ordering::Acquire) {
+                    break;
+                }
+                pending.insert(item.seq, item);
+                while let Some(ready) = pending.remove(&next_seq) {
+                    if let Err(err) = write_compressed_chunk(
+                        ready,
+                        &mut packs,
+                        &mut pack_paths,
+                        &mut chunks,
+                        &mut open_pack,
+                        out_dir,
+                        pack_prefix,
+                        pack_target_bytes,
+                        max_packs_err,
+                    ) {
+                        writer_record_error(err);
+                        break;
+                    }
+                    next_seq += 1;
+                    let mut budget = writer_budget_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    budget.written += 1;
+                    drop(budget);
+                    writer_budget_cvar.notify_all();
+                }
+                if writer_aborted.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+            if !writer_aborted.load(Ordering::Acquire) {
+                if let Err(err) = finish_open_pack(&mut open_pack, &mut packs) {
+                    writer_record_error(err);
+                }
+            }
+            PackedChunkStore {
+                packs,
+                pack_paths,
+                chunks,
+            }
+        });
+
+        for _ in 0..worker_count {
+            let tx = result_tx.clone();
+            let queue_lock = &queue_lock;
+            let queue_cvar = &queue_cvar;
+            let aborted = &aborted;
+            let record_error = &record_error;
+            scope.spawn(move || {
+                let mut compressor: Option<zstd::bulk::Compressor<'static>> = None;
+                loop {
+                    let item = {
+                        let mut queue = queue_lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while queue.items.is_empty()
+                            && !queue.closed
+                            && !aborted.load(Ordering::Acquire)
+                        {
+                            queue = queue_cvar.wait(queue).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if aborted.load(Ordering::Acquire) {
+                            return;
+                        }
+                        match queue.items.pop_front() {
+                            Some(item) => item,
+                            None => return,
+                        }
+                    };
+                    let comp = match compressor.as_mut() {
+                        Some(comp) => comp,
+                        None => match zstd::bulk::Compressor::new(zstd_level) {
+                            Ok(comp) => compressor.insert(comp),
+                            Err(e) => {
+                                record_error(invalid(format!("zstd compress failed: {e}")));
+                                return;
+                            }
+                        },
+                    };
+                    let data_len = item.data.len() as u64;
+                    let compressed = match comp.compress(&item.data) {
+                        Ok(bytes) => bytes,
+                        Err(e) => {
+                            record_error(invalid(format!("zstd compress failed: {e}")));
+                            return;
+                        }
+                    };
+                    let stored_size = compressed.len() as u64;
+                    if stored_size > data_len.saturating_add(MAX_STORED_OVERHEAD) {
+                        record_error(invalid("Compressed chunk exceeded overhead limit"));
+                        return;
+                    }
+                    let stored_sha = hex_sha256(&compressed);
+                    if tx
+                        .send(CompressedChunkItem {
+                            seq: item.seq,
+                            data_sha: item.data_sha,
+                            data_len,
+                            compressed,
+                            stored_sha,
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+        }
+        drop(result_tx);
+
+        let mut chunk_lookup: HashMap<String, u32> = HashMap::new();
+        let mut next_id = 0u32;
+        let mut submit = |data: Vec<u8>| -> AppResult<u32> {
+            if aborted.load(Ordering::Acquire) {
+                return Err(invalid("Chunk compression aborted"));
+            }
+            let data_sha = hex_sha256(&data);
+            if let Some(&existing_id) = chunk_lookup.get(&data_sha) {
+                return Ok(existing_id);
+            }
+            if (next_id as usize) >= MAX_CHUNKS {
+                return Err(invalid(max_chunks_err));
+            }
+            let id = next_id;
+            next_id += 1;
+            chunk_lookup.insert(data_sha.clone(), id);
+
+            {
+                let mut budget = budget_lock.lock().unwrap_or_else(|e| e.into_inner());
+                while budget.dispatched.saturating_sub(budget.written) >= max_in_flight
+                    && !aborted.load(Ordering::Acquire)
+                {
+                    budget = budget_cvar.wait(budget).unwrap_or_else(|e| e.into_inner());
+                }
+                if aborted.load(Ordering::Acquire) {
+                    return Err(invalid("Chunk compression aborted"));
+                }
+                budget.dispatched += 1;
+            }
+            {
+                let mut queue = queue_lock.lock().unwrap_or_else(|e| e.into_inner());
+                queue.items.push_back(ChunkWorkItem {
+                    seq: id,
+                    data_sha,
+                    data,
+                });
+            }
+            queue_cvar.notify_one();
+            Ok(id)
+        };
+
+        let feed_result = feed(&mut submit);
+        if let Err(ref err) = feed_result {
+            aborted.store(true, Ordering::Release);
+            let mut slot = first_error.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_none() {
+                *slot = Some(invalid(err.to_string()));
+            }
+            drop(slot);
+        }
+        {
+            let mut queue = queue_lock.lock().unwrap_or_else(|e| e.into_inner());
+            queue.closed = true;
+        }
+        queue_cvar.notify_all();
+        budget_cvar.notify_all();
+
+        let packed = writer_handle.join().expect("chunk pack writer thread");
+        (feed_result, packed)
+    });
+
+    if let Some(err) = first_error.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        return Err(err);
+    }
+    let output = feed_result?;
+    Ok((output, packed))
 }
 
 /// Build `<stem>.engine-chunks.json.zst` and `<stem>.engine-chunks.pack-0001..` from an
@@ -596,6 +1022,31 @@ pub fn build_chunk_store(
     params: ChunkingParams,
     zstd_level: i32,
     pack_target_bytes: u64,
+) -> AppResult<BuiltChunkStore> {
+    build_chunk_store_with_threads(
+        engine_dir,
+        file_list_path,
+        out_dir,
+        stem,
+        params,
+        zstd_level,
+        pack_target_bytes,
+        default_build_threads(),
+    )
+}
+
+/// Build `<stem>.engine-chunks.json.zst` and `<stem>.engine-chunks.pack-0001..` using
+/// `threads` worker threads for chunk compression. Output is byte-identical across thread counts.
+#[allow(clippy::too_many_arguments)]
+pub fn build_chunk_store_with_threads(
+    engine_dir: &Path,
+    file_list_path: &Path,
+    out_dir: &Path,
+    stem: &str,
+    params: ChunkingParams,
+    zstd_level: i32,
+    pack_target_bytes: u64,
+    threads: usize,
 ) -> AppResult<BuiltChunkStore> {
     params.validate()?;
     if pack_target_bytes == 0 || pack_target_bytes >= MAX_PACK_BYTES {
@@ -612,154 +1063,63 @@ pub fn build_chunk_store(
     check_no_filesystem_aliases(doc.files.iter().map(|f| f.path.as_str()))?;
     fs::create_dir_all(out_dir)?;
 
-    let mut chunk_lookup: HashMap<String, u32> = HashMap::new();
-    let mut chunks: Vec<ChunkRecord> = Vec::new();
-    let mut files: Vec<ChunkedFile> = Vec::with_capacity(doc.files.len());
-    let mut packs: Vec<PackMeta> = Vec::new();
-    let mut pack_paths: Vec<PathBuf> = Vec::new();
-
-    struct OpenPack {
-        index: u32,
-        file: File,
-        offset: u64,
-    }
-    let mut open_pack: Option<OpenPack> = None;
-
-    let open_next_pack = |packs: &mut Vec<PackMeta>,
-                          pack_paths: &mut Vec<PathBuf>,
-                          out_dir: &Path,
-                          stem: &str|
-     -> AppResult<OpenPack> {
-        let num = packs.len() + 1;
-        if num > MAX_PACKS {
-            return Err(invalid("Chunk store exceeds maximum number of packs"));
-        }
-        let name = format!("{stem}.engine-chunks.pack-{num:04}");
-        let path = out_dir.join(&name);
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&path)?;
-        packs.push(PackMeta { name, size: 0 });
-        pack_paths.push(path);
-        Ok(OpenPack {
-            index: (num - 1) as u32,
-            file,
-            offset: 0,
-        })
-    };
-
-    let engine_root = fs::canonicalize(engine_dir)?;
-    for listed in &doc.files {
-        let full_path = chunk_source_path(&engine_root, &engine_dir.join(&listed.path))
-            .ok_or_else(|| {
-                invalid(format!(
-                    "Engine entry is not a plain regular file: {}",
-                    listed.path
-                ))
-            })?;
-        let meta = fs::symlink_metadata(&full_path)?;
-        if !meta.file_type().is_file() || is_reparse_or_symlink(&full_path) {
-            return Err(invalid(format!(
-                "Engine entry is not a plain regular file: {}",
-                listed.path
-            )));
-        }
-        if meta.len() != listed.size {
-            return Err(invalid(format!(
-                "File size mismatch while building chunks for {}",
-                listed.path
-            )));
-        }
-        let mode = file_mode_of(&full_path)?;
-        let mut file_chunks: Vec<u32> = Vec::new();
-        let mut file_hasher = Sha256::new();
-        let mut total_read = 0u64;
-
-        if listed.size > 0 {
-            let reader = File::open(&full_path)?;
-            let cdc = StreamCDC::new(reader, params.min, params.avg, params.max);
-            for item in cdc {
-                let piece = item.map_err(|e| invalid(format!("FastCDC error: {e}")))?;
-                file_hasher.update(&piece.data);
-                total_read = total_read
-                    .checked_add(piece.data.len() as u64)
-                    .ok_or_else(|| invalid("File size overflow"))?;
-                let data_sha = hex_sha256(&piece.data);
-                if let Some(&existing_id) = chunk_lookup.get(&data_sha) {
-                    file_chunks.push(existing_id);
-                    continue;
+    let engine_root = VerifiedReadDir::open_existing(engine_dir)?;
+    let pack_prefix = format!("{stem}.engine-chunks.pack-");
+    let (files, packed) = pack_chunks_with_threads(
+        out_dir,
+        &pack_prefix,
+        zstd_level,
+        pack_target_bytes,
+        "Engine exceeds maximum chunk count",
+        "Chunk store exceeds maximum number of packs",
+        threads,
+        |submit_chunk| {
+            let mut files: Vec<ChunkedFile> = Vec::with_capacity(doc.files.len());
+            for listed in &doc.files {
+                let (reader, meta) = engine_root.open_engine_entry(&listed.path)?;
+                if meta.len() != listed.size {
+                    return Err(invalid(format!(
+                        "File size mismatch while building chunks for {}",
+                        listed.path
+                    )));
                 }
-                if chunks.len() >= MAX_CHUNKS {
-                    return Err(invalid("Engine exceeds maximum chunk count"));
-                }
-                let compressed = zstd::bulk::compress(&piece.data, zstd_level)
-                    .map_err(|e| invalid(format!("zstd compress failed: {e}")))?;
-                let stored_size = compressed.len() as u64;
-                if stored_size > (piece.data.len() as u64).saturating_add(MAX_STORED_OVERHEAD) {
-                    return Err(invalid("Compressed chunk exceeded overhead limit"));
-                }
-                let stored_sha = hex_sha256(&compressed);
+                let mode = file_mode_of_metadata(&meta);
+                let mut file_chunks: Vec<u32> = Vec::new();
+                let mut file_hasher = Sha256::new();
+                let mut total_read = 0u64;
 
-                // Roll to next pack if adding this chunk would exceed pack_target_bytes.
-                let need_new = match &open_pack {
-                    None => true,
-                    Some(pack) => {
-                        pack.offset > 0
-                            && pack.offset.saturating_add(stored_size) > pack_target_bytes
+                if listed.size > 0 {
+                    let cdc = StreamCDC::new(reader, params.min, params.avg, params.max);
+                    for item in cdc {
+                        let piece = item.map_err(|e| invalid(format!("FastCDC error: {e}")))?;
+                        file_hasher.update(&piece.data);
+                        total_read = total_read
+                            .checked_add(piece.data.len() as u64)
+                            .ok_or_else(|| invalid("File size overflow"))?;
+                        file_chunks.push(submit_chunk(piece.data)?);
                     }
-                };
-                if need_new {
-                    if let Some(prev) = open_pack.take() {
-                        prev.file.sync_all()?;
-                        packs[prev.index as usize].size = prev.offset;
-                    }
-                    open_pack = Some(open_next_pack(&mut packs, &mut pack_paths, out_dir, stem)?);
                 }
-                let current = open_pack.as_mut().expect("open pack");
-                let offset = current.offset;
-                current.file.write_all(&compressed)?;
-                current.offset = offset
-                    .checked_add(stored_size)
-                    .ok_or_else(|| invalid("Pack offset overflow"))?;
 
-                let id = chunks.len() as u32;
-                chunks.push(ChunkRecord(
-                    data_sha.clone(),
-                    piece.data.len() as u64,
-                    current.index,
-                    offset,
-                    stored_size,
-                    stored_sha,
-                ));
-                chunk_lookup.insert(data_sha, id);
-                file_chunks.push(id);
+                let actual_sha: String = file_hasher
+                    .finalize()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                if total_read != listed.size || actual_sha != listed.sha256 {
+                    return Err(invalid(format!(
+                        "File digest mismatch while chunking {}",
+                        listed.path
+                    )));
+                }
+                files.push(ChunkedFile {
+                    path: listed.path.clone(),
+                    mode,
+                    chunks: file_chunks,
+                });
             }
-        }
-
-        let actual_sha: String = file_hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        if total_read != listed.size || actual_sha != listed.sha256 {
-            return Err(invalid(format!(
-                "File digest mismatch while chunking {}",
-                listed.path
-            )));
-        }
-        files.push(ChunkedFile {
-            path: listed.path.clone(),
-            mode,
-            chunks: file_chunks,
-        });
-    }
-
-    if let Some(last) = open_pack.take() {
-        last.file.sync_all()?;
-        packs[last.index as usize].size = last.offset;
-    }
+            Ok(files)
+        },
+    )?;
 
     let index = ChunkIndex {
         schema_version: CHUNK_INDEX_SCHEMA_VERSION,
@@ -772,8 +1132,8 @@ pub fn build_chunk_store(
         file_list_sha256: list_sha256,
         chunking: params,
         compression: COMPRESSION_ZSTD.to_owned(),
-        packs,
-        chunks,
+        packs: packed.packs,
+        chunks: packed.chunks,
         files,
     };
 
@@ -792,7 +1152,7 @@ pub fn build_chunk_store(
         index_path,
         index_sha256,
         index_size,
-        pack_paths,
+        pack_paths: packed.pack_paths,
         index,
     })
 }
@@ -811,14 +1171,16 @@ pub fn verify_chunk_store_files(
     let compressed = fs::read(index_zst_path)?;
     let index = parse_and_verify_index(&compressed, &expected_list)?;
 
+    let packs_root = VerifiedReadDir::open_existing(packs_dir)?;
     let mut pack_files: Vec<File> = Vec::with_capacity(index.packs.len());
     for pack in &index.packs {
-        let path = packs_dir.join(&pack.name);
-        let meta = fs::symlink_metadata(&path)?;
-        if !meta.file_type().is_file() || is_reparse_or_symlink(&path) || meta.len() != pack.size {
+        let (file, meta) = packs_root
+            .open_plain_file_nofollow(&pack.name)
+            .map_err(|_| invalid(format!("Pack file size mismatch: {}", pack.name)))?;
+        if meta.len() != pack.size {
             return Err(invalid(format!("Pack file size mismatch: {}", pack.name)));
         }
-        pack_files.push(File::open(&path)?);
+        pack_files.push(file);
     }
 
     // Verify every chunk in pack order.
@@ -1496,6 +1858,352 @@ impl VerifiedCacheDir {
     }
 }
 
+/// Verified read-only directory handle for chunk-store building and verification.
+///
+/// Walks every ancestor component without following symlinks or reparse points, and opens child
+/// subdirectories and files strictly relative to the pinned handle so a path swap between check
+/// and open (or a symlinked parent directory) is impossible.
+struct VerifiedReadDir {
+    #[cfg(unix)]
+    dir_fd: std::os::fd::OwnedFd,
+    #[cfg(unix)]
+    root_path: PathBuf,
+    #[cfg(windows)]
+    dir_handle: File,
+    #[cfg(all(not(unix), not(windows)))]
+    path: PathBuf,
+}
+
+#[cfg(unix)]
+fn readlinkat_path(dir_fd: libc::c_int, c_name: &std::ffi::CString) -> io::Result<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut buf = vec![0u8; 4096];
+    loop {
+        let n = unsafe {
+            libc::readlinkat(
+                dir_fd,
+                c_name.as_ptr(),
+                buf.as_mut_ptr().cast::<libc::c_char>(),
+                buf.len(),
+            )
+        };
+        if n < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let len = n as usize;
+        if len < buf.len() {
+            buf.truncate(len);
+            return Ok(PathBuf::from(OsString::from_vec(buf)));
+        }
+        if buf.len() >= 64 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "symlink target too long",
+            ));
+        }
+        buf.resize(buf.len() * 2, 0);
+    }
+}
+
+#[cfg(unix)]
+fn resolve_intra_engine_symlink(
+    root_path: &Path,
+    current_dir: &[String],
+    target: &Path,
+) -> Option<Vec<String>> {
+    let mut stack: Vec<String>;
+    let components_source: PathBuf;
+    if target.is_absolute() {
+        let normalized = normalize_macos_root_alias(target);
+        let stripped = normalized.strip_prefix(root_path).ok()?;
+        stack = Vec::new();
+        components_source = stripped.to_path_buf();
+    } else {
+        stack = current_dir.to_vec();
+        components_source = target.to_path_buf();
+    }
+    for comp in components_source.components() {
+        match comp {
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                stack.pop()?;
+            }
+            Component::Normal(part) => {
+                let text = part.to_str()?;
+                if text.is_empty() || text.contains('\0') {
+                    return None;
+                }
+                stack.push(text.to_owned());
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    (!stack.is_empty()).then_some(stack)
+}
+
+#[cfg(unix)]
+fn walk_unix_read_dir(dir: &Path) -> AppResult<(std::os::fd::OwnedFd, PathBuf)> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let abs = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(dir)
+    };
+    let normalized = normalize_macos_root_alias(&abs);
+    let root_c = CString::new("/").unwrap();
+    let root_fd = unsafe {
+        libc::open(
+            root_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if root_fd < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let mut cur_fd = unsafe { OwnedFd::from_raw_fd(root_fd) };
+    let mut built = PathBuf::from("/");
+    for component in normalized.components() {
+        match component {
+            Component::RootDir | Component::CurDir => continue,
+            Component::ParentDir | Component::Prefix(_) => {
+                return Err(invalid("Directory path contains traversal component"));
+            }
+            Component::Normal(part) => {
+                let c_part = CString::new(part.as_bytes())
+                    .map_err(|_| invalid("Directory path contains NUL"))?;
+                let next = unsafe {
+                    libc::openat(
+                        cur_fd.as_raw_fd(),
+                        c_part.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if next < 0 {
+                    let err = io::Error::last_os_error();
+                    return Err(invalid(format!(
+                        "Directory path component is not a plain directory (possible symlink): {err}"
+                    )));
+                }
+                cur_fd = unsafe { OwnedFd::from_raw_fd(next) };
+                built.push(part);
+            }
+        }
+    }
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(cur_fd.as_raw_fd(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+        return Err(invalid("Path is not a plain directory"));
+    }
+    Ok((cur_fd, built))
+}
+
+fn split_relative_entry_parts(rel_path: &str) -> AppResult<Vec<String>> {
+    let parts: Vec<String> = rel_path.split('/').map(str::to_owned).collect();
+    if parts.is_empty()
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || p == "." || p == ".." || p.contains('\0'))
+    {
+        return Err(invalid(format!(
+            "Engine entry is not a plain regular file: {rel_path}"
+        )));
+    }
+    Ok(parts)
+}
+
+impl VerifiedReadDir {
+    fn open_existing(dir: &Path) -> AppResult<Self> {
+        #[cfg(unix)]
+        {
+            let (dir_fd, root_path) = walk_unix_read_dir(dir)?;
+            Ok(Self { dir_fd, root_path })
+        }
+        #[cfg(windows)]
+        {
+            let dir_handle = win_handle::walk_windows_cache_dir(dir, false)?;
+            Ok(Self { dir_handle })
+        }
+        #[cfg(all(not(unix), not(windows)))]
+        {
+            if is_reparse_or_symlink(dir) || !dir.is_dir() {
+                return Err(invalid("Directory path is a symlink or non-directory"));
+            }
+            Ok(Self {
+                path: dir.to_path_buf(),
+            })
+        }
+    }
+
+    fn open_plain_file_nofollow(&self, name: &str) -> AppResult<(File, fs::Metadata)> {
+        if !safe_file_name(name) {
+            return Err(invalid(format!("Unsafe filename: {name}")));
+        }
+        #[cfg(unix)]
+        {
+            use std::ffi::CString;
+            use std::os::fd::{AsRawFd, FromRawFd};
+
+            let c_name =
+                CString::new(name.as_bytes()).map_err(|_| invalid("Filename contains NUL"))?;
+            let fd = unsafe {
+                libc::openat(
+                    self.dir_fd.as_raw_fd(),
+                    c_name.as_ptr(),
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                )
+            };
+            if fd < 0 {
+                return Err(io::Error::last_os_error().into());
+            }
+            let file = unsafe { File::from_raw_fd(fd) };
+            let meta = file.metadata()?;
+            if !meta.file_type().is_file() {
+                return Err(invalid(format!(
+                    "Entry is not a plain regular file: {name}"
+                )));
+            }
+            Ok((file, meta))
+        }
+        #[cfg(windows)]
+        {
+            let file = win_handle::open_relative_plain_file_ro_any_links(&self.dir_handle, name)?;
+            let meta = file.metadata()?;
+            Ok((file, meta))
+        }
+        #[cfg(all(not(unix), not(windows)))]
+        {
+            let path = self.path.join(name);
+            if is_reparse_or_symlink(&path) {
+                return Err(invalid(format!("Entry is a symlink: {name}")));
+            }
+            let file = File::open(&path)?;
+            let meta = file.metadata()?;
+            if !meta.file_type().is_file() {
+                return Err(invalid(format!(
+                    "Entry is not a plain regular file: {name}"
+                )));
+            }
+            Ok((file, meta))
+        }
+    }
+
+    /// Open `rel_path` strictly through verified `O_NOFOLLOW` directory handles under `self`.
+    /// Rejects any symlinked parent directory; allows a leaf symlink only when its resolved target
+    /// stays inside `self` and traverses no symlinked parent directories (matching PyInstaller's
+    /// `_internal/libfoo.so` links on Linux).
+    fn open_engine_entry(&self, rel_path: &str) -> AppResult<(File, fs::Metadata)> {
+        let parts = split_relative_entry_parts(rel_path)?;
+        let not_plain = || {
+            invalid(format!(
+                "Engine entry is not a plain regular file: {rel_path}"
+            ))
+        };
+
+        #[cfg(unix)]
+        {
+            use std::ffi::CString;
+            use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+            // Only this branch follows intra-engine symlinks by replacing the parts.
+            let mut parts = parts;
+            const MAX_SYMLINK_HOPS: usize = 8;
+            for _ in 0..=MAX_SYMLINK_HOPS {
+                let mut owned_dir: Option<OwnedFd> = None;
+                let parent_parts = &parts[..parts.len() - 1];
+                for part in parent_parts {
+                    let c_part = CString::new(part.as_bytes()).map_err(|_| not_plain())?;
+                    let cur_fd = owned_dir
+                        .as_ref()
+                        .map_or(self.dir_fd.as_raw_fd(), AsRawFd::as_raw_fd);
+                    let next = unsafe {
+                        libc::openat(
+                            cur_fd,
+                            c_part.as_ptr(),
+                            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                        )
+                    };
+                    if next < 0 {
+                        return Err(not_plain());
+                    }
+                    owned_dir = Some(unsafe { OwnedFd::from_raw_fd(next) });
+                }
+                let parent_fd = owned_dir
+                    .as_ref()
+                    .map_or(self.dir_fd.as_raw_fd(), AsRawFd::as_raw_fd);
+                let leaf = &parts[parts.len() - 1];
+                let c_leaf = CString::new(leaf.as_bytes()).map_err(|_| not_plain())?;
+                let fd = unsafe {
+                    libc::openat(
+                        parent_fd,
+                        c_leaf.as_ptr(),
+                        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                    )
+                };
+                if fd >= 0 {
+                    let file = unsafe { File::from_raw_fd(fd) };
+                    let meta = file.metadata()?;
+                    if !meta.file_type().is_file() {
+                        return Err(not_plain());
+                    }
+                    return Ok((file, meta));
+                }
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::ELOOP) {
+                    let target = readlinkat_path(parent_fd, &c_leaf).map_err(|_| not_plain())?;
+                    parts = resolve_intra_engine_symlink(&self.root_path, parent_parts, &target)
+                        .ok_or_else(not_plain)?;
+                    continue;
+                }
+                return Err(not_plain());
+            }
+            Err(not_plain())
+        }
+        #[cfg(windows)]
+        {
+            let mut owned_dir: Option<File> = None;
+            for part in &parts[..parts.len() - 1] {
+                let cur = owned_dir.as_ref().unwrap_or(&self.dir_handle);
+                let next =
+                    win_handle::open_relative_existing_dir(cur, part).map_err(|_| not_plain())?;
+                owned_dir = Some(next);
+            }
+            let parent = owned_dir.as_ref().unwrap_or(&self.dir_handle);
+            let leaf = &parts[parts.len() - 1];
+            let file = win_handle::open_relative_plain_file_ro_any_links(parent, leaf)
+                .map_err(|_| not_plain())?;
+            let meta = file.metadata()?;
+            Ok((file, meta))
+        }
+        #[cfg(all(not(unix), not(windows)))]
+        {
+            let mut cursor = self.path.clone();
+            for part in &parts[..parts.len() - 1] {
+                cursor.push(part);
+                if is_reparse_or_symlink(&cursor) || !cursor.is_dir() {
+                    return Err(not_plain());
+                }
+            }
+            cursor.push(&parts[parts.len() - 1]);
+            if is_reparse_or_symlink(&cursor) {
+                return Err(not_plain());
+            }
+            let file = File::open(&cursor).map_err(|_| not_plain())?;
+            let meta = file.metadata()?;
+            if !meta.file_type().is_file() {
+                return Err(not_plain());
+            }
+            Ok((file, meta))
+        }
+    }
+}
+
 #[cfg(windows)]
 mod win_handle {
     use std::{
@@ -1827,6 +2535,38 @@ mod win_handle {
                 status as u32
             ))),
         }
+    }
+
+    pub(super) fn open_relative_existing_dir(parent_handle: &File, name: &str) -> AppResult<File> {
+        let dir =
+            nt_open_relative_dir(parent_handle, OsStr::new(name), FILE_OPEN).map_err(|status| {
+                invalid(format!(
+                    "Could not open directory component relative to handle (NTSTATUS 0x{:08x})",
+                    status as u32
+                ))
+            })?;
+        verify_windows_dir_handle(&dir)?;
+        Ok(dir)
+    }
+
+    pub(super) fn open_relative_plain_file_ro_any_links(
+        dir_handle: &File,
+        leaf: &str,
+    ) -> AppResult<File> {
+        let file =
+            nt_open_relative(dir_handle, leaf, FILE_GENERIC_READ, FILE_OPEN).map_err(|status| {
+                invalid(format!(
+                    "Could not open regular file relative to handle (NTSTATUS 0x{:08x})",
+                    status as u32
+                ))
+            })?;
+        let info = file_info(&file)?;
+        if (info.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            || (info.dw_file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0
+        {
+            return Err(invalid("Entry is a reparse point or directory"));
+        }
+        Ok(file)
     }
 }
 

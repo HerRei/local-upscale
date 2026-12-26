@@ -9,11 +9,14 @@
 //   localsr-media version
 //   localsr-media probe <file>
 //   localsr-media decode <file> [--audio out.wav] [--max-frames N] [--no-video]
+//                        [--start-seconds S --duration-seconds S]
 //   localsr-media canencode [--width N --height N]
 //   localsr-media encode --output out.mp4 --codec h264|hevc|prores|prores_hq [--quality 0..1]
 //                        [--container mp4|mov] [--bitrate N] [--hdr HLG|PQ]
 //                        [--mastering-display HEX24 [--content-light HEX4]]
 //                        [--audio in.wav] [--aac-bitrate N] [--rotation DEG] < frames
+//   localsr-media mux --video in.mp4 --output out.mp4 [--container mp4|mov]
+//                     [--audio in.wav ...] [--aac-bitrate N]
 //
 // Frame stream (both directions): one JSON header line, then for each frame a
 // 16-byte little-endian record (pts int64, duration int32, payload uint32) and
@@ -25,7 +28,7 @@ import CoreVideo
 import Foundation
 import VideoToolbox
 
-let helperVersion = 2
+let helperVersion = 5
 let streamTag = "localsr-media/1"
 
 // MARK: - Process helpers
@@ -206,9 +209,38 @@ func lookup(_ table: [String: String], codes: [Int: String], _ value: CFProperty
     return ""
 }
 
-func reverse(_ table: [String: String], _ name: String) -> String? {
-    table.first { $0.value == name }?.key
-}
+/// FFmpeg colour tag names to AVFoundation / CoreMedia constants for encoding.
+/// AVFoundation uses AVVideoTransferFunction_ITU_R_709_2 for BT.601 / SMPTE 170M
+/// (same curve; see AVVideoSettings.h SD colorimetry) and AVVideoYCbCrMatrix_ITU_R_601_4
+/// for both smpte170m and bt470bg (identical BT.601 Y'CbCr coefficients).
+let encodePrimaries: [String: String] = [
+    "bt709": AVVideoColorPrimaries_ITU_R_709_2,
+    "bt2020": AVVideoColorPrimaries_ITU_R_2020,
+    "bt470bg": AVVideoColorPrimaries_EBU_3213,
+    "smpte170m": AVVideoColorPrimaries_SMPTE_C,
+    "smpte432": AVVideoColorPrimaries_P3_D65,
+    "smpte431": kCMFormatDescriptionColorPrimaries_DCI_P3 as String,
+]
+let encodeTransfers: [String: String] = [
+    "bt709": AVVideoTransferFunction_ITU_R_709_2,
+    "smpte170m": AVVideoTransferFunction_ITU_R_709_2,
+    "bt2020-10": kCMFormatDescriptionTransferFunction_ITU_R_2020 as String,
+    "bt2020-12": kCMFormatDescriptionTransferFunction_ITU_R_2020 as String,
+    "arib-std-b67": AVVideoTransferFunction_ITU_R_2100_HLG,
+    "smpte2084": AVVideoTransferFunction_SMPTE_ST_2084_PQ,
+    "smpte240m": AVVideoTransferFunction_SMPTE_240M_1995,
+    "iec61966-2-1": kCMFormatDescriptionTransferFunction_sRGB as String,
+    "linear": AVVideoTransferFunction_Linear,
+    "smpte428": kCMFormatDescriptionTransferFunction_SMPTE_ST_428_1 as String,
+]
+let encodeMatrices: [String: String] = [
+    "bt709": AVVideoYCbCrMatrix_ITU_R_709_2,
+    "bt2020nc": AVVideoYCbCrMatrix_ITU_R_2020,
+    "smpte170m": AVVideoYCbCrMatrix_ITU_R_601_4,
+    "bt470bg": AVVideoYCbCrMatrix_ITU_R_601_4,
+    "bt601": AVVideoYCbCrMatrix_ITU_R_601_4,
+    "smpte240m": AVVideoYCbCrMatrix_SMPTE_240M_1995,
+]
 
 struct ColorTags {
     var primaries = ""
@@ -502,15 +534,19 @@ struct WavWriter {
     let sampleRate: Int
     let channels: Int
     let bitsPerSample: Int
+    /// WAVE speaker mask; nonzero writes WAVE_FORMAT_EXTENSIBLE, so readers take the
+    /// channels as the layout they are rather than guessing from the count.
+    let channelMask: UInt32
     var dataBytes = 0
 
-    init(path: String, sampleRate: Int, channels: Int, bitsPerSample: Int) throws {
+    init(path: String, sampleRate: Int, channels: Int, bitsPerSample: Int, channelMask: UInt32 = 0) throws {
         FileManager.default.createFile(atPath: path, contents: nil)
         guard let handle = FileHandle(forWritingAtPath: path) else { throw HelperError("cannot create \(path)") }
         self.handle = handle
         self.sampleRate = sampleRate
         self.channels = channels
         self.bitsPerSample = bitsPerSample
+        self.channelMask = channelMask
         try handle.write(contentsOf: header(dataBytes: 0))
     }
 
@@ -519,16 +555,25 @@ struct WavWriter {
         func append32(_ value: UInt32) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
         func append16(_ value: UInt16) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
         let blockAlign = channels * bitsPerSample / 8
+        let extensible = channelMask != 0
         data.append(contentsOf: Array("RIFF".utf8))
-        append32(UInt32(36 + dataBytes))
+        append32(UInt32((extensible ? 60 : 36) + dataBytes))
         data.append(contentsOf: Array("WAVEfmt ".utf8))
-        append32(16)
-        append16(1)
+        append32(extensible ? 40 : 16)
+        append16(extensible ? 0xFFFE : 1)
         append16(UInt16(channels))
         append32(UInt32(sampleRate))
         append32(UInt32(sampleRate * blockAlign))
         append16(UInt16(blockAlign))
         append16(UInt16(bitsPerSample))
+        if extensible {
+            append16(22)
+            append16(UInt16(bitsPerSample))
+            append32(channelMask)
+            // KSDATAFORMAT_SUBTYPE_PCM
+            data.append(contentsOf: [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00,
+                                     0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71])
+        }
         data.append(contentsOf: Array("data".utf8))
         append32(UInt32(dataBytes))
         return data
@@ -554,12 +599,67 @@ let pcmOutputSettings: [String: Any] = [
     AVLinearPCMIsNonInterleaved: false,
 ]
 
+/// Surround as LocalSR's WAV files carry it, in FFmpeg's (= WAVE's) channel order:
+/// 5.1 is L R C LFE Ls Rs (WAVE back pair, mask 0x3F) and 7.1 is
+/// L R C LFE Rls Rrs Ls Rs (mask 0x63F). The AAC tag holds the same channels, so the
+/// encoder only reorders them.
+struct SurroundLayout {
+    let channels: Int
+    let wavTag: AudioChannelLayoutTag
+    let aacTag: AudioChannelLayoutTag
+    let mask: UInt32
+
+    static let fiveOne = SurroundLayout(
+        channels: 6, wavTag: kAudioChannelLayoutTag_MPEG_5_1_A, aacTag: kAudioChannelLayoutTag_AAC_5_1, mask: 0x3F)
+    /// 7.1 is decoded as it is, but encoded as 5.1: Apple's AAC encoder refuses
+    /// MPEG_7_1_C, and with AAC_7_1_B it dropped the rear pair (lane 499 measurement).
+    static let sevenOne = SurroundLayout(
+        channels: 8, wavTag: kAudioChannelLayoutTag_WAVE_7_1, aacTag: kAudioChannelLayoutTag_AAC_7_1_B, mask: 0x63F)
+
+    /// The layout a source with `channels` keeps: 3 to 6 as 5.1, 7 or 8 as 7.1; nil for
+    /// mono, stereo and more than 8 channels (mixed down to stereo as before).
+    static func keeping(_ channels: Int) -> SurroundLayout? {
+        if channels > 2 && channels <= 6 { return .fiveOne }
+        if channels > 6 && channels <= 8 { return .sevenOne }
+        return nil
+    }
+
+    /// The surround layout the AAC encoder writes for exactly these channels (5.1 only).
+    static func of(_ channels: Int) -> SurroundLayout? {
+        channels == 6 ? .fiveOne : nil
+    }
+
+    func layoutData(_ tag: AudioChannelLayoutTag) -> Data {
+        var layout = AudioChannelLayout()
+        layout.mChannelLayoutTag = tag
+        return Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
+    }
+}
+
 /// Decode one audio track to 16-bit PCM in a WAV file; nil when it yields no samples.
-func decodeAudioTrack(_ audio: AudioTrackInfo, in asset: AVURLAsset, to path: String) throws -> [String: Any]? {
+/// Surround keeps its channels as 5.1 or 7.1 (WAVE_FORMAT_EXTENSIBLE); a track the
+/// reader cannot give in that layout is mixed down to stereo as before.
+func decodeAudioTrack(_ audio: AudioTrackInfo, in asset: AVURLAsset, to path: String, timeRange: CMTimeRange? = nil) throws -> [String: Any]? {
+    if let surround = SurroundLayout.keeping(audio.channels),
+        let result = try? decodeAudioTrack(audio, in: asset, to: path, timeRange: timeRange, surround: surround) {
+        return result
+    }
+    return try decodeAudioTrack(audio, in: asset, to: path, timeRange: timeRange, surround: nil)
+}
+
+func decodeAudioTrack(
+    _ audio: AudioTrackInfo, in asset: AVURLAsset, to path: String, timeRange: CMTimeRange?, surround: SurroundLayout?
+) throws -> [String: Any]? {
     guard audio.decodable else { return nil }
     let reader = try AVAssetReader(asset: asset)
+    if let timeRange { reader.timeRange = timeRange }
     var settings = pcmOutputSettings
-    if audio.channels > 2 { settings[AVNumberOfChannelsKey] = 2 }
+    if let surround {
+        settings[AVNumberOfChannelsKey] = surround.channels
+        settings[AVChannelLayoutKey] = surround.layoutData(surround.wavTag)
+    } else if audio.channels > 2 {
+        settings[AVNumberOfChannelsKey] = 2
+    }
     let output = AVAssetReaderTrackOutput(track: audio.track, outputSettings: settings)
     output.alwaysCopiesSampleData = false
     guard reader.canAdd(output) else { throw HelperError("cannot read the audio track") }
@@ -580,7 +680,12 @@ func decodeAudioTrack(_ audio: AudioTrackInfo, in asset: AVURLAsset, to path: St
             else { throw HelperError("audio decode produced no format description") }
             sampleRate = Int(basic.mSampleRate)
             channels = Int(basic.mChannelsPerFrame)
-            writer = try WavWriter(path: path, sampleRate: sampleRate, channels: channels, bitsPerSample: 16)
+            if let surround, channels != surround.channels {
+                throw HelperError("the reader gave \(channels) channels, not \(surround.channels)")
+            }
+            writer = try WavWriter(
+                path: path, sampleRate: sampleRate, channels: channels, bitsPerSample: 16,
+                channelMask: surround?.mask ?? 0)
         }
         guard let block = CMSampleBufferGetDataBuffer(sample) else { continue }
         let length = CMBlockBufferGetDataLength(block)
@@ -604,11 +709,11 @@ func decodeAudioTrack(_ audio: AudioTrackInfo, in asset: AVURLAsset, to path: St
     return result
 }
 
-func decodeAudioTracks(_ info: AssetInfo, basePath: String) throws -> [[String: Any]] {
+func decodeAudioTracks(_ info: AssetInfo, basePath: String, timeRange: CMTimeRange? = nil) throws -> [[String: Any]] {
     var decoded: [[String: Any]] = []
     for track in info.audioTracks where track.decodable {
         let trackPath = decoded.isEmpty ? basePath : "\(basePath).\(decoded.count).wav"
-        if let item = try decodeAudioTrack(track, in: info.asset, to: trackPath) {
+        if let item = try decodeAudioTrack(track, in: info.asset, to: trackPath, timeRange: timeRange) {
             decoded.append(item)
         }
     }
@@ -622,9 +727,19 @@ func decode(_ arguments: Arguments) throws {
     let info = try inspect(path)
     guard info.readable else { throw HelperError("macOS cannot read \(path)") }
     let maxFrames = try arguments.int("max-frames", default: 0)
+    var timeRange: CMTimeRange?
+    if let rawStart = arguments.options["start-seconds"],
+        let rawDuration = arguments.options["duration-seconds"],
+        let start = Double(rawStart), let duration = Double(rawDuration),
+        start.isFinite, duration.isFinite, start >= 0, duration > 0
+    {
+        timeRange = CMTimeRange(
+            start: CMTime(seconds: start, preferredTimescale: 1_000_000),
+            duration: CMTime(seconds: duration, preferredTimescale: 1_000_000))
+    }
     var audioTracks: [[String: Any]] = []
     if let wav = arguments.options["audio"], !arguments.flags.contains("no-audio") {
-        audioTracks = try decodeAudioTracks(info, basePath: wav)
+        audioTracks = try decodeAudioTracks(info, basePath: wav, timeRange: timeRange)
     }
     guard !arguments.flags.contains("no-video") else {
         try printJSON([
@@ -639,6 +754,7 @@ func decode(_ arguments: Arguments) throws {
     let layout = try PixelLayout.forStream(formatName, fullRange: video.color.fullRange)
 
     let reader = try AVAssetReader(asset: info.asset)
+    if let timeRange { reader.timeRange = timeRange }
     let output = AVAssetReaderTrackOutput(
         track: video.track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: layout.fourCC])
     output.alwaysCopiesSampleData = false
@@ -754,17 +870,30 @@ func colorProperties(_ tags: ColorTags, hdr: String) -> [String: Any]? {
             AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020,
         ]
     }
-    guard let primaries = reverse(primariesNames, tags.primaries), let transfer = reverse(transferNames, tags.transfer),
-        let matrix = reverse(matrixNames, tags.matrix)
-    else { return nil }
-    return [AVVideoColorPrimariesKey: primaries, AVVideoTransferFunctionKey: transfer, AVVideoYCbCrMatrixKey: matrix]
+    var properties: [String: Any] = [:]
+    if let primaries = encodePrimaries[tags.primaries] {
+        properties[AVVideoColorPrimariesKey] = primaries
+    }
+    if let transfer = encodeTransfers[tags.transfer] {
+        properties[AVVideoTransferFunctionKey] = transfer
+    }
+    if let matrix = encodeMatrices[tags.matrix] {
+        properties[AVVideoYCbCrMatrixKey] = matrix
+    }
+    return properties.isEmpty ? nil : properties
 }
 
 func attachColor(_ buffer: CVPixelBuffer, _ properties: [String: Any]?) {
     guard let properties else { return }
-    CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, properties[AVVideoColorPrimariesKey] as CFTypeRef, .shouldPropagate)
-    CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, properties[AVVideoTransferFunctionKey] as CFTypeRef, .shouldPropagate)
-    CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, properties[AVVideoYCbCrMatrixKey] as CFTypeRef, .shouldPropagate)
+    if let primaries = properties[AVVideoColorPrimariesKey] {
+        CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, primaries as CFTypeRef, .shouldPropagate)
+    }
+    if let transfer = properties[AVVideoTransferFunctionKey] {
+        CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, transfer as CFTypeRef, .shouldPropagate)
+    }
+    if let matrix = properties[AVVideoYCbCrMatrixKey] {
+        CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, matrix as CFTypeRef, .shouldPropagate)
+    }
 }
 
 /// Frames from stdin into the video input; runs inside the writer's ready callback.
@@ -903,6 +1032,43 @@ func supportedAACBitRate(_ wanted: Int, sampleRate: Double, channels: Int) -> In
     return ranges.map { Int($0.mMinimum) }.filter { $0 > 0 }.min() ?? wanted
 }
 
+/// Apple's hardware/CoreAudio AAC encoder accepts sample rates up to 48 kHz; higher
+/// rates (such as 88.2 or 96 kHz PCM from recorders) are resampled to 48 kHz.
+let maxAACSampleRate = 48_000.0
+
+/// Build AAC output settings for `sampleRate` and `channels` using an encoder-accepted bit rate.
+func aacOutputSettings(sampleRate: Double, channels: Int, aacBitRate: Int) -> [String: Any] {
+    var layout = AudioChannelLayout()
+    layout.mChannelLayoutTag = channels == 1 ? kAudioChannelLayoutTag_Mono : kAudioChannelLayoutTag_Stereo
+    var layoutData = Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
+    var wanted = aacBitRate
+    if let surround = SurroundLayout.of(channels) {
+        layoutData = surround.layoutData(surround.aacTag)
+        wanted = aacBitRate * channels / 2  // the stereo rate per channel pair
+    }
+    let bitRate = supportedAACBitRate(wanted, sampleRate: sampleRate, channels: channels)
+    return [
+        AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: sampleRate,
+        AVNumberOfChannelsKey: channels, AVEncoderBitRateKey: bitRate, AVChannelLayoutKey: layoutData,
+    ]
+}
+
+/// Resolve an AAC sample rate and output settings that `writer` accepts, clamping rates
+/// above 48 kHz (and any other rate the encoder rejects) to 48 kHz while keeping accepted
+/// rates <= 48 kHz unchanged.
+func resolvedAACSettings(
+    for writer: AVAssetWriter, sourceRate: Double, channels: Int, aacBitRate: Int
+) -> (sampleRate: Double, settings: [String: Any])? {
+    var sampleRate = sourceRate > maxAACSampleRate || sourceRate <= 0 ? maxAACSampleRate : sourceRate
+    var aac = aacOutputSettings(sampleRate: sampleRate, channels: channels, aacBitRate: aacBitRate)
+    if !writer.canApply(outputSettings: aac, forMediaType: .audio) && sampleRate != maxAACSampleRate {
+        sampleRate = maxAACSampleRate
+        aac = aacOutputSettings(sampleRate: sampleRate, channels: channels, aacBitRate: aacBitRate)
+    }
+    guard writer.canApply(outputSettings: aac, forMediaType: .audio) else { return nil }
+    return (sampleRate, aac)
+}
+
 /// PCM from a WAV file into the AAC input; runs inside the writer's ready callback.
 final class AudioFeeder {
     let reader: AVAssetReader
@@ -911,6 +1077,10 @@ final class AudioFeeder {
     var fedUntil = CMTime.zero
     var error: HelperError?
     var finished = false
+    /// Set for 5.1/7.1: each buffer is labelled with the layout the file's channel order is,
+    /// so the encoder reorders the channels without mixing them.
+    let surround: SurroundLayout?
+    var labelled: CMAudioFormatDescription?
 
     init(wav: String, writer: AVAssetWriter, aacBitRate: Int) throws {
         let asset = AVURLAsset(url: URL(fileURLWithPath: wav))
@@ -920,22 +1090,23 @@ final class AudioFeeder {
         guard let description = descriptions.first,
             let basic = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee
         else { throw HelperError("cannot read the audio format of \(wav)") }
-        let channels = min(2, Int(basic.mChannelsPerFrame))
+        let fileChannels = Int(basic.mChannelsPerFrame)
+        // LocalSR's WAVs are mono, stereo or 5.1 here; any other count goes as stereo.
+        let channels = SurroundLayout.of(fileChannels) != nil ? fileChannels : min(2, fileChannels)
+        surround = SurroundLayout.of(channels)
+        guard let resolved = resolvedAACSettings(
+            for: writer, sourceRate: basic.mSampleRate, channels: channels, aacBitRate: aacBitRate)
+        else { throw HelperError("AAC settings rejected") }
         reader = try AVAssetReader(asset: asset)
         var settings = pcmOutputSettings
-        settings[AVNumberOfChannelsKey] = channels
+        // Surround is read as the file has it; relabelled() then names its layout.
+        if surround == nil { settings[AVNumberOfChannelsKey] = channels }
+        if resolved.sampleRate != basic.mSampleRate {
+            settings[AVSampleRateKey] = resolved.sampleRate
+        }
         output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
         reader.add(output)
-        var layout = AudioChannelLayout()
-        layout.mChannelLayoutTag = channels == 1 ? kAudioChannelLayoutTag_Mono : kAudioChannelLayoutTag_Stereo
-        let layoutData = Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
-        let bitRate = supportedAACBitRate(aacBitRate, sampleRate: basic.mSampleRate, channels: channels)
-        let aac: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: basic.mSampleRate,
-            AVNumberOfChannelsKey: channels, AVEncoderBitRateKey: bitRate, AVChannelLayoutKey: layoutData,
-        ]
-        guard writer.canApply(outputSettings: aac, forMediaType: .audio) else { throw HelperError("AAC settings rejected") }
-        input = AVAssetWriterInput(mediaType: .audio, outputSettings: aac)
+        input = AVAssetWriterInput(mediaType: .audio, outputSettings: resolved.settings)
         input.expectsMediaDataInRealTime = false
         guard writer.canAdd(input) else { throw HelperError("cannot add the audio track") }
         writer.add(input)
@@ -956,7 +1127,7 @@ final class AudioFeeder {
                 input.markAsFinished()
                 return true
             }
-            guard input.append(sample) else {
+            guard let fed = relabelled(sample), input.append(fed) else {
                 error = HelperError("AAC encode failed: \(errorDetails(writer.error))")
                 finished = true
                 input.markAsFinished()
@@ -965,6 +1136,36 @@ final class AudioFeeder {
             fedUntil = CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(sample), CMSampleBufferGetDuration(sample))
         }
         return false
+    }
+}
+
+extension AudioFeeder {
+    /// `sample` with the surround layout attached (unchanged for mono and stereo).
+    func relabelled(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
+        guard let surround else { return sample }
+        if labelled == nil {
+            guard let description = CMSampleBufferGetFormatDescription(sample),
+                var basic = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee
+            else { return nil }
+            var layout = AudioChannelLayout()
+            layout.mChannelLayoutTag = surround.wavTag
+            var created: CMAudioFormatDescription?
+            guard CMAudioFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault, asbd: &basic, layoutSize: MemoryLayout<AudioChannelLayout>.size,
+                layout: &layout, magicCookieSize: 0, magicCookie: nil, extensions: nil,
+                formatDescriptionOut: &created) == noErr
+            else { return nil }
+            labelled = created
+        }
+        guard let format = labelled, let block = CMSampleBufferGetDataBuffer(sample) else { return nil }
+        var copy: CMSampleBuffer?
+        guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format,
+            sampleCount: CMSampleBufferGetNumSamples(sample),
+            presentationTimeStamp: CMSampleBufferGetPresentationTimeStamp(sample),
+            packetDescriptions: nil, sampleBufferOut: &copy) == noErr
+        else { return nil }
+        return copy
     }
 }
 
@@ -990,7 +1191,9 @@ func videoOutputSettings(
         AVVideoCodecKey: codec, AVVideoWidthKey: width, AVVideoHeightKey: height,
         AVVideoCompressionPropertiesKey: compression,
     ]
-    if let colors { settings[AVVideoColorPropertiesKey] = colors }
+    // AVVideoColorPropertiesKey requires all three keys (primaries, transfer, matrix);
+    // when only a subset is known, attachColor still propagates those on each pixel buffer.
+    if let colors, colors.count == 3 { settings[AVVideoColorPropertiesKey] = colors }
     if !sar.isSquare {
         settings[AVVideoPixelAspectRatioKey] = [
             AVVideoPixelAspectRatioHorizontalSpacingKey: sar.horizontal,
@@ -1131,27 +1334,259 @@ func encode(_ arguments: Arguments) throws {
     try printJSON(["frames": video.frames, "output": outputPath, "codec": codecName, "hdr": hdr])
 }
 
+// MARK: - mux
+
+/// Compressed video samples from a file, unchanged, into the writer's passthrough input.
+final class SampleCopy {
+    let output: AVAssetReaderTrackOutput
+    let input: AVAssetWriterInput
+    /// The reader moves a reordered stream's samples later so that no decode time is
+    /// negative; this moves them back, so the first picture shows at the session start.
+    let shift: CMTime
+    var pending: CMSampleBuffer?
+    var frames = 0
+    var error: HelperError?
+    var finished = false
+
+    init(output: AVAssetReaderTrackOutput, input: AVAssetWriterInput, first: CMSampleBuffer, shift: CMTime) {
+        self.output = output
+        self.input = input
+        self.shift = shift
+        pending = first
+    }
+
+    /// Append samples while the input wants them. Returns true once the copy is over.
+    func pump(writer: AVAssetWriter) -> Bool {
+        if finished { return false }
+        while input.isReadyForMoreMediaData {
+            guard let sample = pending ?? output.copyNextSampleBuffer() else {
+                finished = true
+                input.markAsFinished()
+                return true
+            }
+            pending = nil
+            // Buffers without samples only mark the reader's own edits.
+            if CMSampleBufferGetNumSamples(sample) == 0 { continue }
+            guard let moved = moved(sample), input.append(moved) else {
+                error = HelperError("video copy failed at sample \(frames): \(errorDetails(writer.error))")
+                finished = true
+                input.markAsFinished()
+                return true
+            }
+            frames += 1
+        }
+        return false
+    }
+
+    private func moved(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
+        if CMTimeCompare(shift, .zero) == 0 { return sample }
+        var count: CMItemCount = 0
+        guard CMSampleBufferGetSampleTimingInfoArray(sample, entryCount: 0, arrayToFill: nil, entriesNeededOut: &count) == noErr
+        else { return nil }
+        var timing = [CMSampleTimingInfo](repeating: CMSampleTimingInfo(), count: count)
+        guard CMSampleBufferGetSampleTimingInfoArray(sample, entryCount: count, arrayToFill: &timing, entriesNeededOut: &count) == noErr
+        else { return nil }
+        for index in timing.indices {
+            timing[index].presentationTimeStamp = CMTimeSubtract(timing[index].presentationTimeStamp, shift)
+            if timing[index].decodeTimeStamp.isValid {
+                timing[index].decodeTimeStamp = CMTimeSubtract(timing[index].decodeTimeStamp, shift)
+            }
+        }
+        var copy: CMSampleBuffer?
+        guard CMSampleBufferCreateCopyWithNewTiming(
+            allocator: nil, sampleBuffer: sample, sampleTimingEntryCount: count,
+            sampleTimingArray: &timing, sampleBufferOut: &copy) == noErr
+        else { return nil }
+        return copy
+    }
+}
+
+/// The soundtracks of an export whose picture was encoded first: the video samples of
+/// `--video` are copied unchanged and each PCM WAV is encoded to AAC exactly as `encode`
+/// does, so LocalSR can decide the trimmed sound window after the last frame.
+func mux(_ arguments: Arguments) throws {
+    guard let outputPath = arguments.options["output"] else { throw HelperError("mux needs --output") }
+    guard let videoPath = arguments.options["video"] else { throw HelperError("mux needs --video") }
+    let containerName = arguments.options["container"] ?? ""
+    guard ["", "mp4", "mov"].contains(containerName) else { throw HelperError("--container must be mp4 or mov") }
+    let aacBitRate = try arguments.int("aac-bitrate", default: 192_000)
+    let url = URL(fileURLWithPath: outputPath)
+    let fileType: AVFileType = (containerName.isEmpty ? url.pathExtension.lowercased() : containerName) == "mov" ? .mov : .mp4
+
+    // The picture was written by `encode` into the same container, under a temporary
+    // name whose extension says nothing.
+    let asset = AVURLAsset(
+        url: URL(fileURLWithPath: videoPath),
+        options: [AVURLAssetOverrideMIMETypeKey: fileType == .mov ? "video/quicktime" : "video/mp4"])
+    let tracks = try awaitResult { try await asset.loadTracks(withMediaType: .video) }
+    guard let track = tracks.first else { throw HelperError("no video in \(videoPath)") }
+    let descriptions = try awaitResult { try await track.load(.formatDescriptions) }
+    let transform = try awaitResult { try await track.load(.preferredTransform) }
+    let range = try awaitResult { try await track.load(.timeRange) }
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+    output.alwaysCopiesSampleData = false
+    guard reader.canAdd(output) else { throw HelperError("cannot read the video samples") }
+    reader.add(output)
+
+    try? FileManager.default.removeItem(at: url)
+    let writer = try AVAssetWriter(outputURL: url, fileType: fileType)
+    writer.shouldOptimizeForNetworkUse = true
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: descriptions.first)
+    input.expectsMediaDataInRealTime = false
+    input.transform = transform
+    guard writer.canAdd(input) else { throw HelperError("cannot add the video track") }
+    writer.add(input)
+    var audios: [AudioFeeder] = []
+    for wav in arguments.values["audio"] ?? [] {
+        audios.append(try AudioFeeder(wav: wav, writer: writer, aacBitRate: aacBitRate))
+    }
+    guard reader.startReading() else {
+        throw HelperError("cannot read \(videoPath): \(reader.error?.localizedDescription ?? "unknown error")")
+    }
+    guard writer.startWriting() else {
+        throw HelperError("cannot start the soundtrack mux: \(errorDetails(writer.error))")
+    }
+    var first: CMSampleBuffer?
+    repeat { first = output.copyNextSampleBuffer() } while first.map({ CMSampleBufferGetNumSamples($0) == 0 }) ?? false
+    guard let first else { throw HelperError("no video samples in \(videoPath)") }
+    writer.startSession(atSourceTime: range.start)
+
+    let start = CMSampleBufferGetPresentationTimeStamp(first)
+    let shift = start.isValid && CMTimeCompare(start, range.start) > 0 ? CMTimeSubtract(start, range.start) : .zero
+    let video = SampleCopy(output: output, input: input, first: first, shift: shift)
+    let group = DispatchGroup()
+    group.enter()
+    input.requestMediaDataWhenReady(on: DispatchQueue(label: "localsr.media.video")) {
+        if video.pump(writer: writer) { group.leave() }
+    }
+    for (index, audio) in audios.enumerated() {
+        group.enter()
+        audio.input.requestMediaDataWhenReady(on: DispatchQueue(label: "localsr.media.audio.\(index)")) {
+            if audio.pump(writer: writer) { group.leave() }
+        }
+    }
+    group.wait()
+    if reader.status == .failed {
+        throw HelperError("video read failed: \(reader.error?.localizedDescription ?? "unknown error")")
+    }
+    if let error = video.error ?? audios.compactMap(\.error).first { throw error }
+    var end = range.end
+    for audio in audios where CMTimeCompare(audio.fedUntil, end) > 0 {
+        end = audio.fedUntil
+    }
+    writer.endSession(atSourceTime: end)
+    let semaphore = DispatchSemaphore(value: 0)
+    writer.finishWriting { semaphore.signal() }
+    semaphore.wait()
+    guard writer.status == .completed else {
+        throw HelperError("finishing \(outputPath) failed: \(errorDetails(writer.error))")
+    }
+    try printJSON(["frames": video.frames, "output": outputPath])
+}
+
 // MARK: - canencode
 
-/// Whether this Mac can write ProRes: some Macs (virtual machines among them) have no
-/// ProRes encoder, and AVAssetWriter refuses the settings there.
+/// Test the same AVAssetWriter configuration as an export, including committing a frame.
 func canEncode(_ arguments: Arguments) throws {
     let width = try arguments.int("width", default: 1920)
     let height = try arguments.int("height", default: 1080)
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("localsr-probe-\(UUID().uuidString).mov")
+    let codecName = arguments.options["codec"] ?? "prores"
+    guard ["h264", "hevc", "prores", "prores_hq"].contains(codecName) else {
+        throw HelperError("unknown video encoder")
+    }
+    let fileType: AVFileType = codecName.hasPrefix("prores") ? .mov : .mp4
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("localsr-probe-\(UUID().uuidString).\(fileType == .mov ? "mov" : "mp4")")
     defer { try? FileManager.default.removeItem(at: url) }
-    let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+    let writer = try AVAssetWriter(outputURL: url, fileType: fileType)
+    if let audioRate = arguments.options["audio-rate"].flatMap(Double.init), audioRate > 0 {
+        let requested = try arguments.int("audio-channels", default: 2)
+        // 1, 2 or 6 (5.1) channels; for 8 the answer is no, other counts are asked as stereo.
+        if requested == 8 {
+            try printJSON(["aac": false])
+            return
+        }
+        let audioChannels = SurroundLayout.of(requested) != nil ? requested : max(1, min(2, requested))
+        let aacBitRate = try arguments.int("aac-bitrate", default: 192_000)
+        try printJSON(["aac": resolvedAACSettings(
+            for: writer, sourceRate: audioRate, channels: audioChannels, aacBitRate: aacBitRate) != nil])
+        return
+    }
     let fps = Double(arguments.options["fps"] ?? "") ?? 0
-    // "primaries,transfer,matrix" in FFmpeg's names; the default is the BT.709 SDR
-    // tagging the app writes when the source has none.
     let names = (arguments.options["color"] ?? "bt709,bt709,bt709").split(separator: ",", omittingEmptySubsequences: false).map(String.init)
     var tags = ColorTags()
     if names.count == 3 { (tags.primaries, tags.transfer, tags.matrix) = (names[0], names[1], names[2]) }
-    let codecName = arguments.options["codec"] == "prores_hq" ? "prores_hq" : "prores"
-    let settings = videoOutputSettings(
+    let hdr = arguments.options["hdr"] ?? ""
+    let main10 = codecName == "hevc" && (!hdr.isEmpty || arguments.options["bit-depth"] == "10")
+    let colors = colorProperties(tags, hdr: hdr)
+    var settings = videoOutputSettings(
         codecName: codecName, width: width, height: height, fps: fps,
-        colors: colorProperties(tags, hdr: ""), quality: 0.7, bitrate: 0)
-    try printJSON(["prores": writer.canApply(outputSettings: settings, forMediaType: .video)])
+        colors: colors, quality: 0.7, bitrate: 0, main10: main10)
+    if !writer.canApply(outputSettings: settings, forMediaType: .video) && !codecName.hasPrefix("prores") {
+        settings = videoOutputSettings(
+            codecName: codecName, width: width, height: height, fps: fps,
+            colors: colors, quality: 0.7,
+            bitrate: max(500_000, Int(Double(width * height) * (fps > 0 ? fps : 30) * 0.12)),
+            main10: main10)
+    }
+    let resultKey = codecName.hasPrefix("prores") ? "prores" : codecName
+    func answer(_ ok: Bool) throws { try printJSON([resultKey: ok]) }
+    if codecName == "h264" && (!hdr.isEmpty || arguments.options["bit-depth"] == "10") {
+        try answer(false)
+        return
+    }
+    guard width > 0, height > 0, writer.canApply(outputSettings: settings, forMediaType: .video) else {
+        try answer(false)
+        return
+    }
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+    let pixelFormat = codecName == "prores_hq" ? kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange :
+        main10 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+        assetWriterInput: input,
+        sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
+            kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+        ])
+    guard writer.canAdd(input) else { try answer(false); return }
+    writer.add(input)
+    guard writer.startWriting() else { try answer(false); return }
+    writer.startSession(atSourceTime: .zero)
+    var pixel: CVPixelBuffer?
+    guard let pool = adaptor.pixelBufferPool,
+          CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixel) == kCVReturnSuccess,
+          let pixel else {
+        writer.cancelWriting()
+        try answer(false)
+        return
+    }
+    CVPixelBufferLockBaseAddress(pixel, [])
+    for plane in 0..<CVPixelBufferGetPlaneCount(pixel) {
+        if let address = CVPixelBufferGetBaseAddressOfPlane(pixel, plane) {
+            memset(address, plane == 0 ? 64 : 128,
+                   CVPixelBufferGetBytesPerRowOfPlane(pixel, plane) * CVPixelBufferGetHeightOfPlane(pixel, plane))
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(pixel, [])
+    let deadline = Date().addingTimeInterval(5)
+    while !input.isReadyForMoreMediaData && writer.status == .writing && Date() < deadline {
+        Thread.sleep(forTimeInterval: 0.01)
+    }
+    guard input.isReadyForMoreMediaData, adaptor.append(pixel, withPresentationTime: .zero) else {
+        writer.cancelWriting()
+        try answer(false)
+        return
+    }
+    input.markAsFinished()
+    writer.endSession(atSourceTime: CMTime(value: 1, timescale: 30))
+    let semaphore = DispatchSemaphore(value: 0)
+    writer.finishWriting { semaphore.signal() }
+    if semaphore.wait(timeout: .now() + 10) == .timedOut {
+        writer.cancelWriting()
+        try answer(false)
+        return
+    }
+    try answer(writer.status == .completed)
 }
 
 // MARK: - main
@@ -1173,6 +1608,8 @@ do {
         try encode(parsed)
     case "canencode":
         try canEncode(parsed)
+    case "mux":
+        try mux(parsed)
     default:
         throw HelperError("unknown command \(command)")
     }

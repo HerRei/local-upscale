@@ -1,3 +1,5 @@
+import { formatNumber, translate, type Translator } from './i18n';
+
 /**
  * The section of a video that the preview runs: a range of seconds with its limits (one second at
  * least, a minute at most), snapped to frames where the frame rate is known. Pure; the window
@@ -119,6 +121,24 @@ export function frameRange(range: SectionRange, fps: number, frameCount = 0): Fr
   return { start_frame: start, end_frame: end };
 }
 
+/** Effective frame rate for a video or image sequence (honouring Source rate override). */
+export function sequenceFps(media: { fps: number; sequence_fps?: number | null }): number {
+  return media.sequence_fps && media.sequence_fps > 0 ? media.sequence_fps : media.fps;
+}
+
+/** Map a timeline section range on an image sequence to source frame numbers via Source rate. */
+export function sequenceFrameRange(
+  range: SectionRange,
+  media: { fps: number; sequence_fps?: number | null; frame_count: number },
+): FrameRange | null {
+  return frameRange(range, sequenceFps(media), media.frame_count);
+}
+
+/** True when a section failure message only reports a user cancellation (W-22 #3). */
+export function isCancelledSectionError(error: string): boolean {
+  return /^\s*cancell?ed\b/i.test(error);
+}
+
 /** `0:12.4`, or `1:02:03.4` past an hour: a clock with tenths. */
 export function sectionTime(seconds: number): string {
   const tenths = Math.round(Math.max(0, seconds) * 10);
@@ -133,8 +153,17 @@ export function sectionTime(seconds: number): string {
 }
 
 /** `Section 0:12.4 – 0:17.4 · 5.0 s` */
-export function sectionLabel(range: SectionRange): string {
-  return `Section ${sectionTime(range.start)} – ${sectionTime(range.end)} · ${(range.end - range.start).toFixed(1)} s`;
+export function sectionLabel(range: SectionRange, tr: Translator = translate): string {
+  const duration = formatNumber(Math.max(0, range.end - range.start), {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+    useGrouping: false,
+  });
+  return tr('viewer.section.label', {
+    start: sectionTime(range.start),
+    end: sectionTime(range.end),
+    duration,
+  });
 }
 
 /** The time of the whole job times the section's share of the video; null without an estimate. */
@@ -154,11 +183,17 @@ export function sameRange(a: SectionRange | null, b: SectionRange | null): boole
 /** What the bar of the section preview says between the range and the help. */
 export type SectionPhase =
   /** Nothing run yet: `seconds` is the estimate for this part, or null. */
-  | { kind: 'ready'; seconds: number | null; download?: string }
+  | { kind: 'ready'; seconds: number | null; download?: string; downloadNeeded?: boolean }
   | { kind: 'running'; frame: number; frames: number; seconds: number | null }
   /** A clip is on show; `stale` when the plan or the range changed after it was made. */
-  | { kind: 'done'; stale: boolean; seconds: number | null }
-  | { kind: 'failed'; error: string }
+  | {
+      kind: 'done';
+      stale: boolean;
+      seconds: number | null;
+      download?: string;
+      downloadNeeded?: boolean;
+    }
+  | { kind: 'failed'; error: string; download?: string; downloadNeeded?: boolean }
   /** The panel's own line: there is nothing to run. */
   | { kind: 'empty'; reason: string };
 
@@ -176,6 +211,8 @@ export interface SectionPhaseInput {
   estimate: number | null;
   /** The size of the models still to download, as text, when the run has to fetch them first. */
   download?: string;
+  /** True when missing models must be downloaded even if their combined size is unknown. */
+  downloadNeeded?: boolean;
 }
 
 /** The state of the bar: a run that goes on, nothing to run, a failure, a clip, or ready. */
@@ -189,11 +226,22 @@ export function sectionPhase(input: SectionPhaseInput): SectionPhase {
     };
   }
   if (input.emptyReason) return { kind: 'empty', reason: input.emptyReason };
-  if (input.failure) return { kind: 'failed', error: input.failure };
-  if (input.clip) return { kind: 'done', stale: input.stale, seconds: input.estimate };
-  return input.download
-    ? { kind: 'ready', seconds: input.estimate, download: input.download }
-    : { kind: 'ready', seconds: input.estimate };
+  const dlFields = input.download
+    ? { download: input.download, ...(input.downloadNeeded ? { downloadNeeded: true } : {}) }
+    : input.downloadNeeded
+      ? { downloadNeeded: true }
+      : {};
+  if (input.failure && !isCancelledSectionError(input.failure))
+    return { kind: 'failed', error: input.failure, ...dlFields };
+  if (input.clip) {
+    return {
+      kind: 'done',
+      stale: input.stale,
+      seconds: input.estimate,
+      ...(input.stale ? dlFields : {}),
+    };
+  }
+  return { kind: 'ready', seconds: input.estimate, ...dlFields };
 }
 
 /**

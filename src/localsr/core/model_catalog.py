@@ -1,18 +1,23 @@
 import errno
 import hashlib
+import json
+import logging
 import os
+import re
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 from pathlib import Path
-from typing import BinaryIO
-from urllib.parse import urlparse
+from typing import TYPE_CHECKING, BinaryIO
 
 from localsr.core.disk_space import available_bytes
+
+if TYPE_CHECKING:
+    import urllib.request
+
+logger = logging.getLogger(__name__)
 
 CATALOG_REVISION = "867e7c0ad519aba5d36b5bb4ef4a4a91781914c4"
 CATALOG_BASE_URL = (
@@ -20,6 +25,10 @@ CATALOG_BASE_URL = (
 )
 HAT_SOURCE_URL = "https://github.com/XPixelGroup/HAT"
 PROJECT_URL = "https://github.com/HerRei/local-upscale"
+_RAWFORGE_URL = "https://github.com/rymuelle/RawForge"
+_RAWFORGE_ONNX = f"{_RAWFORGE_URL}/releases/download/onnx_v1.0.0/"
+_RAWFORGE_AUTHOR = "Ryan Mueller · RawForge"
+_RAWFORGE_CREDIT = "TreeNet by Ryan Mueller (RawForge), MIT; trained on RawNIND (CC BY-SA 4.0)"
 
 LICENSE_URLS: dict[str, str] = {
     "Apache-2.0": "https://www.apache.org/licenses/LICENSE-2.0",
@@ -44,6 +53,17 @@ def license_url_for(license_name: str) -> str:
     return LICENSE_URLS.get(license_name.strip(), "")
 
 
+class ModelAvailability(StrEnum):
+    AVAILABLE = "available"
+    COMING_SOON = "coming_soon"
+
+
+class ModelDetail(StrEnum):
+    FAITHFUL = "faithful"
+    TEXTURE = "texture"
+    GENERATIVE = "generative"
+
+
 class ModelPurpose(StrEnum):
     GENERAL = "general"
     PHOTO = "photo"
@@ -51,6 +71,9 @@ class ModelPurpose(StrEnum):
     ILLUSTRATION = "illustration"
     FILM = "film"
     OLD_VIDEO = "old_video"
+    SCANS = "scans"
+    ASTRO = "astro"
+    RAW = "raw"
     DENOISE = "denoise"
     DEBLUR = "deblur"
     COLORIZE = "colorize"
@@ -62,13 +85,16 @@ class ModelPurpose(StrEnum):
     INPAINT = "inpaint"
     # Brightens dark photos (Low light, Labs); never a fix, upscaler or preset choice.
     LOWLIGHT = "lowlight"
-    # Finds the lines of text in a photo (Text, Labs); never a fix, upscaler or preset choice.
+    # Finds the lines of text in a photo (Text); never a fix, upscaler or preset choice.
     TEXT = "text"
     # Restores aligned face crops (Faces); never a fix, upscaler or preset choice.
     FACE_RECOVERY = "face_recovery"
     # Checks a photo for clear JPEG damage and noise (Suggestions, Labs); never a fix, upscaler
     # or preset choice.
     DIAGNOSIS = "diagnosis"
+    # Denoises the sensor data of a camera RAW file (RAW denoise, Labs); never a fix, upscaler
+    # or preset choice.
+    RAWDENOISE = "rawdenoise"
 
 
 class QualityTier(IntEnum):
@@ -114,7 +140,7 @@ class CatalogModel:
     # One plain-language line for the model library ("Everyday photos").
     role: str = ""
     # Pipeline stage the checkpoint serves: upscale, deblock, restore, or
-    # face_restore. Derived from purposes and scale when left empty.
+    # a step stage such as face_recovery. Derived from purposes and scale when left empty.
     stage: str = ""
     # False keeps a checkpoint out of the Quick and Best presets: the library offers it,
     # and a user can pin it, but no preset picks it on its own (a slow specialist).
@@ -131,13 +157,16 @@ class CatalogModel:
     # the statistics from tiles spread over the photo and shares them (core/tile_statistics.py).
     # Set only where such steps were measured.
     shared_tile_statistics: bool = False
+    # Release availability: "available" for downloadable pinned checkpoints, "coming_soon" for
+    # planned entries whose weights are not published yet.
+    availability: ModelAvailability = ModelAvailability.AVAILABLE
+    # Unpublished training losses default to texture.
+    detail: ModelDetail = ModelDetail.TEXTURE
 
     @property
     def stage_kind(self) -> str:
         if self.stage:
             return self.stage
-        if ModelPurpose.FACE in self.purposes:
-            return "face_restore"
         if self.native_scale > 1:
             return "upscale"
         if ModelPurpose.DENOISE in self.purposes or ModelPurpose.DEBLUR in self.purposes:
@@ -147,7 +176,15 @@ class CatalogModel:
     @property
     def fixes(self) -> tuple[str, ...]:
         """Problems a 1× checkpoint fixes, in the vocabulary of the Fix chips."""
-        if self.native_scale != 1 or ModelPurpose.FACE in self.purposes:
+        if (
+            self.native_scale != 1
+            or ModelPurpose.FACE in self.purposes
+            or ModelPurpose.SCANS in self.purposes
+            or ModelPurpose.ASTRO in self.purposes
+            or ModelPurpose.RAW in self.purposes
+            or self.stage
+            in {"astro", "raw", "inpaint", "lowlight", "face_recovery", "diagnosis", "text"}
+        ):
             return ()
         found: list[str] = []
         if ModelPurpose.DENOISE in self.purposes:
@@ -162,7 +199,8 @@ class CatalogModel:
 
     @property
     def content(self) -> tuple[str, ...]:
-        """Content types the checkpoint is meant for: photo, illustration, film, old_video, face."""
+        """Content types the checkpoint is meant for: photo, illustration, film, old_video, face,
+        scans, astro, raw."""
         found: list[str] = []
         if ModelPurpose.FACE in self.purposes:
             found.append("face")
@@ -174,6 +212,12 @@ class CatalogModel:
             found.append("film")
         if ModelPurpose.OLD_VIDEO in self.purposes:
             found.append("old_video")
+        if ModelPurpose.SCANS in self.purposes:
+            found.append("scans")
+        if ModelPurpose.ASTRO in self.purposes:
+            found.append("astro")
+        if ModelPurpose.RAW in self.purposes:
+            found.append("raw")
         return tuple(found)
 
     @property
@@ -227,6 +271,7 @@ FACE_DETECTOR_MODEL = CatalogModel(
     model_id="face_landmarker_bundle",
     name="Face Landmarker bundle",
     filename="face_landmarker.task",
+    stage="face_recovery",
     description="Small CPU face detector and landmarks that find and align the faces to restore.",
     size_bytes=3_758_596,
     sha256="64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
@@ -289,6 +334,15 @@ STEP_DOWNLOADS: dict[str, CatalogModel] = {
 # Release tag on HerRei/localsr-app-models holding LocalSR Faces and Photo Check v2 (`v1`).
 UNSET_REVISION = "revision-not-set"
 FACES_MODEL_REVISION = "v1"
+# Release tag on HerRei/localsr-app-models that will hold LocalSR Live ×2 (Labs). Not published
+# yet: the coordinator uploads the folder prepared in lane 442 before the release.
+LIVE_MODEL_REVISION = "v2"
+LIVE_MODEL_ID = "localsr_live_x2_v1"
+# The engine kind of the live video mode (core/live_video.py).
+LIVE_ENGINE_KIND = "live_ane"
+LIVE_TRAINING_CREDIT = (
+    "Trained on frames from REDS (Nah et al., CC BY 4.0) and public-domain NTIA and NASA video"
+)
 # Release tag on HerRei/localsr-models holding Anime S and Illustration S (`v2`).
 LOCALSR_MODELS_V2_RELEASE = "v2"
 # Release tag on HerRei/localsr-models for Film S/M and Old Video S/M. While it is UNSET_REVISION
@@ -300,6 +354,7 @@ LOCALSR_VINTAGE_MODELS_RELEASE = UNSET_REVISION
 MODEL_CATALOG = (
     CatalogModel(
         model_id="hat_s_x4",
+        detail=ModelDetail.FAITHFUL,
         family="hat",
         variant="Small",
         role="Clean photos, on laptops and small GPUs",
@@ -328,6 +383,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="hat_l_x4_imagenet",
+        detail=ModelDetail.FAITHFUL,
         family="hat",
         variant="Large",
         role="Clean photos, closest to the source",
@@ -380,13 +436,15 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="nafnet_sidd_width64",
+        detail=ModelDetail.FAITHFUL,
         role="Strong camera noise",
         stage="restore",
         name="NAFNet SIDD Width64 — Large",
         filename="NAFNet-SIDD-width64.pth",
         description=(
-            "The official NAFNet Width64 checkpoint trained for real camera noise in SIDD. "
-            "Highest-fidelity denoising preset, but substantially larger and slower to download."
+            "The official NAFNet Width64 checkpoint trained on real smartphone camera noise "
+            "(SIDD). Can produce unstable output on other noise types and heavy JPEG compression; "
+            "large download."
         ),
         size_bytes=464_154_961,
         sha256="cd685efaae01f7c4e9951f2deab05780079c8eb1e49ed664b72f6db04dabb445",
@@ -398,7 +456,10 @@ MODEL_CATALOG = (
         architecture="NAFNet",
         native_scale=1,
         purposes=(ModelPurpose.DENOISE, ModelPurpose.PHOTO),
-        quality_tier=QualityTier.MAXIMUM,
+        # Lower than SCUNet so Best noise picks scunet_color_real_psnr on every device:
+        # GD-3 b1 and the 13 Dec real-photo check showed NAFNet SIDD blows up out of domain
+        # and scores below SCUNet where it completes.
+        quality_tier=QualityTier.HIGH,
         speed_tier=SpeedTier.MEDIUM,
         recommended_halo=32,
         source_url="https://github.com/megvii-research/NAFNet",
@@ -476,7 +537,7 @@ MODEL_CATALOG = (
         model_id="localsr_quick_x4_v1",
         family="localsr_photo",
         variant="Small",
-        role="Everyday photos",
+        role="Everyday photos, also without a GPU",
         stage="upscale",
         name="LocalSR Photo S",
         filename="4xLocalSRPhoto_PULSE-64x8.safetensors",
@@ -566,7 +627,7 @@ MODEL_CATALOG = (
         memory_factor=0.50,
         time_factor=0.35,
         speed_factor=0.98,
-        relative_time=0.0,
+        relative_time=0.075,
         vram_estimate_mb=500,
         commercial_use_status="allowed",
         preset_eligible=False,
@@ -601,18 +662,20 @@ MODEL_CATALOG = (
         memory_factor=0.50,
         time_factor=0.35,
         speed_factor=0.98,
-        relative_time=0.0,
+        relative_time=0.075,
         vram_estimate_mb=500,
         commercial_use_status="allowed",
         preset_eligible=False,
     ),
     CatalogModel(
         model_id="span_photo_x4",
-        role="Everyday photos, also without a GPU",
+        role="Everyday photos (older; replaced by Photo S)",
         stage="upscale",
         name="SPAN 4x NomosUni — Quick",
         filename="4xNomosUni_span_multijpg.pth",
-        description="Ultra-lightweight SPAN photo upscaler used by the Quick Start preset.",
+        description=(
+            "Ultra-lightweight SPAN photo upscaler. Quick used it before LocalSR Photo S."
+        ),
         size_bytes=4_546_346,
         sha256="3a9037c36de90e7825c030176c8e193dfd7897ef4b5df91b8bdc59ffb6ab65ca",
         download_url=(
@@ -640,7 +703,9 @@ MODEL_CATALOG = (
         stage="upscale",
         name="RealPLKSR 4x NomosWebPhoto — Best",
         filename="4xNomosWebPhoto_RealPLKSR.pth",
-        description="High-fidelity RealPLKSR photo upscaler used by the Best Quality preset.",
+        description=(
+            "High-fidelity RealPLKSR photo upscaler. The Best preset uses it on graphics cards and Macs."
+        ),
         size_bytes=29_683_482,
         sha256="a9db66c9b674c6a5025b6ef3bee71a57c33b8605d8a2de0980470f89002efbbe",
         download_url=(
@@ -695,6 +760,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="fbcnn_color",
+        detail=ModelDetail.FAITHFUL,
         role="JPEG blocks, before enlarging",
         stage="deblock",
         name="FBCNN Color — JPEG Restoration",
@@ -721,15 +787,22 @@ MODEL_CATALOG = (
         time_factor=1.15,
         speed_factor=0.45,
         relative_time=3,
-        vram_estimate_mb=2500,
+        # RX 9060 XT, app worker FP32 256 px tiles: 0.5 GiB allocated.
+        # Lane 135 CPU probe: 919 MiB RSS. Keep a 1500 MiB allowance.
+        vram_estimate_mb=1500,
     ),
     CatalogModel(
         model_id="nafnet_gopro_deblur",
-        role="Blur from camera movement",
+        detail=ModelDetail.FAITHFUL,
+        role="Straight motion blur",
         stage="restore",
         name="NAFNet GoPro Deblur",
         filename="NAFNet-GoPro-width64.pth",
-        description="Single-image camera motion deblurring model",
+        description=(
+            "Single-image camera motion deblurring model for straight motion streaks. Use only "
+            "on blurred photos: on sharp or merely soft photos it can soften detail or refuse "
+            "the image."
+        ),
         size_bytes=271_778_961,
         sha256="329d3ab4077b8d6b7ff61de376e483714667960bf85be027bf4335cda701196f",
         download_url=(
@@ -740,7 +813,8 @@ MODEL_CATALOG = (
         architecture="NAFNet",
         native_scale=1,
         purposes=(ModelPurpose.DEBLUR, ModelPurpose.RESTORATION, ModelPurpose.PHOTO),
-        quality_tier=QualityTier.HIGH,
+        # Best/default blur model (GD-3 blur benchmark: motion 9 px LPIPS 0.221 vs REDS 0.320).
+        quality_tier=QualityTier.MAXIMUM,
         speed_tier=SpeedTier.MEDIUM,
         recommended_halo=32,
         source_url="https://github.com/megvii-research/NAFNet",
@@ -754,14 +828,15 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="nafnet_reds_deblur",
-        role="Blur from camera or subject movement",
+        detail=ModelDetail.FAITHFUL,
+        role="Strong defocus",
         stage="restore",
         name="NAFNet REDS Deblur",
         filename="NAFNet-REDS-width64.pth",
         description=(
-            "Single-image motion deblurring model trained on video frames. Tends to leave a "
-            "sharp picture alone and adds less texture than GoPro Deblur, which is stronger "
-            "on a clean straight streak."
+            "Single-image deblurring model for strong defocus. Leaves motion blur largely soft, "
+            "and on sharp or merely soft photos it can soften detail, leave tile seams, or refuse "
+            "the image."
         ),
         size_bytes=271_756_689,
         sha256="175fe8b3cdf3abedfbc87769779c3d9f491e05bb2e73ea9d627883f90a4b2df3",
@@ -772,7 +847,9 @@ MODEL_CATALOG = (
         architecture="NAFNet",
         native_scale=1,
         purposes=(ModelPurpose.DEBLUR, ModelPurpose.RESTORATION, ModelPurpose.PHOTO),
-        quality_tier=QualityTier.MAXIMUM,
+        # Specialist for strong defocus (defocus r=6 is its only win in GD-3); kept selectable
+        # in the library and Blur picker without presets choosing it automatically.
+        quality_tier=QualityTier.HIGH,
         speed_tier=SpeedTier.MEDIUM,
         recommended_halo=32,
         source_url="https://github.com/megvii-research/NAFNet",
@@ -783,6 +860,7 @@ MODEL_CATALOG = (
         speed_factor=0.65,
         relative_time=0.0,
         vram_estimate_mb=1500,
+        preset_eligible=False,
     ),
     CatalogModel(
         model_id="realesrgan_x4plus",
@@ -880,14 +958,15 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="scunet_color_real_psnr",
-        role="Mixed noise and compression",
+        detail=ModelDetail.FAITHFUL,
+        role="Camera and digital noise",
         stage="restore",
         name="SCUNet Color — Blind Denoise",
         filename="scunet_color_real_psnr.pth",
         description=(
-            "Official SCUNet colour checkpoint trained for blind real-image denoising. It "
-            "handles mixed camera noise and mild compression without a strength setting; the "
-            "PSNR variant keeps texture rather than inventing it."
+            "Official SCUNet colour checkpoint for blind real-image denoising. Medium strength "
+            "keeps fine texture on light and moderate noise; use Full for heavy noise, and use "
+            "the JPEG fix instead for JPEG blocks."
         ),
         size_bytes=71_982_841,
         sha256="fa78899ba2caec9d235a900e91d96c689da71c42029230c2028b00f09f809c2e",
@@ -897,7 +976,9 @@ MODEL_CATALOG = (
         architecture="SCUNet",
         native_scale=1,
         purposes=(ModelPurpose.DENOISE, ModelPurpose.PHOTO),
-        quality_tier=QualityTier.HIGH,
+        # Best noise default on every device (GD-3 b1: +4.1-4.9 dB PSNR-Y on noise,
+        # +1.5-3.4 dB on JPEG, lower LPIPS; won 6/7 runnable pairs in 13 Dec real-photo check).
+        quality_tier=QualityTier.MAXIMUM,
         speed_tier=SpeedTier.MEDIUM,
         recommended_halo=16,
         source_url="https://github.com/cszn/SCUNet",
@@ -917,8 +998,8 @@ MODEL_CATALOG = (
         filename="4xBHI_dat2_real.pth",
         description=(
             "Philip Hofmann's DAT2 transformer trained on his BHI photo set. Sharpest on "
-            "lettering, masonry and clean photos; foliage and fur can come out soft. Roughly "
-            "twenty times slower than Best, so no preset picks it on its own."
+            "lettering, masonry and clean photos; foliage and fur can come out soft. Much "
+            "slower than Best, so no preset picks it on its own."
         ),
         size_bytes=140_196_334,
         sha256="14d85e754935332e289d04ab9c29ca2ebaf33dcc8ead4a637d92fe3fbbaaa0b0",
@@ -951,8 +1032,7 @@ MODEL_CATALOG = (
         filename="4xRealWebPhoto_v4_dat2.pth",
         description=(
             "Philip Hofmann's DAT2 transformer trained for photos that were resized, compressed "
-            "and noisy before upscaling. Roughly twelve times slower than Best, so no preset picks it "
-            "on its own."
+            "and noisy before upscaling. Much slower than Best, so no preset picks it on its own."
         ),
         size_bytes=140_299_118,
         sha256="9b82f8f60826e59b9d2e56a6e6ad9a842b84d57a9ec5ed7377bf120032b2c4c9",
@@ -980,14 +1060,16 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="ddcolor_modelscope",
+        detail=ModelDetail.GENERATIVE,
         role="Colour for black-and-white photos",
         stage="restore",
         name="DDColor — DDColor-L",
         filename="ddcolor_modelscope.pth",
         description=(
-            "DDColor-L model for adding natural colour to black-and-white photos. "
+            "DDColor-L model for adding plausible colour to black-and-white photos. "
             "Trained on ImageNet; runs on the luminance channel at 512×512 and keeps "
-            "the original detail."
+            "the original detail. Use only on black-and-white or near-grey photos: it "
+            "replaces any remaining colour in faded colour photos."
         ),
         size_bytes=911_914_869,
         sha256="d81711971ec59200da26d5e8a1afae8dd3778d495ea8ad7a7dadc769f403f7e7",
@@ -1030,10 +1112,13 @@ MODEL_CATALOG = (
         source_url="https://huggingface.co/ZhengPeng7/BiRefNet",
         license_name="MIT",
         author="ZhengPeng et al.",
+        # RX 9060 XT, app worker peak 3.0–4.6 GiB at 1–12 MP.
+        vram_estimate_mb=5500,
         preset_eligible=False,
     ),
     CatalogModel(
         model_id="migan",
+        detail=ModelDetail.GENERATIVE,
         name="MI-GAN",
         role="Fills wider marks in Dust & scratches",
         stage="inpaint",
@@ -1056,6 +1141,9 @@ MODEL_CATALOG = (
         source_url="https://huggingface.co/andraniksargsyan/migan",
         license_name="MIT",
         author="Andranik Sargsyan et al. · Picsart AI Research",
+        # The 512 px ONNX CPU path peaked at 0.9 GB before arena tuning;
+        # whole 24 MP repair about 1.1 GB. Allow 1500 MiB.
+        vram_estimate_mb=1500,
         preset_eligible=False,
     ),
     CatalogModel(
@@ -1067,7 +1155,8 @@ MODEL_CATALOG = (
         description=(
             "Brightens photos taken in too little light, for the Low light fix. It looks at a "
             "reduced copy of the whole photo and carries brightness and colour back to full "
-            "size. Needs about 7.8 GB of graphics memory; on a Mac, 16 GB of memory or more."
+            "size. Needs 6 GB of graphics memory on CUDA or ROCm (lighter analysis under "
+            "8 GB); on a Mac, 16 GB of memory or more."
         ),
         size_bytes=7_920_332,
         sha256="2291407125e809cc9c0614cc2d010d21d309a66eb3da33e1ee2386a68fa05894",
@@ -1101,6 +1190,7 @@ MODEL_CATALOG = (
     # PolyForm-Shield-1.0.0.
     CatalogModel(
         model_id="localsr_faces_x1",
+        detail=ModelDetail.GENERATIVE,
         name="LocalSR Faces",
         filename="localsr_faces_x1.safetensors",
         description=(
@@ -1128,9 +1218,71 @@ MODEL_CATALOG = (
         # Peak driver memory on an Apple M1 Pro GPU, fp32, 512 px crops in batches of 4
         # (the engine's batch off Core ML): 3,171 MiB (3.33 GB); one crop at a time 1,123 MiB
         # (1.18 GB). Median MPS fp32 time: 0.25 s (batch 1), 0.83 s (batch 4) (2026-12-02).
-        vram_estimate_mb=3200,
+        # Tight GPUs use single-crop batches; allow 1500 MiB above the measured 1123 MiB.
+        vram_estimate_mb=1500,
         preset_eligible=False,
         commercial_use_status="allowed",
+    ),
+    # RAW denoise (Labs): RawForge's TreeNet denoisers from its onnx_v1.0.0 release, used
+    # straight from the author's release. The author confirmed in writing that MIT covers
+    # exactly these two files (rymuelle/RawForge#15, 2026-11-08); the training data and its
+    # open share-alike question are in docs/model-licenses.md.
+    CatalogModel(
+        model_id="rawdenoise_treenet",
+        detail=ModelDetail.FAITHFUL,
+        name="TreeNet",
+        role="Cleans noise in the RAW data of Bayer cameras",
+        stage="rawdenoise",
+        filename="treenet_denoise.onnx",
+        description=(
+            "The TreeNet denoiser for the RAW noise step: it cleans the sensor data of a camera RAW "
+            "file before the photo is developed, and keeps more shadow and fine detail than "
+            f"denoising the developed picture. Quick and Best both use it. {_RAWFORGE_CREDIT}."
+        ),
+        size_bytes=10_073_980,
+        sha256="76a07047a33dba3fa27330cec483b43bb57ecb1c1f10db8d979355ce110e34c9",
+        # RawForge's release asset ShadowWeightedL1.onnx (TreeNetDenoise in its registry).
+        download_url=_RAWFORGE_ONNX + "ShadowWeightedL1.onnx",
+        architecture="TreeNet",
+        native_scale=1,
+        purposes=(ModelPurpose.RAWDENOISE,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url=_RAWFORGE_URL,
+        license_name="MIT",
+        author=_RAWFORGE_AUTHOR,
+        # Lane 36: 1240 MiB peak RSS at 24.2 MP; allow 1600 MiB.
+        vram_estimate_mb=1600,
+        preset_eligible=False,
+    ),
+    CatalogModel(
+        model_id="rawdenoise_treenet_xtrans",
+        detail=ModelDetail.FAITHFUL,
+        name="TreeNet X-Trans",
+        role="Cleans noise in the RAW data of Fujifilm X-Trans cameras",
+        stage="rawdenoise",
+        filename="treenet_denoise_xtrans.onnx",
+        description=(
+            "The TreeNet denoiser for Fujifilm X-Trans RAW files, which the RAW noise step uses for "
+            f"them in place of the Bayer model. {_RAWFORGE_CREDIT}."
+        ),
+        size_bytes=9_996_092,
+        sha256="51c47cfcda0170ebb8d83ee76b92748016cb81a85ab811ab92af1cd0e1a20f55",
+        # The release asset xtrans_fixed_exposure_no_conditioning_400.onnx (TreeNetDenoiseXTrans).
+        download_url=_RAWFORGE_ONNX + "xtrans_fixed_exposure_no_conditioning_400.onnx",
+        architecture="TreeNet",
+        native_scale=1,
+        purposes=(ModelPurpose.RAWDENOISE,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url=_RAWFORGE_URL,
+        license_name="MIT",
+        author=_RAWFORGE_AUTHOR,
+        # Lane 36: 904 MiB peak RSS on X-Trans; allow 1400 MiB.
+        vram_estimate_mb=1400,
+        preset_eligible=False,
     ),
 )
 
@@ -1145,7 +1297,7 @@ PENDING_DIAGNOSIS_MODEL = CatalogModel(
     stage="diagnosis",
     filename="localsr_diagnosis_v2.onnx",
     description=(
-        "Looks jointly at nine places of a photo at its own pixels to score sensor noise and "
+        "Looks at nine regions of a photo together, at 1:1 pixels, to score sensor noise and "
         "JPEG/WebP/HEIC/AVIF compression damage for Suggestions (trained on CC0 photos). "
         "Runs on the CPU in well under a second."
     ),
@@ -1163,6 +1315,8 @@ PENDING_DIAGNOSIS_MODEL = CatalogModel(
     source_url="https://github.com/HerRei/localsr-app-models",
     license_name="PolyForm-Shield-1.0.0",
     author="Hermes Reisner",
+    # Lane 44: 522 MB peak for the CPU photo check; allow 768 MiB.
+    vram_estimate_mb=768,
     preset_eligible=False,
 )
 
@@ -1323,7 +1477,445 @@ HELD_VINTAGE_MODELS: tuple[CatalogModel, ...] = (
 if LOCALSR_VINTAGE_MODELS_RELEASE != UNSET_REVISION:
     MODEL_CATALOG = MODEL_CATALOG + HELD_VINTAGE_MODELS
 
+# Planned 0.8.0 models shown in the model library as "coming soon" before weights pass blind
+# tests. They have no download URL, SHA-256, or file size yet, are never selectable by presets or
+# runnable by normal jobs, and can only be exercised by developers via LOCALSR_DEV_STANDIN_<ID>.
+COMING_SOON_MODELS: tuple[CatalogModel, ...] = (
+    CatalogModel(
+        model_id="localsr_dust_v3",
+        detail=ModelDetail.GENERATIVE,
+        name="LocalSR Dust v3",
+        filename="",
+        role="Finds and fills dust and scratches on film and prints",
+        stage="inpaint",
+        description=(
+            "1× dust and scratch detector and fill model (planned U-Net / DINOv2-Dust) for "
+            "Dust & scratches. Planned model; weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="U-Net / DINOv2-Dust",
+        native_scale=1,
+        purposes=(ModelPurpose.INPAINT,),
+        recommended_halo=0,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_text_v3",
+        name="LocalSR Text v3",
+        filename="",
+        role="Restores small and degraded text",
+        stage="text",
+        description=(
+            "Text restoration model (planned PULSE / NAFNet-TextSR, 2×–4×) for the Text step. "
+            "Planned model; weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="PULSE / NAFNet-TextSR",
+        native_scale=4,
+        purposes=(ModelPurpose.TEXT,),
+        recommended_halo=0,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_scans_s_x4_v1",
+        family="localsr_scans",
+        variant="Small",
+        name="LocalSR Scans S",
+        filename="",
+        role="Printed scans, newspapers, and archival documents",
+        stage="upscale",
+        description=(
+            "Compact ×4 scan upscaler (PULSE, 64 channels, 8 blocks) for printed documents, newspapers, and "
+            "archival plates. Planned model; weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.SCANS,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_scans_m_x4_v1",
+        family="localsr_scans",
+        variant="Medium",
+        name="LocalSR Scans M",
+        filename="",
+        role="Detailed printed scans and archival plates",
+        stage="upscale",
+        description=(
+            "×4 scan upscaler (PULSE, 96 channels, 12 blocks) for detailed printed documents and archival plates. "
+            "Planned model; weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="PULSE",
+        native_scale=4,
+        purposes=(ModelPurpose.SCANS,),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_descreen_x1",
+        name="LocalSR Descreen",
+        filename="",
+        role="Removes halftone dots and moire from printed scans",
+        stage="restore",
+        description=(
+            "1× print-scan descreener (NAFNet-Descreen-DCT) for offset magazines, newspapers, "
+            "rotogravure, and Ben-Day halftones. Planned model; weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="NAFNet-Descreen-DCT",
+        native_scale=1,
+        purposes=(ModelPurpose.SCANS,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_colour_v2",
+        detail=ModelDetail.GENERATIVE,
+        name="LocalSR Colour v2",
+        filename="",
+        role="Planned colour model for black-and-white photos",
+        stage="restore",
+        description=(
+            "1× colourisation model for black-and-white photos. Planned model; weights are not "
+            "published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="DDColor",
+        native_scale=1,
+        purposes=(ModelPurpose.COLORIZE, ModelPurpose.PHOTO),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=0,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_face_realistic_x1",
+        detail=ModelDetail.GENERATIVE,
+        name="LocalSR Face Realistic",
+        filename="",
+        role="Realistic face restoration in the Faces step",
+        stage="face_recovery",
+        description=(
+            "Realistic face restoration model (~30M pure-conv, 512 px aligned face crops) for the "
+            "Faces step, a second face model next to LocalSR Faces. Planned model; weights are "
+            "not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="Pure-conv (~30M)",
+        native_scale=1,
+        purposes=(ModelPurpose.FACE_RECOVERY,),
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=0,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_astro_denoise_x1",
+        detail=ModelDetail.FAITHFUL,
+        name="LocalSR Astro Denoise",
+        filename="",
+        role="Linear-light denoising for astrophotography and 32-bit FITS",
+        stage="astro",
+        description=(
+            "Linear-light 1× astrophotography denoiser (AstroDenoise-NAFNet, 18.01M parameters) "
+            "for 32-bit FITS deep-sky masters and nightscapes. Planned model; weights are not "
+            "published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="AstroDenoise-NAFNet",
+        native_scale=1,
+        purposes=(ModelPurpose.ASTRO, ModelPurpose.DENOISE),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=96,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_astro_deconv_x1",
+        detail=ModelDetail.FAITHFUL,
+        name="LocalSR Astro Deconvolution",
+        filename="",
+        role="Star PSF deconvolution for astrophotography and 32-bit FITS",
+        stage="astro",
+        description=(
+            "Linear-light 1× optical star PSF deconvolution model (AstroDeconv-NAFNet, 21.73M "
+            "parameters) for 32-bit FITS deep-sky masters. Planned model; weights are not "
+            "published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="AstroDeconv-NAFNet",
+        native_scale=1,
+        purposes=(ModelPurpose.ASTRO, ModelPurpose.DEBLUR),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=96,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_raw_bayer_x1",
+        detail=ModelDetail.FAITHFUL,
+        name="LocalSR RAW Bayer",
+        filename="",
+        role="Joint demosaic and denoise for Bayer camera RAWs",
+        stage="raw",
+        description=(
+            "Sensor-space 1× joint demosaic and denoise model (2×2 packed NAFNet, 28.02M "
+            "parameters) writing Linear DNG output. Planned model; weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="RAW-NAFNet (2×2 Bayer)",
+        native_scale=1,
+        purposes=(ModelPurpose.RAW,),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_raw_xtrans_x1",
+        detail=ModelDetail.FAITHFUL,
+        name="LocalSR RAW X-Trans",
+        filename="",
+        role="Joint demosaic and denoise for Fujifilm X-Trans RAWs",
+        stage="raw",
+        description=(
+            "Sensor-space 1× joint demosaic and denoise model (6×6 packed NAFNet, 21.75M "
+            "parameters) for Fujifilm X-Trans sensors, writing Linear DNG output. Planned model; "
+            "weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="RAW-NAFNet (6×6 X-Trans)",
+        native_scale=1,
+        purposes=(ModelPurpose.RAW,),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=48,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_raw_linear_x1",
+        detail=ModelDetail.FAITHFUL,
+        name="LocalSR RAW Linear",
+        filename="",
+        role="Linear-light denoise for demosaiced and linear DNG RAWs",
+        stage="raw",
+        description=(
+            "Linear-light 1× RAW denoiser (NAFNet) for linear DNG and other non-Bayer/non-X-Trans "
+            "camera RAWs, writing Linear DNG output. Planned model; weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="RAW-NAFNet (Linear)",
+        native_scale=1,
+        purposes=(ModelPurpose.RAW,),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_manga_x4",
+        name="LocalSR Manga",
+        filename="",
+        role="Black-and-white manga and comics with screentones",
+        stage="upscale",
+        description=(
+            "2× and 4× black-and-white manga and comic upscaler (RealPLKSR, 7.3M parameters) "
+            "built to keep screentones, crosshatching, and lettering sharp. Planned model; "
+            "weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="RealPLKSR",
+        native_scale=4,
+        purposes=(ModelPurpose.ILLUSTRATION, ModelPurpose.ANIME),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_cgi_art_x4",
+        name="LocalSR CGI & Art",
+        filename="",
+        role="3D renders, cel art, game textures, and crisp UI",
+        stage="upscale",
+        description=(
+            "4× upscaler (RealPLKSR, 7.3M parameters) for 3D renders, 2D cel art, game textures, "
+            "vector diagrams, and desktop UI screenshots. Planned model; weights are not "
+            "published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="RealPLKSR",
+        native_scale=4,
+        purposes=(ModelPurpose.ILLUSTRATION, ModelPurpose.ANIME),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_deblur_x1",
+        detail=ModelDetail.FAITHFUL,
+        name="LocalSR Deblur",
+        filename="",
+        role="Fixes lens defocus and camera-shake blur",
+        stage="restore",
+        description=(
+            "1× optical defocus and motion deblur model (Restormer-FiLM, 26.3M parameters) for "
+            "missed focus and handheld camera shake. Planned model; weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="Restormer-FiLM",
+        native_scale=1,
+        purposes=(ModelPurpose.DEBLUR, ModelPurpose.PHOTO),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogModel(
+        model_id="localsr_reflections_x1",
+        detail=ModelDetail.GENERATIVE,
+        name="LocalSR Reflections",
+        filename="",
+        role="Removes glass and window reflections from photos",
+        stage="restore",
+        description=(
+            "1× reflection-removal model for photos taken through glass and windows. Planned "
+            "model; weights are not published yet."
+        ),
+        size_bytes=0,
+        sha256="",
+        download_url="",
+        architecture="Planned",
+        native_scale=1,
+        purposes=(ModelPurpose.PHOTO,),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=0,
+        source_url="https://github.com/HerRei/localsr-app-models",
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        commercial_use_status="allowed",
+        preset_eligible=False,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+)
+
 CATALOG_BY_ID = {model.model_id: model for model in MODEL_CATALOG}
+COMING_SOON_BY_ID = {model.model_id: model for model in COMING_SOON_MODELS}
 # The model Dust & scratches uses for wide marks when it is installed (core/repair.py).
 INPAINT_MODEL = CATALOG_BY_ID["migan"]
 CATALOG_BY_FILENAME = {model.filename: model for model in MODEL_CATALOG}
@@ -1387,6 +1979,16 @@ class CatalogVideoModel:
     speed_tier: int = 0
     # The size in plain words when the family has several members ("Full detail", "Compact").
     variant: str = ""
+    # Planned/implemented architecture and native scale factors (especially for coming-soon models).
+    architecture: str = ""
+    scales: tuple[int, ...] = ()
+    availability: ModelAvailability = ModelAvailability.AVAILABLE
+    # Unpublished training losses default to texture.
+    detail: ModelDetail = ModelDetail.TEXTURE
+    # Backends this checkpoint cannot run on (e.g. ("mps",) for FP8 weights on Apple GPUs).
+    unsupported_backends: tuple[str, ...] = ()
+    # Optional stricter AMD ROCm floor when real-hardware low-VRAM measurements exist only for CUDA.
+    min_rocm_vram_gb: int = 0
 
     @property
     def total_size_bytes(self) -> int:
@@ -1420,6 +2022,15 @@ _SEEDVR2_VAE = ModelFile(
     download_url=f"{_SEEDVR2_BASE}/ema_vae_fp16.safetensors?download=true",
 )
 
+# The 3B Q4 DiT: SeedVR2-3B Q4 for video, and Recover (Labs) for single photos, from one folder.
+_SEEDVR2_3B_Q4_DIT = ModelFile(
+    role="dit",
+    filename="seedvr2_ema_3b-Q4_K_M.gguf",
+    size_bytes=1_995_344_224,
+    sha256="e665e3909de1a8c88a69c609bca9d43ff5a134647face2ce4497640cc3597f0e",
+    download_url=f"{_SEEDVR2_GGUF_BASE}/seedvr2_ema_3b-Q4_K_M.gguf?download=true",
+)
+
 # Immutable revision-pinned URLs: JunhaoZhuang/FlashVSR-v1.1 at commit
 # 2aa7e1f3ab50e743537d1eca243fb0bff442b336 (model card: Apache-2.0). Sizes and SHA-256
 # digests are the HuggingFace LFS metadata of that revision. The Tiny pipeline does not
@@ -1430,10 +2041,67 @@ _FLASHVSR_BASE = (
     "https://huggingface.co/JunhaoZhuang/FlashVSR-v1.1/resolve/"
     "2aa7e1f3ab50e743537d1eca243fb0bff442b336"
 )
+# Kandinsky VSR 2.0 (Labs). Immutable revision-pinned URLs:
+# kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF at commit
+# 5932d05392420b67c1dac144d74212c442f0079e (model card: MIT). Sizes and SHA-256 digests are
+# the Hugging Face LFS metadata of that revision. The small configuration files are built
+# into the engine (localsr/video_models/kandinsky_vsr), so only the weights are downloaded;
+# the engine reads only the latent upscaler the job's scale uses from the bank.
+_KVSR_BASE = (
+    "https://huggingface.co/kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-GGUF/resolve/"
+    "5932d05392420b67c1dac144d74212c442f0079e"
+)
+# Lane 131 measured real CUDA streams on Tesla T4 down to 3 GiB (backing 8 GB CUDA);
+# AMD ROCm stays at 16 GB until real-weight ROCm cap runs confirm smaller tiers.
+KVSR_MIN_VRAM_GB = 8
+KVSR_MIN_ROCM_VRAM_GB = 16
+KVSR_DESCRIPTION = (
+    "Experimental two-step diffusion video upscaling by Kandinsky Lab. Supports 2× and 2.25× "
+    "on Apple Metal, NVIDIA CUDA and AMD ROCm, with native 4× on CUDA and ROCm. "
+    "Other sizes use a final resize. Needs a Mac with 16 GB of memory, an NVIDIA card with "
+    "8 GB or an AMD card with 16 GB. SDR output only."
+)
+
+# Immutable revision-pinned URLs: ruchangyao/FlashVSR_plus at commit
+# 46b79520946ac67dec94d1566490690953c7debc (model card: Apache-2.0). Sizes and SHA-256
+# digests are the HuggingFace LFS metadata of that revision. TCDecoder.ckpt is the same
+# file as FlashVSR v1.1's. The bundle leaves out the unused Wan2.1 VAE.
+_FLASHVSR_PLUS_BASE = (
+    "https://huggingface.co/ruchangyao/FlashVSR_plus/resolve/"
+    "46b79520946ac67dec94d1566490690953c7debc"
+)
+
+
+def _flashvsr_plus_files(preset: str, dit_sha256: str, lq_sha256: str) -> tuple[ModelFile, ...]:
+    return (
+        ModelFile(
+            role="dit",
+            filename="dit.safetensors",
+            size_bytes=5_676_070_392,
+            sha256=dit_sha256,
+            download_url=f"{_FLASHVSR_PLUS_BASE}/{preset}/dit.safetensors?download=true",
+        ),
+        ModelFile(
+            role="lq_proj",
+            filename="lq_proj_in.safetensors",
+            size_bytes=1_151_384_272,
+            sha256=lq_sha256,
+            download_url=f"{_FLASHVSR_PLUS_BASE}/{preset}/lq_proj_in.safetensors?download=true",
+        ),
+        ModelFile(
+            role="tcdecoder",
+            filename="TCDecoder.ckpt",
+            size_bytes=189_018_333,
+            sha256="e224bdcf2f52745cbf4d393ff5374c2ba09e90285d5d19062d2bf63b915b6161",
+            download_url=f"{_FLASHVSR_PLUS_BASE}/TCDecoder.ckpt?download=true",
+        ),
+    )
+
 
 VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     CatalogVideoModel(
         model_id="seedvr2_3b",
+        detail=ModelDetail.GENERATIVE,
         variant="Full detail",
         name="SeedVR2-3B — Labs",
         summary="Video restoration over several frames",
@@ -1467,6 +2135,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     ),
     CatalogVideoModel(
         model_id="seedvr2_3b_fp8",
+        detail=ModelDetail.GENERATIVE,
         variant="Compact",
         name="SeedVR2-3B FP8 — Labs",
         summary="Video restoration over several frames",
@@ -1493,37 +2162,30 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         license_name="Apache-2.0",
         author="ByteDance Seed · numz",
         source_url="https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler",
-        min_unified_memory_gb=24,
+        min_unified_memory_gb=0,
         min_vram_gb=12,
         temporal_window=9,
         temporal_overlap=2,
         quality_tier=QualityTier.ULTRA,
         speed_tier=0,
+        unsupported_backends=("mps",),
     ),
     CatalogVideoModel(
         model_id="seedvr2_3b_q4",
+        detail=ModelDetail.GENERATIVE,
         variant="Light",
         name="SeedVR2-3B Q4 — Labs",
         summary="Video restoration over several frames",
         description=(
             "Experimental 3B Q4 video restoration for powerful hardware. Supports "
-            "NVIDIA CUDA, AMD ROCm and Apple Metal. It is the smallest download (2.0 GB) "
-            "and needs the least memory of the three, and gave the same result as Full "
+            "NVIDIA CUDA, AMD ROCm and Apple Metal. It is the smallest download "
+            "and needs the least memory of the three 3B sizes, and gave the same result as Full "
             "detail in our tests. Video jobs can still take hours or days, and working "
             "memory depends on output size, clip length and offloading. SDR output only."
         ),
         family="seedvr2_3b",
         engine_kind="seedvr2",
-        files=(
-            ModelFile(
-                role="dit",
-                filename="seedvr2_ema_3b-Q4_K_M.gguf",
-                size_bytes=1_995_344_224,
-                sha256=("e665e3909de1a8c88a69c609bca9d43ff5a134647face2ce4497640cc3597f0e"),
-                download_url=(f"{_SEEDVR2_GGUF_BASE}/seedvr2_ema_3b-Q4_K_M.gguf?download=true"),
-            ),
-            _SEEDVR2_VAE,
-        ),
+        files=(_SEEDVR2_3B_Q4_DIT, _SEEDVR2_VAE),
         license_name="Apache-2.0",
         author="ByteDance Seed · cmeka · AInVFX",
         source_url="https://huggingface.co/AInVFX/SeedVR2_comfyUI",
@@ -1545,12 +2207,14 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     # above the one that failed, not a measurement.
     CatalogVideoModel(
         model_id="seedvr2_7b_q4",
+        detail=ModelDetail.GENERATIVE,
         variant="Balanced",
         name="SeedVR2-7B Q4 — Labs",
+        summary="Video restoration over several frames",
         description=(
             "Experimental 7B Q4 video restoration for powerful hardware. Supports "
-            "NVIDIA CUDA, AMD ROCm and Apple Metal. It is the larger SeedVR2 model in a "
-            "4.8 GB download, and needs more system memory than the 3B Q4. Video jobs can "
+            "NVIDIA CUDA, AMD ROCm and Apple Metal. It is the larger SeedVR2 model, "
+            "with a larger download and higher system memory use than 3B Q4. Video jobs can "
             "take hours or days, and working memory depends on output size, clip length "
             "and offloading. SDR output only."
         ),
@@ -1578,12 +2242,14 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     ),
     CatalogVideoModel(
         model_id="seedvr2_7b_sharp_q4",
+        detail=ModelDetail.GENERATIVE,
         variant="High detail",
         name="SeedVR2-7B Sharp Q4 — Labs",
+        summary="Video restoration over several frames",
         description=(
             "Experimental 7B Sharp Q4 video restoration for powerful hardware. Supports "
             "NVIDIA CUDA, AMD ROCm and Apple Metal. It is ByteDance's crisper variant of "
-            "the 7B model, the same 4.8 GB download and memory need as 7B Q4. Video jobs "
+            "the 7B model, with the same download size and memory need as 7B Q4. Video jobs "
             "can take hours or days, and working memory depends on output size, clip "
             "length and offloading. SDR output only."
         ),
@@ -1613,11 +2279,15 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     ),
     CatalogVideoModel(
         model_id="flashvsr_v11",
+        detail=ModelDetail.GENERATIVE,
         name="FlashVSR v1.1 — Labs",
         description=(
             "Experimental one-step diffusion video upscaling (Tiny pipeline) for Apple silicon "
-            "(MLX), AMD ROCm on Linux and NVIDIA CUDA. Tiles large frames, so jobs can take "
-            "hours. Needs 16 GB unified or 12 GB GPU memory. SDR output only."
+            "(MLX), supported AMD graphics cards with ROCm and NVIDIA CUDA. Tiles large frames, "
+            "so jobs can take hours. Needs 8 GB unified or 12 GB GPU memory. "
+            "FlashVSR on 8 GB Apple silicon Macs needs 5 GB of free memory. It upscales 480p "
+            "and 720p up to 2160p, but much more slowly than with 16 GB: two to three minutes "
+            "per 2160p frame on an M1 Pro limited to 8 GB. SDR output only."
         ),
         summary="Video upscaling in one diffusion step",
         family="flashvsr_v11",
@@ -1651,7 +2321,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         license_name="Apache-2.0",
         author="Junhao Zhuang et al. · OpenImagingLab",
         source_url="https://github.com/OpenImagingLab/FlashVSR",
-        min_unified_memory_gb=16,
+        min_unified_memory_gb=8,
         min_vram_gb=12,
         # 37 frames + 4 repeated = 41 = 8*5 + 1: the stream yields exactly 37 frames.
         temporal_window=37,
@@ -1659,8 +2329,373 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         quality_tier=QualityTier.MAXIMUM,
         speed_tier=SpeedTier.SLOW,
     ),
+    CatalogVideoModel(
+        model_id="kandinsky_vsr_2_q8",
+        name="Kandinsky VSR 2.0 — Labs",
+        description=KVSR_DESCRIPTION,
+        summary="Video upscaling in two diffusion steps",
+        family="kandinsky_vsr_2",
+        engine_kind="kandinsky_vsr",
+        files=(
+            ModelFile(
+                role="transformer",
+                filename="Kandinsky-6.0-VSR-2.0-distilled2steps-Q8_0.gguf",
+                size_bytes=1_517_321_824,
+                sha256="c89c35dfcf858cd72c494adad7561a456b1641681b628f7c85ebf1e9f180ea75",
+                download_url=(
+                    f"{_KVSR_BASE}/Kandinsky-6.0-VSR-2.0-distilled2steps-Q8_0.gguf?download=true"
+                ),
+            ),
+            ModelFile(
+                role="vae",
+                filename="kandinsky_vsr_2_kvae_bf16.safetensors",
+                size_bytes=3_477_800_286,
+                sha256="76460024619d6be1618bea3d676b0164f597106f0a518cae306f71b66433266e",
+                download_url=f"{_KVSR_BASE}/vae/diffusion_pytorch_model.safetensors?download=true",
+            ),
+            ModelFile(
+                role="latent_upscaler",
+                filename="kandinsky_vsr_2_latent_upscalers.safetensors",
+                size_bytes=7_308_101_968,
+                sha256="ee43faf02cda418cf368a9c391e27f90045b440d16088ad0c3d1a04b763dcd91",
+                download_url=(
+                    f"{_KVSR_BASE}/latent_upscaler/diffusion_pytorch_model.safetensors"
+                    "?download=true"
+                ),
+            ),
+        ),
+        license_name="MIT",
+        author="Kandinsky Lab",
+        source_url="https://github.com/kandinskylab/kandinsky-6-sr",
+        min_unified_memory_gb=16,
+        min_vram_gb=KVSR_MIN_VRAM_GB,
+        min_rocm_vram_gb=KVSR_MIN_ROCM_VRAM_GB,
+        # One window of the largest plan (plans.py): 33 frames, 8 shared with the next.
+        temporal_window=33,
+        temporal_overlap=8,
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=0,
+        scales=(2, 4),
+    ),
+    CatalogVideoModel(
+        model_id="flashvsr_plus_turbo",
+        detail=ModelDetail.GENERATIVE,
+        name="FlashVSR+ Turbo — Labs",
+        description=(
+            "Experimental one-step diffusion video upscaling that invents fine detail. Turbo "
+            "uses local attention in most layers, so large frames run faster than with Base. "
+            "NVIDIA CUDA and AMD ROCm only. Tiles large frames, so jobs can take hours. Needs "
+            "12 GB GPU memory. SDR output only."
+        ),
+        summary="Faster video upscaling in one diffusion step",
+        family="flashvsr_plus_turbo",
+        engine_kind="flashvsr",
+        files=_flashvsr_plus_files(
+            "turbo",
+            dit_sha256="7862b92178176fa3aebc34c6c071daca6b56ab1dddb8e7ff9a01c47f5226ec8b",
+            lq_sha256="e77b378ae12342eefbb58f924256f362a151b93ce73dd32808fcdaca9c051496",
+        ),
+        license_name="Apache-2.0",
+        author="Ruchang Yao et al. · OpenImagingLab",
+        source_url="https://github.com/OpenImagingLab/FlashVSR_Plus",
+        min_unified_memory_gb=0,
+        min_vram_gb=12,
+        # 45 frames + 4 repeated = 49 = 16*3 + 1: the stream yields exactly 45 frames.
+        temporal_window=45,
+        temporal_overlap=8,
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.SLOW,
+        unsupported_backends=("mps",),
+    ),
+    CatalogVideoModel(
+        model_id="flashvsr_plus_base",
+        detail=ModelDetail.GENERATIVE,
+        name="FlashVSR+ Base — Labs",
+        description=(
+            "Experimental one-step diffusion video upscaling that invents fine detail, with "
+            "global attention in every layer. NVIDIA CUDA and AMD ROCm only. Tiles large "
+            "frames, so jobs can take hours. Needs 12 GB GPU memory. SDR output only."
+        ),
+        summary="Video upscaling in one diffusion step",
+        family="flashvsr_plus_base",
+        engine_kind="flashvsr",
+        files=_flashvsr_plus_files(
+            "base",
+            dit_sha256="58d64c1f1b3a559bafb69bb014f3ab2745e800c89435afdc154966eb96bc7459",
+            lq_sha256="a1fe997f19060171db8dd4d58c30debc78ddfcc357b63481798792a38a356d8d",
+        ),
+        license_name="Apache-2.0",
+        author="Ruchang Yao et al. · OpenImagingLab",
+        source_url="https://github.com/OpenImagingLab/FlashVSR_Plus",
+        min_unified_memory_gb=0,
+        min_vram_gb=12,
+        temporal_window=45,
+        temporal_overlap=8,
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.SLOW,
+        unsupported_backends=("mps",),
+    ),
+    # Live ×2 (Labs): LocalSR's own PULSE 32x4 ×2 student (78,060 parameters) of Photo M,
+    # which runs whole 720p frames on the Neural Engine in a streaming decode -> predict ->
+    # encode loop (core/live_video.py). Apple silicon only; offered only while the user's
+    # Settings › Labs switch is on. Published in HerRei/localsr-app-models under
+    # PolyForm-Shield-1.0.0; its training frames come from REDS (CC BY 4.0), NTIA and NASA
+    # (public domain), credited in docs/model-licenses.md and THIRD_PARTY_NOTICES.md.
+    CatalogVideoModel(
+        model_id=LIVE_MODEL_ID,
+        detail=ModelDetail.FAITHFUL,
+        name="LocalSR Live ×2 — Labs",
+        summary="Fast 2× video upscaling for clips up to 720p",
+        description=(
+            "Upscales videos up to 1280×720 to twice their size on the Neural Engine of Apple "
+            "silicon Macs: about 20 frames a second on an M1 Pro, hardware encoding "
+            "included. A small model (PULSE, 78,000 parameters) trained from LocalSR Photo M; "
+            "it sharpens edges and removes compression blocks without drawing new detail. "
+            f"{LIVE_TRAINING_CREDIT}."
+        ),
+        family="localsr_live",
+        engine_kind=LIVE_ENGINE_KIND,
+        architecture="PULSE",
+        scales=(2,),
+        files=(
+            ModelFile(
+                role="weights",
+                filename="2xLocalSRLive_PULSE-32x4.safetensors",
+                size_bytes=313_192,
+                sha256="bfc55174cc2719d86e15407c6f2e0eef1d4fe3fc6fc172e96972c86083ad9227",
+                download_url=(
+                    "https://github.com/HerRei/localsr-app-models/releases/download/"
+                    f"{LIVE_MODEL_REVISION}/2xLocalSRLive_PULSE-32x4.safetensors"
+                ),
+            ),
+        ),
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        source_url="https://github.com/HerRei/localsr-app-models",
+        # One 720p program and a few frames in flight: well under a GB.
+        min_unified_memory_gb=8,
+        min_vram_gb=0,
+        temporal_window=1,
+        temporal_overlap=0,
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        # The Neural Engine only: no NVIDIA, AMD, Intel or CPU route.
+        unsupported_backends=("cuda", "rocm", "directml", "xpu", "openvino", "qnn", "cpu"),
+    ),
 )
 VIDEO_CATALOG_BY_ID = {model.model_id: model for model in VIDEO_MODEL_CATALOG}
+
+COMING_SOON_VIDEO_MODELS: tuple[CatalogVideoModel, ...] = (
+    CatalogVideoModel(
+        model_id="localsr_video_denoise",
+        name="LocalSR Video Denoise",
+        summary="Multi-frame temporal video denoising",
+        description=(
+            "1× temporal video denoiser (Gated Shift-NAFNet, 7-frame window, 6.45M parameters) "
+            "for high-ISO camera noise, codec compression, and 10-bit Log/HDR footage. Planned "
+            "model; weights are not published yet."
+        ),
+        family="localsr_video_denoise",
+        engine_kind="shift_nafnet_denoise",
+        architecture="Gated Shift-NAFNet",
+        scales=(1,),
+        files=(),
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        source_url="https://github.com/HerRei/localsr-app-models",
+        min_unified_memory_gb=0,
+        min_vram_gb=0,
+        temporal_window=7,
+        temporal_overlap=0,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogVideoModel(
+        model_id="localsr_vsr_x2",
+        variant="2×",
+        name="LocalSR Video SR ×2",
+        summary="2× multi-frame temporal video upscaling",
+        description=(
+            "2× multi-frame temporal video upscaler (Gated Shift-PLK-U, 7-frame window, ~10.3M "
+            "parameters) with 4-slider restoration control. Planned model; weights are not "
+            "published yet."
+        ),
+        family="localsr_vsr",
+        engine_kind="shift_plk_vsr",
+        architecture="Gated Shift-PLK-U",
+        scales=(2,),
+        files=(),
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        source_url="https://github.com/HerRei/localsr-app-models",
+        min_unified_memory_gb=0,
+        min_vram_gb=0,
+        temporal_window=7,
+        temporal_overlap=0,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogVideoModel(
+        model_id="localsr_vsr_x4",
+        variant="4×",
+        name="LocalSR Video SR ×4",
+        summary="4× multi-frame temporal video upscaling",
+        description=(
+            "4× multi-frame temporal video upscaler (Gated Shift-PLK-U, 7-frame window, ~10.3M "
+            "parameters) with 4-slider restoration control. Planned model; weights are not "
+            "published yet."
+        ),
+        family="localsr_vsr",
+        engine_kind="shift_plk_vsr",
+        architecture="Gated Shift-PLK-U",
+        scales=(4,),
+        files=(),
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        source_url="https://github.com/HerRei/localsr-app-models",
+        min_unified_memory_gb=0,
+        min_vram_gb=0,
+        temporal_window=7,
+        temporal_overlap=0,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogVideoModel(
+        model_id="localsr_deint_clean",
+        variant="Clean",
+        name="LocalSR Deint Clean",
+        summary="Neural bob-deinterlacing",
+        description=(
+            "1× parity-aware neural bob-deinterlacer (Shift-NAFNet, 5-field window, 3.62M "
+            "parameters) for interlaced video. Planned model; weights are not published yet."
+        ),
+        family="localsr_deint",
+        engine_kind="shift_nafnet_deint",
+        architecture="Shift-NAFNet (5-field parity-aware)",
+        scales=(1,),
+        files=(),
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        source_url="https://github.com/HerRei/localsr-app-models",
+        min_unified_memory_gb=0,
+        min_vram_gb=0,
+        temporal_window=5,
+        temporal_overlap=0,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogVideoModel(
+        model_id="localsr_analog_vhs_dvd",
+        variant="VHS / DVD",
+        name="LocalSR Analog VHS/DVD",
+        summary="Deinterlace and analog VHS, MiniDV, and DVD cleanup",
+        description=(
+            "1× neural deinterlacer and analog restoration model (Shift-NAFNet, 7-field window, "
+            "5.56M parameters) for VHS, S-VHS, MiniDV, and DVD transfers. Planned model; weights "
+            "are not published yet."
+        ),
+        family="localsr_deint",
+        engine_kind="shift_nafnet_deint",
+        architecture="Shift-NAFNet (7-field parity-aware)",
+        scales=(1,),
+        files=(),
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        source_url="https://github.com/HerRei/localsr-app-models",
+        min_unified_memory_gb=0,
+        min_vram_gb=0,
+        temporal_window=7,
+        temporal_overlap=0,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+    CatalogVideoModel(
+        model_id="localsr_video_flicker",
+        name="LocalSR Video Flicker Fix",
+        summary="Reduces temporal flicker after frame-by-frame upscaling",
+        description=(
+            "1× post-upscale temporal flicker-fix pass (planned TemporalFix / BC2 consistency "
+            "model, 4-frame window). Planned model; weights are not published yet."
+        ),
+        family="localsr_video_flicker",
+        engine_kind="video_flicker",
+        architecture="TemporalFix / BC2",
+        scales=(1,),
+        files=(),
+        license_name="PolyForm-Shield-1.0.0",
+        author="Hermes Reisner",
+        source_url="https://github.com/HerRei/localsr-app-models",
+        min_unified_memory_gb=0,
+        min_vram_gb=0,
+        temporal_window=4,
+        temporal_overlap=0,
+        availability=ModelAvailability.COMING_SOON,
+    ),
+)
+COMING_SOON_VIDEO_BY_ID = {model.model_id: model for model in COMING_SOON_VIDEO_MODELS}
+
+
+def all_catalog_models() -> tuple[CatalogModel, ...]:
+    """All image/step models shown in the library (available and coming soon)."""
+    return MODEL_CATALOG + COMING_SOON_MODELS
+
+
+def all_video_models() -> tuple[CatalogVideoModel, ...]:
+    """All video models shown in the library (available and coming soon)."""
+    return VIDEO_MODEL_CATALOG + COMING_SOON_VIDEO_MODELS
+
+
+def coming_soon_model(model_id: str) -> CatalogModel | CatalogVideoModel | None:
+    """Return the coming-soon image or video entry for ``model_id``, or None."""
+    if not model_id:
+        return None
+    return COMING_SOON_BY_ID.get(model_id) or COMING_SOON_VIDEO_BY_ID.get(model_id)
+
+
+def coming_soon_error_message(model: CatalogModel | CatalogVideoModel) -> str:
+    """Plain refusal message when a normal job or download targets a coming-soon model."""
+    return f"{model.name} is coming soon and can't be used yet."
+
+
+STANDIN_ENV_PREFIX = "LOCALSR_DEV_STANDIN_"
+
+
+def standin_env_var(model_id: str) -> str:
+    """Environment variable naming a local `.safetensors` stand-in for ``model_id``."""
+    normalized = re.sub(r"[^A-Za-z0-9]+", "_", model_id).strip("_").upper()
+    return f"{STANDIN_ENV_PREFIX}{normalized}"
+
+
+def resolve_standin_checkpoint(model_id: str) -> Path | None:
+    """Return a developer-only local `.safetensors` path for a coming-soon model, or None.
+
+    OFF by default: returns None unless ``LOCALSR_DEV_STANDIN_<MODEL_ID>`` is set. Never
+    overrides pinned available models, refuses non-`.safetensors` checkpoints, and logs loudly
+    whenever a stand-in checkpoint is active.
+    """
+    model = coming_soon_model(model_id)
+    if model is None:
+        return None
+    env_name = standin_env_var(model_id)
+    raw = os.environ.get(env_name, "").strip()
+    if not raw:
+        return None
+    candidate = Path(raw).expanduser()
+    if candidate.suffix.lower() != ".safetensors":
+        raise ValueError(
+            f"Developer stand-in for {model.name} requires a .safetensors file, "
+            f"not {candidate.name or raw}."
+        )
+    if not candidate.is_file():
+        raise FileNotFoundError(
+            f"Developer stand-in checkpoint not found for {model.name} ({env_name}): {candidate}"
+        )
+    resolved = candidate.resolve()
+    logger.warning(
+        "DEVELOPER STAND-IN ACTIVE (%s): using unpinned local checkpoint %s for coming-soon "
+        "model %s (%s).",
+        env_name,
+        resolved,
+        model.name,
+        model.model_id,
+    )
+    return resolved
+
 
 # Frame interpolation models: optional stages of a video job, never video engines.
 # RIFE 4.26 was selected using synthetic held-out-frame comparisons; the
@@ -1671,6 +2706,7 @@ VIDEO_CATALOG_BY_ID = {model.model_id: model for model in VIDEO_MODEL_CATALOG}
 INTERPOLATION_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     CatalogVideoModel(
         model_id="rife_4_26",
+        detail=ModelDetail.GENERATIVE,
         name="RIFE 4.26 — Labs",
         description=(
             "Makes in-between frames for smoother motion: 2× or 4× the frame rate, or 60 or "
@@ -1709,6 +2745,7 @@ DEFAULT_INTERPOLATION_MODEL_ID = "rife_4_26"
 AUDIO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     CatalogVideoModel(
         model_id="deepfilternet3",
+        detail=ModelDetail.FAITHFUL,
         name="DeepFilterNet3",
         description=(
             "Removes background noise such as hum, wind and hiss from speech at 48 kHz. "
@@ -1739,6 +2776,7 @@ AUDIO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     ),
     CatalogVideoModel(
         model_id="dpdfnet8_48khz_hr",
+        detail=ModelDetail.FAITHFUL,
         name="DPDFNet",
         description=(
             "Stronger speech noise removal at 48 kHz using dual-path recurrent modeling. "
@@ -1789,11 +2827,10 @@ class CatalogPhotoModel(CatalogVideoModel):
     It installs like a video bundle (its own directory, pinned files, SHA-256 checks) but is
     a photo job's main model: ``scales`` are the factors it runs at natively, ``parameters``
     the step parameters its stage may carry. ``min_unified_memory_gb`` and ``min_vram_gb``
-    say where it can run; the engine admits a job from ``peak_memory_bytes`` (Apple GPUs,
-    measured) and ``peak_vram_bytes`` (CUDA and ROCm, the release's numbers plus margin).
+    say where it can run; ``peak_memory_bytes`` and ``peak_vram_bytes`` describe the
+    resident pipeline. The Kandinsky engine chooses a plan from the memory available.
     """
 
-    scales: tuple[int, ...] = ()
     parameters: tuple[str, ...] = ()
     quantized: bool = False
     # Too slow on the CPU to offer there (measured); the engine refuses it and the window hides it.
@@ -1843,10 +2880,103 @@ _KANDINSKY_LICENSES = (
     ),
 )
 _GIB = 1024**3
+# The official INT8 ConvRot transformer (MIT, same holders): pinned at
+# kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot@5e70a96166b13154cad9f773d1fc3d66a27f3946, whose
+# weights are byte-identical to the 2 Dec revision 6765eaa7 measured in K-bench (SHA256SUMS
+# and the LFS metadata of both revisions). LocalSR runs it with its own kernels
+# (image_models/kandinsky_sr/int8_convrot.py), not the upstream runtime or comfy-kitchen.
+_KANDINSKY_INT8_BASE = (
+    "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot/resolve/"
+    "5e70a96166b13154cad9f773d1fc3d66a27f3946"
+)
+_KANDINSKY_INT8_LICENSES = (
+    ComponentLicense(
+        part="transformer",
+        license_name="MIT",
+        holder="Kandinsky Lab",
+        url=(
+            "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot/blob/"
+            "5e70a96166b13154cad9f773d1fc3d66a27f3946/LICENSE"
+        ),
+    ),
+    _KANDINSKY_LICENSES[1],
+)
+
+# Kandinsky ImageSR 2.0 Flash (Labs): the 2B finetune. Immutable revision-pinned URLs: the Q8_0
+# transformer at kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF@4c1adf1eac12d9a48734c28583c834aa9fb77a6d;
+# size and SHA-256 are that revision's SHA256SUMS and LFS metadata. Its VAE is the 4B's FLUX.1-schnell
+# VAE (the same SHA-256 in kandinskylab/Kandinsky-ImageSR-2.0-Flash@18fa6a871d88c80bc02c92cfe36e8d8eaf98bff6
+# SHA256SUMS). The configuration (flash_layout) is built into the engine (kandinsky_sr/flash.py).
+_KANDINSKY_FLASH_GGUF_BASE = (
+    "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF/resolve/"
+    "4c1adf1eac12d9a48734c28583c834aa9fb77a6d"
+)
+_KANDINSKY_FLASH_LICENSES = (
+    ComponentLicense(
+        part="transformer",
+        license_name="MIT",
+        holder="Kandinsky Lab",
+        url=(
+            "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash-GGUF/blob/"
+            "4c1adf1eac12d9a48734c28583c834aa9fb77a6d/LICENSE"
+        ),
+    ),
+    _KANDINSKY_LICENSES[1],
+)
+# TAEF1, the optional tiny autoencoder with FLUX.1's latent API (madebyollin/taef1, MIT), pinned
+# at b1b2d00e9e440cfbf3dedb34266864da86016ceb; size and SHA-256 are that revision's LFS metadata.
+# Infrastructure like the detectors above: no bundle lists it (installed Kandinsky bundles stay
+# installed), and the engine fetches it on the first Kandinsky ImageSR job that asks for it,
+# through download_model's HTTPS, size, hash and atomic-install policy.
+KANDINSKY_TAEF1 = CatalogModel(
+    model_id="taef1",
+    name="TAEF1 (tiny FLUX.1 autoencoder)",
+    filename="taef1.safetensors",
+    description="Small autoencoder Kandinsky ImageSR can decode with instead of the FLUX VAE.",
+    size_bytes=9_848_636,
+    sha256="47a6c2bff850da04b267cab70fe3553fef57255eb9a8e76852baa0a87850e54d",
+    download_url=(
+        "https://huggingface.co/madebyollin/taef1/resolve/"
+        "b1b2d00e9e440cfbf3dedb34266864da86016ceb/diffusion_pytorch_model.safetensors"
+    ),
+    architecture="Tiny AutoEncoder (TAESD)",
+    native_scale=1,
+    purposes=(),
+    recommended_halo=0,
+    source_url="https://huggingface.co/madebyollin/taef1",
+    license_name="MIT",
+    author="Ollin Boer Bohan",
+    memory_factor=0.1,
+    time_factor=0.1,
+    commercial_use_status="allowed",
+    preset_eligible=False,
+)
+_VOSR_BASE = "https://huggingface.co/CSWRY/VOSR/resolve/f24b3061b7f350b81e1907bdcfc27f71fb4ff3f3"
+_VOSR_LICENSES = (
+    ComponentLicense(
+        "transformer",
+        "Apache-2.0",
+        "Rongyuan Wu and the VOSR authors",
+        "https://github.com/cswry/VOSR/blob/516f292b99cf23c76fdc33351e86dc4f97711fe8/LICENSE",
+    ),
+    ComponentLicense(
+        "vae",
+        "Apache-2.0",
+        "Qwen-Image Team, Wan Team and The HuggingFace Team",
+        "https://huggingface.co/Qwen/Qwen-Image",
+    ),
+    ComponentLicense(
+        "encoder",
+        "Apache-2.0",
+        "Meta Platforms, Inc. and affiliates",
+        "https://github.com/facebookresearch/dinov2/blob/main/LICENSE",
+    ),
+)
 
 PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
     CatalogPhotoModel(
         model_id="kandinsky_imagesr_2_q8",
+        detail=ModelDetail.GENERATIVE,
         name="Kandinsky ImageSR 2.0 Q8 — Labs",
         description=(
             "Redraws a photo in one step, without a prompt: at the same size with more detail, or "
@@ -1859,8 +2989,10 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
             "of the result and is much slower than the other upscalers. Not on the CPU, DirectML, "
             "Intel or OpenVINO devices, and not for video. "
             "Q8 weights, 4.4 GB: it needs a Mac with 16 GB of memory or a graphics card with "
-            "10 GB. Measured on an M1 Pro with 16 GB: about 27 to 28 seconds per tile, so about "
-            "1 minute for a 1 MP photo at the same size, 3 minutes at 2× and 13 minutes at 4×."
+            "4 GB (6 GB on older NVIDIA cards without native BF16, such as GTX 16xx and "
+            "RTX 20xx). Measured on an M1 Pro with 16 GB: about 27 to 28 seconds per tile, "
+            "so about 1 minute for a 1 MP photo at the same size, 3 minutes at 2× and 13 "
+            "minutes at 4×."
         ),
         summary="One-step diffusion for photos, Q8",
         family="kandinsky_imagesr_2",
@@ -1881,22 +3013,27 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         author="Kandinsky Lab",
         source_url="https://github.com/kandinskylab/kandinsky-image-sr",
         min_unified_memory_gb=16,
-        min_vram_gb=10,
+        # 4 GB fits native-BF16 CUDA (sm_80+) and ROCm; non-native-BF16 CUDA runs FP32
+        # (smallest plan 4.40 GiB, needing a 6 GB card) and is enforced in kandinsky_sr.
+        min_vram_gb=4,
         temporal_window=0,
         temporal_overlap=0,
         quality_tier=QualityTier.ULTRA,
         speed_tier=0,
         scales=(1, 2, 4),
-        parameters=("creativity",),
+        parameters=("creativity", "fast_preview_decoder"),
         quantized=True,
         gpu_only=True,
         # Measured on an M1 Pro (16 GB): the process footprint peaked at 11.4 GB at x2.
+        # Resident BF16 without MIOpen im2col peaked at 8.07 GiB reserved / 8.43 GiB KFD (lane 491);
+        # ROCm MIOpen FAST adds its 4.50 GiB 1024 px VAE decode im2col workspace in lowmem.py (lane 526).
         peak_memory_bytes=int(11.5 * _GIB),
-        peak_vram_bytes=int(8.0 * _GIB),
+        peak_vram_bytes=int(8.8 * _GIB),
         licenses=_KANDINSKY_LICENSES,
     ),
     CatalogPhotoModel(
         model_id="kandinsky_imagesr_2_bf16",
+        detail=ModelDetail.GENERATIVE,
         name="Kandinsky ImageSR 2.0 BF16 — Labs",
         description=(
             "Redraws a photo in one step, without a prompt: at the same size with more detail, or "
@@ -1937,7 +3074,7 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         quality_tier=QualityTier.ULTRA,
         speed_tier=0,
         scales=(1, 2, 4),
-        parameters=("creativity",),
+        parameters=("creativity", "fast_preview_decoder"),
         quantized=False,
         gpu_only=True,
         # Not measured: the Q8 peak plus the 3.4 GiB the BF16 weights take more.
@@ -1945,8 +3082,242 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         peak_vram_bytes=int(11.5 * _GIB),
         licenses=_KANDINSKY_LICENSES,
     ),
+    CatalogPhotoModel(
+        model_id="kandinsky_imagesr_2_int8",
+        detail=ModelDetail.GENERATIVE,
+        name="Kandinsky ImageSR 2.0 INT8 — Labs",
+        description=(
+            "Redraws a photo in one step, without a prompt: at the same size with more detail, or "
+            "enlarged 2× or 4×. It adds fine detail of its own (single hairs, skin, fabric), which "
+            "is made up to fit the photo and not recovered from it. Creativity has three stops, "
+            "Faithful, Balanced (the default) and Creative. At 4× the model redraws faces at "
+            "every creativity, so they are not the real people, and at Creative they look older. "
+            "Clear lettering stays exact; at Creative, damaged lettering can turn into other "
+            'letters (in one test "903-A" became "9035A"). It works in tiles of 1024 pixels '
+            "of the result and is much slower than the other upscalers. Not for video. "
+            "The release's INT8 ConvRot weights, 4.2 GB with the VAE, for supported AMD graphics "
+            "cards with ROCm and 16 GB; on other devices use Q8. Measured on a Radeon RX 9060 XT: "
+            "2.3 seconds per tile against 2.6 seconds with Q8, and within 0.4 dB of Q8's quality."
+        ),
+        summary="One-step diffusion for photos, INT8 for AMD",
+        family="kandinsky_imagesr_2",
+        engine_kind="kandinsky_sr",
+        files=(
+            ModelFile(
+                role="transformer",
+                filename="Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors",
+                size_bytes=4_002_479_920,
+                sha256="0235bdb16fa3c6c1169975b247f70f52127ceecae76b58399955a2172ddaf084",
+                download_url=(
+                    f"{_KANDINSKY_INT8_BASE}/Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors"
+                    "?download=true"
+                ),
+            ),
+            _KANDINSKY_VAE,
+        ),
+        license_name="MIT AND Apache-2.0",
+        author="Kandinsky Lab",
+        source_url="https://github.com/kandinskylab/kandinsky-image-sr",
+        min_unified_memory_gb=0,
+        # Resident only: 3.98 GiB of weights, 10.94 GiB allocated and 12.4 GiB reserved at the
+        # peak of a 1024 px tile on the RX 9060 XT (lane 400), so a 16 GB card.
+        min_vram_gb=16,
+        temporal_window=0,
+        temporal_overlap=0,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+        scales=(1, 2, 4),
+        parameters=("creativity",),
+        quantized=True,
+        gpu_only=True,
+        # The Apple GPU figure is unused (not offered on Macs); it mirrors the graphics peak.
+        peak_memory_bytes=int(11.5 * _GIB),
+        peak_vram_bytes=int(11.0 * _GIB),
+        licenses=_KANDINSKY_INT8_LICENSES,
+        # AMD ROCm only: Apple GPUs and NVIDIA cards have no measured INT8 route (Q8 there).
+        unsupported_backends=("mps", "cuda"),
+    ),
+    CatalogPhotoModel(
+        model_id="kandinsky_imagesr_2_flash_q8",
+        detail=ModelDetail.GENERATIVE,
+        name="Kandinsky ImageSR 2.0 Flash Q8 — Labs",
+        description=(
+            "A smaller version of Kandinsky ImageSR 2.0 (2 billion parameters instead of 4) that "
+            "Kandinsky Lab released to run faster: it redraws a photo in one step, without a "
+            "prompt, at the same size with more detail or enlarged 2× or 4×. It adds fine detail "
+            "of its own, which is made up to fit the photo and not recovered from it, and it can "
+            "change faces and lettering. In LocalSR's own test on a 16 GB AMD graphics card it "
+            "was about 3 to 5 times as fast as the 4B model for results of 4 to 16 megapixels, "
+            "with similar detail, but it invents more skin texture on faces. It works on the "
+            "whole photo at once rather than in tiles, so the memory it needs grows with the "
+            "result: about 6.5 GB of graphics memory for a small photo and about 10 GB for a "
+            "4096-pixel result. Not on the CPU, DirectML, Intel or OpenVINO devices, and not for "
+            "video. Q8 weights, 2.4 GB with the VAE: it needs a Mac with 24 GB of memory, 8 GB on "
+            "NVIDIA CUDA or about 10 GB of free graphics memory on AMD ROCm."
+        ),
+        summary="Fast one-step diffusion for photos, 2B, Q8",
+        family="kandinsky_imagesr_2_flash",
+        engine_kind="kandinsky_sr",
+        files=(
+            ModelFile(
+                role="transformer",
+                filename="Kandinsky-ImageSR-2.0-Flash-Q8_0.gguf",
+                size_bytes=2_198_999_776,
+                sha256="44cc74a132d8f06a570b2ec6954d8542772bf0b54e9314bf576a871991af80b9",
+                download_url=(
+                    f"{_KANDINSKY_FLASH_GGUF_BASE}/Kandinsky-ImageSR-2.0-Flash-Q8_0.gguf"
+                    "?download=true"
+                ),
+            ),
+            _KANDINSKY_VAE,
+        ),
+        license_name="MIT AND Apache-2.0",
+        author="Kandinsky Lab",
+        source_url="https://github.com/kandinskylab/kandinsky-image-sr",
+        # Cautious floors: a 24 GB Mac (no Mac run completed yet, lane 353), and an 8 GB card,
+        # which fits the smallest result's BF16 need of about 6.8 GiB; cards without native BF16
+        # compute in FP16 and are charged the same (core/kandinsky_sr._flash_resident_need,
+        # checked against LocalSR's Radeon VII and T4 runs, lane 491). The need grows with the
+        # result, so the engine checks each job's size against free memory.
+        min_unified_memory_gb=24,
+        min_vram_gb=8,
+        temporal_window=0,
+        temporal_overlap=0,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+        scales=(1, 2, 4),
+        parameters=("creativity", "fast_preview_decoder"),
+        quantized=True,
+        gpu_only=True,
+        # At a 4096 px result: the release card's BF16 peak of 8.38 GiB on an H100
+        # (https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-Flash), and on a Mac that
+        # plus LocalSR's margin and the CPU side of the result (about 10.9 GiB, rounded up).
+        peak_memory_bytes=int(11.5 * _GIB),
+        peak_vram_bytes=int(8.38 * _GIB),
+        licenses=_KANDINSKY_FLASH_LICENSES,
+    ),
+    CatalogPhotoModel(
+        model_id="vosr_2",
+        detail=ModelDetail.GENERATIVE,
+        name="VOSR 2.0 — Labs",
+        description=(
+            "Generative upscaling that keeps faces and text closer to the original than the "
+            "other generative models. It can soften smooth skies and invent lettering on maps "
+            "and dense diagrams. It keeps sensor noise. It needs a Mac with 16 GB of memory or "
+            "a graphics card with 4 GB; small cards also need 8 GB of free RAM."
+        ),
+        summary="Generative upscaling for photos",
+        family="vosr_2",
+        engine_kind="vosr",
+        files=(
+            ModelFile(
+                role="transformer",
+                filename="ema_model.safetensors",
+                size_bytes=5_576_385_424,
+                sha256="bdcaa81e4c675b6074de643e27daafe73eb8125d4d0264d1bf30a004e9644b71",
+                download_url=f"{_VOSR_BASE}/VOSR2/checkpoints/ema_model.safetensors?download=true",
+            ),
+            ModelFile(
+                role="vae",
+                filename="diffusion_pytorch_model.safetensors",
+                size_bytes=178_418_892,
+                sha256="1dd2c67f3f29734d48709513ed181d4f351966d76ba95f77a5cff8e1daf547fa",
+                download_url=(
+                    f"{_VOSR_BASE}/Qwen-Image-vae-2d/diffusion_pytorch_model.safetensors?download=true"
+                ),
+            ),
+            ModelFile(
+                role="encoder",
+                filename="dinov2_vitl14_pretrain.pth",
+                size_bytes=1_217_586_395,
+                sha256="d5383ea8f4877b2472eb973e0fd72d557c7da5d3611bd527ceeb1d7162cbf428",
+                download_url=(
+                    f"{_VOSR_BASE}/torch_cache/checkpoints/dinov2_vitl14_pretrain.pth?download=true"
+                ),
+            ),
+        ),
+        license_name="Apache-2.0",
+        author="Rongyuan Wu and the VOSR authors",
+        source_url="https://github.com/cswry/VOSR",
+        min_unified_memory_gb=16,
+        min_vram_gb=4,
+        temporal_window=0,
+        temporal_overlap=0,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+        scales=(2, 4),
+        gpu_only=True,
+        peak_memory_bytes=8 * _GIB,
+        peak_vram_bytes=int(4.9 * _GIB),
+        licenses=_VOSR_LICENSES,
+    ),
+    # Recover (Labs): SeedVR2-3B Q4 on one photo (core/seedvr2_photo.py). The files and the
+    # folder are the video model's (seedvr2_3b_q4), so either download installs both.
+    # Floors from the gate's measurements (seedvr2_photo.need_bytes): the smallest pass needs
+    # 3.6 GiB free on CUDA and 4.0 GiB on ROCm with the reserve, so a 6 GB card; Macs keep
+    # the video Labs floor of 16 GB. The peaks are one 2 MP pass.
+    CatalogPhotoModel(
+        model_id="seedvr2_recover_3b_q4",
+        detail=ModelDetail.GENERATIVE,
+        name="Recover (SeedVR2-3B Q4) — Labs",
+        description=(
+            "Restores damaged photos in one diffusion step: scratches, fading, blur and noise "
+            "of old prints and scans, at the same size or enlarged 2× or 4×. In our blind "
+            "comparison on 40 damaged scans, the full-precision SeedVR2-3B was preferred over "
+            "LocalSR Photo M 33 times; the Q4 version used here was not part of that "
+            "comparison. "
+            "It draws fine detail of its own, so faces and small lettering can change. It "
+            "runs the SeedVR2-3B Q4 video model on the photo and uses the same download, so "
+            "with SeedVR2-3B Q4 installed there is nothing more to download; removing one "
+            "removes both. Large results run in overlapping parts. Not on the CPU, DirectML, "
+            "Intel or OpenVINO devices. It needs a Mac with 16 GB of memory or a graphics card "
+            "with 6 GB. Measured for a 2 MP result once the model is loaded: about 20 seconds "
+            "on a Tesla T4 and 43 seconds on a Radeon VII. On an M1 Pro with 16 GB, a whole "
+            "1 MP result took about a minute and a 4 MP result about 3 minutes."
+        ),
+        summary="Restores damaged photos in one step",
+        family="seedvr2_3b",
+        engine_kind="seedvr2_photo",
+        files=(_SEEDVR2_3B_Q4_DIT, _SEEDVR2_VAE),
+        license_name="Apache-2.0",
+        author="ByteDance Seed · cmeka · AInVFX",
+        source_url="https://huggingface.co/AInVFX/SeedVR2_comfyUI",
+        min_unified_memory_gb=16,
+        min_vram_gb=6,
+        temporal_window=0,
+        temporal_overlap=0,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+        scales=(1, 2, 4),
+        quantized=True,
+        gpu_only=True,
+        peak_memory_bytes=int((5.0 + 2.3 * 2.0) * _GIB),
+        peak_vram_bytes=int((3.3 + 1.1 * 2.0) * _GIB),
+        licenses=(
+            ComponentLicense(
+                part="dit",
+                license_name="Apache-2.0",
+                holder="ByteDance Seed (Q4_K_M quantisation by cmeka)",
+                url="https://huggingface.co/AInVFX/SeedVR2_comfyUI",
+            ),
+            ComponentLicense(
+                part="vae",
+                license_name="Apache-2.0",
+                holder="ByteDance Seed",
+                url="https://huggingface.co/numz/SeedVR2_comfyUI",
+            ),
+        ),
+    ),
 )
 PHOTO_CATALOG_BY_ID = {model.model_id: model for model in PHOTO_MODEL_CATALOG}
+
+
+def bundle_digest(model: CatalogVideoModel) -> str | None:
+    """SHA-256 of the compact JSON array of sorted lowercase file digests."""
+    digests = sorted(file.sha256.lower() for file in model.files)
+    if not digests or any(re.fullmatch(r"[0-9a-f]{64}", digest) is None for digest in digests):
+        return None
+    return hashlib.sha256(json.dumps(digests, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 class ModelStore:
@@ -1960,6 +3331,10 @@ class ModelStore:
         return self.root / model.filename
 
     def is_installed(self, model: CatalogModel) -> bool:
+        if model.availability == ModelAvailability.COMING_SOON:
+            return False
+        if not model.filename or model.size_bytes <= 0 or len(model.sha256) != 64:
+            return False
         return self._verified_file(self.path_for(model), model.size_bytes, model.sha256)
 
     def bundle_dir_for(self, model: CatalogVideoModel) -> Path:
@@ -1972,10 +3347,27 @@ class ModelStore:
         return self._verified_file(self.bundle_file_path(model, file), file.size_bytes, file.sha256)
 
     def is_bundle_installed(self, model: CatalogVideoModel) -> bool:
+        if model.availability == ModelAvailability.COMING_SOON or not model.files:
+            return False
         for file in model.files:
             if not self.is_bundle_file_installed(model, file):
                 return False
         return True
+
+    def bundle_missing_bytes(self, model: CatalogVideoModel) -> int:
+        """Bytes still missing on disk for ``model``, counting each destination file once."""
+        if model.availability == ModelAvailability.COMING_SOON or not model.files:
+            return 0
+        seen: set[Path] = set()
+        missing = 0
+        for file in model.files:
+            dest = self.bundle_file_path(model, file)
+            if dest in seen:
+                continue
+            seen.add(dest)
+            if not self.is_bundle_file_installed(model, file):
+                missing += file.size_bytes
+        return missing
 
     def _verified_file(self, path: Path, expected_size: int, expected_sha256: str) -> bool:
         """Verify installed model bytes, caching only while filesystem metadata is unchanged."""
@@ -2135,11 +3527,18 @@ class ModelDownloadCancelled(ModelDownloadError):
     pass
 
 
-class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urlparse(newurl).scheme != "https":
-            raise ModelDownloadError("Model download redirect left HTTPS.")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+def _HttpsOnlyRedirectHandler():
+    """Build an HTTPS-only redirect handler on first download, keeping urllib off startup."""
+    import urllib.request
+    from urllib.parse import urlparse
+
+    class _Handler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if urlparse(newurl).scheme != "https":
+                raise ModelDownloadError("Model download redirect left HTTPS.")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    return _Handler()
 
 
 def _valid_content_range(value: str | None, offset: int, expected_size: int) -> bool:
@@ -2172,7 +3571,10 @@ def _raise_for_storage_os_error(error: OSError) -> None:
         raise ModelDownloadError("The model folder is unavailable.") from error
 
 
-def _open_download(request: urllib.request.Request, timeout: float) -> BinaryIO:
+def _open_download(request: "urllib.request.Request", timeout: float) -> BinaryIO:
+    import urllib.request
+    from urllib.parse import urlparse
+
     if urlparse(request.full_url).scheme != "https":
         raise ModelDownloadError("Model downloads require HTTPS.")
     opener = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
@@ -2205,8 +3607,13 @@ def download_model(
     pinned size needs at 50 kB/s if longer), so a server that only trickles
     bytes cannot hold it forever; the partial then stays for a later resume.
     """
+    if getattr(model, "availability", ModelAvailability.AVAILABLE) == ModelAvailability.COMING_SOON:
+        raise ModelDownloadError(coming_soon_error_message(model))
     if f"/{UNSET_REVISION}/" in model.download_url:
         raise ModelDownloadError(f"{model.name} is not available for download yet in this build.")
+    if not model.download_url or model.size_bytes <= 0 or len(model.sha256) != 64:
+        name = getattr(model, "name", getattr(model, "filename", "This model"))
+        raise ModelDownloadError(f"{name} is not available for download yet in this build.")
     destination = Path(destination)
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -2255,6 +3662,9 @@ def download_model(
             response.fp.raw._sock.settimeout(min(15.0, remaining))
         except AttributeError:
             pass
+
+    import urllib.error
+    import urllib.request
 
     attempts = 0
     last_error: Exception | None = None

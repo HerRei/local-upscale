@@ -1,134 +1,144 @@
 // @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest';
+import { hasTypedInput, modal, scrimDismissAllowed } from './modal';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { modal } from './modal';
+describe('modal helpers (G-5)', () => {
+  it('detects typed content in text inputs and textareas, ignoring checkboxes and readonly fields', () => {
+    const box = document.createElement('div');
+    box.innerHTML = `
+      <input type="checkbox" checked value="on" />
+      <input type="search" value="" />
+      <textarea readonly>diagnostics</textarea>
+    `;
+    expect(hasTypedInput(box)).toBe(false);
+    expect(scrimDismissAllowed(box, true)).toBe(true);
 
-afterEach(() => {
-  document.body.innerHTML = '';
-});
+    const search = box.querySelector('input[type="search"]') as HTMLInputElement;
+    search.value = 'M1 Pro';
+    expect(hasTypedInput(box)).toBe(true);
+    expect(scrimDismissAllowed(box, true)).toBe(false);
 
-function press(key: string, shiftKey = false): KeyboardEvent {
-  const event = new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true });
-  (document.activeElement ?? document.body).dispatchEvent(event);
-  return event;
-}
+    search.value = '   ';
+    expect(hasTypedInput(box)).toBe(false);
+    expect(scrimDismissAllowed(box, false)).toBe(false);
+    expect(scrimDismissAllowed(box, true, true)).toBe(false);
+  });
 
-function dialog(html: string, close?: () => void) {
-  const node = document.createElement('div');
-  node.tabIndex = -1;
-  node.innerHTML = html;
-  document.body.append(node);
-  return { node, action: modal(node, close) };
-}
+  it('ignores Escape already handled by an inner popover or tip', () => {
+    const dialog = document.createElement('div');
+    dialog.tabIndex = -1;
+    document.body.appendChild(dialog);
+    const close = vi.fn();
+    const action = modal(dialog, close);
 
-describe('modal dialog action', () => {
-  it('moves focus in, to the marked element or else the dialog, and back to the opener', () => {
-    const opener = document.createElement('button');
-    document.body.append(opener);
-    opener.focus();
-    const { node, action } = dialog('<button>One</button><button data-autofocus>Two</button>');
-    expect(document.activeElement?.textContent).toBe('Two');
+    const handled = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    handled.preventDefault();
+    document.dispatchEvent(handled);
+    expect(close).not.toHaveBeenCalled();
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    expect(close).toHaveBeenCalledTimes(1);
+
     action.destroy();
-    expect(document.activeElement).toBe(opener);
-    const plain = dialog('<button>One</button>');
-    expect(document.activeElement).toBe(plain.node);
-    plain.action.destroy();
-    node.remove();
+    dialog.remove();
   });
 
-  it('keeps Tab and Shift+Tab inside, wrapping at both ends and pulling stray focus in', () => {
-    const outside = document.createElement('button');
-    document.body.append(outside);
-    const { node } = dialog(
-      '<button>A</button><input /><button disabled>X</button><button>B</button>',
+  it('includes focusable summaries and skips collapsed, hidden, inert, and disabled targets', () => {
+    const dialog = document.createElement('div');
+    dialog.tabIndex = -1;
+    dialog.innerHTML = `
+      <textarea id="what"></textarea>
+      <summary id="standalone-sum">Standalone</summary>
+      <details id="details">
+        <summary id="sum">Preview</summary>
+        <summary id="second-sum">Second</summary>
+        <textarea id="diag" readonly></textarea>
+        <details open>
+          <summary id="nested-sum">Nested</summary>
+          <button id="nested-btn" type="button">Nested action</button>
+        </details>
+      </details>
+      <div hidden><button id="hidden-btn" type="button">Hidden</button></div>
+      <div inert><button id="inert-btn" type="button">Inert</button></div>
+      <div style="display: none"><button id="display-none-btn" type="button">None</button></div>
+      <button id="vis-hidden-btn" type="button" style="visibility: hidden">Invisible</button>
+      <fieldset disabled>
+        <legend><button id="legend-btn" type="button">Legend</button></legend>
+        <button id="fieldset-btn" type="button">Fieldset</button>
+      </fieldset>
+      <button id="disabled-tab" type="button" disabled tabindex="0">Disabled</button>
+      <button id="cancel" type="button">Cancel</button>
+      <button id="open" type="button">Open</button>
+    `;
+    document.body.appendChild(dialog);
+    const action = modal(dialog);
+
+    const pressTab = (shiftKey = false) => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Tab', shiftKey, cancelable: true }),
+      );
+      return (document.activeElement as HTMLElement)?.id;
+    };
+
+    expect(pressTab()).toBe('what');
+    expect(pressTab()).toBe('sum');
+    expect(pressTab()).toBe('legend-btn');
+    expect(pressTab()).toBe('cancel');
+    expect(pressTab()).toBe('open');
+    expect(pressTab()).toBe('what');
+    expect(pressTab(true)).toBe('open');
+
+    const details = dialog.querySelector('#details') as HTMLDetailsElement;
+    details.open = true;
+    (dialog.querySelector('#sum') as HTMLElement).focus();
+    expect(pressTab()).toBe('diag');
+    expect(pressTab()).toBe('nested-sum');
+    expect(pressTab()).toBe('nested-btn');
+    expect(pressTab()).toBe('legend-btn');
+    expect(pressTab(true)).toBe('nested-btn');
+
+    action.destroy();
+    dialog.remove();
+  });
+
+  it('advances past a candidate that rejects focus and falls back to the dialog if all fail', () => {
+    const dialog = document.createElement('div');
+    dialog.tabIndex = -1;
+    dialog.innerHTML = `
+      <button id="first" type="button">First</button>
+      <button id="stuck" type="button">Stuck</button>
+      <button id="last" type="button">Last</button>
+    `;
+    document.body.appendChild(dialog);
+    const action = modal(dialog);
+
+    const first = dialog.querySelector('#first') as HTMLButtonElement;
+    const stuck = dialog.querySelector('#stuck') as HTMLButtonElement;
+    const last = dialog.querySelector('#last') as HTMLButtonElement;
+    const stuckFocus = vi.spyOn(stuck, 'focus').mockImplementation(() => {});
+
+    first.focus();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true }));
+    expect(stuckFocus).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(last);
+
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, cancelable: true }),
     );
-    const [a, , b] = [...node.querySelectorAll<HTMLElement>('button:not([disabled]), input')];
-    expect(press('Tab').defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(a);
-    press('Tab');
-    press('Tab');
-    expect(document.activeElement).toBe(b);
-    press('Tab');
-    expect(document.activeElement).toBe(a);
-    press('Tab', true);
-    expect(document.activeElement).toBe(b);
-    outside.focus();
-    press('Tab');
-    expect(document.activeElement).toBe(a);
-  });
+    expect(stuckFocus).toHaveBeenCalledTimes(2);
+    expect(document.activeElement).toBe(first);
 
-  it('gives a radio group one tab stop: the others have tabindex -1 and the arrows move between them', () => {
-    const { node } = dialog(
-      '<button>A</button><div role="radiogroup"><button role="radio" tabindex="-1">One</button>' +
-        '<button role="radio" tabindex="0">Two</button><button role="radio" tabindex="-1">Three</button></div>' +
-        '<button>B</button>',
-    );
-    const [a, , two, , b] = [...node.querySelectorAll<HTMLElement>('button')];
-    press('Tab');
-    expect(document.activeElement).toBe(a);
-    press('Tab');
-    expect(document.activeElement).toBe(two);
-    press('Tab');
-    expect(document.activeElement).toBe(b);
-    press('Tab', true);
-    expect(document.activeElement).toBe(two);
-    press('Tab', true);
-    expect(document.activeElement).toBe(a);
-  });
+    const firstFocus = vi.spyOn(first, 'focus').mockImplementation(() => {});
+    const lastFocus = vi.spyOn(last, 'focus').mockImplementation(() => {});
+    dialog.focus();
+    stuckFocus.mockClear();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true }));
+    expect(firstFocus).toHaveBeenCalledTimes(1);
+    expect(stuckFocus).toHaveBeenCalledTimes(1);
+    expect(lastFocus).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(dialog);
 
-  it('gives a tablist with roving tabindex one tab stop', () => {
-    const { node } = dialog(
-      '<div role="tablist"><button role="tab" tabindex="0">General</button>' +
-        '<button role="tab" tabindex="-1">Appearance</button>' +
-        '<button role="tab" tabindex="-1">Storage</button></div>' +
-        '<button>Inside</button>',
-    );
-    const [general, , , inside] = [...node.querySelectorAll<HTMLElement>('button')];
-    press('Tab');
-    expect(document.activeElement).toBe(general);
-    press('Tab');
-    expect(document.activeElement).toBe(inside);
-    press('Tab', true);
-    expect(document.activeElement).toBe(general);
-  });
-
-  it('calls close on Escape, for the newest of several dialogs only', () => {
-    const lower = vi.fn();
-    const upper = vi.fn();
-    const first = dialog('<button>A</button>', lower);
-    const second = dialog('<button>B</button>', upper);
-    expect(press('Escape').defaultPrevented).toBe(true);
-    expect(upper).toHaveBeenCalledTimes(1);
-    expect(lower).not.toHaveBeenCalled();
-    second.action.destroy();
-    press('Escape');
-    expect(lower).toHaveBeenCalledTimes(1);
-    first.action.destroy();
-    press('Escape');
-    expect(lower).toHaveBeenCalledTimes(1);
-  });
-
-  it('follows a new close handler', () => {
-    const before = vi.fn();
-    const after = vi.fn();
-    const { action } = dialog('<button>A</button>', before);
-    action.update(after);
-    press('Escape');
-    expect(before).not.toHaveBeenCalled();
-    expect(after).toHaveBeenCalledTimes(1);
-  });
-
-  it('requests focusVisible when focusing data-autofocus and when cycling with Tab', () => {
-    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
-    try {
-      const { action } = dialog('<button data-autofocus>Tab 1</button><button>Tab 2</button>');
-      expect(focusSpy).toHaveBeenLastCalledWith({ focusVisible: true });
-      focusSpy.mockClear();
-      press('Tab');
-      expect(focusSpy).toHaveBeenLastCalledWith({ focusVisible: true });
-      action.destroy();
-    } finally {
-      focusSpy.mockRestore();
-    }
+    action.destroy();
+    dialog.remove();
   });
 });

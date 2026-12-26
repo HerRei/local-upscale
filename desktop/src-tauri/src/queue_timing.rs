@@ -9,9 +9,20 @@ pub fn work_profile(
     frames: u64,
     hdr: &str,
 ) -> (String, f64) {
-    let Ok(mut message) = serde_json::from_str::<Value>(request) else {
+    let Ok(message) = serde_json::from_str::<Value>(request) else {
         return (String::new(), 0.0);
     };
+    work_profile_of(message, width, height, frames, hdr)
+}
+
+/// `work_profile` for a request that is already parsed (the caller needs the parse for more).
+pub fn work_profile_of(
+    mut message: Value,
+    width: u32,
+    height: u32,
+    frames: u64,
+    hdr: &str,
+) -> (String, f64) {
     // Editing has denoising steps and bounded output dimensions, not the source
     // image's restoration tiles: its work is one edit of the model, speed, steps, output
     // size and Expert settings on this device, and never borrows a restoration job's tile
@@ -56,10 +67,15 @@ pub fn work_profile(
     // Kandinsky ImageSR runs its own 1024 px tiles at x1, x2 or x4, whatever the tile setting.
     // (A photo that is only resized runs no model, not even one with a mode at the same size.)
     let photo_bundle = (!video && !resized_only)
-        .then(|| photo_bundle_factor(data))
+        .then(|| photo_bundle_factor(data, None))
+        .flatten();
+    // Recover runs at 1× too, in passes of its own: the work is the result's megapixels.
+    let recover = (!video && !resized_only)
+        .then(|| recover_factor(data, None))
         .flatten();
     let skipped_upscale_stage = output_scale_one
         && photo_bundle.is_none()
+        && recover.is_none()
         && data
             .get("stages")
             .and_then(Value::as_array)
@@ -122,6 +138,10 @@ pub fn work_profile(
         // extrapolate a small clip's speed to an unmeasured 4K configuration.
         data.insert("input_shape".into(), json!([width, height]));
         count
+    } else if let Some(factor) = recover {
+        data.remove("tile_size");
+        data.remove("halo");
+        f64::from(width) * f64::from(height) * f64::from(factor).powi(2) / 1e6
     } else if let Some(factor) = photo_bundle {
         // Its own tiles, so the tile and halo settings are no part of the work.
         data.remove("tile_size");
@@ -164,6 +184,10 @@ pub fn work_profile(
         "output_temporary_directory",
         "start_frame",
         "end_frame",
+        // Which file and folders a job pins (EQ H-4 pins every photo) is no part of the work.
+        "expected_source_file_identity",
+        "expected_output_dir_identity",
+        "expected_scratch_dir_identity",
     ] {
         data.remove(field);
     }
@@ -176,17 +200,23 @@ const PHOTO_BUNDLE_TILE: u32 = 1024;
 
 /// The factor a photo job's main photo bundle runs at: x1 at 1×, else the smallest of x2 and
 /// x4 that reaches the scale (`factor_for` in the engine). None without such a model.
-pub(crate) fn photo_bundle_factor(data: &serde_json::Map<String, Value>) -> Option<u32> {
+pub(crate) fn photo_bundle_factor(
+    data: &serde_json::Map<String, Value>,
+    target_scale: Option<u32>,
+) -> Option<u32> {
     let scales = data
         .get("stages")
         .and_then(Value::as_array)?
         .iter()
         .find(|stage| stage["kind"] == "upscale")
         .and_then(|stage| stage["model_id"].as_str())
+        .filter(|id| {
+            *id != crate::catalog::VOSR_MODEL_ID && *id != crate::catalog::RECOVER_MODEL_ID
+        })
         .and_then(crate::catalog::photo_bundle_scales)?;
-    let scale = data
-        .get("output_scale")
-        .and_then(Value::as_u64)
+    let scale = target_scale
+        .map(u64::from)
+        .or_else(|| data.get("output_scale").and_then(Value::as_u64))
         .unwrap_or(4);
     Some(if scale <= 1 && scales.contains(&1) {
         1
@@ -194,6 +224,29 @@ pub(crate) fn photo_bundle_factor(data: &serde_json::Map<String, Value>) -> Opti
         2
     } else {
         4
+    })
+}
+
+/// The factor Recover runs a photo job at: x1 at 1×, else x2 or x4 (`factor_for` in
+/// `core/seedvr2_photo.py`). None when the job's main model is not Recover.
+pub(crate) fn recover_factor(
+    data: &serde_json::Map<String, Value>,
+    target_scale: Option<u32>,
+) -> Option<u32> {
+    data.get("stages")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|stage| stage["kind"] == "upscale")
+        .and_then(|stage| stage["model_id"].as_str())
+        .filter(|id| *id == crate::catalog::RECOVER_MODEL_ID)?;
+    let scale = target_scale
+        .map(u64::from)
+        .or_else(|| data.get("output_scale").and_then(Value::as_u64))
+        .unwrap_or(4);
+    Some(match scale {
+        0 | 1 => 1,
+        2 => 2,
+        _ => 4,
     })
 }
 
@@ -280,11 +333,18 @@ const RECENT_RUNS: usize = 5;
 /// slept, a small image is mostly fixed costs. So runs much smaller than the largest are
 /// left out and the lower middle value of the rest is taken, not the latest or the average.
 pub fn typical_seconds_per_unit(runs: &[(f64, f64)]) -> Option<f64> {
+    typical_rate_and_spread(runs).map(|(rate, _)| rate)
+}
+
+pub(crate) fn typical_rate_and_spread(runs: &[(f64, f64)]) -> Option<(f64, f64)> {
     let recent: Vec<(f64, f64)> = runs
         .iter()
-        .copied()
-        .filter(|(units, seconds)| {
-            units.is_finite() && seconds.is_finite() && *units > 0.0 && *seconds > 0.0
+        .filter_map(|&(units, seconds)| {
+            if !units.is_finite() || !seconds.is_finite() || units <= 0.0 || seconds <= 0.0 {
+                return None;
+            }
+            let rate = seconds / units;
+            (rate.is_finite() && rate > 0.0).then_some((units, rate))
         })
         .take(RECENT_RUNS)
         .collect();
@@ -295,10 +355,16 @@ pub fn typical_seconds_per_unit(runs: &[(f64, f64)]) -> Option<f64> {
     let mut rates: Vec<f64> = recent
         .iter()
         .filter(|(units, _)| *units >= largest / 4.0)
-        .map(|(units, seconds)| seconds / units)
+        .map(|&(_, rate)| rate)
         .collect();
     rates.sort_by(f64::total_cmp);
-    Some(rates[(rates.len() - 1) / 2])
+    let middle = rates[(rates.len() - 1) / 2];
+    for rate in &mut rates {
+        *rate = (*rate - middle).abs();
+    }
+    rates.sort_by(f64::total_cmp);
+    let spread = rates[(rates.len() - 1) / 2] / middle;
+    spread.is_finite().then_some((middle, spread))
 }
 
 /// Fills in each job's typical speed from the completed runs of its own workload in `jobs`
@@ -318,6 +384,55 @@ pub fn attach_typical_speeds(jobs: &mut [crate::types::JobRecord]) {
             .and_then(|runs| typical_seconds_per_unit(runs))
             .unwrap_or(0.0);
     }
+}
+
+/// The jobs of one queue run that share a status: how many, when the first was queued and
+/// when the last one changed (milliseconds since the epoch).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutcomeRow {
+    pub status: String,
+    pub count: u32,
+    pub first_created: i64,
+    pub last_updated: i64,
+}
+
+/// What a queue of two or more jobs came to once none of them waits or runs (C19). `None`
+/// while a job is unfinished, and for fewer than two jobs. `skipped` is the files Start left
+/// out of this queue; they are not jobs and do not make a queue.
+pub fn summarize(rows: &[OutcomeRow], skipped: u32) -> Option<crate::types::QueueSummary> {
+    let mut summary = crate::types::QueueSummary {
+        skipped,
+        ..Default::default()
+    };
+    let mut jobs = 0_u32;
+    let mut first = i64::MAX;
+    let mut last = i64::MIN;
+    for row in rows {
+        match row.status.as_str() {
+            "completed" => summary.done += row.count,
+            "failed" | "interrupted" => summary.failed += row.count,
+            "cancelled" => summary.cancelled += row.count,
+            _ => return None,
+        }
+        jobs += row.count;
+        first = first.min(row.first_created);
+        last = last.max(row.last_updated);
+    }
+    if jobs < 2 {
+        return None;
+    }
+    summary.seconds = (last.saturating_sub(first).max(0) as f64) / 1000.0;
+    Some(summary)
+}
+
+/// Where the current queue run began: the last job row before its first job, and how many
+/// files Start left out of it. Kept by the database, which sees every job being queued.
+#[derive(Clone, Debug, Default)]
+pub struct QueueRun {
+    pub after_rowid: Option<i64>,
+    pub skipped: u32,
+    pub ask_output_directory: Option<std::path::PathBuf>,
+    pub output_fallbacks: Vec<crate::types::OutputFallbackNote>,
 }
 
 #[cfg(test)]
@@ -825,5 +940,64 @@ mod tests {
         );
         // At the same size the bundle's own x1 mode would still run; a resize never runs it.
         assert!(work_profile(&job(json!(1), json!(null)), 1000, 750, 1, "").1 > 0.0);
+    }
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    fn rows(counts: &[(&str, u32)], first: i64, last: i64) -> Vec<OutcomeRow> {
+        counts
+            .iter()
+            .map(|(status, count)| OutcomeRow {
+                status: (*status).into(),
+                count: *count,
+                first_created: first,
+                last_updated: last,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn counts_each_outcome_and_the_time_from_first_queued_to_last_finished() {
+        let summary = summarize(
+            &rows(&[("completed", 14), ("cancelled", 2)], 1_000, 541_000),
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            summary,
+            crate::types::QueueSummary {
+                done: 14,
+                failed: 0,
+                cancelled: 2,
+                skipped: 0,
+                seconds: 540.0,
+            }
+        );
+    }
+
+    #[test]
+    fn an_interrupted_job_counts_as_failed() {
+        let summary =
+            summarize(&rows(&[("completed", 1), ("interrupted", 1)], 0, 2_000), 0).unwrap();
+        assert_eq!((summary.done, summary.failed), (1, 1));
+    }
+
+    #[test]
+    fn a_single_job_is_no_queue_and_a_running_job_means_not_ended() {
+        assert_eq!(summarize(&rows(&[("completed", 1)], 0, 1_000), 3), None);
+        assert_eq!(summarize(&[], 0), None);
+        assert_eq!(
+            summarize(&rows(&[("completed", 3), ("running", 1)], 0, 1_000), 0),
+            None
+        );
+    }
+
+    #[test]
+    fn a_clock_that_ran_backwards_gives_zero_seconds() {
+        let summary = summarize(&rows(&[("completed", 2)], 5_000, 1_000), 0).unwrap();
+        assert_eq!(summary.seconds, 0.0);
     }
 }

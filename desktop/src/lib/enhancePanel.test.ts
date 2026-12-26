@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
 import { mediaFacts, outputSummary, outputTitle } from './enhancePanel';
+import { translate, type Translator } from './i18n';
 import type { MediaItem } from './types';
 
 function makeMedia(overrides: Partial<MediaItem> = {}): MediaItem {
@@ -29,17 +30,42 @@ describe('mediaFacts', () => {
     expect(mediaFacts(makeMedia({ probe_status: 'failed' }))).toBe('');
   });
 
-  it('formats photo dimensions and mapped extensions', () => {
-    expect(mediaFacts(makeMedia({ name: 'lake.jpg' }))).toBe('1600 × 1067 · JPEG');
-    expect(mediaFacts(makeMedia({ name: 'lake.jpeg' }))).toBe('1600 × 1067 · JPEG');
-    expect(mediaFacts(makeMedia({ name: 'lake.png' }))).toBe('1600 × 1067 · PNG');
-    expect(mediaFacts(makeMedia({ name: 'lake.tiff' }))).toBe('1600 × 1067 · TIFF');
-    expect(mediaFacts(makeMedia({ name: 'lake.webp' }))).toBe('1600 × 1067 · WebP');
-    expect(mediaFacts(makeMedia({ name: 'lake.heic' }))).toBe('1600 × 1067 · HEIC');
-    expect(mediaFacts(makeMedia({ name: 'lake.bmp' }))).toBe('1600 × 1067 · BMP');
+  it('formats photo format and bit depth without duplicating viewer dimensions', () => {
+    expect(mediaFacts(makeMedia({ name: 'lake.jpg' }))).toBe('JPEG');
+    expect(mediaFacts(makeMedia({ name: 'lake.jpeg' }))).toBe('JPEG');
+    expect(mediaFacts(makeMedia({ name: 'lake.png' }))).toBe('PNG');
+    expect(mediaFacts(makeMedia({ name: 'lake.tiff', bits: 16 }))).toBe('TIFF · 16-bit');
+    expect(mediaFacts(makeMedia({ name: 'DSC0001.ARW', bits: 16 }))).toBe('ARW · 16-bit');
+    expect(mediaFacts(makeMedia({ name: 'lake.webp' }))).toBe('WebP');
+    expect(mediaFacts(makeMedia({ name: 'lake.heic' }))).toBe('HEIC');
+    expect(mediaFacts(makeMedia({ name: 'lake.bmp' }))).toBe('BMP');
+    expect(
+      mediaFacts(
+        makeMedia({
+          name: 'M31.fits',
+          width: 4144,
+          height: 2822,
+          source_format: 'fits',
+          bits: 32,
+          fits: { linear: true, mono: false },
+        }),
+      ),
+    ).toBe('FITS · 32-bit');
+    expect(
+      mediaFacts(
+        makeMedia({
+          name: 'M31_Ha.fits',
+          width: 4144,
+          height: 2822,
+          source_format: 'fits',
+          bits: 16,
+          fits: { linear: true, mono: true },
+        }),
+      ),
+    ).toBe('FITS · 16-bit · mono');
   });
 
-  it('formats video dimensions, rate, duration and optional HDR format', () => {
+  it('formats video rate, duration and optional HDR format without duplicating viewer dimensions', () => {
     expect(
       mediaFacts(
         makeMedia({
@@ -51,7 +77,7 @@ describe('mediaFacts', () => {
           duration_seconds: 12,
         }),
       ),
-    ).toBe('1920 × 1080 · 24 fps · 12 s');
+    ).toBe('24 fps · 12 s');
 
     expect(
       mediaFacts(
@@ -65,7 +91,7 @@ describe('mediaFacts', () => {
           hdr_format: 'HLG',
         }),
       ),
-    ).toBe('3840 × 2160 · 23.976 fps · 1:15 · HLG');
+    ).toBe('23.976 fps · 1:15 · HLG');
   });
 });
 
@@ -90,6 +116,9 @@ describe('outputSummary and slow motion', () => {
       'MP4 · AV1 · CRF 18 · no sound · Desktop',
     );
     expect(outputSummary(settings, {})).toBe('MP4 · AV1 · CRF 18 · Desktop');
+    expect(outputTitle(settings, {})).toContain('Audio is cleaned.');
+    expect(outputTitle(settings, { audioDisabled: true })).not.toContain('Audio is cleaned.');
+    expect(outputTitle(settings, { slowMotion: true })).not.toContain('Audio is cleaned.');
   });
 
   it('says nothing about sound for a file without any', () => {
@@ -100,16 +129,24 @@ describe('outputSummary and slow motion', () => {
 });
 
 describe('outputSummary', () => {
-  it('adds transparent and explains a replaced format in the title', () => {
+  it('with Remove background and JPEG the Output row says PNG, not JPEG', () => {
     const { settings } = demoSnapshot();
     settings.task = 'upscale';
     settings.output_directory = '/tmp/Desktop';
     settings.step_stages = [{ step: 'remove_background', model_id: 'birefnet_general' }];
     settings.output_format = 'jpg';
-    expect(outputSummary(settings)).toBe('PNG · transparent · Desktop');
+    expect(outputSummary(settings)).toBe('PNG, not JPEG · transparent');
     expect(outputTitle(settings)).toBe(
-      'PNG · transparent · Desktop · Saved as PNG to keep the transparent background.',
+      'PNG, not JPEG · transparent · Desktop · Saved as PNG to keep the transparent background.',
     );
+    settings.output_format = 'heic';
+    expect(outputSummary(settings)).toBe('PNG, not HEIC · transparent');
+    expect(outputTitle(settings)).toBe(
+      'PNG, not HEIC · transparent · Desktop · Saved as PNG to keep the transparent background.',
+    );
+    settings.output_format = 'png';
+    expect(outputSummary(settings)).toBe('PNG · transparent · Desktop');
+    expect(outputTitle(settings)).toBe('PNG · transparent · Desktop');
     settings.output_format = 'tif';
     expect(outputSummary(settings)).toBe('TIFF · transparent · Desktop');
     expect(outputTitle(settings)).toBe('TIFF · transparent · Desktop');
@@ -124,5 +161,74 @@ describe('outputSummary', () => {
     settings.output_directory = '/tmp/Results';
     expect(outputSummary(settings)).toBe('PNG · Results');
     expect(outputSummary(settings, { includeFolder: false })).toBe('PNG');
+  });
+
+  it('writes the bit depth in the UI language in the header and the Output line (D2-08)', () => {
+    const de: Translator = (key, params) => translate(key, params, 'de');
+    const zh: Translator = (key, params) => translate(key, params, 'zh-CN');
+    expect(mediaFacts(makeMedia({ name: 'lake.png', bits: 16 }), de)).toBe('PNG · 16-Bit');
+    expect(mediaFacts(makeMedia({ name: 'lake.png', bits: 16 }), zh)).toBe('PNG · 16 位');
+    const { settings } = demoSnapshot();
+    settings.task = 'upscale';
+    settings.output_directory = '/Users/hermes/Desktop';
+    settings.output_format = 'png';
+    settings.photo_bit_depth = 'auto';
+    expect(outputSummary(settings, { photoBits: 16 }, de)).toBe('PNG · 16-Bit · Desktop');
+    expect(outputSummary(settings, { photoBits: 16 }, zh)).toBe('PNG · 16 位 · Desktop');
+  });
+
+  it('the Output row says 16-bit when the open photo keeps it', () => {
+    const { settings } = demoSnapshot();
+    settings.task = 'upscale';
+    settings.output_directory = '/Users/hermes/Desktop';
+    settings.output_format = 'tif';
+    settings.photo_bit_depth = 'auto';
+
+    expect(outputSummary(settings, { photoBits: 16 })).toBe('TIFF · 16-bit · Desktop');
+    expect(outputSummary({ ...settings, output_format: 'png' }, { photoBits: 32 })).toBe(
+      'PNG · 16-bit · Desktop',
+    );
+    expect(outputSummary(settings, { photoBits: 8 })).toBe('TIFF · Desktop');
+    // 8-bit chosen for a 16-bit photo is named, beside the header's source depth (D2-09).
+    expect(outputSummary({ ...settings, photo_bit_depth: '8' }, { photoBits: 16 })).toBe(
+      'TIFF · 8-bit · Desktop',
+    );
+    expect(
+      outputSummary({ ...settings, output_format: 'png', photo_bit_depth: '16' }, { photoBits: 8 }),
+    ).toBe('PNG · 16-bit · Desktop');
+    expect(
+      outputSummary(
+        { ...settings, output_format: 'jpg', photo_bit_depth: '16' },
+        { photoBits: 16 },
+      ),
+    ).toBe(`JPEG ${settings.jpeg_quality} · Desktop`);
+    expect(
+      outputSummary(
+        {
+          ...settings,
+          output_format: 'png',
+          step_stages: [{ step: 'remove_background', model_id: 'birefnet_general' }],
+        },
+        { photoBits: 16 },
+      ),
+    ).toBe('PNG · 16-bit · transparent · Desktop');
+  });
+
+  it('a JPEG under FITS output is noted as 16-bit TIFF', () => {
+    const { settings } = demoSnapshot();
+    settings.task = 'upscale';
+    settings.output_format = 'fits';
+    settings.output_directory = '/Users/hermes/Desktop';
+
+    expect(outputSummary(settings, { photoName: 'M31.fits', sourceFormat: 'fits' })).toBe(
+      'FITS · Desktop',
+    );
+    expect(outputTitle(settings, { photoName: 'M31.fits', sourceFormat: 'fits' })).toBe(
+      'FITS · Desktop',
+    );
+    expect(outputSummary(settings, { photoName: 'photo.jpg' })).toBe('TIFF 16-bit · Desktop');
+    expect(outputTitle(settings, { photoName: 'photo.jpg' })).toBe(
+      'TIFF 16-bit · Desktop · This photo is not a FITS file, so it is saved as a 16-bit TIFF.',
+    );
   });
 });

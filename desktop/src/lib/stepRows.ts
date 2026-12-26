@@ -1,10 +1,179 @@
+import { available, comingSoon } from './comingSoon';
 import { REMOVE_STEP, REPAIR_STEP } from './fixRows';
-import { optionalStepModel, type PlanStage, servesStep } from './plan';
-import { STEPS } from './steps';
-import type { CatalogModel, StepStageSelection, UiSettings } from './types';
+import { translate, type Translator } from './i18n';
+import { displayName, optionalStepModel, type PlanStage, servesStep } from './plan';
+import { STEPS, type StepDefinition } from './steps';
+import type { CatalogModel, ScanChoice, StepStageSelection, UiSettings } from './types';
+
+export type { ScanChoice } from './types';
+
+/** Stored `model_id` when the user picks Standard over a preset-eligible step model. */
+export const STANDARD_STEP_MODEL = 'standard';
+
+/** Help tips for optional step-model selectors (docs/design/080-ui.md, W-02). */
+export const STEP_MODEL_TIPS = {
+  temporal_denoise:
+    'Standard compares frames with optical flow and needs no download. A model reads several frames at once and keeps more fine detail.',
+  deflicker:
+    'Standard evens out brightness from frame to frame. A model also steadies the shimmer that frame-by-frame upscaling leaves in fine detail.',
+  repair:
+    'Standard finds small specks and hairs by their shape. A model also finds stains and long scratches.',
+  text: 'Standard rebuilds each detected line of text from the photo with a sharp resize. A model redraws small lettering.',
+  deinterlace:
+    'Standard weaves the two fields with motion in mind. A model rebuilds the missing lines and removes more combing on fast motion.',
+} as const;
+
+export function stepModelTip(
+  step: keyof typeof STEP_MODEL_TIPS,
+  tr: Translator = translate,
+): string {
+  switch (step) {
+    case 'temporal_denoise':
+      return tr('enhance.stepModel.tip.temporalDenoise');
+    case 'deflicker':
+      return tr('enhance.stepModel.tip.deflicker');
+    case 'repair':
+      return tr('enhance.stepModel.tip.repair');
+    case 'text':
+      return tr('enhance.stepModel.tip.text');
+    case 'deinterlace':
+      return tr('enhance.stepModel.tip.deinterlace');
+  }
+}
+
+/**
+ * Catalog models serving a step's `model_task`: available models by display name,
+ * then coming-soon stand-ins by display name.
+ */
+export function stepModels(
+  step: string,
+  models: readonly CatalogModel[],
+  steps: readonly StepDefinition[] = STEPS,
+): CatalogModel[] {
+  const def = steps.find((candidate) => candidate.id === step);
+  if (!def?.model_task) return [];
+  const task = def.model_task;
+  const matching = models.filter((model) => model.purposes.includes(task));
+  const byName = (left: CatalogModel, right: CatalogModel) =>
+    displayName(left).localeCompare(displayName(right));
+  return [...available(matching).sort(byName), ...comingSoon(matching).sort(byName)];
+}
+
+/** The catalog default for a step when a model is marked `preset_eligible` for its task. */
+export function stepDefaultModel(
+  step: string,
+  models: readonly CatalogModel[],
+  steps: readonly StepDefinition[] = STEPS,
+): CatalogModel | undefined {
+  return available(stepModels(step, models, steps)).find((model) => model.preset_eligible === true);
+}
+
+/**
+ * Active model id for an optional-model step, or `''` for Standard.
+ * A stored id that is missing or a coming-soon stand-in reads as Standard (`''`)
+ * without altering the stored setting until the user chooses.
+ */
+export function stepModelValue(
+  settings: Pick<UiSettings, 'step_stages'>,
+  step: string,
+  models: readonly CatalogModel[],
+  steps: readonly StepDefinition[] = STEPS,
+): string {
+  const usable = available(stepModels(step, models, steps));
+  const stored = (settings.step_stages ?? []).find(
+    (selection) => selection.step === step,
+  )?.model_id;
+  if (stored === STANDARD_STEP_MODEL) return '';
+  if (stored) {
+    return usable.some((model) => model.model_id === stored) ? stored : '';
+  }
+  return stepDefaultModel(step, models, steps)?.model_id ?? '';
+}
+
+/**
+ * Updated `step_stages` after choosing `modelId` (`''` or `'standard'` for Standard)
+ * for an optional-model step. Refuses unknown or coming-soon ids.
+ */
+export function stepModelSelection(
+  settings: Pick<UiSettings, 'step_stages'>,
+  step: string,
+  modelId: string,
+  models: readonly CatalogModel[],
+  steps: readonly StepDefinition[] = STEPS,
+): StepStageSelection[] {
+  const existing = (settings.step_stages ?? []).find((selection) => selection.step === step);
+  const hasPresetDefault = stepDefaultModel(step, models, steps) !== undefined;
+  if (!modelId || modelId === STANDARD_STEP_MODEL) {
+    if (hasPresetDefault) {
+      const entry: StepStageSelection = existing
+        ? { ...existing, model_id: STANDARD_STEP_MODEL }
+        : { step, model_id: STANDARD_STEP_MODEL };
+      return withStepStage(settings.step_stages, step, entry);
+    }
+    if (!existing) return [...(settings.step_stages ?? [])];
+    const { model_id: dropped, ...rest } = existing;
+    void dropped;
+    if ((step === 'deflicker' || step === SCAN_STEP) && !rest.params && !rest.mask_path) {
+      return withStepStage(settings.step_stages, step, null);
+    }
+    return withStepStage(settings.step_stages, step, rest);
+  }
+  const usable = available(stepModels(step, models, steps));
+  if (!usable.some((model) => model.model_id === modelId)) {
+    return [...(settings.step_stages ?? [])];
+  }
+  const entry: StepStageSelection = existing
+    ? { ...existing, model_id: modelId }
+    : { step, model_id: modelId };
+  return withStepStage(settings.step_stages, step, entry);
+}
 
 /** The registry id of the step the Backgr. row stores. */
 export const BACKGROUND_STEP = 'remove_background';
+
+/** Storage key for step parameters remembered across untick/tick cycles. */
+export const STEP_PARAMS_KEY = 'localsr.stepParams.v1';
+
+function readStepParamsMap(): Record<string, Record<string, unknown>> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(STEP_PARAMS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const result: Record<string, Record<string, unknown>> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        result[key] = value as Record<string, unknown>;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+/** Remember a step stage's parameters when unticked so re-ticking restores them. */
+export function rememberStepParams(
+  step: string,
+  params: Record<string, unknown> | undefined,
+): void {
+  if (!params || Object.keys(params).length === 0) return;
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const map = readStepParamsMap();
+    map[step] = { ...params };
+    localStorage.setItem(STEP_PARAMS_KEY, JSON.stringify(map));
+  } catch {
+    /* Defaults still work without storage. */
+  }
+}
+
+/** Last remembered parameters for `step`, or undefined when none were stored. */
+export function recalledStepParams(step: string): Record<string, unknown> | undefined {
+  const stored = readStepParamsMap()[step];
+  return stored ? { ...stored } : undefined;
+}
 
 /** `stages` with the entry of `step` replaced by `entry`, appended, or removed (`null`). */
 export function withStepStage(
@@ -22,7 +191,7 @@ export function withStepStage(
 /** The model the Backgr. row chooses: the first catalog model that serves the step. */
 export function backgroundModel(models: readonly CatalogModel[]): CatalogModel | undefined {
   const step = STEPS.find((candidate) => candidate.id === BACKGROUND_STEP);
-  return step ? models.find((model) => servesStep(model, step)) : undefined;
+  return step ? available(models).find((model) => servesStep(model, step)) : undefined;
 }
 
 /** Whether the background is set to be removed. */
@@ -46,8 +215,6 @@ export function backgroundRowShown(o: {
 export const SCAN_STEP = 'deinterlace';
 
 /** `mode:parity` of the stored step; `auto` is no step at all (the decoder's own behaviour). */
-export type ScanChoice =
-  'auto' | `${'frame' | 'field'}:${'auto' | 'tff' | 'bff'}` | 'film:auto' | 'detect:auto';
 
 /** The engine lists inverse telecine and the scan check (`video_inverse_telecine`). */
 export const SCAN_FILM_FEATURE = 'video_inverse_telecine';
@@ -71,6 +238,7 @@ const SCAN_CHOICES: ReadonlySet<string> = new Set([
 export function scanChoice(settings: Pick<UiSettings, 'step_stages'>): ScanChoice {
   const stored = (settings.step_stages ?? []).find((selection) => selection.step === SCAN_STEP);
   if (!stored) return 'auto';
+  if (!stored.params?.mode && !stored.params?.parity) return 'auto';
   const stored_mode = stored.params?.mode;
   const mode =
     stored_mode === 'field' || stored_mode === 'film' || stored_mode === 'detect'
@@ -94,6 +262,14 @@ export function scanApplies(choice: ScanChoice, fieldOrder: string | undefined):
   // Film and the scan check run whatever the file says.
   if (choice === 'film:auto' || choice === 'detect:auto') return true;
   return !(choice.endsWith(':auto') && fieldOrder === 'progressive');
+}
+
+/** True when this clip will be deinterlaced: explicit `scanApplies`, or Automatic on an interlaced clip. */
+export function deinterlaceApplies(choice: ScanChoice, fieldOrder: string | undefined): boolean {
+  return (
+    scanApplies(choice, fieldOrder) ||
+    (choice === 'auto' && (fieldOrder === 'tff' || fieldOrder === 'bff'))
+  );
 }
 
 /**
@@ -127,10 +303,16 @@ export function formatRate(fps: number): string {
 }
 
 /** The plan line's name of the step; without a known rate a doubled rate reads `2×`. */
-export function deinterlaceName(choice: ScanChoice, fps: number | undefined): string {
-  if (choice === 'film:auto') return 'Inverse telecine';
-  if (!choice.startsWith('field:')) return 'Deinterlace';
-  return fps && fps > 0 ? `Deinterlace to ${formatRate(fps * 2)} fps` : 'Deinterlace 2×';
+export function deinterlaceName(
+  choice: ScanChoice,
+  fps: number | undefined,
+  tr: Translator = translate,
+): string {
+  if (choice === 'film:auto') return tr('enhance.stepRows.inverseTelecine');
+  if (!choice.startsWith('field:')) return tr('modelCatalog.step.deinterlace');
+  return fps && fps > 0
+    ? tr('enhance.stepRows.deinterlaceToFps', { fps: formatRate(fps * 2) })
+    : tr('enhance.stepRows.deinterlace2x');
 }
 
 export interface ScanOption {
@@ -144,21 +326,25 @@ export function scanOptions(
   fps: number,
   choice: ScanChoice,
   features: readonly string[] = [],
+  tr: Translator = translate,
 ): ScanOption[] {
   const known = fps > 0;
   const at = (rate: number) => (known ? ` · ${formatRate(rate)} fps` : '');
   const options: ScanOption[] = [
     {
       value: 'auto',
-      label: fieldOrder === 'tff' || fieldOrder === 'bff' ? 'Automatic · interlaced' : 'Automatic',
+      label:
+        fieldOrder === 'tff' || fieldOrder === 'bff'
+          ? tr('enhance.stepRows.scan.autoInterlaced')
+          : tr('settings.general.previewPatch.auto'),
       group: '',
     },
     {
       value: 'field:auto',
       label:
         fieldOrder === 'progressive' || !known
-          ? 'Double rate'
-          : `Double rate · ${formatRate(fps * 2)} fps`,
+          ? tr('enhance.stepRows.scan.doubleRate')
+          : tr('enhance.stepRows.scan.doubleRateFps', { fps: formatRate(fps * 2) }),
       group: '',
     },
   ];
@@ -168,28 +354,36 @@ export function scanOptions(
   if ((listed && isFilmRate(fps)) || choice === 'film:auto') {
     options.push({
       value: 'film:auto',
-      label: isFilmRate(fps) ? `Film · ${formatRate((fps * 4) / 5)} fps` : 'Film',
+      label: isFilmRate(fps)
+        ? tr('enhance.stepRows.scan.filmFps', { fps: formatRate((fps * 4) / 5) })
+        : tr('enhance.stepRows.scan.film'),
       group: '',
     });
   }
   if (listed || choice === 'detect:auto') {
-    options.push({ value: 'detect:auto', label: 'Find out when it starts', group: '' });
+    options.push({ value: 'detect:auto', label: tr('enhance.stepRows.scan.findOut'), group: '' });
   }
   for (const [parity, name] of [
-    ['tff', 'Top field first'],
-    ['bff', 'Bottom field first'],
+    ['tff', tr('enhance.stepRows.scan.topFieldFirst')],
+    ['bff', tr('enhance.stepRows.scan.bottomFieldFirst')],
   ] as const) {
     options.push(
       { value: `frame:${parity}`, label: `${name}${at(fps)}`, group: 'hand' },
       {
         value: `field:${parity}`,
-        label: known ? `${name}${at(fps * 2)}` : `${name} · double rate`,
+        label: known
+          ? `${name}${at(fps * 2)}`
+          : tr('enhance.stepRows.scan.parityDoubleRate', { name }),
         group: 'hand',
       },
     );
   }
   if (choice === 'frame:auto') {
-    options.push({ value: choice, label: `Deinterlace${at(fps)}`, group: '' });
+    options.push({
+      value: choice,
+      label: `${tr('modelCatalog.step.deinterlace')}${at(fps)}`,
+      group: '',
+    });
   }
   return options;
 }
@@ -221,22 +415,24 @@ export function removeFillModel(
  * another photo of the start has: the plan lists the step only for the open photo, and the
  * download is asked once for every painted photo. Undefined when it is not needed.
  */
-export function startRepairStage(o: {
-  model: CatalogModel | undefined;
-  ticked: boolean;
-  /** A photo that Start would send has marks. */
-  startMarked: boolean;
-  plan: readonly PlanStage[];
-}): PlanStage | undefined {
+export function startRepairStage(
+  o: {
+    model: CatalogModel | undefined;
+    ticked: boolean;
+    /** A photo that Start would send has marks. */
+    startMarked: boolean;
+    plan: readonly PlanStage[];
+  },
+  tr: Translator = translate,
+): PlanStage | undefined {
   const { model } = o;
   if (!model || model.installed || !o.ticked || !o.startMarked) return undefined;
   if (o.plan.some((stage) => stage.kind === REPAIR_STEP)) return undefined;
-  const step = STEPS.find((candidate) => candidate.id === REPAIR_STEP);
   return {
     kind: 'repair',
     role: 'step',
     remembered: false,
-    label: step?.label ?? 'Dust & scratches',
+    label: tr('modelCatalog.step.repair'),
     model,
     installed: false,
     canDownload: model.automated_download_allowed,
@@ -263,6 +459,7 @@ export interface SequenceRateOption {
 export function sequenceRateOptions(
   fps: number,
   override: number | null | undefined,
+  tr: Translator = translate,
 ): SequenceRateOption[] {
   const stored = override != null && override > 0 ? override : null;
   const near = (rate: number, other: number) => Math.abs(rate - other) < 0.0005;
@@ -276,8 +473,8 @@ export function sequenceRateOptions(
       value: null,
       label:
         stored === null && fps > 0
-          ? `From the sequence · ${formatRate(fps)} fps`
-          : 'From the sequence',
+          ? tr('enhance.stepRows.sequence.fromSequenceFps', { fps: formatRate(fps) })
+          : tr('enhance.stepRows.sequence.fromSequence'),
     },
     ...rates.map((rate) => ({ value: rate, label: `${formatRate(rate)} fps` })),
   ];

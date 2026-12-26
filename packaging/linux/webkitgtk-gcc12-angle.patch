@@ -1,0 +1,17 @@
+Ubuntu 22.04's GCC 12 evaluates this static_assert inside the discarded branch of
+`if constexpr (kAdditionalFlatResourcesSize > 0)` for resource maps whose additional size is
+0, and stops the build; GCC 13 and Clang do not. In the branch that is taken,
+kAdditionalFlatResourcesSize > 0 already holds, so the assertion is unchanged there. Drop this
+patch when the build compiler is GCC 13 or newer (that would also raise the libstdc++ floor
+of the AppImage).
+--- a/Source/ThirdParty/ANGLE/src/libANGLE/ResourceMap.h
++++ b/Source/ThirdParty/ANGLE/src/libANGLE/ResourceMap.h
+@@ -460,7 +460,7 @@
+     {
+         // This should only possible when lock is needed. Otherwise we could just grow
+         // mFlatResources.
+-        static_assert(kNeedsLock);
++        static_assert(kNeedsLock || kAdditionalFlatResourcesSize == 0);
+         if (handle < kLocklessFlatResourcesLimit)
+         {
+             ResourceType **additionalResources =

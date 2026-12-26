@@ -222,6 +222,32 @@ describe('AdvancedSettings for Edit', () => {
     );
   });
 
+  it('tells a Mac which parts Automatic puts on the GPU, by model family, and offers no size unlock there', async () => {
+    const klein = models.find((model) => model.family === 'flux2-klein-4b')!;
+    await open({ device_id: 'mps' }, macCaps, vi.fn(), vi.fn(), {
+      features: EXPERT_FEATURES,
+      model: klein,
+    });
+    await fireEvent.click(screen.getByRole('button', { name: /^Expert/ }));
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('Reads your prompt. Automatic uses the GPU when it fits in free memory');
+    expect(text).toContain('Encodes the photo and decodes the result. Automatic uses the GPU');
+    expect(text).not.toContain('Automatic keeps it on the CPU');
+    expect(text).not.toContain('Expert unlocks larger sizes');
+
+    cleanup();
+    await open({ device_id: 'mps' }, macCaps, vi.fn(), vi.fn(), {
+      features: EXPERT_FEATURES,
+      model: qwenQ3,
+    });
+    await fireEvent.click(screen.getByRole('button', { name: /^Expert/ }));
+    expect(document.body.textContent).toContain('Automatic keeps it on the CPU to save memory');
+
+    cleanup();
+    await open({ device_id: 'cuda:0' }, cudaCaps, vi.fn(), vi.fn(), { features: EXPERT_FEATURES });
+    expect(document.body.textContent).toContain('Expert unlocks larger sizes');
+  });
+
   it('shows all five Expert controls on CUDA and omits GPU memory and ticks on a Mac', async () => {
     await open({ device_id: 'cuda:0' }, cudaCaps, vi.fn(), vi.fn(), {
       features: EXPERT_FEATURES,

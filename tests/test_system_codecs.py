@@ -175,6 +175,13 @@ def test_helper_identifies_itself(helper):
     assert helper.name == "macOS system codecs"
 
 
+def test_macos_helper_probes_actual_video_encoder(helper):
+    assert helper.version >= 3
+    assert helper.can_encode("h264", 320, 240, fps=30)
+    assert helper.can_encode("hevc", 320, 240, fps=30)
+    assert not helper.can_encode("h264", 0, 0, fps=30)
+
+
 @pytest.mark.parametrize(
     ("codec", "container", "profile", "pixel_format"),
     [
@@ -834,10 +841,21 @@ def packet_bytes(path: Path, kind: str) -> list[bytes]:
 
 
 def stream_seconds(stream) -> float:
-    return float(stream.duration * stream.time_base)
+    if stream.duration is not None:
+        return float(stream.duration * stream.time_base)
+    # Matroska keeps no per-stream duration: the last packet's end is the track's length.
+    container = stream.container
+    container.seek(0)
+    ends = [
+        float((packet.pts + (packet.duration or 0)) * packet.time_base)
+        for packet in container.demux(stream)
+        if packet.pts is not None
+    ]
+    start = float(stream.start_time * stream.time_base) if stream.start_time else 0.0
+    return max(ends, default=0.0) - start
 
 
-@pytest.mark.parametrize("container", ["mp4", "mov"])
+@pytest.mark.parametrize("container", ["mp4", "mov", "mkv"])
 @pytest.mark.parametrize("stopped", [False, True])
 def test_remux_copies_streams_the_runtime_cannot_decode(tmp_path, runtime, container, stopped):
     from test_video_timing import ffmpeg
@@ -878,7 +896,10 @@ def test_remux_copies_streams_the_runtime_cannot_decode(tmp_path, runtime, conta
         video_seconds = stream_seconds(result.streams.video[0])
         assert video_seconds == pytest.approx(1.2, abs=0.01)
         # A stop cuts copied audio inside its last packet; a whole clip keeps that packet.
-        tolerance = 0.002 if stopped else 1024 / 48000 + 0.002
+        # Matroska stores no shortened duration for a copied AAC block, so there the
+        # stopped clip's sound may run up to one packet past the picture as well.
+        exact = stopped and not (container == "mkv" and copied)
+        tolerance = 0.002 if exact else 1024 / 48000 + 0.002
         assert stream_seconds(result.streams.audio[0]) == pytest.approx(
             video_seconds, abs=tolerance
         )
@@ -938,8 +959,15 @@ def test_system_export_keeps_the_soundtrack_as_the_worker_runs_it(
     info = bridge.system.probe(output)
     # Apple players refuse HEVC tagged hev1, the tag a remux from a codec context writes.
     assert info["video"]["codec"] == fourcc
-    # AAC is copied; FLAC is copied into MP4, and QuickTime, which cannot hold it, gets PCM.
-    expected = "aac" if sound == "aac" else "lpcm" if container == "mov" else "flac"
+    # AAC is copied unchanged; FLAC (from a system-decoded source) goes to the helper's
+    # AAC encoder via ``mux`` instead of being remuxed as FLAC-in-MP4 or LPCM-in-MOV.
+    expected = (
+        "aac"
+        if sound == "aac" or bridge.system.muxes_soundtracks
+        else "lpcm"
+        if container == "mov"
+        else "flac"
+    )
     assert info["audio"]["codec"] == expected and info["audio"]["decodable"]
     video_end = float(frames[-1].timestamp + frames[-1].duration - frames[0].timestamp)
     with av.open(output) as result:
@@ -1672,18 +1700,11 @@ def test_plan_matches_route(request, tmp_path, runtime, audio, route, container)
     source = tone_source(tmp_path, audio)
     warnings: list[str] = []
     output = route_export(request, tmp_path, route, container, source, warnings)
-    # Only a track no program of the route can keep is left out: without a converter,
-    # Matroska refuses AAC by its MP4 tag, and the system codecs cannot read Matroska.
-    lost = not aac_decodable(source) and (
-        (route == "bundled" and audio == "aac-mp4" and container == "mkv")
-        or (route in {"stream-cli", "master-system"} and audio == "aac-mkv")
-    )
+    # Native MP4/MOV audio (including AAC from Matroska) now travels unchanged across
+    # bundled, streamed-system, master-system, and user-FFmpeg routes without a decoder.
     tracks = audio_tracks(output)
-    if lost:
-        assert tracks == [] and warned_no_sound(warnings)
-    else:
-        assert [rate for _, rate in tracks] == [44100], tracks
-        assert not warned_no_sound(warnings)
+    assert [rate for _, rate in tracks] == [44100], tracks
+    assert not warned_no_sound(warnings)
 
 
 @pytest.mark.parametrize(("kind", "trimmed"), [("user", False), ("system", True)])
@@ -1900,6 +1921,57 @@ def test_master_audio_trims_samples_before_video_start(tmp_path):
     assert not empty_wav.exists()
 
 
+def _clicked_flac(path: Path, *, click_seconds: float, seconds: float = 2.0, rate=48000) -> Path:
+    """Matroska with FLAC audio in 4608-sample blocks (96 ms) and one click."""
+    with av.open(str(path), "w", format="matroska") as container:
+        audio = container.add_stream("flac", rate=rate)
+        audio.layout = "mono"
+        block = 4608
+        total = int(seconds * rate)
+        samples = np.zeros(total, dtype=np.int16)
+        start = int(click_seconds * rate)
+        samples[start : start + rate // 50] = 20000
+        for offset in range(0, total, block):
+            chunk = samples[offset : offset + block]
+            frame = av.AudioFrame.from_ndarray(chunk.reshape(1, -1), format="s16", layout="mono")
+            frame.sample_rate = rate
+            frame.pts = offset
+            frame.time_base = Fraction(1, rate)
+            for packet in audio.encode(frame):
+                container.mux(packet)
+        for packet in audio.encode():
+            container.mux(packet)
+    return path
+
+
+@pytest.mark.parametrize("start_seconds", [0.28, 0.44])
+def test_trimmed_master_audio_keeps_lip_sync_inside_a_long_block(tmp_path, start_seconds):
+    """A trim start inside a 96 ms FLAC block: the block's part before the start is
+    dropped, not played at the start, so the sound is not late (bug hunt V2)."""
+    import wave
+
+    from localsr.core.video_io import _remux_source_streams, _write_timing_stand_in
+
+    rate = 48000
+    source = _clicked_flac(tmp_path / "source.mkv", click_seconds=1.0)
+    timing = tmp_path / "timing.mkv"
+    _write_timing_stand_in(timing, [(0, 40), (1000, 40)])
+    tracks = tmp_path / "tracks.mkv"
+    assert _remux_source_streams(
+        timing,
+        source,
+        tracks,
+        container_format="mkv",
+        source_start_seconds=start_seconds,
+    )
+    wav = SystemCodecs._master_audio(tracks, tmp_path / "audio.wav", None)
+    assert wav is not None
+    with wave.open(str(wav), "rb") as reader:
+        pcm = np.frombuffer(reader.readframes(reader.getnframes()), dtype=np.int16)
+    onset = int(np.flatnonzero(np.abs(pcm) > 1000)[0])
+    assert onset / rate == pytest.approx(1.0 - start_seconds, abs=0.002)
+
+
 def test_anamorphic_sar_is_preserved_across_system_probe_decode_and_export(
     tmp_path, bridge, runtime
 ):
@@ -2091,14 +2163,1095 @@ def test_system_route_keeps_multiple_audio_tracks(tmp_path, bridge, runtime):
         threading.Event(),
     )
     assert [rate for _, rate in audio_tracks(trimmed_out)] == [44100, 48000]
-    if runtime == "installed":
-        peaks = []
-        for audio_index in range(2):
-            with av.open(str(trimmed_out)) as check:
-                stream = check.streams.audio[audio_index]
-                chunks = [f.to_ndarray().ravel() for f in check.decode(stream)]
-                signal = np.concatenate(chunks)
-                freqs = np.fft.rfftfreq(len(signal), d=1.0 / int(stream.rate))
-                peaks.append(float(freqs[int(np.argmax(np.abs(np.fft.rfft(signal))))]))
-        assert peaks[0] == pytest.approx(800.0, abs=25.0)
-        assert peaks[1] == pytest.approx(300.0, abs=25.0)
+    # The real release PyAV has no AAC decoder. Decode the two soundtracks
+    # via the system helper in that case, and verify their frequencies just as
+    # on the development runtime (including the simulated missing-decoder case).
+    check_path = trimmed_out
+    if "aac" not in av.codecs_available:
+        check_path = tmp_path / "trimmed_audio.mkv"
+        bridge.system.convert_source(str(trimmed_out), check_path, video=False)
+    peaks = []
+    for audio_index in range(2):
+        with av.open(str(check_path)) as check:
+            stream = check.streams.audio[audio_index]
+            chunks = [f.to_ndarray().ravel() for f in check.decode(stream)]
+            signal = np.concatenate(chunks)
+            freqs = np.fft.rfftfreq(len(signal), d=1.0 / int(stream.rate))
+            peaks.append(float(freqs[int(np.argmax(np.abs(np.fft.rfft(signal))))]))
+    assert peaks[0] == pytest.approx(800.0, abs=25.0)
+    assert peaks[1] == pytest.approx(300.0, abs=25.0)
+
+
+def _ffprobe_json(path: Path) -> dict:
+    import json
+
+    binary = shutil.which("ffprobe")
+    if binary is None:
+        pytest.skip("needs ffprobe to inspect exported stream metadata")
+    raw = subprocess.check_output(
+        [
+            binary,
+            "-v",
+            "error",
+            "-show_format",
+            "-show_streams",
+            "-of",
+            "json",
+            str(path),
+        ],
+        text=True,
+    )
+    return json.loads(raw)
+
+
+def _ffprobe_stream(path: Path, codec_type: str) -> dict:
+    info = _ffprobe_json(path)
+    for stream in info["streams"]:
+        if stream.get("codec_type") == codec_type:
+            return stream
+    raise AssertionError(f"Missing {codec_type} stream in {path}: {info}")
+
+
+def test_system_hevc_preserves_sd_bt601_and_hd_bt709_colour_tags(tmp_path, bridge):
+    """NTSC-tagged, PAL-tagged, and untagged SD sources exported through macOS system
+    HEVC keep BT.601 matrix and SMPTE-C/EBU primaries with a valid transfer tag, while
+    HD/BT.709 sources keep BT.709 tags. A partial-unknown transfer (gamma28) still keeps
+    the primaries and matrix tags that AVFoundation knows instead of dropping all three."""
+    import threading
+    from types import SimpleNamespace
+
+    from test_video_timing import IdentityEngine, ffmpeg
+
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    sources: list[tuple[str, list[str], set[str], set[str], set[str] | None]] = [
+        (
+            "ntsc",
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "smptebars=size=320x240:rate=24:duration=0.25",
+                "-c:v",
+                "ffv1",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_primaries",
+                "smpte170m",
+                "-color_trc",
+                "smpte170m",
+                "-colorspace",
+                "smpte170m",
+                "-color_range",
+                "tv",
+            ],
+            {"smpte170m", "bt470bg"},
+            {"smpte170m"},
+            {"smpte170m", "bt709"},
+        ),
+        (
+            "pal_bt601",
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "smptebars=size=320x240:rate=24:duration=0.25",
+                "-c:v",
+                "ffv1",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_primaries",
+                "bt470bg",
+                "-color_trc",
+                "smpte170m",
+                "-colorspace",
+                "bt470bg",
+                "-color_range",
+                "tv",
+            ],
+            {"smpte170m", "bt470bg"},
+            {"bt470bg"},
+            {"smpte170m", "bt709"},
+        ),
+        (
+            "pal_gamma28",
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "smptebars=size=320x240:rate=24:duration=0.25",
+                "-c:v",
+                "ffv1",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_primaries",
+                "bt470bg",
+                "-color_trc",
+                "gamma28",
+                "-colorspace",
+                "bt470bg",
+                "-color_range",
+                "tv",
+            ],
+            {"smpte170m", "bt470bg"},
+            {"bt470bg"},
+            None,
+        ),
+        (
+            "sd_untagged",
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "smptebars=size=320x240:rate=24:duration=0.25",
+                "-c:v",
+                "ffv1",
+                "-pix_fmt",
+                "yuv420p",
+            ],
+            {"smpte170m", "bt470bg"},
+            {"smpte170m", "bt470bg"},
+            {"smpte170m", "bt709"},
+        ),
+        (
+            "hd_bt709",
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "smptebars=size=1280x720:rate=24:duration=0.25",
+                "-vf",
+                "scale=out_color_matrix=bt709:out_range=tv",
+                "-c:v",
+                "ffv1",
+                "-pix_fmt",
+                "yuv420p",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-colorspace",
+                "bt709",
+                "-color_range",
+                "tv",
+            ],
+            {"bt709"},
+            {"bt709"},
+            {"bt709"},
+        ),
+    ]
+
+    for label, ff_args, expected_matrix, expected_primaries, expected_transfer in sources:
+        src = tmp_path / f"{label}.mkv"
+        ffmpeg(*ff_args, src)
+        dst = tmp_path / f"{label}_hevc.mp4"
+        run_video_job(
+            VideoJobConfig(
+                str(src),
+                "test",
+                str(dst),
+                SimpleNamespace(scale=1),
+                "cpu",
+                "fp32",
+                512,
+                0,
+                False,
+                container="mp4",
+                video_codec="hevc",
+                external_ffmpeg=bridge,
+                temporary_directory=str(tmp_path),
+            ),
+            IdentityEngine(),
+            threading.Event(),
+        )
+        video = _ffprobe_stream(dst, "video")
+        assert video.get("color_space") in expected_matrix, f"{label}: {video}"
+        assert video.get("color_primaries") in expected_primaries, f"{label}: {video}"
+        if expected_transfer is not None:
+            assert video.get("color_transfer") in expected_transfer, f"{label}: {video}"
+            assert video.get("color_transfer") not in (None, "", "unknown"), f"{label}: {video}"
+        assert video.get("color_range") == "tv", f"{label}: {video}"
+
+    # Also check 8-bit H.264 (streamed), 8-bit HEVC section (FFV1 master -> transcode_output),
+    # and ProRes 422 MOV on NTSC SD.
+    ntsc_src = tmp_path / "ntsc.mkv"
+    extra_routes: list[tuple[str, str, str, dict]] = [
+        ("ntsc_h264", "h264", "mp4", {}),
+        ("ntsc_hevc_section", "hevc", "mp4", {"start_frame": 0, "end_frame": 4}),
+    ]
+    if bridge.system.can_encode("prores", 320, 240, fps=24.0):
+        extra_routes.append(("ntsc_prores", "prores", "mov", {}))
+    for label, codec, container, extra in extra_routes:
+        dst = tmp_path / f"{label}.{container}"
+        run_video_job(
+            VideoJobConfig(
+                str(ntsc_src),
+                "test",
+                str(dst),
+                SimpleNamespace(scale=1),
+                "cpu",
+                "fp32",
+                512,
+                0,
+                False,
+                container=container,
+                video_codec=codec,
+                external_ffmpeg=bridge,
+                temporary_directory=str(tmp_path),
+                **extra,
+            ),
+            IdentityEngine(),
+            threading.Event(),
+        )
+        video = _ffprobe_stream(dst, "video")
+        assert video.get("color_space") in {"smpte170m", "bt470bg"}, f"{label}: {video}"
+        assert video.get("color_primaries") == "smpte170m", f"{label}: {video}"
+        assert video.get("color_transfer") in {"smpte170m", "bt709"}, f"{label}: {video}"
+        if codec != "prores":
+            assert video.get("color_range") == "tv", f"{label}: {video}"
+
+
+def test_system_export_handles_hires_88200_and_96000_audio(tmp_path, bridge):
+    """88.2 kHz and 96 kHz sources export through macOS ProRes HQ MOV and 10-bit HEVC
+    as 48 kHz AAC matching the 48 kHz control's duration, while rates <= 48 kHz stay
+    unchanged. The helper itself also resamples a >48 kHz WAV passed directly."""
+    import threading
+    import wave
+    from types import SimpleNamespace
+
+    from test_video_timing import IdentityEngine, ffmpeg
+
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    clips: dict[int, Path] = {}
+    for rate in (48000, 88200, 96000, 44100):
+        src = tmp_path / f"pcm_{rate}.mov"
+        ffmpeg(
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=96x64:r=24:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:sample_rate={rate}:duration=1",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "pcm_s24le",
+            src,
+        )
+        clips[rate] = src
+
+    routes: list[tuple[str, str, int]] = [("hevc", "mp4", 10)]
+    if bridge.system.can_encode("prores_hq", 96, 64, fps=24.0):
+        routes.append(("prores_hq", "mov", 10))
+
+    for codec, container, bit_depth in routes:
+        control_dst = tmp_path / f"out_{codec}_48000.{container}"
+        run_video_job(
+            VideoJobConfig(
+                str(clips[48000]),
+                "test",
+                str(control_dst),
+                SimpleNamespace(scale=1),
+                "cpu",
+                "fp32",
+                64,
+                0,
+                False,
+                container=container,
+                video_codec=codec,
+                video_bit_depth=bit_depth,
+                external_ffmpeg=bridge,
+                temporary_directory=str(tmp_path),
+            ),
+            IdentityEngine(),
+            threading.Event(),
+        )
+        control_audio = _ffprobe_stream(control_dst, "audio")
+        expected_codec = "pcm_s24le" if container == "mov" else "aac"
+        assert control_audio["codec_name"] == expected_codec
+        assert int(control_audio["sample_rate"]) == 48000
+        control_duration = float(control_audio["duration"])
+
+        for rate in (88200, 96000):
+            dst = tmp_path / f"out_{codec}_{rate}.{container}"
+            run_video_job(
+                VideoJobConfig(
+                    str(clips[rate]),
+                    "test",
+                    str(dst),
+                    SimpleNamespace(scale=1),
+                    "cpu",
+                    "fp32",
+                    64,
+                    0,
+                    False,
+                    container=container,
+                    video_codec=codec,
+                    video_bit_depth=bit_depth,
+                    external_ffmpeg=bridge,
+                    temporary_directory=str(tmp_path),
+                ),
+                IdentityEngine(),
+                threading.Event(),
+            )
+            audio = _ffprobe_stream(dst, "audio")
+            assert audio["codec_name"] == expected_codec, f"{codec} {rate}: {audio}"
+            expected_hires_rate = rate if container == "mov" else 48000
+            assert int(audio["sample_rate"]) == expected_hires_rate, f"{codec} {rate}: {audio}"
+            assert float(audio["duration"]) == pytest.approx(control_duration, abs=0.05), (
+                f"{codec} {rate}: got {audio['duration']} vs control {control_duration}"
+            )
+
+        # Confirm <=48 kHz (44.1 kHz) stays unchanged through the same route.
+        dst_441 = tmp_path / f"out_{codec}_44100.{container}"
+        run_video_job(
+            VideoJobConfig(
+                str(clips[44100]),
+                "test",
+                str(dst_441),
+                SimpleNamespace(scale=1),
+                "cpu",
+                "fp32",
+                64,
+                0,
+                False,
+                container=container,
+                video_codec=codec,
+                video_bit_depth=bit_depth,
+                external_ffmpeg=bridge,
+                temporary_directory=str(tmp_path),
+            ),
+            IdentityEngine(),
+            threading.Event(),
+        )
+        audio_441 = _ffprobe_stream(dst_441, "audio")
+        assert audio_441["codec_name"] == expected_codec
+        assert int(audio_441["sample_rate"]) == 44100
+
+    # Direct WAV extraction clamps >48 kHz to 48 kHz and leaves <=48 kHz unchanged.
+    for rate, expected_rate in ((96000, 48000), (88200, 48000), (48000, 48000), (44100, 44100)):
+        wav = SystemCodecs._master_audio(clips[rate], tmp_path / f"wav_{rate}.wav", None)
+        assert wav is not None
+        with wave.open(str(wav), "rb") as reader:
+            assert reader.getframerate() == expected_rate
+
+    # Even if a raw 96 kHz WAV is fed directly to localsr-media encode, AudioFeeder resamples it.
+    raw_96k_wav = tmp_path / "raw_96k.wav"
+    ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=96000:duration=0.5", raw_96k_wav)
+    direct_out = tmp_path / "direct_96k.mp4"
+    frames = list(decode_timed_frames(str(clips[96000])))[:12]
+    bridge.system.encode_frames(
+        iter(frames),
+        direct_out,
+        video_codec="hevc",
+        container="mp4",
+        crf=18,
+        fps=24.0,
+        audio=raw_96k_wav,
+    )
+    direct_audio = _ffprobe_stream(direct_out, "audio")
+    assert direct_audio["codec_name"] == "aac"
+    assert int(direct_audio["sample_rate"]) == 48000
+
+
+def test_system_audio_validation_fails_before_inference(tmp_path, bridge, monkeypatch):
+    """If the system AAC encoder rejects the soundtrack, the job fails before inference
+    processes a single frame instead of after all frames are upscaled."""
+    import threading
+    from types import SimpleNamespace
+
+    from test_video_timing import IdentityEngine, ffmpeg
+
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    src = tmp_path / "pcm_96k.mov"
+    ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=64x64:r=24:d=0.25",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=96000:duration=0.25",
+        "-c:v",
+        "ffv1",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "pcm_s24le",
+        src,
+    )
+    assert bridge.system.can_encode_audio(96000, 1) is True
+    assert bridge.system.can_encode_audio(88200, 2) is True
+
+    calls = 0
+
+    class CountingEngine(IdentityEngine):
+        def process_frame(self, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return super().process_frame(*args, **kwargs)
+
+    monkeypatch.setattr(SystemCodecs, "can_encode_audio", lambda self, rate, channels=2: False)
+    with pytest.raises(ValueError, match="cannot encode the video's 96000 Hz audio as AAC"):
+        run_video_job(
+            VideoJobConfig(
+                str(src),
+                "test",
+                str(tmp_path / "should_not_exist.mp4"),
+                SimpleNamespace(scale=1),
+                "cpu",
+                "fp32",
+                64,
+                0,
+                False,
+                container="mp4",
+                video_codec="hevc",
+                video_bit_depth=10,
+                external_ffmpeg=bridge,
+                temporary_directory=str(tmp_path),
+            ),
+            CountingEngine(),
+            threading.Event(),
+        )
+    assert calls == 0
+
+
+def test_system_preview_decodes_only_requested_pts_window(tmp_path, helper):
+    from test_video_compare_playback import _make_solid_clip
+
+    # Native H.264 output, via the same hardware encoder used on macOS.
+    clip = _make_solid_clip(tmp_path / "source.webm", width=32, height=32, fps=10, frames=300)
+    output = tmp_path / "source.mp4"
+    encode_video(
+        decode_timed_frames(str(clip)),
+        str(output),
+        fps=10,
+        width=32,
+        height=32,
+        video_codec="h264",
+        container_format="mp4",
+        external_ffmpeg=MediaBridge(system=helper),
+    )
+    intermediate = tmp_path / "window.mkv"
+    helper.convert_source(str(output), intermediate, time_window=(20, 10))
+    # AVAssetReader may return the frame that overlaps the padded start of
+    # the range. The preview decoder discards this single preroll frame.
+    intermediate_frames = list(decode_timed_frames(str(intermediate)))
+    assert 100 <= len(intermediate_frames) <= 101
+    frames = list(decode_timed_frames(str(intermediate), time_window=(20, 10)))
+    assert len(frames) == 100
+    assert float(frames[0].timestamp) == pytest.approx(20, abs=0.002)
+    assert float(frames[-1].timestamp) == pytest.approx(29.9, abs=0.002)
+
+
+@pytest.mark.parametrize(
+    ("codec", "container", "depth", "hdr", "preserve_timing"),
+    [
+        ("hevc", "mp4", 10, "", True),
+        ("hevc", "mp4", 8, "PQ", True),
+        ("hevc", "mp4", 8, "HLG", True),
+        ("prores_hq", "mov", 10, "", True),
+        ("h264", "mp4", 8, "", False),
+        ("h264", "mp4", 8, "", True),
+    ],
+)
+def test_native_extended_stream_matches_master(
+    tmp_path, bridge, monkeypatch, codec, container, depth, hdr, preserve_timing
+):
+    if codec.startswith("prores"):
+        prores_or_skip(bridge.system, 128, 96, fps=25)
+    from test_external_ffmpeg import ffprobe_streams
+
+    from localsr.core import video_io
+    from localsr.core.sdr_to_hdr import ContentLight, HdrMetadata
+    from localsr.core.video_io import TimedVideoFrame
+
+    frames = []
+    for i, stamp in enumerate((0, 40, 120, 160)):
+        rgb = np.broadcast_to(
+            np.linspace(0.1, 0.7, 128, dtype=np.float32)[None, :, None], (96, 128, 3)
+        ).copy()
+        rgb[:, :, i % 3] += 0.1
+        frames.append(
+            TimedVideoFrame(
+                i,
+                rgb,
+                Fraction(200 + stamp, 1000),
+                Fraction(40 if i != 1 else 80, 1000),
+                Fraction(1, 1000),
+            )
+        )
+    metadata = HdrMetadata(ContentLight(max_cll=600, max_fall=120), light_known_upfront=True)
+    options = dict(
+        fps=25,
+        width=128,
+        height=96,
+        video_codec=codec,
+        container_format=container,
+        video_bit_depth=depth,
+        hdr_format=hdr,
+        hdr_metadata=metadata if hdr == "PQ" else None,
+        preserve_timing=preserve_timing,
+        external_ffmpeg=bridge,
+    )
+    master = tmp_path / f"master.{container}"
+    stream = tmp_path / f"stream.{container}"
+    encode_video(iter(frames), str(master), **options)
+
+    def reject_master(*args, **kwargs):
+        pytest.fail("compatible native export wrote an FFV1 master")
+
+    monkeypatch.setattr(video_io, "_master_export", reject_master)
+    encode_video(iter(frames), str(stream), stream_to_system=True, whole_clip=False, **options)
+    tags = ("pix_fmt", "color_range", "color_space", "color_transfer", "color_primaries")
+    master_video, stream_video = (ffprobe_streams(path)[0] for path in (master, stream))
+    assert {tag: master_video.get(tag) for tag in tags} == {
+        tag: stream_video.get(tag) for tag in tags
+    }
+    assert master_video["nb_frames"] == stream_video["nb_frames"] == "4"
+
+    def read(path):
+        decoded = tmp_path / f"{path.stem}-decoded.mkv"
+        bridge.system.convert_source(str(path), decoded, audio=False)
+        with av.open(str(decoded)) as source:
+            return [
+                (float(frame.pts * frame.time_base), frame.to_ndarray(format="rgb48le"))
+                for frame in source.decode(video=0)
+            ]
+
+    old, new = read(master), read(stream)
+    assert [pts for pts, _ in old] == pytest.approx([pts for pts, _ in new], abs=0.002)
+    for (_, expected), (_, actual) in zip(old, new, strict=True):
+        assert np.abs(expected.astype(float) - actual).mean() / 65535 < 0.015
+
+
+@pytest.mark.parametrize(
+    ("container", "levels"),
+    [
+        ("mp4", [(200, 100), (620, 150), (300, 90)]),
+        ("mov", [(9000, 4000), (12345, 6789), (100, 90)]),
+        ("mp4", [(0, 0), (0, 0)]),
+    ],
+)
+def test_native_late_measured_pq_stream_matches_master(
+    tmp_path, bridge, monkeypatch, container, levels
+):
+    """SDR-to-PQ MaxCLL/MaxFALL measured while rendering: the native stream route must
+    write the same content light level (or none) as the native master route."""
+    import json
+
+    from test_external_ffmpeg import _late_light_frames
+
+    from localsr.core import video_io
+
+    if shutil.which("ffprobe") is None:
+        pytest.skip("needs ffprobe to read the static HDR metadata")
+    options = dict(
+        fps=25,
+        width=128,
+        height=96,
+        video_codec="hevc",
+        container_format=container,
+        hdr_format="PQ",
+        external_ffmpeg=bridge,
+    )
+    master = tmp_path / f"master.{container}"
+    stream = tmp_path / f"stream.{container}"
+    frames, metadata = _late_light_frames(levels)
+    encode_video(frames, str(master), hdr_metadata=metadata, **options)
+
+    def reject_master(*args, **kwargs):
+        pytest.fail("a late-measured native PQ export wrote an FFV1 master")
+
+    monkeypatch.setattr(video_io, "_master_export", reject_master)
+    frames, metadata = _late_light_frames(levels)
+    encode_video(frames, str(stream), hdr_metadata=metadata, stream_to_system=True, **options)
+
+    def probe(path, *arguments):
+        return json.loads(
+            subprocess.run(
+                ["ffprobe", "-v", "error", *arguments, "-of", "json", str(path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+        )
+
+    def static_metadata(path):
+        stream_info = probe(path, "-show_streams")["streams"][0]
+        frames_info = probe(path, "-show_frames", "-show_entries", "frame_side_data")["frames"]
+        return stream_info.get("side_data_list"), [
+            frame.get("side_data_list") for frame in frames_info
+        ]
+
+    assert static_metadata(master) == static_metadata(stream)
+    side_data = {
+        item["side_data_type"]: item
+        for item in probe(stream, "-show_streams")["streams"][0]["side_data_list"]
+    }
+    expected = (max(c for c, _ in levels), max(f for _, f in levels))
+    if expected[0]:
+        light = side_data["Content light level metadata"]
+        assert (light["max_content"], light["max_average"]) == expected
+    else:
+        assert "Content light level metadata" not in side_data
+    assert "Mastering display metadata" in side_data
+    packet_fields = "packet=pts,dts,duration,size,flags"
+    assert probe(master, "-show_packets", "-show_entries", packet_fields) == probe(
+        stream, "-show_packets", "-show_entries", packet_fields
+    )
+
+
+@pytest.mark.parametrize(
+    ("codec", "container", "depth", "hdr", "trim"),
+    [
+        ("hevc", "mp4", 10, "", True),
+        ("h264", "mp4", 8, "", True),
+        ("prores_hq", "mov", 10, "", True),
+        ("hevc", "mov", 8, "PQ", False),
+    ],
+)
+def test_native_stream_with_sound_and_captions_matches_master(
+    tmp_path, bridge, monkeypatch, codec, container, depth, hdr, trim
+):
+    """The native stream route adds the soundtrack after the picture: the same trimmed
+    sound window (sample for sample), captions and picture as the native master route."""
+    import json
+    from dataclasses import replace
+
+    from localsr.core import video_io
+    from localsr.core.sdr_to_hdr import ContentLight, HdrMetadata
+
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("needs ffmpeg to build the source and ffprobe to compare the outputs")
+    if codec.startswith("prores"):
+        prores_or_skip(bridge.system, 128, 96, fps=25)
+    srt = tmp_path / "sub.srt"
+    srt.write_text("1\n00:00:00,120 --> 00:00:01,500\nCaption\n")
+    source = tmp_path / "source.mkv"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=128x96:rate=25:duration=1",
+            "-itsoffset",
+            "0.24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+            "-i",
+            str(srt),
+            "-c:v",
+            "ffv1",
+            "-c:a",
+            "flac",
+            "-c:s",
+            "srt",
+            str(source),
+        ],
+        check=True,
+    )
+    decoded = list(decode_timed_frames(str(source)))
+    selected = decoded[4:16] if trim else decoded
+    if hdr:
+        selected = [replace(frame, rgb=frame.rgb.astype(np.float32) / 255) for frame in selected]
+
+    def frames():
+        light = ContentLight()
+        metadata = HdrMetadata(light) if hdr else None
+
+        def produce():
+            for index, frame in enumerate(selected):
+                light.max_cll = max(light.max_cll, 100 + 10 * index)
+                light.max_fall = max(light.max_fall, 50 + index)
+                yield frame
+
+        return produce(), metadata
+
+    options = dict(
+        fps=25,
+        width=128,
+        height=96,
+        video_codec=codec,
+        container_format=container,
+        video_bit_depth=depth,
+        hdr_format=hdr,
+        audio_source=str(source),
+        external_ffmpeg=bridge,
+        whole_clip=not trim,
+    )
+    master = tmp_path / f"master.{container}"
+    stream = tmp_path / f"stream.{container}"
+    pictures, metadata = frames()
+    encode_video(pictures, str(master), hdr_metadata=metadata, **options)
+
+    def reject_master(*args, **kwargs):
+        pytest.fail("a native export with sound wrote an FFV1 master")
+
+    monkeypatch.setattr(video_io, "_master_export", reject_master)
+    pictures, metadata = frames()
+    encode_video(pictures, str(stream), hdr_metadata=metadata, stream_to_system=True, **options)
+
+    def probe(path, *arguments):
+        return json.loads(
+            subprocess.run(
+                ["ffprobe", "-v", "error", *arguments, "-of", "json", str(path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+        )
+
+    def kinds(path):
+        return [item["codec_type"] for item in probe(path, "-show_streams")["streams"]]
+
+    assert kinds(master) == kinds(stream)
+    assert "audio" in kinds(stream)
+    # Both routes keep the captions as MP4 timed text now (T23).
+    assert "subtitle" in kinds(stream)
+    fields = "packet=pts,dts,duration,size,flags"
+    for selector in ("v", "a"):
+        assert probe(
+            master, "-select_streams", selector, "-show_packets", "-show_entries", fields
+        ) == probe(stream, "-select_streams", selector, "-show_packets", "-show_entries", fields)
+    audio = "-select_streams", "a", "-show_data_hash", "MD5", "-show_packets"
+    assert probe(master, *audio, "-show_entries", "packet=data_hash") == probe(
+        stream, *audio, "-show_entries", "packet=data_hash"
+    )
+
+    def samples(path):
+        with av.open(str(path)) as container_file:
+            return sum(frame.samples for frame in container_file.decode(audio=0))
+
+    assert samples(master) == samples(stream)
+    video_info = ("-select_streams", "v", "-show_streams")
+    assert probe(master, *video_info)["streams"][0].get("side_data_list") == probe(
+        stream, *video_info
+    )["streams"][0].get("side_data_list")
+
+
+def test_native_high_depth_trim_with_sound_keeps_master_audio_window(tmp_path, bridge, monkeypatch):
+    import wave
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("needs ffmpeg to build the source with sound")
+
+    from localsr.core import video_io
+
+    source = tmp_path / "source.mkv"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=128x96:rate=25:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=2",
+            "-c:v",
+            "ffv1",
+            "-c:a",
+            "flac",
+            str(source),
+        ],
+        check=True,
+    )
+    wav = bridge.system.source_audio(source, tmp_path / "whole.wav", None)
+    with wave.open(str(wav), "rb") as audio:
+        assert audio.getnframes() / audio.getframerate() == pytest.approx(2, abs=0.01)
+
+    master_calls = []
+    original = video_io._master_export
+
+    def observe(*args, **kwargs):
+        master_calls.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(video_io, "_master_export", observe)
+    frames = list(decode_timed_frames(str(source)))[4:8]
+    output = tmp_path / "trim.mp4"
+    encode_video(
+        frames,
+        str(output),
+        fps=25,
+        width=128,
+        height=96,
+        video_codec="hevc",
+        video_bit_depth=10,
+        audio_source=str(source),
+        external_ffmpeg=bridge,
+        stream_to_system=True,
+        whole_clip=False,
+    )
+    # The helper adds the trimmed sound after the streamed picture; no master is written.
+    assert master_calls == []
+    with av.open(str(output)) as result:
+        video, audio = result.streams.video[0], result.streams.audio[0]
+        assert float(video.duration * video.time_base) == pytest.approx(0.16, abs=0.002)
+        assert float(audio.duration * audio.time_base) == pytest.approx(0.16, abs=0.03)
+
+
+def test_remux_notes_a_soundtrack_it_has_to_leave_out(tmp_path, monkeypatch):
+    # GUI test R2 B2-03: an MKV export left out an MP4's AAC with no word on screen. The
+    # warning only went to the log; the job's notes now say the video has no sound.
+    from test_video_timing import ffmpeg
+
+    from localsr.core import video_io
+
+    encoded = tmp_path / "encoded.mkv"
+    ffmpeg(
+        "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=25:duration=0.4",
+        "-c:v", "libvpx-vp9", encoded,
+    )  # fmt: skip
+    source = aac_tone(tmp_path / "source.mp4", seconds=0.4)
+    monkeypatch.setattr(video_io, "audio_stream_usable", lambda stream, container: False)
+    notes, warned = [], []
+    assert not video_io._remux_source_streams(
+        encoded,
+        source,
+        tmp_path / "output.mkv",
+        container_format="mkv",
+        warning_callback=warned.append,
+        note_callback=notes.append,
+    )
+    assert len(notes) == 1 and notes[0].startswith("This video's audio uses a format LocalSR")
+    assert warned == notes
+
+
+def surround_flac(path: Path, layout: str, seconds: float = 1.0) -> list[int]:
+    """A FLAC track in ``layout`` with one burst per channel at its own time: 1 kHz, and
+    80 Hz for the LFE, which AAC low-passes. Returns where each burst starts."""
+    channels = len(av.AudioLayout(layout).channels)
+    rate = 48000
+    starts = [2400 + index * 5400 for index in range(channels)]
+    data = np.zeros((channels, int(rate * seconds)), np.int16)
+    for index, start in enumerate(starts):
+        names = [channel.name for channel in av.AudioLayout(layout).channels]
+        frequency = 80 if names[index] == "LFE" else 1000
+        t = np.arange(rate // 25) / rate
+        data[index, start : start + len(t)] = (np.sin(2 * np.pi * frequency * t) * 16000).astype(
+            np.int16
+        )
+    with av.open(str(path), "w", format="matroska") as container:
+        stream = container.add_stream("flac", rate=rate)
+        stream.layout = layout
+        stream.metadata["language"] = "fra"
+        frame = av.AudioFrame.from_ndarray(data, format="s16p", layout=layout)
+        frame.sample_rate = rate
+        frame.pts = 0
+        for packet in stream.encode(frame):
+            container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return starts
+
+
+def burst_channels(path: Path, starts: list[int]) -> tuple[str, list[str]]:
+    """The decoded layout, and for each burst the channel it is loudest on."""
+    with av.open(str(path)) as container:
+        stream = container.streams.audio[0]
+        names = [channel.name for channel in stream.codec_context.layout.channels]
+        pcm = np.concatenate(
+            [
+                frame.to_ndarray().astype(np.float32).reshape(len(names), -1)
+                if frame.format.is_planar
+                else frame.to_ndarray().astype(np.float32).reshape(-1, len(names)).T
+                for frame in container.decode(stream)
+            ],
+            axis=1,
+        )
+        return stream.codec_context.layout.name, [
+            names[int(np.argmax(np.abs(pcm[:, start : start + 3000]).max(axis=1)))]
+            for start in starts
+        ]
+
+
+@pytest.mark.parametrize(("layout", "expected"), [("5.1", "5.1"), ("5.1(side)", "5.1")])
+def test_system_aac_keeps_surround_channels(tmp_path, bridge, layout, expected):
+    """T26: the helper writes 5.1 AAC from LocalSR's 5.1 WAV, each channel in place."""
+    from test_video_delivery import _tiny_rgb_frames
+
+    source = tmp_path / "surround.mkv"
+    starts = surround_flac(source, layout)
+    helper = bridge.system
+    assert helper.can_encode_audio(48000, 6)
+    wav = helper.source_audio(source, tmp_path / "audio.wav", None)
+    output = tmp_path / "out.mp4"
+    helper.encode_frames(
+        iter(_tiny_rgb_frames(count=10, fps=10)),
+        output,
+        video_codec="h264",
+        container="mp4",
+        crf=23,
+        fps=10,
+        audio=wav,
+    )
+    decoded, channels = burst_channels(output, starts)
+    side_to_back = {"SL": "BL", "SR": "BR"}
+    assert decoded == expected
+    assert channels == [
+        side_to_back.get(channel.name, channel.name) for channel in av.AudioLayout(layout).channels
+    ]
+    assert system_codecs.downmix_note(source, helper) is None
+
+
+def test_system_aac_takes_7_1_as_5_1_and_says_so(tmp_path, bridge):
+    # Apple's AAC encoder dropped the rear pair of 7.1 (AAC_7_1_B) or refused it
+    # (MPEG_7_1_C) when lane 499 measured it, so 7.1 goes in as 5.1, with a note.
+    source = tmp_path / "surround.mkv"
+    surround_flac(source, "7.1")
+    helper = bridge.system
+    assert not helper.can_encode_audio(48000, 8)
+    assert helper.wav_layout(48000, 8) == "5.1"
+    assert system_codecs.downmix_note(source, helper) == (
+        "The 8-channel audio was mixed down to 5.1 on this export route."
+    )
+
+
+@pytest.mark.parametrize("layout", ["5.1", "7.1"])
+def test_helper_decode_keeps_surround(tmp_path, bridge, layout):
+    """T26: a source only the helper decodes keeps its channels in LocalSR's lossless copy."""
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("needs ffmpeg to make the AAC source")
+    from test_video_timing import ffmpeg
+
+    lossless = tmp_path / "surround.mkv"
+    starts = surround_flac(lossless, layout)
+    source = tmp_path / "surround.mp4"
+    ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=64x48:rate=10:duration=1",
+        "-i",
+        lossless,
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-c:v",
+        "libx264",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "640k",
+        source,
+    )
+    converted = tmp_path / "converted.mkv"
+    bridge.system.convert_source(str(source), converted, video=False)
+    decoded, channels = burst_channels(converted, starts)
+    assert decoded == layout
+    assert channels == [channel.name for channel in av.AudioLayout(layout).channels]
+
+
+def test_native_picture_route_keeps_surround_and_language(tmp_path, bridge):
+    """T26 + PA-30 through encode_video: a trimmed 10-bit HEVC export (the native picture
+    route) keeps 5.1 and the track's language."""
+    from test_video_timing import ffmpeg
+
+    sound = tmp_path / "sound.mkv"
+    starts = surround_flac(sound, "5.1", seconds=2.0)
+    source = tmp_path / "source.mkv"
+    ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=128x96:rate=25:duration=2",
+        "-i",
+        sound,
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-c:v",
+        "ffv1",
+        "-c:a",
+        "copy",
+        source,
+    )
+    frames = list(decode_timed_frames(str(source)))
+    notes: list[str] = []
+    output = tmp_path / "out.mp4"
+    encode_video(
+        frames,
+        str(output),
+        fps=25,
+        width=128,
+        height=96,
+        video_codec="hevc",
+        video_bit_depth=10,
+        audio_source=str(source),
+        external_ffmpeg=bridge,
+        stream_to_system=True,
+        whole_clip=True,
+        note_callback=notes.append,
+    )
+    with av.open(str(output)) as result:
+        audio = result.streams.audio[0]
+        assert audio.codec_context.name == "aac" and audio.codec_context.channels == 6
+        assert audio.metadata.get("language") == "fra"
+    assert burst_channels(output, starts)[1] == [
+        channel.name for channel in av.AudioLayout("5.1").channels
+    ]
+    assert notes == []
+
+
+def test_macos_stream_export_mixed_aac_and_flac_keeps_aac_and_muxes_flac(tmp_path, bridge, runtime):
+    """W2-S04 / W2-S13 / W2-S15 end-to-end on the real macOS helper (both installed and
+    no-decoders runtimes): Track 0 AAC stays bit-exact (including priming packets) while
+    Track 1 FLAC is encoded to AAC by localsr-media with both languages preserved."""
+    from test_video_timing import ffmpeg
+
+    assert bridge.system.muxes_soundtracks
+    frames = source_frames(make_vfr(tmp_path / "source.mp4"))
+    aac_src = aac_tone(tmp_path / "track0.mp4", seconds=2.5)
+    flac_src = make_tone(tmp_path / "track1.mkv")
+    mixed = tmp_path / "mixed.mkv"
+    ffmpeg(
+        "-i",
+        aac_src,
+        "-i",
+        flac_src,
+        "-map",
+        "0:a:0",
+        "-map",
+        "1:a:0",
+        "-c:a",
+        "copy",
+        "-metadata:s:a:0",
+        "language=eng",
+        "-metadata:s:a:1",
+        "language=deu",
+        mixed,
+    )
+    with av.open(str(mixed)) as src:
+        orig_aac = [bytes(p) for p in src.demux(src.streams.audio[0]) if p.dts is not None]
+
+    output = worker_export(tmp_path, bridge, "hevc", "mp4", mixed, frames)
+    with av.open(output) as result:
+        assert len(result.streams.audio) == 2
+        assert [s.metadata.get("language") for s in result.streams.audio] == ["eng", "deu"]
+        out_aac = [bytes(p) for p in result.demux(result.streams.audio[0]) if p.dts is not None]
+        # Track 0 AAC packets are copied verbatim from source without re-encoding.
+        assert out_aac and out_aac == orig_aac[: len(out_aac)]
+        if result.streams.audio[1].codec_context is not None:
+            assert result.streams.audio[1].codec_context.name == "aac"
+    info = bridge.system.probe(output)
+    assert info["video"]["codec"] == "hvc1"
+    assert info["audio"]["codec"] == "aac" and info["audio"]["decodable"]

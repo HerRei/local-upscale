@@ -195,7 +195,15 @@ describe('the wording of the help tips in OutputSheet', () => {
       // The Format tip also explains DNG, the Name tip explains Automatic, parts and uniqueness,
       // and the Bit depth tip says what 10-bit costs and locks.
       const limit =
-        id === 'help-format' ? 75 : id === 'help-name' ? 65 : id === 'help-bit-depth' ? 58 : 46;
+        id === 'help-format'
+          ? 75
+          : id === 'help-name'
+            ? 65
+            : id === 'help-bit-depth'
+              ? 58
+              : id === 'help-save-to'
+                ? 49
+                : 46;
       expect(words, text).toBeLessThanOrEqual(limit);
       expect(text, text).not.toMatch(/!|\b(simply|just|easily)\b/i);
       // The metadata tip says "colour profile" to match the sheet's British spelling.

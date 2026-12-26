@@ -10,6 +10,7 @@ vi.mock('./lib/api', () => ({
   prepareVideoComparison: vi.fn(),
   cancelVideoComparison: vi.fn(async () => {}),
   listenVideoComparisonProgress: vi.fn(),
+  resolveSequenceProxyUrl: (source: string) => source,
 }));
 let progress: (data: VideoComparisonProgress) => void;
 const unlisten = vi.fn();
@@ -147,7 +148,9 @@ it('cancels preparation without replacing the selection with its late completion
   expect(api.cancelVideoComparison).toHaveBeenCalled();
   work.resolve({ original_url: 'late', enhanced_url: 'late' });
   await waitFor(() =>
-    expect(screen.getByRole('alert').textContent).toContain('Playback conversion cancelled'),
+    expect(screen.getByRole('alert').textContent).toContain(
+      'Stopped making the playback copy. The saved file is not affected.',
+    ),
   );
   expect(view.container.querySelector('video')).toBeNull();
   vi.mocked(api.prepareVideoComparison).mockResolvedValueOnce({
@@ -219,20 +222,58 @@ it('requests the chosen video result and the original by job id', async () => {
   );
 });
 
-it('shows real playback errors in a .viewer-banner.error with a sibling Try again button', async () => {
+it('shows real playback errors in an overlaid InlineMessage with a plain summary and Copy details', async () => {
+  const writeText = vi.fn(async () => undefined);
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText },
+  });
   vi.mocked(api.prepareVideoComparison).mockRejectedValueOnce(new Error('ffmpeg exited 1'));
   const view = show();
   const banner = await waitFor(() => {
-    const el = view.container.querySelector('.viewer-banner.error');
+    const el = view.container.querySelector('.video-comparison-load-error.inline-message');
     if (!el) throw new Error('waiting for banner');
     return el as HTMLElement;
   });
   expect(banner.getAttribute('role')).toBe('alert');
-  const p = banner.querySelector('p');
   const btn = screen.getByRole('button', { name: 'Try again' });
-  expect(p?.textContent).toContain('Completed video comparison is unavailable:');
-  expect(p?.contains(btn)).toBe(false);
-  expect(btn.parentElement).toBe(banner);
+  const copy = screen.getByRole('button', { name: 'Copy details' });
+  expect(banner.textContent).toContain('Completed video comparison is unavailable.');
+  expect(banner.textContent).not.toContain('Error:');
+  expect(banner.textContent).not.toContain('ffmpeg exited 1');
+  expect(banner.contains(btn)).toBe(true);
+  expect(banner.contains(copy)).toBe(true);
+  await fireEvent.click(copy);
+  expect(writeText).toHaveBeenCalledWith(expect.stringContaining('ffmpeg exited 1'));
+});
+
+it('shows a plain summary for source video load errors and keeps the raw Error in Copy details', async () => {
+  const writeText = vi.fn(async () => undefined);
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText },
+  });
+  vi.mocked(api.prepareVideoComparison).mockRejectedValueOnce(
+    new Error('No video playback fixture for this request'),
+  );
+  const view = render(PreviewPane, {
+    selectedMedia: video('a'),
+    resultPreview: '',
+    completedVideoOutput: '',
+    videoResultId: '',
+  });
+  const banner = await waitFor(() => {
+    const el = view.container.querySelector('.video-comparison-load-error.inline-message');
+    if (!el) throw new Error('waiting for banner');
+    return el as HTMLElement;
+  });
+  expect(banner.textContent).toContain('Video playback is unavailable.');
+  expect(banner.textContent).not.toContain('Error:');
+  expect(banner.textContent).not.toContain('No video playback fixture');
+  await fireEvent.click(screen.getByRole('button', { name: 'Copy details' }));
+  expect(writeText).toHaveBeenCalledWith(
+    expect.stringContaining('No video playback fixture for this request'),
+  );
 });
 
 it('does not request video comparison or show a missing-file error for an image sequence folder', async () => {

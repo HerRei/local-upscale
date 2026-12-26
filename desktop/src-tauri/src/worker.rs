@@ -12,7 +12,9 @@ use std::{
 };
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager};
+#[cfg(not(test))]
+use tauri::Manager;
+use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::NotificationExt;
 
 use crate::{
@@ -23,7 +25,7 @@ use crate::{
     state::{emit_state_changed, lock, AppState},
     types::{
         BenchmarkResult, CapabilityInfo, DeviceInfo, EngineInfo, JobStep, RuntimeStatus,
-        StepFilesRun, WorkerEnvelope, PROTOCOL_VERSION,
+        SavingResult, StepFilesRun, WorkerEnvelope, PROTOCOL_VERSION,
     },
 };
 
@@ -34,6 +36,38 @@ fn helper_override_path(value: &std::ffi::OsStr, host_directory: &Path) -> PathB
     } else {
         host_directory.join(path)
     }
+}
+
+/// glibc allocator settings for the engine on Linux. By default glibc hands every large
+/// tensor straight back to the OS and takes it again for the next one, which costs a third
+/// to half of the engine's CPU time in page faults. These keep the memory while a job runs
+/// (no mmap'd chunks, no trimming, a 256 MiB top pad, one arena because inference runs on
+/// a worker thread); the engine returns it with `malloc_trim` when a job ends. They use
+/// `GLIBC_TUNABLES`, which glibc 2.26 and later reads for all four settings:
+/// https://sourceware.org/glibc/manual/html_node/Memory-Allocation-Tunables.html
+/// The legacy `MALLOC_*_` variables do not cover the arena limit under the same name on
+/// every version and are not set here. Nothing is returned when the user set
+/// `GLIBC_TUNABLES` or any `MALLOC_*` variable: their own tuning wins. Not OS-gated so
+/// every platform's tests cover it; the caller applies it on Linux only.
+pub(crate) fn linux_allocator_environment<I, K, V>(
+    environment: I,
+) -> Option<(&'static str, &'static str)>
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<std::ffi::OsStr>,
+    V: AsRef<std::ffi::OsStr>,
+{
+    let user_tuned = environment.into_iter().any(|(name, value)| {
+        let name = name.as_ref().to_string_lossy();
+        (name == "GLIBC_TUNABLES" || name.starts_with("MALLOC_")) && !value.as_ref().is_empty()
+    });
+    if user_tuned {
+        return None;
+    }
+    Some((
+        "GLIBC_TUNABLES",
+        "glibc.malloc.mmap_max=0:glibc.malloc.trim_threshold=68719476736:glibc.malloc.top_pad=268435456:glibc.malloc.arena_max=1",
+    ))
 }
 
 /// The environment of an engine process: helper paths from LocalSR's own environment, the
@@ -53,7 +87,29 @@ pub(crate) fn set_helper_overrides(command: &mut Command) -> std::io::Result<()>
     for (name, folder) in crate::portable_copy::engine_environment(copy, user_set) {
         command.env(name, folder);
     }
+    if cfg!(target_os = "linux") {
+        if let Some((name, value)) = linux_allocator_environment(env::vars_os()) {
+            command.env(name, value);
+        }
+    }
     Ok(())
+}
+
+/// Labs preferences apply to the next engine process. An explicit environment override
+/// wins so the coordinator can select a specific adapter/backend for measurement.
+fn set_hardware_video_environment(
+    command: &mut Command,
+    settings: &crate::types::UiSettings,
+    user_set: impl Fn(&str) -> bool,
+) {
+    for (name, enabled) in [
+        ("LOCALSR_HW_AV1_ENCODE", settings.hardware_video_encode),
+        ("LOCALSR_HW_DECODE", settings.hardware_video_decode),
+    ] {
+        if enabled && !user_set(name) {
+            command.env(name, "auto");
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,6 +146,32 @@ impl VerifiedRun {
     }
 }
 
+/// Which sampler an event goes through; a held event waits per sampler, latest wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sampler {
+    Progress,
+    Tile,
+    BenchmarkTile,
+    VideoStarted,
+    VideoPreview,
+    VideoProgress,
+    BenchmarkProgress,
+}
+
+/// What happens to an engine event on its way to the window.
+#[derive(Debug, PartialEq, Eq)]
+enum Pass {
+    Now,
+    /// Sampled out for now: kept as the newest of its kind until `Instant`.
+    Hold(Sampler, Instant),
+    Drop,
+}
+
+/// Thins the engine's high-frequency events to what the window can show: each kind at most
+/// once per interval, the newest value winning. An event held back goes out when its
+/// interval ends (`take_due`) unless a newer one of its kind replaces it; a tile reset, a
+/// stage or a job starting or ending sends the held ones first (`keeps_held`), so none
+/// arrives after it and a job's last progress is never lost.
 #[derive(Default)]
 struct WorkerEventGate {
     job_id: String,
@@ -100,10 +182,18 @@ struct WorkerEventGate {
     last_video_progress: Option<Instant>,
     last_video_preview: Option<Instant>,
     last_benchmark_progress: Option<Instant>,
+    held: Vec<(Sampler, Instant, WorkerEnvelope)>,
+    /// The stage of the last `video_stage_progress`: more of the same stage is not a new one.
+    video_stage: String,
 }
 
 impl WorkerEventGate {
+    #[cfg(test)]
     fn should_forward(&mut self, envelope: &WorkerEnvelope, now: Instant) -> bool {
+        self.pass(envelope, now) == Pass::Now
+    }
+
+    fn pass(&mut self, envelope: &WorkerEnvelope, now: Instant) -> Pass {
         let data = &envelope.data;
         let job_id = string(data, "job_id");
         if !job_id.is_empty() && job_id != self.job_id {
@@ -114,60 +204,70 @@ impl WorkerEventGate {
             // The following regular progress envelope carries the same bounded
             // percentage and ETA. Keep the typed stage event in the protocol,
             // but do not duplicate a high-frequency webview event.
-            "stage_progress" => false,
-            "benchmark_stage_progress" => false,
+            "stage_progress" => Pass::Drop,
+            "benchmark_stage_progress" => Pass::Drop,
             "progress" => sampled(
+                Sampler::Progress,
                 &mut self.last_progress,
                 now,
                 is_last_item(data, "completed_tiles", "total_tiles"),
                 Duration::from_millis(100),
             ),
             "tile_update" => match string(data, "phase").as_str() {
-                "reset" => true,
+                "reset" => Pass::Now,
                 // Position and completion metadata must stay paired even for
                 // fast models. Only expensive JPEG payloads are sampled.
-                "started" => true,
-                "completed" if string(data, "jpeg_base64").is_empty() => true,
+                "started" => Pass::Now,
+                "completed" if string(data, "jpeg_base64").is_empty() => Pass::Now,
                 "completed" => sampled(
+                    Sampler::Tile,
                     &mut self.last_tile_completed,
                     now,
                     is_last_item(data, "completed_tiles", "total_tiles"),
                     Duration::from_millis(80),
                 ),
-                _ => false,
+                _ => Pass::Drop,
             },
             "video_frame_started" => sampled(
+                Sampler::VideoStarted,
                 &mut self.last_video_started,
                 now,
                 false,
                 Duration::from_millis(120),
             ),
             "video_frame_completed" if !string(data, "jpeg_base64").is_empty() => sampled(
+                Sampler::VideoPreview,
                 &mut self.last_video_preview,
                 now,
                 false,
                 Duration::from_millis(150),
             ),
             "video_frame_completed" | "video_tile_progress" => sampled(
+                Sampler::VideoProgress,
                 &mut self.last_video_progress,
                 now,
                 is_last_item(data, "frames_processed", "total_frames"),
                 Duration::from_millis(100),
             ),
-            "live_preview_frame" => true,
+            "live_preview_frame" => Pass::Now,
+            // A job's finished picture exists in the engine (the message has no pixels): its
+            // preview can be asked for by job_id. Only job_completed says the file is saved.
+            "result_picture_ready" => Pass::Now,
             "benchmark_tile" => match string(data, "phase").as_str() {
-                "reset" => true,
-                "started" => true,
-                "completed" if string(data, "jpeg_base64").is_empty() => true,
+                "reset" => Pass::Now,
+                "started" => Pass::Now,
+                "completed" if string(data, "jpeg_base64").is_empty() => Pass::Now,
                 "completed" => sampled(
+                    Sampler::BenchmarkTile,
                     &mut self.last_benchmark_tile_completed,
                     now,
                     is_last_item(data, "completed_tiles", "total_tiles"),
                     Duration::from_millis(75),
                 ),
-                _ => false,
+                _ => Pass::Drop,
             },
             "benchmark_progress" => sampled(
+                Sampler::BenchmarkProgress,
                 &mut self.last_benchmark_progress,
                 now,
                 is_last_item(data, "completed_frames", "total_frames"),
@@ -181,9 +281,85 @@ impl WorkerEventGate {
             | "benchmark_cancelled"
             | "benchmark_failed" => {
                 self.job_id.clear();
-                true
+                Pass::Now
             }
-            _ => true,
+            _ => Pass::Now,
+        }
+    }
+
+    /// The events to send now for `envelope`, in order: none, the held ones it must follow,
+    /// itself. An event the sampler holds back replaces the held one of its kind.
+    fn admit(&mut self, envelope: WorkerEnvelope, now: Instant) -> Vec<WorkerEnvelope> {
+        let before = self.job_id.clone();
+        let pass = self.pass(&envelope, now);
+        // A new job: what the last one held back is out of date.
+        if self.job_id != before && !self.job_id.is_empty() {
+            self.held.clear();
+        }
+        let same_stage = envelope.message_type == "video_stage_progress" && {
+            let stage = string(&envelope.data, "stage");
+            let same = stage == self.video_stage;
+            self.video_stage = stage;
+            same
+        };
+        match pass {
+            Pass::Drop => Vec::new(),
+            Pass::Hold(sampler, due) => {
+                self.held.retain(|(kind, _, _)| *kind != sampler);
+                self.held.push((sampler, due, envelope));
+                Vec::new()
+            }
+            Pass::Now => {
+                let sampler = sampler_of(&envelope);
+                let mut out = Vec::new();
+                if let Some(sampler) = sampler {
+                    // This one is newer than the held one of its kind.
+                    self.held.retain(|(kind, _, _)| *kind != sampler);
+                }
+                if !keeps_held(&envelope, same_stage) {
+                    let held = std::mem::take(&mut self.held);
+                    for (sampler, _, held) in held {
+                        // Sent now: the next of its kind waits a whole interval.
+                        *self.last_sent(sampler) = Some(now);
+                        out.push(held);
+                    }
+                }
+                out.push(envelope);
+                out
+            }
+        }
+    }
+
+    /// When the first held event is due, if any is held.
+    fn next_due(&self) -> Option<Instant> {
+        self.held.iter().map(|(_, due, _)| *due).min()
+    }
+
+    /// The held events whose interval has ended, oldest first; each counts as sent now.
+    fn take_due(&mut self, now: Instant) -> Vec<WorkerEnvelope> {
+        let mut out = Vec::new();
+        let mut index = 0;
+        while index < self.held.len() {
+            if self.held[index].1 <= now {
+                let (sampler, _, envelope) = self.held.remove(index);
+                *self.last_sent(sampler) = Some(now);
+                out.push(envelope);
+            } else {
+                index += 1;
+            }
+        }
+        out
+    }
+
+    fn last_sent(&mut self, sampler: Sampler) -> &mut Option<Instant> {
+        match sampler {
+            Sampler::Progress => &mut self.last_progress,
+            Sampler::Tile => &mut self.last_tile_completed,
+            Sampler::BenchmarkTile => &mut self.last_benchmark_tile_completed,
+            Sampler::VideoStarted => &mut self.last_video_started,
+            Sampler::VideoPreview => &mut self.last_video_preview,
+            Sampler::VideoProgress => &mut self.last_video_progress,
+            Sampler::BenchmarkProgress => &mut self.last_benchmark_progress,
         }
     }
 
@@ -196,19 +372,149 @@ impl WorkerEventGate {
         self.last_video_progress = None;
         self.last_video_preview = None;
         self.last_benchmark_progress = None;
+        self.video_stage.clear();
     }
 }
 
-fn sampled(last: &mut Option<Instant>, now: Instant, force: bool, interval: Duration) -> bool {
-    let interval_elapsed = match last {
-        Some(previous) => now.duration_since(*previous) >= interval,
-        None => true,
+/// The gate between an engine's reader and its flusher, and whether the engine stopped.
+#[derive(Default)]
+struct SharedGate {
+    state: std::sync::Mutex<(WorkerEventGate, bool)>,
+    wake: std::sync::Condvar,
+}
+
+/// Passes `envelope` through the gate and sends what goes out now, holding the gate so the
+/// flusher cannot send in between. Whether anything went out; `None` once the gate broke.
+fn admit_into(
+    gate: &SharedGate,
+    envelope: WorkerEnvelope,
+    now: Instant,
+    mut send: impl FnMut(WorkerEnvelope),
+) -> Option<bool> {
+    let mut guard = gate.state.lock().ok()?;
+    let due = guard.0.next_due();
+    let out = guard.0.admit(envelope, now);
+    let sent = !out.is_empty();
+    for envelope in out {
+        send(envelope);
+    }
+    // The flusher sleeps until the first held event is due: wake it only when that is sooner.
+    if guard
+        .0
+        .next_due()
+        .is_some_and(|next| due.is_none_or(|due| next < due))
+    {
+        gate.wake.notify_one();
+    }
+    Some(sent)
+}
+
+/// Sends each held event once its interval ends, until the engine stops.
+fn run_flusher(gate: &SharedGate, mut send: impl FnMut(WorkerEnvelope)) {
+    let Ok(mut guard) = gate.state.lock() else {
+        return;
     };
-    if force || interval_elapsed {
-        *last = Some(now);
-        true
-    } else {
-        false
+    loop {
+        if guard.1 {
+            return;
+        }
+        let now = Instant::now();
+        guard = match guard.0.next_due() {
+            None => match gate.wake.wait(guard) {
+                Ok(guard) => guard,
+                Err(_) => return,
+            },
+            Some(due) if due > now => match gate.wake.wait_timeout(guard, due - now) {
+                Ok((guard, _)) => guard,
+                Err(_) => return,
+            },
+            Some(_) => {
+                for envelope in guard.0.take_due(now) {
+                    send(envelope);
+                }
+                guard
+            }
+        };
+    }
+}
+
+/// The engine stopped: what was held back is out of date, and the flusher ends. A reader
+/// that panicked while holding the gate leaves it poisoned; it is closed all the same.
+fn close_gate(gate: &SharedGate) {
+    let mut guard = gate
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.0.held.clear();
+    guard.1 = true;
+    drop(guard);
+    gate.wake.notify_all();
+}
+
+/// Closes the gate when the reader ends, however it ends.
+struct CloseGateOnDrop(Arc<SharedGate>);
+
+impl Drop for CloseGateOnDrop {
+    fn drop(&mut self) {
+        close_gate(&self.0);
+    }
+}
+
+/// The sampler a forwarded event belongs to, so a held older one of its kind is dropped.
+fn sampler_of(envelope: &WorkerEnvelope) -> Option<Sampler> {
+    let jpeg = !string(&envelope.data, "jpeg_base64").is_empty();
+    let completed = string(&envelope.data, "phase") == "completed";
+    match envelope.message_type.as_str() {
+        "progress" => Some(Sampler::Progress),
+        "tile_update" if completed && jpeg => Some(Sampler::Tile),
+        "benchmark_tile" if completed && jpeg => Some(Sampler::BenchmarkTile),
+        "video_frame_started" => Some(Sampler::VideoStarted),
+        "video_frame_completed" if jpeg => Some(Sampler::VideoPreview),
+        "video_frame_completed" | "video_tile_progress" => Some(Sampler::VideoProgress),
+        "benchmark_progress" => Some(Sampler::BenchmarkProgress),
+        _ => None,
+    }
+}
+
+/// Whether `envelope` may go out before the events held back: the frequent updates within a
+/// stage (`same_stage`: a `video_stage_progress` of the stage already running, as de-flicker
+/// sends for each frame). A held event then reaches the window within its interval, after
+/// newer events of other kinds; where they share a field (the progress, the frames done) it
+/// can set that back by up to one interval until the next event. A tile reset, a new stage,
+/// a job starting or ending and anything else send the held events first.
+fn keeps_held(envelope: &WorkerEnvelope, same_stage: bool) -> bool {
+    match envelope.message_type.as_str() {
+        // A reset clears the tiles drawn so far: an older tile must not follow it.
+        "tile_update" | "benchmark_tile" => string(&envelope.data, "phase") != "reset",
+        "video_stage_progress" => same_stage,
+        "progress"
+        | "video_frame_started"
+        | "video_frame_completed"
+        | "video_tile_progress"
+        | "benchmark_progress"
+        | "live_preview_frame"
+        | "video_memory"
+        | "log"
+        | "warning" => true,
+        _ => false,
+    }
+}
+
+fn sampled(
+    sampler: Sampler,
+    last: &mut Option<Instant>,
+    now: Instant,
+    force: bool,
+    interval: Duration,
+) -> Pass {
+    match last {
+        Some(previous) if !force && now.duration_since(*previous) < interval => {
+            Pass::Hold(sampler, *previous + interval)
+        }
+        _ => {
+            *last = Some(now);
+            Pass::Now
+        }
     }
 }
 
@@ -277,12 +583,30 @@ fn activate_bundled_fallback(state: &AppState, failed_id: &str) -> AppResult<()>
     Ok(())
 }
 
-pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
-    let engine_files = lock(&state.worker.engine_files)?;
-    if state.worker.shutting_down.load(Ordering::SeqCst) {
-        return Ok(());
+/// Guard worker launch under `engine_files`: returns `Ok(true)` when a new child may be
+/// spawned, `Ok(false)` when the app is shutting down or a worker is already active, and
+/// `Err` if a previous worker's channel closed while its OS process is still exiting.
+fn preflight_start_worker(state: &AppState) -> AppResult<bool> {
+    if state.worker.shutting_down.load(Ordering::SeqCst)
+        || state.worker.app_shutting_down.load(Ordering::SeqCst)
+        || crate::quit_in_progress(state)
+    {
+        return Ok(false);
     }
     if lock(&state.worker.sender)?.is_some() {
+        return Ok(false);
+    }
+    if state.worker.pid.load(Ordering::SeqCst) != 0 {
+        return Err(AppError::Worker(
+            "The previous inference worker is still stopping.".into(),
+        ));
+    }
+    Ok(true)
+}
+
+pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
+    let engine_files = lock(&state.worker.engine_files)?;
+    if !preflight_start_worker(&state)? {
         return Ok(());
     }
 
@@ -306,6 +630,12 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
     let mut command = Command::new(&specification.program);
     command.args(&specification.arguments);
     set_helper_overrides(&mut command)?;
+    {
+        let settings = lock(&state.settings)?;
+        set_hardware_video_environment(&mut command, &settings, |name| {
+            env::var_os(name).is_some_and(|value| !value.is_empty())
+        });
+    }
     crate::process_priority::configure_command(&mut command, low_priority);
     command
         .stdin(Stdio::piped())
@@ -323,9 +653,38 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
     }
     command.env("PYTHONUNBUFFERED", "1");
     command.env("LOCALSR_MODEL_DIR", state.model_root());
+    command.env(
+        "LOCALSR_NVIDIA_PACK_DIR",
+        state.paths.next_root.join("nvidia-pack"),
+    );
+    if let Some(edition) = crate::types::BuildInfo::current().edition {
+        command.env("LOCALSR_EDITION", edition);
+    } else {
+        command.env_remove("LOCALSR_EDITION");
+    }
+    if let Some(mlx_dir) = crate::engine_manager::installed_mlx_runtime_dir(&state.paths.next_root)
+    {
+        command.env("LOCALSR_MLX_DIR", mlx_dir);
+    } else {
+        command.env_remove("LOCALSR_MLX_DIR");
+    }
+    #[cfg(feature = "devdiag")]
+    {
+        command.env("LOCALSR_DEVDIAG", "1");
+        command.env("LOCALSR_DEVDIAG_DIR", state.paths.next_root.join("devdiag"));
+    }
+    crate::devdiag::record!(
+        "worker_spawn",
+        "engine",
+        "installed" => specification.installed_engine_id.is_some()
+    );
     let crashed_engine = state.worker.crashed_engine.swap(0, Ordering::SeqCst);
     if crashed_engine != 0 {
         command.env("LOCALSR_CRASHED_ENGINE", crashed_engine.to_string());
+    }
+    let hung_engine = state.worker.hung_engine.swap(0, Ordering::SeqCst);
+    if hung_engine != 0 {
+        command.env("LOCALSR_HUNG_ENGINE", hung_engine.to_string());
     }
 
     let mut child = match command.spawn() {
@@ -337,6 +696,12 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                     .worker
                     .crashed_engine
                     .store(crashed_engine, Ordering::SeqCst);
+            }
+            if hung_engine != 0 {
+                state
+                    .worker
+                    .hung_engine
+                    .store(hung_engine, Ordering::SeqCst);
             }
             if specification
                 .installed_engine_id
@@ -395,7 +760,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         install_token: pending_start.as_ref().map(|(_, token)| token.clone()),
     });
     drop(engine_files);
-    {
+    let unsaved = {
         let mut runtime = lock(&state.runtime)?;
         runtime.worker = "starting".into();
         runtime.status_title = "Starting engine".into();
@@ -403,7 +768,9 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         // A new engine has run nothing yet.
         runtime.hardware_note.clear();
         runtime.engine_retry = false;
-    }
+        runtime.take_saving()
+    };
+    let _ = cleanup_stale_previews(&state, unsaved);
     crate::patch_preview::engine_started(&state);
     crate::autopilot::engine_started(&state);
     emit_state_changed(&app);
@@ -427,9 +794,21 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
     let overflowed = Arc::new(AtomicBool::new(false));
     let reader_overflowed = overflowed.clone();
     let starting_install = pending_start.clone();
+    // The gate and the thread that sends what it held back once its interval ends. Both
+    // threads send while holding the gate, so events reach the window in order.
+    let gate = Arc::new(SharedGate::default());
+    let flusher_gate = gate.clone();
+    let flusher_state = state.clone();
+    let flusher_app = app.clone();
     thread::spawn(move || {
+        run_flusher(&flusher_gate, |envelope| {
+            handle_worker_envelope(&flusher_state, &flusher_app, envelope, generation)
+        })
+    });
+    thread::spawn(move || {
+        // However the reader ends, even in a panic, the flusher ends with it.
+        let close_gate = CloseGateOnDrop(gate.clone());
         let mut pending_start = pending_start;
-        let mut event_gate = WorkerEventGate::default();
         let mut reader = BufReader::new(stdout);
         let mut line = Vec::new();
         loop {
@@ -449,17 +828,31 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                     if reader_state.worker.generation.load(Ordering::SeqCst) != generation {
                         break;
                     }
-                    if event_gate.should_forward(&envelope, Instant::now()) {
-                        handle_worker_envelope(&reader_state, &reader_app, envelope, generation);
-                        if reader_state.worker.engine_ready_seen.load(Ordering::SeqCst) {
-                            if let Some((id, token)) = pending_start.take() {
-                                // Deleting the backup takes a while; the reader keeps
-                                // forwarding worker messages meanwhile.
-                                let confirm_state = reader_state.clone();
-                                thread::spawn(move || {
-                                    confirm_engine_start(&confirm_state, &id, &token)
-                                });
-                            }
+                    if matches!(
+                        envelope.message_type.as_str(),
+                        "tile_update" | "result_picture_ready"
+                    ) {
+                        if let Some(mut timing) = reader_state
+                            .photo_timings
+                            .as_ref()
+                            .and_then(|timing| timing.lock().ok())
+                        {
+                            timing.worker_event(&envelope);
+                        }
+                    }
+                    let Some(sent) = admit_into(&gate, envelope, Instant::now(), |envelope| {
+                        handle_worker_envelope(&reader_state, &reader_app, envelope, generation)
+                    }) else {
+                        break;
+                    };
+                    if sent && reader_state.worker.engine_ready_seen.load(Ordering::SeqCst) {
+                        if let Some((id, token)) = pending_start.take() {
+                            // Deleting the backup takes a while; the reader keeps
+                            // forwarding worker messages meanwhile.
+                            let confirm_state = reader_state.clone();
+                            thread::spawn(move || {
+                                confirm_engine_start(&confirm_state, &id, &token)
+                            });
                         }
                     }
                 }
@@ -474,6 +867,8 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             // One large preview must not keep its buffer for the rest of the session.
             line.shrink_to(READ_BUFFER_KEEP_BYTES);
         }
+        // The engine stopped: what was held back is out of date.
+        drop(close_gate);
         reader_drained.store(true, Ordering::SeqCst);
     });
 
@@ -523,13 +918,19 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             if restart_overdue(restarting, &mut restart_requested, Instant::now()) {
                 // The engine asked for a restart but has not exited, for example because
                 // freeing a lost GPU hangs; the queue waits for its replacement.
+                state.worker.hung_engine.store(engine_pid, Ordering::SeqCst);
                 stopped_by_app = true;
                 tree.terminate();
                 let _ = child.kill();
                 break tree.wait(&mut child);
             }
             if let Ok(mut cancellation) = state.worker.cancellation.lock() {
-                if cancellation.expired(Instant::now()) {
+                if cancellation.expired(Instant::now())
+                    && state
+                        .runtime
+                        .lock()
+                        .is_ok_and(|runtime| runtime.saving.is_empty())
+                {
                     // This lock also protects terminal envelopes: a completion
                     // cannot dispatch another job while its process is killed.
                     cancellation.resetting = true;
@@ -551,11 +952,6 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         // Whatever ended the engine, nothing it started may outlive it: a helper
         // would keep writing into scratch the host removes next.
         tree.terminate();
-        if engine_exit_unexpected(&state.worker, generation, stopped_by_app) {
-            if let Some(id) = &specification.installed_engine_id {
-                crate::updates::forget_verified_engine_code(&state.paths.next_root, id);
-            }
-        }
         if !stopped_by_app && engine_crashed(&status) {
             state
                 .worker
@@ -583,20 +979,45 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             .ok()
             .map(|tail| tail.text())
             .unwrap_or_default();
+        let crash = (!stopped_by_app && !state.worker.shutting_down.load(Ordering::SeqCst))
+            .then(|| classify_engine_exit(&status, &stderr_text))
+            .flatten();
+        if crash == Some(EngineCrash::Gpu) {
+            state
+                .worker
+                .crashed_engine
+                .store(engine_pid, Ordering::SeqCst);
+            if let Err(error) = remember_gpu_crash(&state.paths) {
+                eprintln!("LocalSR could not remember the GPU failure: {error}");
+            }
+        }
         record_engine_exit_report(&state, &status, stopped_by_app, &stderr_text);
         clear_pending_on_engine_exit(&state);
         if supervisor_should_return(&state.worker, generation) {
-            state.worker.pid.store(0, Ordering::SeqCst);
+            let _ = state.worker.pid.compare_exchange(
+                engine_pid,
+                0,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
             return;
         }
-        state.worker.pid.store(0, Ordering::SeqCst);
+        let _ =
+            state
+                .worker
+                .pid
+                .compare_exchange(engine_pid, 0, Ordering::SeqCst, Ordering::SeqCst);
         state.worker.generation.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut sender) = state.worker.sender.lock() {
             *sender = None;
         }
         let _ = state.worker.run_job_ids.lock().map(|mut ids| ids.clear());
+        let mut stopping = forced_jobs.clone();
         let cleanup_error = lock(&state.worker.cancellation)
-            .and_then(|mut cancellation| cancellation.finish())
+            .and_then(|mut cancellation| {
+                stopping = cancellation.requested_ids();
+                cancellation.finish()
+            })
             .err();
         let mut requested_restart = false;
         // Jobs to settle in the database once `runtime` is released: `snapshot()`
@@ -604,10 +1025,19 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         // order could deadlock.
         let mut to_settle = None;
         let mut stale_steps = Vec::new();
+        if let Ok(mut preparing) = state.worker.preparing_models.lock() {
+            preparing.clear();
+        }
         if let Ok(mut runtime) = state.runtime.lock() {
+            clear_preparing_downloads(&mut runtime);
             // The killed or crashed engine's job ends here, its route note with it.
             let active = runtime.take_active_job();
             stale_steps = runtime.take_job_steps();
+            // The engine wrote these; whatever it had not renamed into place is gone.
+            if !runtime.saving.is_empty() {
+                state.worker.save_failures.fetch_add(1, Ordering::SeqCst);
+            }
+            stale_steps.extend(runtime.take_saving());
             if let Some(run) = runtime.step_files_run.take() {
                 let _ = std::fs::remove_dir_all(run.directory);
             }
@@ -624,9 +1054,17 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                     format!("The inference engine could not report its exit status: {error}")
                 }
             };
-            let interruption = worker_interruption_detail(&exit_summary, &last_confirmed_stage);
+            let interruption = match crash {
+                Some(EngineCrash::Memory) => EngineCrash::Memory.reason().to_owned(),
+                Some(EngineCrash::Gpu) => {
+                    format!("{}. {GPU_CRASH_HINT}", EngineCrash::Gpu.reason())
+                }
+                None => worker_interruption_detail(&exit_summary, &last_confirmed_stage),
+            };
             runtime.worker = "unavailable".into();
-            if requested_restart {
+            if crash == Some(EngineCrash::Gpu) {
+                runtime.status_title = EngineCrash::Gpu.reason().into();
+            } else if requested_restart {
                 // Keep the failure that asked for the restart on screen; it already says
                 // that the engine restarts.
             } else {
@@ -637,7 +1075,9 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                 }
                 .into();
             }
-            runtime.status_detail = if requested_restart {
+            runtime.status_detail = if crash.is_some() {
+                interruption.clone()
+            } else if requested_restart {
                 std::mem::take(&mut runtime.status_detail)
             } else if forced_jobs.is_empty() {
                 format!("{interruption} Restarting…")
@@ -647,7 +1087,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                 "Work stopped; temporary output removed. Restarting engine…".into()
             };
             runtime.estimated_remaining_seconds = 0.0;
-            to_settle = Some((active_ids, forced_jobs.clone(), interruption));
+            to_settle = Some((active_ids, stopping, interruption));
         }
         if let Some((active_ids, forced, interruption)) = to_settle {
             if let Ok(database) = state.database.lock() {
@@ -758,13 +1198,31 @@ pub fn apply_low_priority(state: &AppState, low_priority: bool) {
 
 pub fn send(state: &AppState, message: &Value) -> AppResult<()> {
     let encoded = serde_json::to_string(message)?;
-    let guard = lock(&state.worker.sender)?;
-    let sender = guard
-        .as_ref()
-        .ok_or_else(|| AppError::Worker("the inference engine is not ready".into()))?;
-    sender
-        .send(encoded)
-        .map_err(|_| AppError::Worker("the inference engine connection closed".into()))
+    {
+        let guard = lock(&state.worker.sender)?;
+        let sender = guard.as_ref().ok_or_else(|| {
+            AppError::coded(
+                "errors.host.engineNotReady",
+                "The inference engine is not ready.",
+            )
+        })?;
+        sender
+            .send(encoded)
+            .map_err(|_| AppError::Worker("the inference engine connection closed".into()))?;
+    }
+    if matches!(
+        message["type"].as_str(),
+        Some(
+            "job_request"
+                | "image_batch_request"
+                | "video_job_request"
+                | "edit_job_request"
+                | "benchmark_request"
+        )
+    ) {
+        *lock(&state.worker.last_prepare)? = None;
+    }
+    Ok(())
 }
 
 /// The most queued photos one image batch request carries (the engine's limit too).
@@ -937,6 +1395,7 @@ pub fn dispatch_next_locked(state: &Arc<AppState>, app: &AppHandle) -> AppResult
 /// Send the next job or photo batch (batches only where `batches` holds: on a Mac);
 /// true when something was sent or a job was failed, so the window needs to know.
 fn begin_dispatch(state: &Arc<AppState>, batches: bool) -> AppResult<bool> {
+    tidy_before_dispatch(state);
     let mut changed = false;
     let outcome = loop {
         match dispatch_once(state, batches)? {
@@ -946,8 +1405,48 @@ fn begin_dispatch(state: &Arc<AppState>, batches: bool) -> AppResult<bool> {
             Dispatch::Failed => changed = true,
         }
     };
+    if changed {
+        tidy_before_dispatch(state);
+    }
     crate::stay_awake::sync(state);
     outcome
+}
+
+/// Release copies and model holds as soon as their jobs leave the queue. Callers hold
+/// the scheduler so cleanup sees either the pending snapshot or the committed queue rows.
+pub(crate) fn tidy_before_dispatch(state: &AppState) {
+    tidy_queue(state, false);
+}
+
+/// Once the engine has exited, only jobs waiting for the next session need their copies.
+pub(crate) fn tidy_after_shutdown(state: &AppState) {
+    if let Ok(_scheduler) = lock(&state.scheduler) {
+        tidy_queue(state, state.worker.pid.load(Ordering::SeqCst) == 0);
+    }
+}
+
+fn tidy_queue(state: &AppState, queued_only: bool) {
+    let Ok((jobs, failed_jobs)) = lock(&state.database).and_then(|database| {
+        Ok((
+            database.unfinished_jobs(queued_only)?,
+            database.visible_failed_jobs()?,
+        ))
+    }) else {
+        return;
+    };
+    let requests: Vec<Value> = jobs
+        .iter()
+        .chain(&failed_jobs)
+        .filter_map(|job| {
+            serde_json::from_str::<Value>(&job.request_json)
+                .ok()
+                .filter(|request| request["data"]["job_id"].as_str() == Some(job.id.as_str()))
+        })
+        .collect();
+    let keep = crate::reference_copies::named_folders(&requests);
+    state.reference_copies.sweep(&state.paths.next_root, &keep);
+    let waiting_or_running = jobs.into_iter().map(|job| job.id).collect();
+    state.grants.release_model_holds(&waiting_or_running);
 }
 
 enum Dispatch {
@@ -969,8 +1468,23 @@ fn engine_busy(runtime: &RuntimeStatus) -> bool {
     !runtime.active_job_id.is_empty() || !runtime.active_batch_job_ids.is_empty()
 }
 
+/// A job that fails before the engine gets it (its output folder is read-only, gone, or
+/// full) fails on its own, and the status line says so with the reason, as for a job the
+/// engine could not finish. It kept the last job's "Complete" before (A2-04).
+fn fail_before_start(state: &AppState, id: &str, reason: &str) -> AppResult<Dispatch> {
+    lock(&state.database)?.finish_job(id, "failed", "", reason)?;
+    let mut runtime = lock(&state.runtime)?;
+    runtime.status_title = "Could not finish".into();
+    runtime.status_detail = reason.into();
+    runtime.estimated_remaining_seconds = 0.0;
+    Ok(Dispatch::Failed)
+}
+
 fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
-    if engine_busy(&*lock(&state.runtime)?) {
+    if state.worker.shutting_down.load(Ordering::SeqCst)
+        || crate::quit_in_progress(state)
+        || engine_busy(&*lock(&state.runtime)?)
+    {
         return Ok(Dispatch::Idle);
     }
     if state.worker.queue_paused.load(Ordering::SeqCst) {
@@ -984,20 +1498,18 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
         return Ok(Dispatch::Idle);
     }
     // A queued job comes from the queue file: one it may not hold, or one that lets the
-    // engine load a pickle-based checkpoint without an approval the user still holds, fails.
-    let refused = |request_json: &str| crate::commands::queued_request_refusal(state, request_json);
-    let fail = |id: &str, reason: &str| -> AppResult<Dispatch> {
-        lock(&state.database)?.finish_job(id, "failed", "", reason)?;
-        Ok(Dispatch::Failed)
+    // engine load a pickle-based checkpoint without an approval the user still holds, fails;
+    // so does one whose photo was replaced since it was queued.
+    let check = |job: &crate::database::PendingJob| {
+        let identities = crate::commands::check_pending_job(state, job).map_err(str::to_owned)?;
+        if let Some(reason) = crate::commands::queued_source_changed(&job.request_json) {
+            return Err(reason);
+        }
+        Ok(identities)
     };
-    if let Some(reason) = refused(&pending.request_json) {
-        return fail(&pending.id, reason);
-    }
-    // Space changes while a queue runs: the next job is checked again before it is sent.
-    if let Some(reason) = short_of_disk(state, &pending.request_json)? {
-        lock(&state.database)?.finish_job(&pending.id, "failed", "", &reason)?;
-        stop_queue_locked(state, &reason)?;
-        return Ok(Dispatch::Failed);
+    let fail = |id: &str, reason: &str| fail_before_start(state, id, reason);
+    if let Err(reason) = check(&pending) {
+        return fail(&pending.id, &reason);
     }
     let support = batch_support(state, batches)?;
     let mut window = Vec::new();
@@ -1013,14 +1525,28 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     }
     // Each request is sent as it was checked: the window read the first job again, and a
     // later photo goes with it only once it has been checked the same way.
-    let refusal = window
-        .iter()
-        .enumerate()
-        .find_map(|(index, job)| refused(&job.request_json).map(|reason| (index, reason)));
-    match refusal {
-        Some((0, reason)) => return fail(&window[0].id, reason),
-        Some((index, _)) => window.truncate(index),
-        None => {}
+    let mut output_identities = Vec::with_capacity(window.len());
+    for job in &window {
+        let checked = check(job).and_then(|identity| {
+            match short_of_disk(state, job).map_err(|error| error.to_string())? {
+                Some(reason) => Err(reason),
+                None => Ok(identity),
+            }
+        });
+        match checked {
+            Ok(identity) => output_identities.push(identity),
+            Err(reason) if output_identities.is_empty() => return fail(&job.id, &reason),
+            Err(_) => break,
+        }
+    }
+    window.truncate(output_identities.len());
+    // The tile is picked when a job is sent, from the memory free then (EQ H-6); the row keeps
+    // the tile that runs, so its time counts for that work.
+    for job in &mut window {
+        if let Some(retiled) = crate::commands::tile_at_turn(state, &job.request_json)? {
+            lock(&state.database)?.set_queued_request(&job.id, &retiled)?;
+            job.request_json = retiled;
+        }
     }
     let dispatch = match &support {
         BatchSupport::None => next_dispatch_for(&window, BatchPolicy::CoreMlOnly, |_| false)?,
@@ -1036,6 +1562,30 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     let Some((ids, mut message)) = dispatch else {
         return Ok(Dispatch::Idle);
     };
+    let automatic_device_supported = lock(&state.engine)?
+        .as_ref()
+        .is_some_and(|engine| engine.features.iter().any(|f| f == "automatic_device"));
+    let pin_paths = |data: &mut Value, (output, source)| -> AppResult<()> {
+        if !automatic_device_supported {
+            if let Some(data) = data.as_object_mut() {
+                data.remove("automatic_device");
+            }
+        }
+        data["expected_output_dir_identity"] = serde_json::to_value(output)?;
+        if let Some(source) = source {
+            data["expected_source_file_identity"] = serde_json::to_value(source)?;
+        }
+        Ok(())
+    };
+    if message["type"] == "image_batch_request" {
+        if let Some(jobs) = message["data"]["jobs"].as_array_mut() {
+            for (job, identity) in jobs.iter_mut().zip(output_identities) {
+                pin_paths(job, identity)?;
+            }
+        }
+    } else {
+        pin_paths(&mut message["data"], output_identities[0])?;
+    }
     if let Err(error) = crate::commands::use_current_programs(state, &mut message) {
         return fail(&ids[0], &error.to_string());
     }
@@ -1055,15 +1605,13 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
         // The first job's output folder cannot be used (an ejected drive, a folder
         // that is read-only): that job fails on its own and must not hold up the queue.
         record_run_jobs(state, std::slice::from_ref(&first))?;
-        lock(&state.database)?.finish_job(&first, "failed", "", &error.to_string())?;
-        return Ok(Dispatch::Failed);
+        return fail_before_start(state, &first, &error.to_string());
     }
     if let Err(error) = record_scratch_folders(state) {
         // Without the record a crash would leave the folder behind for good.
         lock(&state.worker.cancellation)?.finish()?;
         record_run_jobs(state, std::slice::from_ref(&first))?;
-        lock(&state.database)?.finish_job(&first, "failed", "", &error.to_string())?;
-        return Ok(Dispatch::Failed);
+        return fail_before_start(state, &first, &error.to_string());
     }
     // Preparing can end a batch early, before a photo whose folder cannot be used.
     let ids: Vec<String> = match message["data"]["jobs"].as_array() {
@@ -1072,8 +1620,13 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
         }
         _ => vec![first.clone()],
     };
-    let (job_steps, job_step_names) = job_steps_for(&message);
-    let offered = offer_stage_pictures(state, &mut message, !job_steps.is_empty())?;
+    let skipped_before_start = lock(&state.database)?
+        .job_ui(&first)?
+        .map(|ui| ui.skipped_before_start)
+        .unwrap_or_default();
+    let (job_steps, job_step_names) = job_steps_for_with_skipped(&message, &skipped_before_start);
+    let has_active_steps = job_steps.iter().filter(|s| !s.skipped_before_start).count() >= 2;
+    let offered = offer_stage_pictures(state, &mut message, has_active_steps)?;
     let step_files_run = offer_step_files(state, &mut message, offered, &first, ids.len())?;
     let run_ids = ids.clone();
     {
@@ -1112,6 +1665,13 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     record_run_jobs(state, &run_ids)?;
     // The other photos of a batch stay queued until the engine starts each one.
     lock(&state.database)?.set_job_status(&first, "starting")?;
+    if let Some(mut timing) = state
+        .photo_timings
+        .as_ref()
+        .and_then(|timing| timing.lock().ok())
+    {
+        timing.call(&run_ids, Instant::now());
+    }
     if let Err(error) = send(state, &message) {
         lock(&state.worker.cancellation)?.finish()?;
         lock(&state.database)?.finish_job(&first, "failed", "", &error.to_string())?;
@@ -1312,10 +1872,13 @@ fn job_can_keep_partial(state: &AppState, message: &Value) -> bool {
         return false;
     }
     // A Video AI engine writes a lossless master first and converts it at the end, so a
-    // stopped job has nothing to keep on the system encoders.
+    // stopped job has nothing to keep on the system encoders. Live ×2 streams straight to
+    // the system encoder, as the frame-by-frame engine does.
+    let live = data["model_kind"].as_str() == Some(crate::catalog::LIVE_ENGINE_KIND);
     if data["model_kind"]
         .as_str()
         .is_some_and(|kind| kind != "spandrel_image")
+        && !live
     {
         return false;
     }
@@ -1329,7 +1892,12 @@ fn job_can_keep_partial(state: &AppState, message: &Value) -> bool {
         return false;
     }
     if let Some(item) = media.as_ref() {
-        let scale = u32::try_from(data["output_scale"].as_u64().unwrap_or(1)).unwrap_or(1);
+        // Live ×2 always doubles, so its output is always even.
+        let scale = if live {
+            2
+        } else {
+            u32::try_from(data["output_scale"].as_u64().unwrap_or(1)).unwrap_or(1)
+        };
         let out_w = item.width.saturating_mul(scale);
         let out_h = item.height.saturating_mul(scale);
         if out_w % 2 != 0 || out_h % 2 != 0 {
@@ -1340,14 +1908,34 @@ fn job_can_keep_partial(state: &AppState, message: &Value) -> bool {
 }
 
 /// Why the job stored as `request_json` cannot be written, or None when it fits.
-pub(crate) fn short_of_disk(state: &AppState, request_json: &str) -> AppResult<Option<String>> {
-    let request: Value = serde_json::from_str(request_json)?;
+fn short_of_disk(state: &AppState, job: &crate::database::PendingJob) -> AppResult<Option<String>> {
+    let request: Value = serde_json::from_str(&job.request_json)?;
     let data = &request["data"];
     let source = data["image_path"]
         .as_str()
         .or_else(|| data["video_path"].as_str())
         .unwrap_or_default();
-    let media = lock(&state.database)?.get_media_by_path(source)?;
+    let media = {
+        let db = lock(&state.database)?;
+        if let Some(parent_id) = job.chained_from.as_deref() {
+            let mut item = db
+                .job_media_id(&job.id)?
+                .map(|id| db.get_media(&id))
+                .transpose()?
+                .flatten();
+            if let Some(item) = item.as_mut() {
+                if let Some(edit_request) = db.job_request(parent_id)? {
+                    let (width, height) =
+                        crate::disk_room::edit_request_output_dimensions(&edit_request, item);
+                    item.width = width;
+                    item.height = height;
+                }
+            }
+            item
+        } else {
+            db.get_media_by_path(source)?
+        }
+    };
     let (model_id, _) = crate::results::request_model(&request);
     let native = lock(&state.catalog)?
         .models
@@ -1372,9 +1960,8 @@ fn stop_if_disk_full(state: &Arc<AppState>, envelope: &WorkerEnvelope) {
     }
 }
 
-/// A job failed or could not start for lack of disk space, and the jobs after it would
-/// fail the same way: stop the queue once, with the reason. Finished results stay; queued
-/// jobs end as not started, and a running photo batch is asked to stop like a cancel.
+/// The engine ran out of disk space during a job. End waiting jobs as not started
+/// and ask an active photo batch to stop, keeping the finished results.
 pub(crate) fn stop_queue_for_full_disk(state: &Arc<AppState>, reason: &str) -> AppResult<()> {
     let _scheduler = lock(&state.scheduler)?;
     stop_queue_locked(state, reason)
@@ -1387,10 +1974,17 @@ fn stop_queue_locked(state: &Arc<AppState>, reason: &str) -> AppResult<()> {
         let batch_ids = cancellation.job_ids.clone();
         lock(&state.database)?
             .stop_queued_jobs_except(crate::disk_room::NOT_STARTED, &batch_ids)?;
-        let active = lock(&state.runtime)?.active_job_id.clone();
+        let (active, saving) = {
+            let runtime = lock(&state.runtime)?;
+            let active = runtime.active_job_id.clone();
+            let saving = runtime.saving.iter().any(|save| save.job_id == active);
+            (active, saving)
+        };
         if !active.is_empty() {
             let now = Instant::now();
-            cancellation.request(&active, now);
+            if !saving {
+                cancellation.request(&active, now);
+            }
             let db = lock(&state.database)?;
             // A photo saving its result is left to finish; see cancel_jobs_checked.
             for id in &batch_ids {
@@ -1398,8 +1992,8 @@ fn stop_queue_locked(state: &Arc<AppState>, reason: &str) -> AppResult<()> {
                     cancellation.request(id, now);
                 }
             }
-            for id in &cancellation.job_ids {
-                db.mark_batch_cancelling(id)?;
+            for id in cancellation.requested_ids() {
+                db.mark_batch_cancelling(&id, crate::cancellation::SkipReason::Disk)?;
             }
             drop(db);
             let _ = send(
@@ -1413,6 +2007,7 @@ fn stop_queue_locked(state: &Arc<AppState>, reason: &str) -> AppResult<()> {
         runtime.status_title = "Could not finish".into();
         runtime.status_detail = format!("The queue stopped. {reason}");
     }
+    tidy_before_dispatch(state);
     crate::stay_awake::sync(state);
     Ok(())
 }
@@ -1464,7 +2059,7 @@ fn settle_stopped_jobs(
                 id,
                 "cancelled",
                 "",
-                "Cancelled by the user; inference engine restarted.",
+                "The inference engine stopped while this job was being cancelled.",
             )
         } else {
             database.interrupt_active_job(id, interruption)
@@ -1487,15 +2082,64 @@ fn supervisor_should_return(worker: &crate::state::WorkerControl, generation: u6
     false
 }
 
-pub fn shutdown(state: &AppState) {
+const ENGINE_SWITCH_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn signal_worker_shutdown(state: &AppState) {
     state.video_preview.shutdown();
-    state.worker.shutting_down.store(true, Ordering::SeqCst);
     state.stay_awake.release();
     request_engine_exit(&state.worker);
     let _ = send(state, &json!({"type": "shutdown_request", "data": {}}));
     if let Ok(mut sender) = state.worker.sender.lock() {
         *sender = None;
     }
+}
+
+pub fn shutdown(state: &AppState) {
+    state.worker.app_shutting_down.store(true, Ordering::SeqCst);
+    state.worker.switch_shutdown.store(false, Ordering::SeqCst);
+    state.worker.shutting_down.store(true, Ordering::SeqCst);
+    signal_worker_shutdown(state);
+}
+
+fn app_shutdown_active(state: &AppState) -> bool {
+    state.worker.app_shutting_down.load(Ordering::SeqCst) || crate::quit_in_progress(state)
+}
+
+fn claim_switch_shutdown(state: &AppState) -> bool {
+    if app_shutdown_active(state) {
+        state.worker.switch_shutdown.store(false, Ordering::SeqCst);
+        return false;
+    }
+    if state.worker.shutting_down.swap(true, Ordering::SeqCst) {
+        if !state.worker.switch_shutdown.load(Ordering::SeqCst) || app_shutdown_active(state) {
+            return false;
+        }
+        return true;
+    }
+    state.worker.switch_shutdown.store(true, Ordering::SeqCst);
+    if app_shutdown_active(state) {
+        state.worker.switch_shutdown.store(false, Ordering::SeqCst);
+        return false;
+    }
+    true
+}
+
+/// Release `shutting_down` only when an engine switch owns it and no real application
+/// shutdown has started. Returns `true` when switch-owned shutdown was cleared.
+pub(crate) fn clear_switch_shutdown(state: &AppState) -> bool {
+    if app_shutdown_active(state) {
+        state.worker.switch_shutdown.store(false, Ordering::SeqCst);
+        return false;
+    }
+    if state.worker.switch_shutdown.swap(false, Ordering::SeqCst) {
+        state.worker.shutting_down.store(false, Ordering::SeqCst);
+        if app_shutdown_active(state) {
+            state.worker.shutting_down.store(true, Ordering::SeqCst);
+            return false;
+        }
+        return true;
+    }
+    false
 }
 
 /// The installed engine the last worker was started from, running or not.
@@ -1512,25 +2156,58 @@ pub(crate) fn last_run_engine_id(state: &AppState) -> Option<String> {
 }
 
 /// Stop the running worker and wait until it has exited. `shutting_down` stays
-/// set, so nothing restarts it until the caller does.
+/// set while switch-owned so nothing restarts it until the caller does; on timeout,
+/// switch-owned shutdown state is recovered so the worker is not locked out.
 pub(crate) fn stop_for_engine_switch(state: &AppState) -> AppResult<()> {
-    shutdown(state);
+    stop_for_engine_switch_with_timeout(state, ENGINE_SWITCH_STOP_TIMEOUT)
+}
+
+fn stop_for_engine_switch_with_timeout(state: &AppState, timeout: Duration) -> AppResult<()> {
+    if !claim_switch_shutdown(state) {
+        return Err(AppError::Worker(
+            "The inference worker cannot be restarted while LocalSR is shutting down.".into(),
+        ));
+    }
+    signal_worker_shutdown(state);
     let start = Instant::now();
     while state.worker.pid.load(Ordering::SeqCst) != 0 {
-        if start.elapsed() > Duration::from_secs(10) {
+        if app_shutdown_active(state) {
+            state.worker.switch_shutdown.store(false, Ordering::SeqCst);
             return Err(AppError::Worker(
-                "The inference worker did not stop in time to switch engines.".into(),
+                "The inference worker cannot be restarted while LocalSR is shutting down.".into(),
             ));
         }
+        if start.elapsed() > timeout {
+            let error = AppError::Worker(
+                "The inference worker did not stop in time to switch engines.".into(),
+            );
+            if clear_switch_shutdown(state) {
+                mark_engine_unavailable(state, error.to_string());
+            }
+            return Err(error);
+        }
         thread::sleep(Duration::from_millis(50));
+    }
+    if app_shutdown_active(state) {
+        state.worker.switch_shutdown.store(false, Ordering::SeqCst);
+        return Err(AppError::Worker(
+            "The inference worker cannot be restarted while LocalSR is shutting down.".into(),
+        ));
     }
     Ok(())
 }
 
-/// Stop the running worker and start a new one after switching engines.
-pub fn restart_for_engine_switch(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
-    stop_for_engine_switch(state)?;
-    state.worker.shutting_down.store(false, Ordering::SeqCst);
+fn restart_for_engine_switch_with(
+    state: &Arc<AppState>,
+    timeout: Duration,
+    start: impl FnOnce() -> AppResult<()>,
+) -> AppResult<()> {
+    stop_for_engine_switch_with_timeout(state, timeout)?;
+    if !clear_switch_shutdown(state) {
+        return Err(AppError::Worker(
+            "The inference worker cannot be restarted while LocalSR is shutting down.".into(),
+        ));
+    }
     state.worker.restart_count.store(0, Ordering::SeqCst);
     state
         .worker
@@ -1538,7 +2215,18 @@ pub fn restart_for_engine_switch(state: &Arc<AppState>, app: &AppHandle) -> AppR
         .store(false, Ordering::SeqCst);
     *lock(&state.engine)? = None;
     *lock(&state.capabilities)? = CapabilityInfo::detecting();
-    start_worker(state.clone(), app.clone())
+    start()
+}
+
+/// Stop the running worker and start a new one after switching engines.
+pub fn restart_for_engine_switch(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
+    let result = restart_for_engine_switch_with(state, ENGINE_SWITCH_STOP_TIMEOUT, || {
+        start_worker(state.clone(), app.clone())
+    });
+    if result.is_err() {
+        emit_state_changed(app);
+    }
+    result
 }
 
 /// Ask a running worker to exit and respawn so it picks up the new `LOCALSR_MODEL_DIR`.
@@ -1592,15 +2280,24 @@ fn handle_worker_envelope(
             | "benchmark_completed"
             | "benchmark_cancelled"
             | "benchmark_failed"
+            | "speed_probe_done"
     );
     if envelope.message_type == "video_stage_progress"
         && string(&envelope.data, "stage") == "partial_finalizing"
     {
-        cancellation.partial_finalizing(&job_id, Instant::now());
+        cancellation.partial_finalizing(&job_id);
     }
     // Once cancelling, late progress must not restore "Enhancing" or enable
     // controls. Measurements may still update while the GPU drains.
-    if cancellation.is_cancelling(&job_id) && !terminal && envelope.message_type != "video_memory" {
+    if cancellation.is_cancelling(&job_id)
+        && !terminal
+        && !matches!(
+            envelope.message_type.as_str(),
+            "video_memory" | "speed_probe_item" | "benchmark_model_speed"
+        )
+        && !(is_save_start(&envelope) && !cancellation.is_finishing_partial(&job_id))
+        && envelope.message_type != "result_picture_ready"
+    {
         return;
     }
     // A photo saved off screen needs no full preview: nothing would show it.
@@ -1649,6 +2346,7 @@ fn handle_worker_envelope(
         }
     }
     attach_preview_url_to_envelope(state, &mut envelope);
+    mark_save_start(&mut envelope);
     // Apply native state first so a frontend callback can immediately issue a
     // command against the state represented by this envelope.
     let _ = app.emit("worker-message", envelope.clone());
@@ -1666,6 +2364,14 @@ fn handle_worker_envelope(
         crate::tray::sync(app);
     }
 
+    // The shown photo's finished picture, while its file is written.
+    if let Some(request) = saving_preview_request(state, &envelope) {
+        if let Err(error) = send(state, &request) {
+            if cfg!(debug_assertions) {
+                eprintln!("Could not request the finished picture: {error}");
+            }
+        }
+    }
     // Request the final full-image preview after updating native state.
     if let Some(request) = completion_preview_request(state, &envelope).filter(|_| !background) {
         if let Err(error) = send(state, &request) {
@@ -1678,21 +2384,24 @@ fn handle_worker_envelope(
     match envelope.message_type.as_str() {
         "job_completed" | "video_job_completed" => {
             if let Some(body) = finished_notice(state, &envelope.data) {
-                let builder = app
-                    .notification()
-                    .builder()
-                    .title("LocalSR finished")
-                    .body(body);
+                let strings = state.native_strings_snapshot();
+                let title = strings.get("native.notification.finishedTitle", "LocalSR finished");
+                let builder = app.notification().builder().title(title).body(body);
                 let builder = with_completion_sound(state, builder);
                 let _ = builder.show();
             }
         }
-        "job_failed" => {
-            let builder = app
-                .notification()
-                .builder()
-                .title("LocalSR could not finish")
-                .body("Open LocalSR to review the error and diagnostics.");
+        "job_failed" if failed_notice_allowed(state) => {
+            let strings = state.native_strings_snapshot();
+            let title = strings.get(
+                "native.notification.failedTitle",
+                "LocalSR could not finish",
+            );
+            let body = strings.get(
+                "native.notification.failedBody",
+                "Open LocalSR to review the error and diagnostics.",
+            );
+            let builder = app.notification().builder().title(title).body(body);
             let builder = with_completion_sound(state, builder);
             let _ = builder.show();
         }
@@ -1713,6 +2422,7 @@ fn handle_worker_envelope(
             | "benchmark_completed"
             | "benchmark_cancelled"
             | "benchmark_failed"
+            | "speed_probe_done"
     ) {
         if let Err(error) = dispatch_next(state, app) {
             set_worker_failure(state, app, error.to_string());
@@ -1754,7 +2464,7 @@ struct StderrTail {
 
 impl StderrTail {
     fn push(&mut self, raw: &str) {
-        if raw.trim().is_empty() {
+        if raw.trim().is_empty() || is_ignorable_engine_stderr_line(raw) {
             return;
         }
         let line: String = raw
@@ -1797,6 +2507,12 @@ impl StderrTail {
     }
 }
 
+/// Known benign stderr noise from bundled libraries (torch's bundled libdrm_amdgpu.so
+/// prints this when /opt/amdgpu/share/libdrm/amdgpu.ids does not exist on the host).
+fn is_ignorable_engine_stderr_line(text: &str) -> bool {
+    text.trim() == "(null): No such file or directory"
+}
+
 /// Whether an engine stderr line reports an error: a Python traceback, its exception, or a
 /// thread that stopped on one. The crop trace keeps these (#230).
 fn is_engine_error_line(text: &str) -> bool {
@@ -1825,6 +2541,10 @@ fn drain_engine_stderr<R: std::io::Read>(
             }
         }
         let text = String::from_utf8_lossy(&line);
+        if is_ignorable_engine_stderr_line(&text) {
+            line.shrink_to(MAX_STDERR_TAIL_BYTES);
+            continue;
+        }
         if !text.trim().is_empty() {
             if let Ok(mut guard) = tail.lock() {
                 guard.push(&text);
@@ -1853,6 +2573,7 @@ const RESTART_EXIT_GRACE: Duration = Duration::from_secs(15);
 /// stopped it (`stopped_by_app`) nor asked it to exit. Its exit code does not count, as
 /// another program can end it with any code. Its code files are then hashed again before
 /// it starts once more.
+#[cfg(test)]
 fn engine_exit_unexpected(
     worker: &crate::state::WorkerControl,
     generation: u64,
@@ -1861,6 +2582,100 @@ fn engine_exit_unexpected(
     !stopped_by_app
         && !worker.shutting_down.load(Ordering::SeqCst)
         && worker.exit_requested.load(Ordering::SeqCst) != generation
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EngineCrash {
+    Memory,
+    Gpu,
+}
+
+impl EngineCrash {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Memory => "ran out of memory, try Safe memory or a smaller tile",
+            Self::Gpu => "GPU failed",
+        }
+    }
+}
+
+const GPU_CRASH_HINT: &str = "Try CPU or a smaller tile.";
+const GPU_CRASH_MARKER: &str = "previous-gpu-crash";
+
+fn remember_gpu_crash(paths: &crate::paths::AppPaths) -> std::io::Result<()> {
+    tempfile::NamedTempFile::new_in(&paths.next_root)?
+        .persist(paths.next_root.join(GPU_CRASH_MARKER))?;
+    Ok(())
+}
+
+pub(crate) fn take_previous_gpu_crash(state: &AppState) {
+    if std::fs::remove_file(state.paths.next_root.join(GPU_CRASH_MARKER)).is_ok() {
+        state.add_startup_notice(format!(
+            "{} in the previous session. {GPU_CRASH_HINT}",
+            EngineCrash::Gpu.reason()
+        ));
+    }
+}
+
+/// Lowercase fragments of the errors a GPU runtime prints when it fails, one family per line:
+/// HIP and ROCm; rocBLAS aborting on a GPU it has no kernels for (Radeon VII, then SIGABRT);
+/// CUDA and its libraries; DirectML's removed or hung device (TDR, `DXGI_ERROR_DEVICE_*`,
+/// HRESULT 887A0005-7); Intel's Level Zero and unified runtime (XPU).
+const GPU_ERROR_FRAGMENTS: &[&str] = &[
+    "hiperror",
+    "hip error",
+    "hip runtime error",
+    "rocm error",
+    "hsa_status_error",
+    "rocblas error",
+    "rocblas_status_",
+    "tensilelibrary",
+    "cannot find tensile",
+    "cuda error",
+    "cudaerror",
+    "cuda_error_",
+    "cublas_status_",
+    "cudnn_status_",
+    "illegal memory access",
+    "device-side assert",
+    "invalid device function",
+    "dxgi_error_device_removed",
+    "dxgi_error_device_hung",
+    "dxgi_error_device_reset",
+    "887a0005",
+    "887a0006",
+    "887a0007",
+    "ur_result_error",
+    "ze_result_error",
+];
+
+fn classify_engine_exit(
+    status: &std::io::Result<std::process::ExitStatus>,
+    stderr: &str,
+) -> Option<EngineCrash> {
+    let exit = status.as_ref().ok()?;
+    #[cfg(unix)]
+    let signal = {
+        use std::os::unix::process::ExitStatusExt;
+        exit.signal()
+    };
+    #[cfg(not(unix))]
+    let signal = None;
+
+    if signal == Some(9) || exit.code() == Some(-9) {
+        return Some(EngineCrash::Memory);
+    }
+    let gpu_error = stderr.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        GPU_ERROR_FRAGMENTS
+            .iter()
+            .any(|fragment| lower.contains(fragment))
+    });
+    let access_violation = cfg!(windows) && exit.code() == Some(0xC000_0005_u32 as i32);
+    if signal == Some(11) || access_violation || (!exit.success() && gpu_error) {
+        return Some(EngineCrash::Gpu);
+    }
+    None
 }
 
 /// Whether an engine that ended on its own died of a fault in native code, such as an
@@ -1893,6 +2708,14 @@ fn engine_crashed(status: &std::io::Result<std::process::ExitStatus>) -> bool {
 /// The title while frames of a video are enhanced; every message of that stage uses it, so
 /// the status line does not alternate between two wordings.
 const VIDEO_FRAMES_TITLE: &str = "Enhancing video";
+
+/// De-flicker runs three frames behind the upscaler, one frame between two of its frames, so
+/// frame events keep coming after it until the last frame. Once it names the status line,
+/// they move the counts and the progress but leave the line to it: otherwise the title
+/// would switch back and forth with every frame.
+fn frames_name_the_status(runtime: &RuntimeStatus) -> bool {
+    runtime.status_title != video_stage_title("deflickering")
+}
 
 const STABLE_RUN: Duration = Duration::from_secs(60);
 /// Failed starts in a row after which the host gives up and shows the failure.
@@ -1949,6 +2772,12 @@ fn accept_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppResul
     apply_worker_envelope(state, envelope)?;
     if matches!(
         envelope.message_type.as_str(),
+        "job_completed" | "video_job_completed" | "job_cancelled" | "job_failed"
+    ) {
+        lock(&state.worker.timed_stages)?.remove(&string(&envelope.data, "job_id"));
+    }
+    if matches!(
+        envelope.message_type.as_str(),
         "job_completed" | "video_job_completed"
     ) {
         state.worker.finished_job.store(true, Ordering::SeqCst);
@@ -1964,6 +2793,7 @@ fn accept_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppResul
             | "benchmark_completed"
             | "benchmark_cancelled"
             | "benchmark_failed"
+            | "speed_probe_done"
     ) {
         crate::stay_awake::sync(state);
     }
@@ -2006,6 +2836,7 @@ fn is_job_scoped(message_type: &str) -> bool {
             | "live_preview_frame"
             | "live_preview_warning"
             | "engine_status"
+            | "result_picture_ready"
             | "job_completed"
             | "video_job_completed"
             | "job_cancelled"
@@ -2022,9 +2853,12 @@ fn is_job_scoped(message_type: &str) -> bool {
             | "benchmark_progress"
             | "benchmark_tile"
             | "benchmark_preview"
+            | "benchmark_model_speed"
             | "benchmark_completed"
             | "benchmark_cancelled"
             | "benchmark_failed"
+            | "speed_probe_done"
+            | "speed_probe_item"
     )
 }
 
@@ -2050,7 +2884,11 @@ fn stale_reason(state: &AppState, envelope: &WorkerEnvelope) -> AppResult<Option
     let dispatched = {
         let runtime = lock(&state.runtime)?;
         !id.is_empty()
-            && (runtime.active_job_id == id || runtime.active_batch_job_ids.contains(&id))
+            && if kind == "benchmark_model_speed" {
+                runtime.active_job_id == id && runtime.benchmark.is_some()
+            } else {
+                runtime.active_job_id == id || runtime.active_batch_job_ids.contains(&id)
+            }
     };
     if !dispatched {
         let shown: String = id.chars().take(64).collect();
@@ -2162,6 +3000,145 @@ fn finalize_run_status(state: &AppState, message_type: &str) -> AppResult<()> {
 }
 
 fn apply_worker_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppResult<()> {
+    if envelope.message_type == "edit_memory_preview" {
+        let request = string(&envelope.data, "request_id");
+        if let Some(sender) = lock(&state.edit_previews)?.remove(&request) {
+            let _ = sender.send(envelope.data.clone());
+        }
+        return Ok(());
+    }
+    if track_saving(state, envelope)? {
+        return Ok(());
+    }
+    apply_job_messages(state, envelope)?;
+    end_saving(state, envelope)?;
+    if envelope.message_type == "job_completed" {
+        if let Some(mut timing) = state
+            .photo_timings
+            .as_ref()
+            .and_then(|timing| timing.lock().ok())
+        {
+            timing.worker_event(envelope);
+        }
+    }
+    Ok(())
+}
+
+fn pixels(data: &Value, key: &str) -> u32 {
+    u32::try_from(integer(data, key)).unwrap_or(0)
+}
+
+/// The save of a photo's result, kept by job id: from the status that its write began, or
+/// its `result_picture_ready`, until its job ends. Returns
+/// true for a picture answered by job id. It belongs to that job's save only; its empty path
+/// must never be matched by the result and comparison previews, which are found by path.
+fn track_saving(state: &AppState, envelope: &WorkerEnvelope) -> AppResult<bool> {
+    let data = &envelope.data;
+    let id = string(data, "job_id");
+    if id.is_empty() {
+        return Ok(false);
+    }
+    let entry = |runtime: &mut RuntimeStatus| -> usize {
+        if let Some(at) = runtime.saving.iter().position(|entry| entry.job_id == id) {
+            return at;
+        }
+        runtime.saving.push(SavingResult {
+            job_id: id.clone(),
+            ..SavingResult::default()
+        });
+        runtime.saving.len() - 1
+    };
+    match envelope.message_type.as_str() {
+        "engine_status" if is_save_start(envelope) => {
+            let mut runtime = lock(&state.runtime)?;
+            entry(&mut runtime);
+            Ok(false)
+        }
+        "result_picture_ready" => {
+            let mut runtime = lock(&state.runtime)?;
+            let at = entry(&mut runtime);
+            runtime.saving[at].width = pixels(data, "width");
+            runtime.saving[at].height = pixels(data, "height");
+            Ok(false)
+        }
+        "preview_ready" => {
+            let encoded = string(data, "jpeg_base64");
+            let url = if encoded.is_empty() {
+                None
+            } else {
+                crate::preview_cache::save_jpeg_base64(&state.paths.preview_root, &encoded).ok()
+            };
+            let stale = {
+                let mut runtime = lock(&state.runtime)?;
+                match runtime.saving.iter_mut().find(|entry| entry.job_id == id) {
+                    // The answer for a job that ended meanwhile is kept nowhere.
+                    None => url.unwrap_or_default(),
+                    Some(saving) => match url {
+                        None => String::new(),
+                        Some(url) => {
+                            saving.preview_width = pixels(data, "preview_width");
+                            saving.preview_height = pixels(data, "preview_height");
+                            std::mem::replace(&mut saving.preview_url, url)
+                        }
+                    },
+                }
+            };
+            cleanup_stale_previews(state, vec![stale])?;
+            Ok(true)
+        }
+        // The engine no longer holds the picture; the save goes on without it.
+        "preview_failed" => Ok(true),
+        _ => Ok(false),
+    }
+}
+
+/// A job's end ends its save. Only `job_completed` says the file is in place: the shown
+/// photo's picture then stays on screen until the saved file's own preview, asked for by its
+/// path, replaces it. Any other end lets the picture go.
+fn end_saving(state: &AppState, envelope: &WorkerEnvelope) -> AppResult<()> {
+    let kind = envelope.message_type.as_str();
+    if !matches!(kind, "job_completed" | "job_failed" | "job_cancelled") {
+        return Ok(());
+    }
+    let data = &envelope.data;
+    let id = string(data, "job_id");
+    let stale = {
+        let mut runtime = lock(&state.runtime)?;
+        let Some(at) = runtime.saving.iter().position(|entry| entry.job_id == id) else {
+            return Ok(());
+        };
+        if kind != "job_completed" {
+            state.worker.save_failures.fetch_add(1, Ordering::SeqCst);
+        }
+        let url = runtime.saving.remove(at).preview_url;
+        let shown = kind == "job_completed"
+            && !data
+                .get("partial")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            && runtime.active_job_id.is_empty()
+            && runtime.last_output_path == string(data, "output_path")
+            && runtime.result_preview_data_url.is_empty();
+        if shown {
+            runtime.result_preview_data_url = url;
+            String::new()
+        } else {
+            url
+        }
+    };
+    cleanup_stale_previews(state, vec![stale])
+}
+
+fn apply_job_messages(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppResult<()> {
+    match envelope.message_type.as_str() {
+        "stage_started" => crate::speeds::stage_started(state, &envelope.data),
+        "stage_completed" => {
+            if let Err(error) = crate::speeds::stage_completed(state, &envelope.data) {
+                eprintln!("LocalSR could not save a stage speed: {error}");
+            }
+        }
+        _ => {}
+    }
     let id = string(&envelope.data, "job_id");
     let (member, background, batch_keep, batch_ids) = {
         let runtime = lock(&state.runtime)?;
@@ -2322,6 +3299,13 @@ pub(crate) fn apply_job_envelope(
                 runtime.status_title = "Checking engine".into();
                 runtime.status_detail = "Negotiating a compatible inference protocol.".into();
             }
+            if let Some(mut timing) = state
+                .photo_timings
+                .as_ref()
+                .and_then(|timing| timing.lock().ok())
+            {
+                timing.begin_handshake(Instant::now());
+            }
             send(
                 state,
                 &json!({
@@ -2344,12 +3328,24 @@ pub(crate) fn apply_job_envelope(
                     PROTOCOL_VERSION, info.minimum_protocol_version, info.protocol_version
                 )));
             }
+            if let Some(mut timing) = state
+                .photo_timings
+                .as_ref()
+                .and_then(|timing| timing.lock().ok())
+            {
+                timing.finish_handshake(Instant::now(), data);
+            }
             state.worker.engine_ready_seen.store(true, Ordering::SeqCst);
+            // A new engine has no model loaded yet.
+            *lock(&state.worker.last_prepare)? = None;
+            lock(&state.worker.warm_models)?.clear();
+            lock(&state.worker.preparing_models)?.clear();
             crate::autopilot::engine_ready(state, &info);
             let compare_shortfall = crate::compare::engine_shortfall(&info.features);
             *lock(&state.engine)? = Some(info);
             {
                 let mut runtime = lock(&state.runtime)?;
+                clear_preparing_downloads(&mut runtime);
                 runtime.worker = "ready".into();
                 runtime.status_title = "Ready".into();
                 runtime.status_detail = "The isolated inference engine is ready.".into();
@@ -2366,7 +3362,7 @@ pub(crate) fn apply_job_envelope(
                         crate::compare::fail_loading(&mut runtime.compare, reason);
                         Vec::new()
                     }
-                    None => crate::compare::pending_preview_requests(&runtime.compare),
+                    None => crate::compare::pending_preview_requests(&mut runtime.compare),
                 };
                 (pair, compare_requests)
             };
@@ -2403,24 +3399,10 @@ pub(crate) fn apply_job_envelope(
             }
         }
         "capabilities_info" => {
-            let capabilities = serde_json::from_value::<CapabilityInfo>(data.clone())?;
-            // Only a first installation picks the device. A saved device the engine does not
-            // report this time stays saved: an engine start can miss the GPU for a moment (a
-            // full disk, a driver reset), and saving the CPU then kept every later run on
-            // the CPU after the GPU was back. Until it is back, `resolve_device` runs each
-            // job on the CPU and the interface shows the CPU.
-            if state.choose_device.swap(false, Ordering::SeqCst) {
-                if let Some(replacement) = first_run_device(&capabilities.devices) {
-                    let mut settings = lock(&state.settings)?;
-                    if settings.device_id == "cpu" {
-                        settings.device_id = replacement;
-                        drop(settings);
-                        if let Err(error) = state.persist_settings() {
-                            eprintln!("Could not save the selected device: {error}");
-                        }
-                    }
-                }
-            }
+            let mut capabilities = serde_json::from_value::<CapabilityInfo>(data.clone())?;
+            sanitize_capabilities_for_build(&mut capabilities, &crate::types::BuildInfo::current());
+            let _io = lock(&state.settings_io)?;
+            adopt_automatic_hardware(state, &capabilities)?;
             state.programs.grant_reported(&capabilities.media);
             *lock(&state.capabilities)? = capabilities;
         }
@@ -2436,6 +3418,12 @@ pub(crate) fn apply_job_envelope(
                 crate::preview_cache::save_jpeg_base64(&state.paths.preview_root, &encoded)
                     .unwrap_or_default()
             };
+            let thumbnail = if encoded.is_empty() {
+                String::new()
+            } else {
+                crate::preview_cache::save_thumbnail_base64(&state.paths.preview_root, &encoded)
+                    .unwrap_or_default()
+            };
             let mut stale = Vec::new();
             let old_media_preview = lock(&state.database)?.get_media_preview_by_path(&path)?;
             if let Some(old) = old_media_preview {
@@ -2443,22 +3431,51 @@ pub(crate) fn apply_job_envelope(
                     stale.push(old);
                 }
             }
-            lock(&state.database)?.update_media_probe(
-                &path,
-                &media_kind,
-                width,
-                height,
-                integer(data, "frame_count"),
-                number(data, "fps"),
-                number(data, "duration_seconds"),
-                &preview,
-                &string(data, "hdr_format"),
-                &string(data, "audio_warning"),
-                data.get("has_audio")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
-                &string(data, "field_order"),
-            )?;
+            let old_media_thumbnail = lock(&state.database)?.get_media_thumbnail_by_path(&path)?;
+            if let Some(old) = old_media_thumbnail {
+                if !old.is_empty() && old != thumbnail {
+                    stale.push(old);
+                }
+            }
+            {
+                let db = lock(&state.database)?;
+                db.update_media_probe(
+                    &path,
+                    &media_kind,
+                    width,
+                    height,
+                    integer(data, "frame_count"),
+                    number(data, "fps"),
+                    number(data, "duration_seconds"),
+                    &preview,
+                    &string(data, "hdr_format"),
+                    &string(data, "audio_warning"),
+                    data.get("has_audio")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                    &string(data, "field_order"),
+                )?;
+                db.set_media_thumbnail(&path, &thumbnail)?;
+                let source_format = data.get("source_format").and_then(Value::as_str);
+                let bits = data
+                    .get("bits")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u8::try_from(v).ok());
+                let raw_cfa = data.get("raw_cfa").and_then(Value::as_str);
+                let fits = data
+                    .get("fits")
+                    .and_then(|v| serde_json::from_value::<crate::types::FitsInfo>(v.clone()).ok());
+                if source_format.is_some() || bits.is_some() || raw_cfa.is_some() || fits.is_some()
+                {
+                    db.update_media_probe_details(
+                        &path,
+                        source_format,
+                        bits,
+                        raw_cfa,
+                        fits.as_ref(),
+                    )?;
+                }
+            }
             let mut used_by_ref = false;
             {
                 let mut edit_refs = lock(&state.edit_references)?;
@@ -2493,11 +3510,30 @@ pub(crate) fn apply_job_envelope(
                 }
             }
             cleanup_stale_previews(state, stale)?;
+            if media_kind == "image" {
+                // A photo was added: an idle engine gets the next job's model ready. A
+                // failure here only leaves the job to load it, so it is not passed on.
+                if let Err(error) = crate::commands::prepare_next_photo_job(state) {
+                    eprintln!("Could not ask the engine to prepare the model: {error}");
+                }
+            }
         }
         "media_probe_failed" => {
             let path = string(data, "media_path");
             let error_message = string(data, "error_message");
-            lock(&state.database)?.fail_media_probe(&path, &error_message)?;
+            let explicit_code = data
+                .get("probe_error_code")
+                .or_else(|| data.get("error_code"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let probe_error_code =
+                explicit_code.or_else(|| classify_probe_error_code(&path, &error_message, data));
+            lock(&state.database)?.fail_media_probe_with_code(
+                &path,
+                &error_message,
+                probe_error_code.as_deref(),
+            )?;
             for entry in lock(&state.edit_references)?.iter_mut() {
                 if entry.path == path {
                     entry.status = "failed".into();
@@ -2505,14 +3541,22 @@ pub(crate) fn apply_job_envelope(
                 }
             }
         }
+        "sequence_proxy_progress" | "sequence_proxy_ready" | "sequence_proxy_failed" => {
+            crate::sequence_proxy::apply_message(state, envelope)?;
+        }
         "model_speeds" => state.model_speeds.deliver(data)?,
+        "photo_plan" => state.photo_plan.deliver(data)?,
         "scan_check" => state.scan_checks.deliver(data)?,
+        "plan_preview_info" => {}
         "dust_found" | "dust_find_failed" => state
             .found_marks
             .deliver(data, envelope.message_type == "dust_find_failed")?,
         "text_detected" | "text_detect_failed" => state
             .text_detect
             .deliver(data, envelope.message_type == "text_detect_failed")?,
+        "stamps_found" | "find_stamps_failed" => state
+            .stamps_find
+            .deliver(data, envelope.message_type == "find_stamps_failed")?,
         "patch_started" | "patch_stage" | "patch_completed" | "patch_failed"
         | "patch_cancelled" => {
             crate::patch_preview::apply_message(state, envelope)?;
@@ -2672,6 +3716,59 @@ pub(crate) fn apply_job_envelope(
                 runtime.hardware_note = runtime.status_detail.clone();
             }
         }
+        "model_prepare_progress" => {
+            let model_id = string(data, "model_id");
+            let phase = string(data, "phase");
+            let progress = data["progress"].as_f64().unwrap_or(0.0).clamp(0.0, 100.0);
+            let message = string(data, "message");
+            let install_prepare = data["install_prepare"].as_bool().unwrap_or(false);
+            if message == "released" {
+                lock(&state.worker.warm_models)?.clear();
+            } else if phase == "ready" && !install_prepare && !model_id.is_empty() {
+                let device = string(data, "device");
+                let precision = string(data, "precision");
+                let neural_engine = data["neural_engine"].as_bool().unwrap_or(true);
+                lock(&state.worker.warm_models)?.insert((
+                    model_id.clone(),
+                    device,
+                    precision,
+                    neural_engine,
+                ));
+            }
+            if install_prepare && !model_id.is_empty() {
+                if phase == "preparing" {
+                    lock(&state.worker.preparing_models)?
+                        .insert(model_id.clone(), (progress, message));
+                    let mut runtime = lock(&state.runtime)?;
+                    if let Some(existing) = runtime
+                        .downloads
+                        .iter_mut()
+                        .find(|item| item.model_id == model_id)
+                    {
+                        existing.progress = progress;
+                        existing.phase = "preparing".into();
+                    } else {
+                        runtime.downloads.push(crate::types::ModelDownloadStatus {
+                            model_id,
+                            status: "downloading".into(),
+                            progress,
+                            downloaded_bytes: 0,
+                            total_bytes: 0,
+                            phase: "preparing".into(),
+                            received_bytes: 0,
+                        });
+                    }
+                    sync_primary_download_fields(&mut runtime);
+                } else {
+                    lock(&state.worker.preparing_models)?.remove(&model_id);
+                    let mut runtime = lock(&state.runtime)?;
+                    runtime
+                        .downloads
+                        .retain(|item| !(item.model_id == model_id && item.phase == "preparing"));
+                    sync_primary_download_fields(&mut runtime);
+                }
+            }
+        }
         "stage_started" => {
             let kind = string(data, "stage_kind");
             let model_id = string(data, "model_id");
@@ -2718,8 +3815,16 @@ pub(crate) fn apply_job_envelope(
                 }
             }
             let name = runtime.job_step_names[at].clone();
-            runtime.status_title =
-                format!("Step {} of {} · {name}", at + 1, runtime.job_steps.len());
+            let active_count = runtime
+                .job_steps
+                .iter()
+                .filter(|step| !step.skipped_before_start)
+                .count();
+            let active_pos = runtime.job_steps[..=at]
+                .iter()
+                .filter(|step| !step.skipped_before_start)
+                .count();
+            runtime.status_title = format!("Step {active_pos} of {active_count} · {name}");
             runtime.status_detail = if model_name.is_empty() {
                 format!("Preparing {name}.")
             } else {
@@ -2930,7 +4035,8 @@ pub(crate) fn apply_job_envelope(
                     "ETA: measuring first clip…".into()
                 };
                 runtime.status_detail = format!("{steps}{frames}{eta}");
-                if string(data, "stage") == "audio_denoise" {
+                let stage = string(data, "stage");
+                if stage == "audio_denoise" {
                     let done = integer(data, "completed");
                     let total = integer(data, "total");
                     if total > 0 {
@@ -2946,8 +4052,12 @@ pub(crate) fn apply_job_envelope(
                     runtime.status_detail = format!("{chunks}{suffix}");
                     runtime.throughput_unit = String::new();
                 } else {
-                    if string(data, "stage") == "saving" {
-                        runtime.status_detail = "Finalizing video timing and audio…".into();
+                    if stage == "saving" {
+                        runtime.estimated_remaining_seconds = 0.0;
+                        runtime.status_detail = "Saving the result…".into();
+                    } else if stage == "partial_finalizing" {
+                        runtime.estimated_remaining_seconds = 0.0;
+                        runtime.status_detail = "Saving the finished part…".into();
                     }
                     runtime.throughput_unit = "frames/s".into();
                 }
@@ -2965,17 +4075,19 @@ pub(crate) fn apply_job_envelope(
                     (runtime.frames_processed as f64 / total as f64 * 100.0).clamp(0.0, 99.0);
                 runtime.progress = runtime.progress.max(floor);
             }
-            runtime.status_title = VIDEO_FRAMES_TITLE.into();
-            runtime.status_detail = format!(
-                "Frame {} of {}{}",
-                frame.saturating_add(1),
-                total,
-                if runtime.estimated_remaining_seconds > 0.0 {
-                    eta_suffix(runtime.estimated_remaining_seconds)
-                } else {
-                    " · ETA: measuring first tile…".into()
-                }
-            );
+            if frames_name_the_status(&runtime) {
+                runtime.status_title = VIDEO_FRAMES_TITLE.into();
+                runtime.status_detail = format!(
+                    "Frame {} of {}{}",
+                    frame.saturating_add(1),
+                    total,
+                    if runtime.estimated_remaining_seconds > 0.0 {
+                        eta_suffix(runtime.estimated_remaining_seconds)
+                    } else {
+                        " · ETA: measuring first tile…".into()
+                    }
+                );
+            }
         }
         "video_tile_progress" => {
             let frame = integer(data, "frame_index") as f64;
@@ -2992,31 +4104,33 @@ pub(crate) fn apply_job_envelope(
             } else {
                 0.0
             };
-            runtime.status_title = VIDEO_FRAMES_TITLE.into();
             runtime.elapsed_seconds = seconds(data, "elapsed_seconds");
             runtime.estimated_remaining_seconds = seconds(data, "estimated_remaining_seconds");
             runtime.active_tile_size = count32(data, "active_tile_size");
-            runtime.status_detail = format!(
-                "Frame {} of {}{}{}",
-                (frame as u64).saturating_add(1),
-                total as u64,
-                if count > 1.0 && done > 0.0 {
-                    format!(
-                        " · Tile {} / {}",
-                        (done as u64).min(count as u64),
-                        count as u64
-                    )
-                } else {
-                    String::new()
-                },
-                if runtime.estimated_remaining_seconds > 0.0 {
-                    eta_suffix(runtime.estimated_remaining_seconds)
-                } else if fraction == 0.0 {
-                    " · ETA: measuring first tile…".into()
-                } else {
-                    " · Finishing frame".into()
-                }
-            );
+            if frames_name_the_status(&runtime) {
+                runtime.status_title = VIDEO_FRAMES_TITLE.into();
+                runtime.status_detail = format!(
+                    "Frame {} of {}{}{}",
+                    (frame as u64).saturating_add(1),
+                    total as u64,
+                    if count > 1.0 && done > 0.0 {
+                        format!(
+                            " · Tile {} / {}",
+                            (done as u64).min(count as u64),
+                            count as u64
+                        )
+                    } else {
+                        String::new()
+                    },
+                    if runtime.estimated_remaining_seconds > 0.0 {
+                        eta_suffix(runtime.estimated_remaining_seconds)
+                    } else if fraction == 0.0 {
+                        " · ETA: measuring first tile…".into()
+                    } else {
+                        " · Finishing frame".into()
+                    }
+                );
+            }
         }
         "video_frame_completed" => {
             let id = string(data, "job_id");
@@ -3040,13 +4154,15 @@ pub(crate) fn apply_job_envelope(
             runtime.progress = progress;
             let elapsed = seconds(data, "elapsed_seconds");
             let remaining = seconds(data, "estimated_remaining_seconds");
-            runtime.status_title = VIDEO_FRAMES_TITLE.into();
-            runtime.status_detail = format!(
-                "Frame {} of {}{}",
-                integer(data, "frames_processed"),
-                integer(data, "total_frames"),
-                eta_suffix(remaining)
-            );
+            if frames_name_the_status(&runtime) {
+                runtime.status_title = VIDEO_FRAMES_TITLE.into();
+                runtime.status_detail = format!(
+                    "Frame {} of {}{}",
+                    integer(data, "frames_processed"),
+                    integer(data, "total_frames"),
+                    eta_suffix(remaining)
+                );
+            }
             if completed > 0.0 && elapsed > 0.0 {
                 runtime.elapsed_seconds = elapsed;
                 runtime.estimated_remaining_seconds = remaining;
@@ -3083,12 +4199,20 @@ pub(crate) fn apply_job_envelope(
                 }
             }
         }
+        "speed_probe_item" => crate::speed_probe::item(state, data)?,
+        "speed_probe_done" => {
+            let mut runtime = lock(&state.runtime)?;
+            if crate::speed_probe::done(&mut runtime, data) {
+                hold_until_restart(&mut runtime, data);
+            }
+        }
         "benchmark_started" => {
             let mut runtime = lock(&state.runtime)?;
             runtime.begin_active_job(string(data, "job_id"));
             let version = string(data, "workload_version");
             let is_multi_stage = version.starts_with("localsr-benchmark-v2")
-                || version.starts_with("localsr-benchmark-v3");
+                || version.starts_with("localsr-benchmark-v3")
+                || version.starts_with("localsr-benchmark-v4");
             runtime.status_title = "Benchmark running".into();
             runtime.status_detail = if is_multi_stage {
                 format!(
@@ -3133,6 +4257,14 @@ pub(crate) fn apply_job_envelope(
             let total_units = integer(data, "total_units");
             let mut runtime = lock(&state.runtime)?;
             runtime.progress = percentage(data, "percentage");
+            if let Some(benchmark) = runtime.benchmark.as_mut() {
+                benchmark.stage(
+                    &string(data, "stage"),
+                    integer(data, "stage_index"),
+                    integer(data, "stage_count"),
+                    event == "completed",
+                );
+            }
             runtime.status_title = "Benchmark running".into();
             runtime.status_detail = if event == "progress" && completed_units > 0 {
                 if total_units > 0 {
@@ -3143,6 +4275,11 @@ pub(crate) fn apply_job_envelope(
             } else {
                 format!("{stage} · {event}.")
             };
+        }
+        "benchmark_model_speed" => {
+            if let Err(error) = crate::benchmark_speeds::item(state, data) {
+                eprintln!("LocalSR could not save a benchmark speed measurement: {error}");
+            }
         }
         "benchmark_completed" => {
             let Ok(mut result) = serde_json::from_value::<BenchmarkResult>(data["result"].clone())
@@ -3164,12 +4301,15 @@ pub(crate) fn apply_job_envelope(
                     .as_secs(),
             );
             settings::save_benchmark(&state.paths, &result)?;
+            if let Err(error) = crate::benchmark_speeds::save(state, &result) {
+                eprintln!("LocalSR could not save benchmark speed measurements: {error}");
+            }
             *lock(&state.latest_benchmark)? = Some(result.clone());
             let mut runtime = lock(&state.runtime)?;
             runtime.take_active_job();
             runtime.progress = 100.0;
             runtime.status_title = "Benchmark complete".into();
-            runtime.status_detail = if result.is_v3() {
+            runtime.status_detail = if result.is_v3() || result.is_v4() {
                 if let (Some(name), Some(sec)) = (
                     result.recommended_device_name.as_deref(),
                     result.recommended_device_seconds_per_input_mp,
@@ -3209,7 +4349,7 @@ pub(crate) fn apply_job_envelope(
                 )
             };
             runtime.elapsed_seconds = result.total_elapsed_seconds;
-            if result.is_v3() {
+            if result.is_v3() || result.is_v4() {
                 runtime.throughput = result
                     .recommended_device_seconds_per_input_mp
                     .unwrap_or_default();
@@ -3229,7 +4369,7 @@ pub(crate) fn apply_job_envelope(
             runtime.take_active_job();
             runtime.progress = 0.0;
             runtime.status_title = "Benchmark cancelled".into();
-            runtime.status_detail = "No partial benchmark result was stored.".into();
+            runtime.status_detail = "The benchmark score was discarded.".into();
         }
         "benchmark_failed" => {
             let mut runtime = lock(&state.runtime)?;
@@ -3261,6 +4401,7 @@ pub(crate) fn apply_job_envelope(
                     format!("{stopped}. {notes}")
                 };
             }
+            let skipped_steps = collect_skipped_steps(state, &id, data, &notes);
             {
                 let database = lock(&state.database)?;
                 database.finish_job_with_sha256(
@@ -3270,15 +4411,34 @@ pub(crate) fn apply_job_envelope(
                     &notes,
                     &string(data, "output_sha256"),
                 )?;
+                if !skipped_steps.is_empty() {
+                    database.record_job_skipped(&id, &skipped_steps)?;
+                }
                 database.record_job_duration(&id, seconds(data, "elapsed_seconds"))?;
-                if partial {
-                    database.record_partial(&id, &partial_record(data))?;
+                let mut completion = if partial {
+                    partial_record(data)
                 } else if let Some(duration) = data["output_duration_seconds"]
                     .as_f64()
                     .filter(|s| s.is_finite() && *s > 0.0)
                 {
-                    database
-                        .record_partial(&id, &json!({ "output_duration_seconds": duration }))?;
+                    json!({ "output_duration_seconds": duration })
+                } else {
+                    json!({})
+                };
+                if data["actual_devices"]
+                    .as_array()
+                    .is_some_and(|devices| !devices.is_empty())
+                {
+                    completion["actual_devices"] = data["actual_devices"].clone();
+                }
+                if let Some(method) = data["remove_method"].as_str().filter(|m| !m.is_empty()) {
+                    completion["remove_method"] = json!(method);
+                }
+                if completion
+                    .as_object()
+                    .is_some_and(|fields| !fields.is_empty())
+                {
+                    database.record_partial(&id, &completion)?;
                 }
             }
             let (stale, unkept) = {
@@ -3294,7 +4454,9 @@ pub(crate) fn apply_job_envelope(
                 let mut stale = runtime.take_job_steps();
                 // A video frame thumbnail is a live preview, not a completed
                 // before/after result. The full-output request issued by the host
-                // will populate this again only after it has decoded successfully.
+                // will populate this again only after it has decoded successfully;
+                // until then a photo shows the picture its file was written from
+                // (`end_saving`).
                 stale.push(std::mem::take(&mut runtime.result_preview_data_url));
                 runtime.progress = 100.0;
                 runtime.last_output_path = output;
@@ -3334,6 +4496,9 @@ pub(crate) fn apply_job_envelope(
         "job_failed" => {
             let id = string(data, "job_id");
             let error = string(data, "error_message");
+            if data["edit_plan_changed"] == true {
+                set_queue_paused_locked(state, true);
+            }
             lock(&state.database)?.finish_job(&id, "failed", "", &error)?;
             let stale = {
                 let mut runtime = lock(&state.runtime)?;
@@ -3509,6 +4674,24 @@ fn attach_preview_url_to_envelope(state: &AppState, envelope: &mut WorkerEnvelop
                 data.insert("preview_url".into(), Value::String(url));
             }
         }
+        // A saving photo's picture, answered by job id: in the preview folder now.
+        "preview_ready" if !string(&envelope.data, "job_id").is_empty() => {
+            let id = string(&envelope.data, "job_id");
+            let url = state.runtime.lock().ok().and_then(|runtime| {
+                runtime
+                    .saving
+                    .iter()
+                    .find(|entry| entry.job_id == id)
+                    .map(|entry| entry.preview_url.clone())
+                    .filter(|url| !url.is_empty())
+            });
+            if let Some(data) = envelope.data.as_object_mut() {
+                data.remove("jpeg_base64");
+                if let Some(url) = url {
+                    data.insert("preview_url".into(), Value::String(url));
+                }
+            }
+        }
         // The picture is in the preview folder now; the window loads it by its URL.
         "stage_result" => {
             let url = state.runtime.lock().ok().and_then(|runtime| {
@@ -3543,12 +4726,30 @@ fn attach_preview_url_to_envelope(state: &AppState, envelope: &mut WorkerEnvelop
 /// A media probe carries the user's optional FFmpeg for formats LocalSR omits, plus any verified
 /// source file identity pinned when a launch or approved unsigned request admitted `path`.
 pub(crate) fn media_probe_request(state: &AppState, path: &str) -> serde_json::Value {
-    let external = state
+    let (external, fits_stretch) = state
         .settings
         .lock()
-        .map(|settings| settings.external_ffmpeg_path.clone())
-        .unwrap_or_default();
+        .map(|settings| {
+            (
+                settings.external_ffmpeg_path.clone(),
+                settings.fits_stretch.clone(),
+            )
+        })
+        .unwrap_or_else(|_| (String::new(), "auto".into()));
     let mut data = json!({"media_path": path, "max_dimension": 2048, "external_ffmpeg": external});
+    let supports_fits = state
+        .engine
+        .lock()
+        .ok()
+        .and_then(|engine| {
+            engine
+                .as_ref()
+                .map(|info| info.features.iter().any(|f| f == "image_fits"))
+        })
+        .unwrap_or(false);
+    if supports_fits && fits_stretch != "auto" {
+        data["fits_stretch"] = json!(fits_stretch);
+    }
     if let Some(media) = lock(&state.database)
         .ok()
         .and_then(|database| database.get_media_by_path(path).ok().flatten())
@@ -3574,7 +4775,10 @@ pub(crate) fn media_probe_request(state: &AppState, path: &str) -> serde_json::V
 /// restoring a backup or marking an engine is left to the next worker start.
 fn codec_helper_specification(state: &AppState) -> AppResult<WorkerCommand> {
     let run = lock(&state.worker.verified_run)?.clone().ok_or_else(|| {
-        AppError::Worker("The inference engine has not started yet. Try again shortly.".into())
+        AppError::coded(
+            "errors.host.engineNotStarted",
+            "The inference engine has not started yet. Try again shortly.",
+        )
     })?;
     if let Some(id) = &run.command.installed_engine_id {
         let next_root = &state.paths.next_root;
@@ -3597,6 +4801,9 @@ pub(crate) fn codec_helper_command(state: &AppState, _app: &AppHandle) -> AppRes
     command.args(specification.arguments);
     set_helper_overrides(&mut command)?;
     let low_priority = if let Ok(settings) = state.settings.lock() {
+        set_hardware_video_environment(&mut command, &settings, |name| {
+            env::var_os(name).is_some_and(|value| !value.is_empty())
+        });
         if !settings.external_ffmpeg_path.is_empty() {
             let path = helper_override_path(
                 std::ffi::OsStr::new(&settings.external_ffmpeg_path),
@@ -3621,6 +4828,12 @@ pub(crate) fn codec_helper_command(state: &AppState, _app: &AppHandle) -> AppRes
         command.env("PYTHONUTF8", "1");
     }
     command.env("PYTHONUNBUFFERED", "1");
+    if let Some(mlx_dir) = crate::engine_manager::installed_mlx_runtime_dir(&state.paths.next_root)
+    {
+        command.env("LOCALSR_MLX_DIR", mlx_dir);
+    } else {
+        command.env_remove("LOCALSR_MLX_DIR");
+    }
     crate::process_priority::configure_command(&mut command, low_priority);
     Ok(command)
 }
@@ -3629,22 +4842,42 @@ pub fn installed_worker_path(state: &AppState, app: &AppHandle) -> AppResult<Pat
     Ok(resolve_worker_command(state, app)?.program)
 }
 
-pub(crate) fn bundled_engine_executable(app: &AppHandle) -> Option<PathBuf> {
+#[cfg(not(test))]
+pub(crate) fn bundled_engine_executable<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Option<PathBuf> {
+    bundled_engine_executable_in(
+        app.path().resource_dir().ok().as_deref(),
+        env::current_exe().ok().as_deref(),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn bundled_engine_executable<R: tauri::Runtime>(
+    _app: &tauri::AppHandle<R>,
+) -> Option<PathBuf> {
+    // Tests never pick up an ambient bundled engine left beside `current_exe` (such as
+    // `target/release/engine` from a local app build).
+    None
+}
+
+pub(crate) fn bundled_engine_executable_in(
+    resource_dir: Option<&Path>,
+    current_exe: Option<&Path>,
+) -> Option<PathBuf> {
     let executable_name = if cfg!(windows) {
         "localsr-worker.exe"
     } else {
         "localsr-worker"
     };
     let mut candidates = Vec::new();
-    if let Ok(resources) = app.path().resource_dir() {
+    if let Some(resources) = resource_dir {
         candidates.push(resources.join("engine").join(executable_name));
         candidates.push(resources.join("localsr-worker").join(executable_name));
     }
-    if let Ok(executable) = env::current_exe() {
-        if let Some(parent) = executable.parent() {
-            candidates.push(parent.join("engine").join(executable_name));
-            candidates.push(parent.join(executable_name));
-        }
+    if let Some(parent) = current_exe.and_then(Path::parent) {
+        candidates.push(parent.join("engine").join(executable_name));
+        candidates.push(parent.join(executable_name));
     }
     // On Windows CUDA, only the engine this version's installer named as the host's own.
     crate::updates::trusted_bundled_engine(candidates.into_iter().find(|path| path.is_file()))
@@ -3813,7 +5046,8 @@ fn record_engine_exit_report(
     if stopped_by_app || state.worker.shutting_down.load(Ordering::SeqCst) {
         return;
     }
-    if status.as_ref().ok().and_then(|exit| exit.code()) == Some(75) {
+    let crash = classify_engine_exit(status, stderr_text);
+    if crash.is_none() && status.as_ref().ok().and_then(|exit| exit.code()) == Some(75) {
         return;
     }
     let cancelling = state
@@ -3835,16 +5069,21 @@ fn record_engine_exit_report(
             )
         })
         .unwrap_or((false, false));
-    if restarting {
+    if restarting && crash.is_none() {
         return;
     }
     let failed_exit = status.as_ref().map(|s| !s.success()).unwrap_or(true);
     if !active_job && !failed_exit {
         return;
     }
-    let mut report =
-        crate::crash_reports::CrashReport::new("engine", "The inference engine ended unexpectedly")
-            .with_job(state);
+    let mut report = crate::crash_reports::CrashReport::new(
+        "engine",
+        crash.map_or(
+            "The inference engine ended unexpectedly",
+            EngineCrash::reason,
+        ),
+    )
+    .with_job(state);
     report.exit = Some(match status {
         Ok(exit) => format!("{exit}"),
         Err(_) => "Exit status unavailable".into(),
@@ -3970,8 +5209,8 @@ fn start_failure_for(
             "unavailable",
             "No engine yet",
             format!(
-                "This portable copy carries no engine: the {} engine is larger than one \
-                 download may be. Download it, or import its files under Settings › \
+                "This portable copy carries no engine: the {} engine is too large for a \
+                 single download. Download it, or import its files under Settings › \
                  Performance › Engine.",
                 backend_name(backend)
             ),
@@ -4059,7 +5298,9 @@ pub(crate) fn start_after_file_list(state: &Arc<AppState>, app: Option<&AppHandl
 fn backend_name(backend: &str) -> &'static str {
     match backend {
         "cuda" => "NVIDIA CUDA",
+        "cuda12" => "NVIDIA CUDA 12",
         "rocm" => "AMD ROCm",
+        "xpu" => "Intel XPU",
         "directml" => "DirectML",
         "mps" => "Apple Silicon (MPS)",
         _ => "CPU",
@@ -4079,8 +5320,19 @@ fn clear_pending_on_engine_exit(state: &AppState) {
     state
         .text_detect
         .fail_all("The engine stopped before it answered.");
+    state
+        .stamps_find
+        .fail_all("The engine stopped before it answered.");
+    if let Ok(mut proxies) = state.sequence_proxies.lock() {
+        proxies.fail_active("The engine stopped while making a playback copy.");
+    }
     state.scan_checks.clear_all();
     state.model_speeds.clear_all();
+    state.photo_plan.clear_all();
+    crate::speed_probe::engine_exited(state);
+    if let Ok(mut stages) = state.worker.timed_stages.lock() {
+        stages.clear();
+    }
     crate::patch_preview::engine_started(state);
     crate::autopilot::engine_started(state);
 }
@@ -4290,7 +5542,7 @@ fn plan_step_name(
                 label => label,
             },
         },
-        "audio_denoise" => "Clean audio",
+        "audio_denoise" => "Audio noise",
         "face_restore" => "Faces",
         _ => stage.label,
     }
@@ -4299,10 +5551,26 @@ fn plan_step_name(
 
 /// The steps of a photo job of two or more stages, as the engine will run them, with
 /// their plan-line names. Any other job has none.
+#[cfg_attr(not(test), allow(dead_code))]
 fn job_steps_for(message: &Value) -> (Vec<JobStep>, Vec<String>) {
+    job_steps_for_with_skipped(message, &[])
+}
+
+/// Like `job_steps_for`, also inserting steps known not to run before start (unpainted `repair`,
+/// C14) marked `skipped_before_start: true` so they are shown without being counted in `Step x of y`.
+pub(crate) fn job_steps_for_with_skipped(
+    message: &Value,
+    skipped_before_start: &[String],
+) -> (Vec<JobStep>, Vec<String>) {
     let data = &message["data"];
     let stages = match data["stages"].as_array() {
-        Some(stages) if message["type"] == "job_request" && stages.len() >= 2 => stages,
+        Some(stages)
+            if message["type"] == "job_request"
+                && (stages.len() >= 2
+                    || (!stages.is_empty() && !skipped_before_start.is_empty())) =>
+        {
+            stages
+        }
         _ => return (Vec::new(), Vec::new()),
     };
     let target_name =
@@ -4318,7 +5586,7 @@ fn job_steps_for(message: &Value) -> (Vec<JobStep>, Vec<String>) {
         target: target_name.as_deref(),
     };
     let steps = crate::steps::registry();
-    stages
+    let (mut job_steps, mut names): (Vec<JobStep>, Vec<String>) = stages
         .iter()
         .map(|stage| {
             let kind = string(stage, "kind");
@@ -4351,18 +5619,51 @@ fn job_steps_for(message: &Value) -> (Vec<JobStep>, Vec<String>) {
             };
             (job_step, name)
         })
-        .unzip()
+        .unzip();
+    for skipped_id in skipped_before_start {
+        if skipped_id == "repair" && !job_steps.iter().any(|s| s.kind == "repair") {
+            let label = steps
+                .step("repair")
+                .map_or("Dust & scratches", |definition| definition.label.as_str())
+                .to_owned();
+            job_steps.insert(
+                0,
+                JobStep {
+                    kind: "repair".into(),
+                    fix: String::new(),
+                    model_id: String::new(),
+                    state: "skipped".into(),
+                    note: "No marks painted on this photo.".into(),
+                    preview_url: String::new(),
+                    kept: false,
+                    skipped_before_start: true,
+                },
+            );
+            names.insert(0, label);
+        }
+    }
+    (job_steps, names)
 }
 
 /// The position in `job_steps` of the stage a message reports, when the steps describe
-/// the stages the engine runs.
+/// the stages the engine runs. Steps with `skipped_before_start` were never sent to the
+/// engine and are skipped when mapping `stage_index`.
 fn job_step_index(runtime: &RuntimeStatus, data: &Value) -> Option<usize> {
     let count = usize::try_from(integer(data, "stage_count")).ok()?;
     let index = usize::try_from(integer(data, "stage_index")).ok()?;
-    (count == runtime.job_steps.len()
-        && index < count
-        && runtime.active_job_id == string(data, "job_id"))
-    .then_some(index)
+    if runtime.active_job_id != string(data, "job_id") || index >= count {
+        return None;
+    }
+    let active_indices: Vec<usize> = runtime
+        .job_steps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, step)| (!step.skipped_before_start).then_some(i))
+        .collect();
+    if active_indices.len() != count {
+        return None;
+    }
+    active_indices.get(index).copied()
 }
 
 /// High-frequency inference messages are already delivered through the typed
@@ -4381,9 +5682,7 @@ fn should_emit_state_changed(message_type: &str) -> bool {
             | "video_memory"
             | "video_frame_completed"
             | "benchmark_progress"
-            | "benchmark_stage_started"
             | "benchmark_stage_progress"
-            | "benchmark_stage_completed"
             | "benchmark_preview"
             | "benchmark_tile"
             | "live_preview_frame"
@@ -4415,7 +5714,93 @@ fn with_completion_sound<R: tauri::Runtime>(
     })
 }
 
-fn finished_notice(state: &AppState, data: &Value) -> Option<String> {
+fn parse_skipped_array(data: &Value) -> Vec<crate::results::SkippedStep> {
+    data.get("skipped")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let step = item.get("step").and_then(Value::as_str)?.trim();
+                    let reason = item
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    (!step.is_empty()).then(|| crate::results::SkippedStep {
+                        step: step.to_owned(),
+                        reason: if reason.is_empty() {
+                            "could not run".into()
+                        } else {
+                            reason.to_owned()
+                        },
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn collect_skipped_steps(
+    state: &AppState,
+    job_id: &str,
+    data: &Value,
+    notes: &str,
+) -> Vec<crate::results::SkippedStep> {
+    let from_payload = parse_skipped_array(data);
+    if !from_payload.is_empty() {
+        return from_payload;
+    }
+    let Ok(runtime) = state.runtime.lock() else {
+        return Vec::new();
+    };
+    if runtime.active_job_id != job_id {
+        return Vec::new();
+    }
+    let steps_reg = crate::steps::registry();
+    let mut skipped = Vec::new();
+    for (idx, step) in runtime.job_steps.iter().enumerate() {
+        if step.state != "skipped" || step.skipped_before_start {
+            continue;
+        }
+        let label = runtime
+            .job_step_names
+            .get(idx)
+            .filter(|name| !name.is_empty())
+            .cloned()
+            .unwrap_or_else(|| {
+                let id = if !step.fix.is_empty() {
+                    step.fix.as_str()
+                } else {
+                    step.kind.as_str()
+                };
+                steps_reg
+                    .step(id)
+                    .map_or_else(|| id.to_owned(), |def| def.label.clone())
+            });
+        let reason = step.note.trim();
+        let reason = if !reason.is_empty() {
+            reason.to_owned()
+        } else if !notes.trim().is_empty() {
+            notes.trim().to_owned()
+        } else {
+            "could not run".into()
+        };
+        skipped.push(crate::results::SkippedStep {
+            step: label,
+            reason,
+        });
+    }
+    skipped
+}
+
+/// Failure notifications follow the same switch as finish notifications ("Notify when a file
+/// finishes"): with it off, a failed job shows only in the window.
+pub(crate) fn failed_notice_allowed(state: &AppState) -> bool {
+    lock(&state.settings).is_ok_and(|settings| settings.notify_on_finish)
+}
+
+pub(crate) fn finished_notice(state: &AppState, data: &Value) -> Option<String> {
     if !lock(&state.settings).is_ok_and(|settings| settings.notify_on_finish) {
         return None;
     }
@@ -4438,15 +5823,114 @@ fn finished_notice(state: &AppState, data: &Value) -> Option<String> {
                 .map(str::to_owned)
         })
         .filter(|name| !name.is_empty());
+    let mut skipped = parse_skipped_array(data);
+    if skipped.is_empty() && !job_id.is_empty() {
+        skipped = state
+            .database
+            .lock()
+            .ok()
+            .and_then(|database| database.job_ui(&job_id).ok().flatten())
+            .map(|ui| ui.skipped)
+            .unwrap_or_default();
+    }
+    let notes_are_info = data
+        .get("notes_are_info")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let strings = state.native_strings_snapshot();
+    if !notes_are_info && !skipped.is_empty() {
+        let default_subject =
+            strings.get("native.notification.defaultSubject", "Your enhanced media");
+        let subject = file_name.as_deref().unwrap_or(default_subject);
+        return Some(if skipped.len() == 1 {
+            strings.format(
+                "native.notification.doneSkippedOne",
+                "{{subject}}: done. {{step}} was skipped: {{reason}}",
+                &[
+                    ("subject", subject),
+                    (
+                        "step",
+                        crate::tray::localized_action_label(&skipped[0].step, &strings),
+                    ),
+                    (
+                        "reason",
+                        match skipped[0].reason.as_str() {
+                            "No faces were found." => {
+                                strings.get("backend.detail.noFaces", &skipped[0].reason)
+                            }
+                            "No marks painted on this photo." => {
+                                strings.get("backend.detail.noMarks", &skipped[0].reason)
+                            }
+                            "could not run" => {
+                                strings.get("backend.detail.couldNotRun", &skipped[0].reason)
+                            }
+                            _ => skipped[0].reason.as_str(),
+                        },
+                    ),
+                ],
+            )
+        } else {
+            let count = skipped.len().to_string();
+            strings.format(
+                "native.notification.doneSkippedMany",
+                "{{subject}}: done. {{count}} fixes were skipped; the Outputs card lists them.",
+                &[("subject", subject), ("count", count.as_str())],
+            )
+        });
+    }
     let base = match file_name {
-        Some(name) => format!("{name} is ready."),
-        None => "Your enhanced media is ready.".to_owned(),
+        Some(name) => strings.format(
+            "native.notification.fileReady",
+            "{{name}} is ready.",
+            &[("name", name.as_str())],
+        ),
+        None => strings
+            .get(
+                "native.notification.mediaReady",
+                "Your enhanced media is ready.",
+            )
+            .to_owned(),
     };
-    Some(if string(data, "notes").is_empty() {
-        base
-    } else {
-        format!("{base} A fix was skipped; open LocalSR for details.")
+    // Notes without a skipped step are information (a target size's resize, the route taken).
+    Some(base)
+}
+
+/// The start of the status the engine sends as a photo's or an edit's result begins to be
+/// written (`save_status_message` in src/localsr/core/output_publish.py), e.g. "Writing a
+/// 6,400 × 4,268 PNG (27 MP).".
+const SAVE_STATUS_PREFIX: &str = "Writing a ";
+
+fn is_save_start(envelope: &WorkerEnvelope) -> bool {
+    envelope.message_type == "engine_status"
+        && string(&envelope.data, "message").starts_with(SAVE_STATUS_PREFIX)
+}
+
+/// The shown photo's finished picture, asked for by its job id as soon as the engine holds it
+/// (`result_picture_ready`), while its file is still being written. A photo off screen (a
+/// batch photo saved while the next one runs) is not asked for: nothing would show it.
+fn saving_preview_request(state: &AppState, envelope: &WorkerEnvelope) -> Option<Value> {
+    if envelope.message_type != "result_picture_ready" {
+        return None;
+    }
+    let id = string(&envelope.data, "job_id");
+    let runtime = state.runtime.lock().ok()?;
+    let saving = runtime.saving.iter().any(|entry| entry.job_id == id);
+    (saving && runtime.active_job_id == id).then(|| {
+        json!({"type": "preview_request", "data": {
+            "job_id": id,
+            "max_dimension": RESULT_PREVIEW_MAX_DIMENSION,
+        }})
     })
+}
+
+/// The window learns that a photo's write began from the engine's status, marked so that it
+/// need not read the status text.
+fn mark_save_start(envelope: &mut WorkerEnvelope) {
+    if is_save_start(envelope) {
+        if let Some(data) = envelope.data.as_object_mut() {
+            data.insert("saving".into(), Value::Bool(true));
+        }
+    }
 }
 
 /// A completed comparison must come from the full output file, never from the
@@ -4471,20 +5955,475 @@ fn completion_preview_request(state: &AppState, envelope: &WorkerEnvelope) -> Op
     }
 }
 
-/// The device a new installation starts on. DirectML adapters are ranked by
+/// Classify a probe failure into a stable UI code (`no_video` or `video_as_image`, C20).
+pub(crate) fn classify_probe_error_code(
+    path: &str,
+    error_message: &str,
+    data: &Value,
+) -> Option<String> {
+    let reason = data.get("reason").and_then(Value::as_str).unwrap_or("");
+    let lower = error_message.to_ascii_lowercase();
+    if reason == "no_video"
+        || lower.contains("has no video")
+        || lower.contains("has no picture, only sound")
+        || lower.contains("no video stream")
+        || lower.contains("no video track")
+    {
+        return Some("no_video".into());
+    }
+    if reason == "video_as_image"
+        || (lower.contains("not a picture") && looks_like_video_container(Path::new(path)))
+    {
+        return Some("video_as_image".into());
+    }
+    None
+}
+
+/// Sniff the first bytes of a file to tell whether a video container was renamed with a picture
+/// extension (C20 / W-22). Never treats HEIF/HEIC/AVIF ISO BMFF images as video.
+fn looks_like_video_container(path: &Path) -> bool {
+    use std::io::Read;
+
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 16];
+    let Ok(read) = file.read(&mut header) else {
+        return false;
+    };
+    if read < 12 {
+        return false;
+    }
+    // ISO BMFF (`ftyp` at offset 4): MP4/MOV/M4V/3GP brands (excluding HEIF/HEIC/AVIF images).
+    if &header[4..8] == b"ftyp" {
+        let brand = &header[8..12];
+        let image_brand = matches!(
+            brand,
+            b"heic"
+                | b"heix"
+                | b"hevc"
+                | b"hevx"
+                | b"heim"
+                | b"heis"
+                | b"mif1"
+                | b"msf1"
+                | b"avif"
+                | b"avis"
+        );
+        return !image_brand;
+    }
+    // Matroska / WebM EBML header.
+    if header.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return true;
+    }
+    // AVI (`RIFF....AVI `).
+    if &header[0..4] == b"RIFF" && &header[8..12] == b"AVI " {
+        return true;
+    }
+    // FLV (`FLV\x01`).
+    if header.starts_with(b"FLV\x01") {
+        return true;
+    }
+    // Ogg container (`OggS`).
+    if header.starts_with(b"OggS") {
+        return true;
+    }
+    // ASF / WMV GUID.
+    if header.starts_with(&[
+        0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA,
+    ]) {
+        return true;
+    }
+    false
+}
+
+/// Follow the engine's device choice in Automatic and adopt a pre-Automatic saved default
+/// once. An explicitly selected GPU stays saved if it is temporarily missing.
+/// The caller holds settings_io through publishing the capability report.
+fn adopt_automatic_hardware(state: &AppState, capabilities: &CapabilityInfo) -> AppResult<()> {
+    let supported = lock(&state.engine)?
+        .as_ref()
+        .is_some_and(|engine| engine.features.iter().any(|f| f == "automatic_device"));
+    let choose_device = state.choose_device.swap(false, Ordering::SeqCst);
+    let mut settings = lock(&state.settings)?;
+    let previous = (
+        settings.device_id.clone(),
+        settings.automatic_device,
+        settings.automatic_device_migrated,
+        settings.device_identity.clone(),
+        settings.device_pick_lost.clone(),
+    );
+    // A DirectML pick follows its adapter to the index Windows gives it now, or falls
+    // back to Automatic with a note, before Automatic resolves its device.
+    crate::device_identity::reconcile_device_identity(&mut settings, capabilities);
+    resolve_automatic_hardware(&mut settings, capabilities, supported, choose_device);
+    let changed = previous.0 != settings.device_id
+        || previous.1 != settings.automatic_device
+        || previous.2 != settings.automatic_device_migrated
+        || previous.3 != settings.device_identity
+        || previous.4 != settings.device_pick_lost;
+    drop(settings);
+    if changed {
+        if let Err(error) = state.write_settings() {
+            let mut settings = lock(&state.settings)?;
+            (
+                settings.device_id,
+                settings.automatic_device,
+                settings.automatic_device_migrated,
+                settings.device_identity,
+                settings.device_pick_lost,
+            ) = previous;
+            eprintln!("Could not save the selected device: {error}");
+        }
+    }
+    Ok(())
+}
+
+/// Strip MPS from worker capabilities on editions where Metal is off (Intel Mac Labs).
+pub(crate) fn sanitize_capabilities_for_build(
+    capabilities: &mut CapabilityInfo,
+    build: &crate::types::BuildInfo,
+) {
+    if build.allows_mps() {
+        return;
+    }
+    capabilities
+        .devices
+        .retain(|device| device.id != "mps" && device.device_type != "mps");
+    if let Some(choice) = capabilities.device_choice.as_mut() {
+        if choice.device_id == "mps" {
+            choice.device_id = "cpu".into();
+            choice.code = "only_device".into();
+        }
+    }
+}
+
+/// Also used when a settings recovery restores factory defaults with known hardware.
+pub(crate) fn resolve_automatic_hardware(
+    settings: &mut crate::types::UiSettings,
+    capabilities: &CapabilityInfo,
+    supported: bool,
+    choose_device: bool,
+) {
+    resolve_automatic_hardware_for_build(
+        settings,
+        capabilities,
+        supported,
+        choose_device,
+        &crate::types::BuildInfo::current(),
+    );
+}
+
+pub(crate) fn resolve_automatic_hardware_for_build(
+    settings: &mut crate::types::UiSettings,
+    capabilities: &CapabilityInfo,
+    supported: bool,
+    choose_device: bool,
+    build: &crate::types::BuildInfo,
+) {
+    if !build.allows_mps() && settings.device_id == "mps" {
+        settings.device_id = "cpu".into();
+    }
+    let default_device = first_run_device_for(capabilities).unwrap_or_else(|| "cpu".into());
+    // CPU is the placeholder in fresh factory defaults, including defaults saved before
+    // hardware detection. The legacy engine-install flow also selected an available GPU.
+    let legacy_engine_switch = choose_device && !supported && !settings.automatic_device_migrated;
+    if settings.automatic_device || settings.device_id == "cpu" && legacy_engine_switch {
+        settings.device_id.clone_from(&default_device);
+    }
+    if !settings.automatic_device_migrated {
+        if supported {
+            settings.automatic_device |= settings.device_id == default_device;
+            settings.automatic_device_migrated = true;
+        } else {
+            settings.automatic_device = false;
+        }
+    }
+}
+
+/// Choose the first-run device, honouring C24 `device_choice` when the engine reports it.
+fn first_run_device_for(capabilities: &CapabilityInfo) -> Option<String> {
+    if let Some(choice) = &capabilities.device_choice {
+        if choice.code == "cpu_faster" || choice.device_id == "cpu" {
+            return None;
+        }
+        if !choice.device_id.is_empty()
+            && capabilities
+                .devices
+                .iter()
+                .any(|device| device.id == choice.device_id)
+        {
+            return Some(choice.device_id.clone());
+        }
+    }
+    first_run_device(&capabilities.devices)
+}
+
+/// The device a new installation starts on. DirectML and OpenVINO GPU adapters are ranked by
 /// dedicated memory, preferring discrete cards over integrated graphics.
 fn first_run_device(devices: &[DeviceInfo]) -> Option<String> {
     devices
         .iter()
-        .find(|device| device.id == "mps" || device.id == "cuda" || device.id.starts_with("cuda:"))
+        .find(|device| {
+            device.id == "mps"
+                || device.id == "cuda"
+                || device.id.starts_with("cuda:")
+                || device.id == "xpu"
+                || device.id.starts_with("xpu:")
+        })
         .or_else(|| {
             devices
                 .iter()
-                .filter(|device| device.id.starts_with("directml:"))
+                .filter(|device| {
+                    device.device_type != "npu"
+                        && (device.id.starts_with("directml:")
+                            || device.id.starts_with("openvino:"))
+                })
                 .max_by_key(|device| (!device.is_integrated, device.total_memory))
+        })
+        .or_else(|| {
+            devices
+                .iter()
+                .filter(|device| device.device_type == "npu" && device.id.starts_with("openvino:"))
+                .max_by_key(|device| device.total_memory)
         })
         .map(|device| device.id.clone())
 }
 
 #[cfg(test)]
 mod tests;
+
+fn sync_primary_download_fields(runtime: &mut crate::types::RuntimeStatus) {
+    let primary = runtime
+        .downloads
+        .iter()
+        .find(|item| item.status == "downloading")
+        .or_else(|| runtime.downloads.first());
+    runtime.download_model_id = primary
+        .map(|item| item.model_id.clone())
+        .unwrap_or_default();
+    runtime.download_progress = primary.map(|item| item.progress).unwrap_or(0.0);
+}
+
+fn clear_preparing_downloads(runtime: &mut crate::types::RuntimeStatus) {
+    let before = runtime.downloads.len();
+    runtime.downloads.retain(|item| item.phase != "preparing");
+    if runtime.downloads.len() != before {
+        sync_primary_download_fields(runtime);
+    }
+}
+
+#[cfg(test)]
+mod lane553_queue_tests {
+    use std::{fs, path::PathBuf, sync::Arc};
+
+    use serde_json::{json, Value};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::paths::AppPaths;
+
+    #[test]
+    fn failed_edit_retains_reference_copies_for_retry_until_hidden_or_cleared() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(crate::commands::tests::edit_batches::edit_state(
+            directory.path(),
+        ));
+        let reference = crate::commands::tests::edit_batches::ready_reference(
+            &state,
+            directory.path(),
+            "ref.png",
+        );
+        let mut input = crate::commands::tests::edit_batches::edit_input(&["a", "b"]);
+        input.reference_ids = vec![reference];
+        crate::commands::start_edit_checked(&state, input).unwrap();
+
+        // Remove the user's original reference file so retry relies solely on edit-refs.
+        fs::remove_file(directory.path().join("refs").join("ref.png")).unwrap();
+
+        let jobs = lock(&state.database)
+            .unwrap()
+            .unfinished_jobs(false)
+            .unwrap();
+        assert_eq!(jobs.len(), 2);
+        let first_id = jobs[0].id.clone();
+        let second_id = jobs[1].id.clone();
+        let first_req: Value = serde_json::from_str(&jobs[0].request_json).unwrap();
+        let copy = PathBuf::from(first_req["data"]["reference_paths"][0].as_str().unwrap());
+        assert!(copy.is_file());
+
+        {
+            let db = lock(&state.database).unwrap();
+            db.set_job_status(&first_id, "running").unwrap();
+            db.finish_job(&first_id, "failed", "", "GPU memory spike")
+                .unwrap();
+            db.set_job_status(&second_id, "running").unwrap();
+            db.finish_job(&second_id, "completed", "/tmp/done.png", "")
+                .unwrap();
+        }
+
+        // Neither dispatch tidying nor shutdown tidying may delete a visible failed edit's refs.
+        tidy_before_dispatch(&state);
+        assert!(copy.is_file());
+        tidy_after_shutdown(&state);
+        assert!(copy.is_file());
+
+        // Clicking Try again on the failed edit queues a new job that passes check_pending_job.
+        crate::commands::retry_job_checked(
+            &state,
+            &first_id,
+            Some(crate::commands::RetryJobOptions::default()),
+        )
+        .unwrap();
+        let retried = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .expect("retried edit queued");
+        assert!(crate::commands::check_pending_job(&state, &retried).is_ok());
+
+        // Finish the retried edit; copy stays while the original failed row is still visible.
+        {
+            let db = lock(&state.database).unwrap();
+            db.set_job_status(&retried.id, "running").unwrap();
+            db.finish_job(&retried.id, "completed", "/tmp/retried.png", "")
+                .unwrap();
+        }
+        tidy_before_dispatch(&state);
+        assert!(copy.is_file());
+
+        // Hiding the failed result immediately sweeps its reference copy folder.
+        crate::commands::hide_result_checked(&state, &first_id).unwrap();
+        assert!(!copy.exists());
+
+        // Also verify clear_results_checked sweeps visible failed edit reference copies.
+        let reference2 = crate::commands::tests::edit_batches::ready_reference(
+            &state,
+            directory.path(),
+            "ref2.png",
+        );
+        let mut input2 = crate::commands::tests::edit_batches::edit_input(&["c"]);
+        input2.reference_ids = vec![reference2];
+        crate::commands::start_edit_checked(&state, input2).unwrap();
+        let job_c = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        let req_c: Value = serde_json::from_str(&job_c.request_json).unwrap();
+        let copy2 = PathBuf::from(req_c["data"]["reference_paths"][0].as_str().unwrap());
+        {
+            let db = lock(&state.database).unwrap();
+            db.set_job_status(&job_c.id, "running").unwrap();
+            db.finish_job(&job_c.id, "failed", "", "GPU memory spike")
+                .unwrap();
+        }
+        tidy_before_dispatch(&state);
+        assert!(copy2.is_file());
+        crate::commands::clear_results_checked(&state).unwrap();
+        assert!(!copy2.exists());
+    }
+
+    #[test]
+    fn retry_job_on_cpu_clears_automatic_device_resets_speed_mode_and_refreshes_source_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = dir.path().join("photo.png");
+        let replacement = dir.path().join("photo-replaced.png");
+        let out_dir = dir.path().join("out");
+        fs::write(&photo, b"original-bytes").unwrap();
+        fs::create_dir_all(&out_dir).unwrap();
+
+        let paths = AppPaths::under(&dir.path().join("app"));
+        let state = AppState::from_paths(paths).unwrap();
+        state.grants.grant_media_file(&photo);
+        state.grants.grant_output_folder(&out_dir);
+        {
+            let mut caps = lock(&state.capabilities).unwrap();
+            caps.system_ram_total = 16 << 30;
+            caps.devices = vec![
+                crate::types::DeviceInfo {
+                    id: "mps".into(),
+                    device_type: "mps".into(),
+                    name: "Apple GPU".into(),
+                    ..Default::default()
+                },
+                crate::types::DeviceInfo {
+                    id: "cpu".into(),
+                    device_type: "cpu".into(),
+                    name: "CPU".into(),
+                    ..Default::default()
+                },
+            ];
+        }
+
+        fs::create_dir_all(&state.paths.model_root).unwrap();
+        let model = state.paths.model_root.join("span.safetensors");
+        fs::write(&model, b"model").unwrap();
+
+        let stale_identity = crate::verified_dir::regular_file_identity(&photo).unwrap();
+        // Replace photo via atomic rename so its inode / file identity changes before retry.
+        fs::write(&replacement, b"updated-photo-bytes").unwrap();
+        fs::remove_file(&photo).unwrap();
+        fs::rename(&replacement, &photo).unwrap();
+        let fresh_identity = crate::verified_dir::regular_file_identity(&photo).unwrap();
+        assert_ne!(stale_identity, fresh_identity);
+
+        let media_id = Uuid::new_v4().to_string();
+        let failed_job_id = Uuid::new_v4().to_string();
+        let out_file = out_dir.join("photo_upscaled_2x.png");
+        let request_json = json!({
+            "type": "job_request",
+            "data": {
+                "job_id": failed_job_id,
+                "image_path": photo.to_string_lossy(),
+                "expected_source_file_identity": stale_identity,
+                "model_path": model,
+                "output_path": out_file.to_string_lossy(),
+                "output_format": "png",
+                "device": "mps",
+                "automatic_device": true,
+                "speed_mode": "faster",
+                "neural_engine": true,
+                "output_scale": 2
+            }
+        })
+        .to_string();
+
+        {
+            let db = lock(&state.database).unwrap();
+            let photo_str = photo.to_str().unwrap();
+            db.insert_media(&media_id, photo_str, "photo.png", "image")
+                .unwrap();
+            db.update_media_probe(
+                photo_str, "image", 64, 64, 1, 0.0, 0.0, "preview", "", "", false, "",
+            )
+            .unwrap();
+            db.insert_job(&failed_job_id, &media_id, &request_json)
+                .unwrap();
+            db.finish_job(&failed_job_id, "failed", "", "GPU lost")
+                .unwrap();
+        }
+
+        crate::commands::retry_job_on_cpu_checked(&state, &failed_job_id).unwrap();
+
+        let queued = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .expect("retried job should be queued");
+        assert_eq!(
+            crate::commands::queued_source_changed(&queued.request_json),
+            None
+        );
+
+        let parsed: Value = serde_json::from_str(&queued.request_json).unwrap();
+        assert_eq!(parsed["data"]["device"], "cpu");
+        assert_eq!(parsed["data"]["automatic_device"], false);
+        assert_eq!(parsed["data"]["speed_mode"], "balanced");
+        assert_eq!(parsed["data"]["neural_engine"], false);
+        assert_eq!(
+            parsed["data"]["expected_source_file_identity"],
+            serde_json::to_value(fresh_identity).unwrap()
+        );
+    }
+}

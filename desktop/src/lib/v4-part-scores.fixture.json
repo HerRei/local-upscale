@@ -1,0 +1,26 @@
+{
+  "_comment": "Benchmark v4 part scores, max(1, round_half_up(1000 * reference / seconds)), as the engine, the app and the leaderboard server compute them. The quick values are the 16 where 1000 * (reference / seconds) rounds differently.",
+  "cases": [
+    ["quick", 0.0112, 32062],
+    ["quick", 0.0304, 11812],
+    ["quick", 0.04, 8977],
+    ["quick", 0.04256, 8437],
+    ["quick", 0.056, 6412],
+    ["quick", 0.06048, 5937],
+    ["quick", 0.12, 2993],
+    ["quick", 0.3024, 1187],
+    ["quick", 0.76, 472],
+    ["quick", 1.512, 237],
+    ["quick", 2.52, 142],
+    ["quick", 4.104, 87],
+    ["quick", 6.84, 52],
+    ["quick", 9.576, 37],
+    ["quick", 11.4, 31],
+    ["quick", 20.52, 18],
+    ["best", 7.706, 1000],
+    ["best", 7.683, 1003],
+    ["best", 76.55, 101],
+    ["cleanup", 0.047743, 1000],
+    ["cleanup", 0.0476, 1003]
+  ]
+}

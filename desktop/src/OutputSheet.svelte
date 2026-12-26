@@ -2,7 +2,8 @@
   import HelpTip from './HelpTip.svelte';
   import SaveDestination from './SaveDestination.svelte';
   import { savedPhotoFormat, setsAlpha } from './lib/enhancePanel';
-  import { detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
+  import { automaticSystemCodec, detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
+  import { t, type Translator } from './lib/i18n';
   import { formatOptionLimit, resultEdge } from './lib/targetSize';
   import {
     av1FilmGrainOffered,
@@ -17,9 +18,15 @@
     sdrOnlyFormat,
     sdrToHdrOffered,
     containerChoices,
+    movNeedsUserFfmpeg,
     containerPatch,
     imageFormatChoices,
     imageQualityName,
+    isRawName,
+    outputFormatPatch,
+    photoBitDepthPatch,
+    photoDepthRow,
+    type PhotoBitDepth,
   } from './lib/outputFormats';
   import type { CapabilityInfo, MediaItem, UiSettings, VideoCodec } from './lib/types';
 
@@ -27,6 +34,8 @@
   export let selectedMedia: MediaItem | undefined = undefined;
   /** A camera RAW photo is in the queue: DNG is a format for it. */
   export let rawQueued = false;
+  /** A FITS astronomy photo is in the queue: FITS is a format for it. */
+  export let fitsQueued = false;
   /** `engine.features`: 10-bit SDR export is on offer when it lists it. */
   export let features: readonly string[] = [];
   /** Arrow keys between the segments of a row (the panel's own handler). */
@@ -41,26 +50,44 @@
   export let onOpenFfmpegSettings: () => void = () => undefined;
 
   $: codec = settings.video_codec ?? 'auto';
-  // Mirrors automatic_video_codec in the worker: the Mac's hardware HEVC
-  // encoder for SDR MP4, LocalSR's AV1 otherwise.
+  // Mirrors automatic_video_codec in the worker: the system's hardware HEVC
+  // encoder for SDR MP4 (on Windows only with a HEVC decoder, else H.264),
+  // LocalSR's AV1 otherwise.
   $: automaticHardware =
-    Boolean(system) &&
     (settings.video_container ?? 'mp4') === 'mp4' &&
     settings.video_hdr_mode !== 'preserve' &&
     (Boolean(selectedMedia?.hdr_format) ||
-      !(settings.step_stages ?? []).some((stage) => stage.step === 'sdr_to_hdr'));
+      !(settings.step_stages ?? []).some((stage) => stage.step === 'sdr_to_hdr'))
+      ? automaticSystemCodec(system)
+      : null;
   $: externalCodec = codec === 'h264' || codec === 'hevc';
   $: system = systemCodecs(capabilities);
   $: foundFfmpeg = detectedFfmpeg(capabilities);
   $: ffmpegDisplay =
-    settings.external_ffmpeg_path || (foundFfmpeg.length ? `Found (${foundFfmpeg[0]})` : 'None');
+    settings.external_ffmpeg_path ||
+    (foundFfmpeg.length
+      ? $t('output.ffmpeg.found', { path: foundFfmpeg[0] })
+      : $t('enhance.panel.fits.none'));
+  $: userFfmpeg = settings.external_ffmpeg_path ?? '';
+  $: ffmpegSuffix =
+    userFfmpeg.trim() || foundFfmpeg.length
+      ? $t('output.videoCodec.viaFfmpeg')
+      : $t('output.videoCodec.needsFfmpeg');
   $: codecSuffix = system
-    ? `via ${system.label}`
-    : foundFfmpeg.length
-      ? 'via FFmpeg'
-      : 'needs your FFmpeg';
+    ? $t('output.videoCodec.viaSystem', { system: system.label })
+    : ffmpegSuffix;
+  // ProRes 422 HQ comes from the system codecs only where they write ProRes (macOS); elsewhere
+  // the FFmpeg the user selected writes it.
+  $: proresHqSuffix = system?.encode?.includes('prores') ? codecSuffix : ffmpegSuffix;
 
-  $: imageFormats = imageFormatChoices(capabilities, settings.output_format, rawQueued);
+  $: imageFormats = imageFormatChoices(
+    capabilities,
+    settings.output_format,
+    rawQueued,
+    fitsQueued,
+    features,
+    $t,
+  );
   // The long edge of the result of the open photo, or the size asked for in pixels: a format that
   // cannot store it is not offered. Nothing is known without a photo, so nothing is limited.
   $: limitEdge = ((): number => {
@@ -75,15 +102,36 @@
   })();
   $: transparent = setsAlpha(settings);
   $: savedFormat = savedPhotoFormat(settings);
+  $: photoDepth = photoDepthRow(settings, selectedMedia);
+  $: dngFallback =
+    savedFormat === 'dng' && selectedMedia?.kind === 'image' && !isRawName(selectedMedia.path);
   $: qualityName = imageQualityName(savedFormat);
-  $: containers = containerChoices(capabilities, settings.video_container, features);
-  $: codecs = codecsForContainer(settings.video_container ?? 'mp4', capabilities);
-  // ProRes and the image sequences have no quality setting.
+  $: photoDepthOptions = [
+    { value: 'auto' as PhotoBitDepth, label: $t('settings.general.previewPatch.auto') },
+    { value: '8' as PhotoBitDepth, label: $t('output.bitDepth.bits', { bits: 8 }) },
+    { value: '16' as PhotoBitDepth, label: $t('output.bitDepth.bits', { bits: 16 }) },
+  ];
+  $: containers = containerChoices(
+    capabilities,
+    settings.video_container,
+    features,
+    $t,
+    userFfmpeg,
+  );
+  $: codecs = codecsForContainer(settings.video_container ?? 'mp4', capabilities, userFfmpeg);
+  // Lossless FFV1, ProRes and the image sequences have no quality setting.
   $: hasCrf =
-    settings.video_container !== 'sequence' && codec !== 'prores' && codec !== 'prores_hq';
+    settings.video_container !== 'sequence' &&
+    codec !== 'ffv1' &&
+    codec !== 'prores' &&
+    codec !== 'prores_hq';
   $: sourceHdr = Boolean(selectedMedia?.hdr_format);
-  $: bitDepth = bitDepthState(settings, { features, usingTemporalVideo, preservingHdr, sourceHdr });
-  $: depthBlock = !usingTemporalVideo && !preservingHdr ? highDepthBlockReason(settings) : null;
+  $: bitDepth = bitDepthState(
+    settings,
+    { features, usingTemporalVideo, preservingHdr, sourceHdr },
+    $t,
+  );
+  $: depthBlock = !usingTemporalVideo && !preservingHdr ? highDepthBlockReason(settings, $t) : null;
   $: av1GrainOffered = av1FilmGrainOffered(settings, {
     capabilities,
     features,
@@ -102,39 +150,63 @@
   $: hdrOn = hdrOffered && hdrChoice !== 'sdr';
   let hdrDraft: number | null = null;
   $: hdrPercent = hdrDraft ?? hdrStrength(settings);
-  const sdrOnlyNote = ' · SDR only';
+
+  $: formatTip = [
+    $t('output.format.tipBase'),
+    transparent ? $t('output.format.tipTransparent') : '',
+    imageFormats.some((choice) => choice.value === 'dng') ? $t('output.format.tipDng') : '',
+    imageFormats.some((choice) => choice.value === 'fits') ? $t('output.format.tipFits') : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  $: containerTip = [
+    $t('output.container.tipBase'),
+    containers.some((choice) => choice.value === 'sequence')
+      ? $t('output.container.tipSequence')
+      : '',
+    movNeedsUserFfmpeg(capabilities, userFfmpeg) ? $t('output.container.tipMovFfmpeg') : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   $: colourOutputTip = selectedMedia?.hdr_format
     ? [
         preservingHdr
-          ? `Keeps ${selectedMedia.hdr_format} in float precision through HAT and exports 10-bit BT.2020 HEVC. Thumbnails and live tiles are tone-mapped to SDR, and Dolby Vision dynamic metadata is not kept.`
-          : `Converts this ${selectedMedia.hdr_format} video to 8-bit SDR before enhancing, matching the preview.`,
+          ? $t('output.colourOutput.preserveTip', { hdrFormat: selectedMedia.hdr_format })
+          : $t('output.colourOutput.toneMapTip', { hdrFormat: selectedMedia.hdr_format }),
         settings.selected_model_id === '__custom__' && !usingTemporalVideo
-          ? 'Custom checkpoints need a HAT model, checked when the file loads.'
+          ? $t('output.colourOutput.customHatNote')
           : '',
       ]
         .filter(Boolean)
         .join(' ')
     : '';
 
-  function codecLabel(value: VideoCodec): string {
+  function codecLabel(value: VideoCodec, tr: Translator): string {
     switch (value) {
       case 'auto':
-        return `Automatic · ${automaticHardware ? 'HEVC, hardware encoder' : 'AV1'}`;
+        return tr(
+          automaticHardware === 'hevc'
+            ? 'output.videoCodec.autoHardware'
+            : automaticHardware === 'h264'
+              ? 'output.videoCodec.autoHardwareH264'
+              : 'output.videoCodec.autoAv1',
+        );
       case 'ffv1':
-        return 'FFV1 · lossless, MKV';
+        return tr('output.videoCodec.ffv1');
       case 'h264':
-        return `H.264 · ${codecSuffix}`;
+        return tr('output.videoCodec.h264', { suffix: codecSuffix });
       case 'hevc':
-        return `HEVC · ${codecSuffix}`;
+        return tr('output.videoCodec.hevc', { suffix: codecSuffix });
       case 'prores':
-        return `Apple ProRes 422 · ${codecSuffix}`;
+        return tr('output.videoCodec.prores', { suffix: codecSuffix });
       case 'prores_hq':
-        return `Apple ProRes 422 HQ · 10-bit · ${codecSuffix}`;
+        return tr('output.videoCodec.proresHq', { suffix: proresHqSuffix });
       case 'png16':
-        return 'PNG 16-bit';
+        return tr('output.videoCodec.png16');
       case 'tiff16':
-        return 'TIFF 16-bit';
+        return tr('output.videoCodec.tiff16');
       default:
         return value.toUpperCase();
     }
@@ -145,49 +217,95 @@
   }
 
   function chooseContainer(value: UiSettings['video_container']): void {
-    updateSettings(containerPatch(value, codec, codecsForContainer(value ?? 'mp4', capabilities)));
+    updateSettings(
+      containerPatch(value, codec, codecsForContainer(value ?? 'mp4', capabilities, userFfmpeg)),
+    );
   }
 </script>
 
-<span class="eyebrow">Output</span>
+<span class="eyebrow">{$t('recipes.field.output')}</span>
 <div class="output-settings" class:locked={disabled}>
   {#if settings.task !== 'video'}
     <div class="field-row">
-      <span class="label-with-tip"
-        ><label for="format">Format</label><HelpTip
-          label="Format"
-          text={`PNG and TIFF are lossless. JPEG, WebP, and HEIC make smaller files, and the quality slider sets how much detail they keep. HEIC is Mac only.${transparent ? ' With Remove background on, JPEG and HEIC are off because they cannot store transparency.' : ''}${imageFormats.some((choice) => choice.value === 'dng') ? ' DNG writes a 16-bit Linear DNG from camera RAW photos for Lightroom, Capture One, or darktable, and non-RAW files save as 16-bit TIFF.' : ''}`}
-        /></span
-      ><select
+      <span class="label-with-tip">
+        <label for="format">{$t('modelLibrary.kv.format')}</label><HelpTip
+          label={$t('modelLibrary.kv.format')}
+          text={formatTip}
+        />
+      </span><select
         id="format"
         {disabled}
         value={savedFormat}
         on:change={(event) =>
-          updateSettings({
-            output_format: event.currentTarget.value as UiSettings['output_format'],
-          })}
-        >{#each imageFormats as choice}{@const noAlpha =
+          updateSettings(
+            outputFormatPatch(
+              event.currentTarget.value as UiSettings['output_format'],
+              settings.output_bit_depth,
+            ),
+          )}
+      >
+        {#each imageFormats as choice}{@const noAlpha =
             transparent && (choice.value === 'jpg' || choice.value === 'heic')}{@const tooSmall =
-            formatOptionLimit(choice.value, limitEdge)}<option
+            formatOptionLimit(choice.value, limitEdge, $t)}<option
             value={choice.value}
             title={choice.title}
             disabled={noAlpha || Boolean(tooSmall) || choice.disabled}
-            >{choice.label}{noAlpha
-              ? ' · no transparency'
+          >
+            {noAlpha
+              ? $t('output.format.noTransparency', { label: choice.label })
               : tooSmall
-                ? ` · ${tooSmall}`
-                : ''}</option
-          >{/each}</select
-      >
+                ? `${choice.label} · ${tooSmall}`
+                : choice.label}
+          </option>{/each}
+      </select>
     </div>
+    {#if dngFallback}
+      <!-- DNG holds camera RAW photos only: the open photo is saved as a 16-bit TIFF (A2-16). -->
+      <p class="model-description">{$t('output.format.tipDng')}</p>
+    {/if}
+    {#if photoDepth.shown}
+      <div class="field-row">
+        <span class="label-with-tip">
+          <span class="field-label" id="bit-depth-label">
+            {$t('output.bitDepth.label')}
+          </span><HelpTip
+            label={$t('output.bitDepth.label')}
+            text={$t('output.bitDepth.photoTip')}
+          />
+        </span>
+        <div
+          class="seg-inline photo-depth-switch"
+          role="radiogroup"
+          aria-labelledby="bit-depth-label"
+        >
+          {#each photoDepthOptions as option (option.value)}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={photoDepth.value === option.value}
+              tabindex={photoDepth.value === option.value ? 0 : -1}
+              class:active={photoDepth.value === option.value}
+              {disabled}
+              on:keydown={radioGroupKeydown}
+              on:click={() =>
+                updateSettings(photoBitDepthPatch(option.value, settings.output_format))}
+            >
+              {option.label}
+            </button>
+          {/each}
+        </div>
+      </div>
+    {/if}
     {#if qualityName}<div class="range-row">
         <div class="range-head">
-          <span class="label-with-tip"
-            ><label for="quality">{qualityName} quality</label><HelpTip
-              label={`${qualityName} quality`}
-              text="Higher numbers keep more detail and make larger files, and lower numbers compress harder. Default is 98."
-            /></span
-          ><b>{settings.jpeg_quality}</b>
+          <span class="label-with-tip">
+            <label for="quality">
+              {$t('output.photoQuality.label', { format: qualityName })}
+            </label><HelpTip
+              label={$t('output.photoQuality.label', { format: qualityName })}
+              text={$t('output.photoQuality.tip')}
+            />
+          </span><b>{settings.jpeg_quality}</b>
         </div>
         <input
           id="quality"
@@ -200,32 +318,31 @@
         />
       </div>{/if}
     <div class="check-line">
-      <label class="check-row"
-        ><input
+      <label class="check-row">
+        <input
           type="checkbox"
           {disabled}
           checked={settings.preserve_metadata}
           on:change={(event) => updateSettings({ preserve_metadata: event.currentTarget.checked })}
-        /> Preserve safe metadata and colour profile</label
-      ><HelpTip
-        label="Metadata and colour profile"
-        text="Keeps date, artist, and copyright tags plus the colour profile converted to sRGB. GPS coordinates and camera serial numbers are never copied."
-      />
+        />
+        {$t('output.metadata.label')}
+      </label><HelpTip label={$t('output.metadata.tipLabel')} text={$t('output.metadata.tip')} />
     </div>
   {:else}
     <div class="field-row">
-      <span class="label-with-tip"
-        ><label for="container">Container</label><HelpTip
-          label="Container"
-          text={`MP4 is the default. MKV keeps decoded audio untouched, and MOV on a Mac holds HEVC or ProRes.${containers.some((choice) => choice.value === 'sequence') ? ' Image sequence writes one 16-bit frame per file into a folder, with WAV audio beside it.' : ''}`}
-        /></span
-      ><select
+      <span class="label-with-tip">
+        <label for="container">{$t('output.container.label')}</label><HelpTip
+          label={$t('output.container.label')}
+          text={containerTip}
+        />
+      </span><select
         id="container"
         {disabled}
         value={settings.video_container}
         on:change={(event) =>
           chooseContainer(event.currentTarget.value as UiSettings['video_container'])}
-        >{#each containers as choice}{@const sdrOnly =
+      >
+        {#each containers as choice}{@const sdrOnly =
             (hdrOn || preservingHdr) && choice.value === 'sequence'}{@const depthBlocked =
             choice.value === 'sequence' &&
             settings.video_container !== 'sequence' &&
@@ -233,39 +350,45 @@
             value={choice.value}
             title={depthBlocked ? (depthBlock ?? undefined) : undefined}
             disabled={(choice.value === 'mp4' && codec === 'ffv1') || sdrOnly || depthBlocked}
-            >{choice.label}{sdrOnly ? sdrOnlyNote : ''}</option
-          >{/each}</select
-      >
+          >
+            {sdrOnly ? $t('output.container.sdrOnly', { label: choice.label }) : choice.label}
+          </option>{/each}
+      </select>
     </div>
     <div class="field-row">
-      <span class="label-with-tip"
-        ><label for="video-codec">Video format</label><HelpTip
-          label="Video format"
-          text="AV1, VP9, and lossless FFV1 are built in. H.264 and HEVC come from macOS or an installed FFmpeg, and Automatic picks what this computer supports."
-        /></span
-      ><select
+      <span class="label-with-tip">
+        <label for="video-codec">{$t('output.videoCodec.label')}</label><HelpTip
+          label={$t('output.videoCodec.label')}
+          text={$t('output.videoCodec.tip')}
+        />
+      </span><select
         id="video-codec"
         {disabled}
         value={codec}
         on:change={(event) => chooseCodec(event.currentTarget.value as VideoCodec)}
-        >{#each codecs as value}{@const sdrOnly =
+      >
+        {#each codecs as value}{@const sdrOnly =
             hdrOn && sdrOnlyFormat(value, undefined)}{@const depthBlocked =
-            value === 'prores_hq' && codec !== 'prores_hq' && Boolean(depthBlock)}<option
+            value === 'prores_hq' && codec !== 'prores_hq' && Boolean(depthBlock)}{@const label =
+            codecLabel(value, $t)}<option
             {value}
             title={depthBlocked ? (depthBlock ?? undefined) : undefined}
             disabled={sdrOnly || depthBlocked}
-            >{codecLabel(value)}{sdrOnly ? sdrOnlyNote : ''}</option
-          >{/each}</select
-      >
+          >
+            {sdrOnly ? $t('output.container.sdrOnly', { label }) : label}
+          </option>{/each}
+      </select>
     </div>
     {#if bitDepth.shown}
       <div class="field-row">
-        <span class="label-with-tip"
-          ><span class="field-label" id="bit-depth-label">Bit depth</span><HelpTip
-            label="Bit depth"
-            text="10-bit keeps smoother gradients in skies and shadows for editing, and runs in full precision so it needs more time and memory. Needs AV1, VP9, FFV1, or HEVC. De-flicker, added frames, and Colour work in 8-bit and turn off."
-          /></span
-        >
+        <span class="label-with-tip">
+          <span class="field-label" id="bit-depth-label">
+            {$t('output.bitDepth.label')}
+          </span><HelpTip
+            label={$t('output.bitDepth.label')}
+            text={$t('output.bitDepth.videoTip')}
+          />
+        </span>
         <div class="seg-inline" role="radiogroup" aria-labelledby="bit-depth-label">
           {#each [8, 10] as const as depth (depth)}
             {@const blocked = bitDepth.disabled?.segment === depth}
@@ -273,57 +396,57 @@
               type="button"
               role="radio"
               aria-checked={bitDepth.value === depth}
+              tabindex={bitDepth.value === depth ? 0 : -1}
               class:active={bitDepth.value === depth}
               disabled={disabled || blocked}
               title={blocked ? bitDepth.disabled?.reason : undefined}
               on:keydown={radioGroupKeydown}
-              on:click={() => updateSettings({ video_bit_depth: depth })}>{depth}-bit</button
+              on:click={() => updateSettings({ video_bit_depth: depth })}
             >
+              {$t('output.bitDepth.bits', { bits: depth })}
+            </button>
           {/each}
         </div>
       </div>
     {/if}
     {#if codec === 'prores'}
       <p class="model-description">
-        Apple ProRes 422 is written by {system?.label}'s own encoder into MOV. It is made for
-        editing: files are many times larger than HEVC, and the quality setting does not apply.
+        {$t('output.videoCodec.proresDesc', { system: system?.label ?? '' })}
       </p>
     {:else if externalCodec && system}
       <p class="model-description">
-        LocalSR does not include patent-licensed H.264/HEVC encoders. This export is written by
-        {system.label}'s own encoder into {settings.video_container === 'mov' ? 'MOV' : 'MP4'}, from
-        a temporary lossless copy that needs extra disk space. MKV output needs an FFmpeg installed
-        on your computer.
+        {$t('output.videoCodec.externalSystemDesc', {
+          system: system.label,
+          container: settings.video_container === 'mov' ? 'MOV' : 'MP4',
+        })}
       </p>
     {:else if externalCodec}
       <p class="model-description">
-        LocalSR does not include patent-licensed H.264/HEVC encoders. This export is written by the
-        FFmpeg installed on your computer, from a temporary lossless copy that needs extra disk
-        space.
+        {$t('output.videoCodec.externalFfmpegDesc')}
       </p>
     {/if}
     <div class="field-row">
-      <span class="label-with-tip"
-        ><span class="field-label">External FFmpeg</span><HelpTip
-          label="External FFmpeg"
-          text="Free video tool you install yourself. Leave this empty unless a video will not open or an export format asks for it, since LocalSR finds an installed copy automatically."
-        /></span
-      >
+      <span class="label-with-tip">
+        <span class="field-label">{$t('settings.storage.ffmpeg.label')}</span><HelpTip
+          label={$t('settings.storage.ffmpeg.label')}
+          text={$t('output.ffmpeg.tip')}
+        />
+      </span>
       <div class="engine-value">
         <span class="engine-active-label" title={ffmpegDisplay}>{ffmpegDisplay}</span>
-        <button type="button" class="link-button" {disabled} on:click={onOpenFfmpegSettings}
-          >Change…</button
-        >
+        <button type="button" class="link-button" {disabled} on:click={onOpenFfmpegSettings}>
+          {$t('settings.performance.engine.change')}
+        </button>
       </div>
     </div>
     {#if hasCrf}<div class="range-row">
         <div class="range-head">
-          <span class="label-with-tip"
-            ><label for="crf">Video quality · CRF</label><HelpTip
-              label="Video quality"
-              text="Lower numbers keep more detail and make larger files, and higher numbers make smaller files. Lossless FFV1 and ProRes ignore it. Default is 18."
-            /></span
-          ><b>{settings.video_crf}</b>
+          <span class="label-with-tip">
+            <label for="crf">{$t('output.crf.label')}</label><HelpTip
+              label={$t('output.crf.tipLabel')}
+              text={$t('output.crf.tip')}
+            />
+          </span><b>{settings.video_crf}</b>
         </div>
         <input
           id="crf"
@@ -337,28 +460,26 @@
       </div>{/if}
     {#if av1GrainOffered}
       <div class="check-line">
-        <label class="check-row"
-          ><input
+        <label class="check-row">
+          <input
             type="checkbox"
             {disabled}
             checked={Boolean(settings.video_av1_film_grain)}
             on:change={(event) =>
               updateSettings({ video_av1_film_grain: event.currentTarget.checked })}
-          /> AV1 film-grain synthesis</label
-        ><HelpTip
-          label="AV1 film-grain synthesis"
-          text="Stores Film grain as AV1 parameters instead of encoding every grain speck, which makes medium or strong grain smaller. Your video player generates the grain at playback."
-        />
+          />
+          {$t('output.av1Grain.label')}
+        </label><HelpTip label={$t('output.av1Grain.label')} text={$t('output.av1Grain.tip')} />
       </div>
     {/if}
     {#if selectedMedia?.hdr_format}
       <div class="field-row">
-        <span class="label-with-tip"
-          ><label for="hdr-output">Colour output</label><HelpTip
-            label="Colour output"
+        <span class="label-with-tip">
+          <label for="hdr-output">{$t('output.colourOutput.label')}</label><HelpTip
+            label={$t('output.colourOutput.label')}
             text={colourOutputTip}
-          /></span
-        ><select
+          />
+        </span><select
           id="hdr-output"
           {disabled}
           value={usingTemporalVideo ? 'tone_map' : (settings.video_hdr_mode ?? 'tone_map')}
@@ -370,30 +491,33 @@
                 : {}),
             })}
         >
-          <option value="preserve" disabled={!hdrPreservationAvailable}
-            >Preserve {selectedMedia.hdr_format} · 10-bit HEVC · Labs{!hdrPreservationAvailable
-              ? ' · unavailable for this model'
-              : ''}</option
-          >
-          <option value="tone_map">Convert to SDR · 8-bit H.264</option>
+          <option value="preserve" disabled={!hdrPreservationAvailable}>
+            {$t(
+              hdrPreservationAvailable
+                ? 'output.colourOutput.preserveOption'
+                : 'output.colourOutput.preserveOptionUnavailable',
+              { hdrFormat: selectedMedia.hdr_format },
+            )}
+          </option>
+          <option value="tone_map">{$t('output.colourOutput.convertSdr')}</option>
         </select>
       </div>
     {/if}
     {#if hdrOffered}
       <div class="field-row">
-        <span class="label-with-tip"
-          ><label for="hdr-output">Colour output</label><HelpTip
-            label="Colour output"
-            text="SDR keeps the brightness range as it is. HDR10 and HLG lift highlights for HDR screens in 10-bit, and shadows, mid-tones, and skin keep their brightness."
-          /></span
-        ><select
+        <span class="label-with-tip">
+          <label for="hdr-output">{$t('output.colourOutput.label')}</label><HelpTip
+            label={$t('output.colourOutput.label')}
+            text={$t('output.colourOutput.sdrTip')}
+          />
+        </span><select
           id="hdr-output"
           {disabled}
           value={hdrChoice}
           on:change={(event) =>
             updateSettings(hdrPatch(settings, event.currentTarget.value as 'sdr' | 'pq' | 'hlg'))}
         >
-          {#each colourOutputChoices() as choice (choice.value)}
+          {#each colourOutputChoices($t) as choice (choice.value)}
             <option value={choice.value}>{choice.label}</option>
           {/each}
         </select>
@@ -401,12 +525,12 @@
       {#if hdrOn}
         <div class="range-row">
           <div class="range-head">
-            <span class="label-with-tip"
-              ><label for="hdr-strength">HDR strength</label><HelpTip
-                label="HDR strength"
-                text="Sets how bright full white gets on an HDR screen, from about 330 nits at 0 to 1000 nits at 100."
-              /></span
-            ><b>{hdrPercent}</b>
+            <span class="label-with-tip">
+              <label for="hdr-strength">{$t('output.hdrStrength.label')}</label><HelpTip
+                label={$t('output.hdrStrength.label')}
+                text={$t('output.hdrStrength.tip')}
+              />
+            </span><b>{hdrPercent}</b>
           </div>
           <input
             id="hdr-strength"
@@ -435,3 +559,13 @@
     mediaId={selectedMedia?.id ?? null}
   />
 </div>
+
+<style>
+  .photo-depth-switch {
+    grid-template-columns: minmax(max-content, 1.45fr) minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .photo-depth-switch button {
+    padding: 0 var(--space-2);
+    white-space: nowrap;
+  }
+</style>

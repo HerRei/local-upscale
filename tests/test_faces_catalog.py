@@ -93,3 +93,14 @@ def test_the_steps_list_the_detectors_they_fetch_with_their_sizes():
     assert all(files == [] for step, files in exported.items() if step not in ("faces", "text"))
     # The sizes are the 3.8 MB and 4.7 MB the window names.
     assert (round(3_758_596 / 1e6, 1), round(4_745_517 / 1e6, 1)) == (3.8, 4.7)
+
+
+def test_face_batch_is_one_when_gpu_memory_is_tight(monkeypatch):
+    import torch
+
+    from localsr.core.faces.model import face_batch_for_device
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (2 * 1024**3, 3 * 1024**3))
+    assert face_batch_for_device("cuda:0", 4) == 1
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (8 * 1024**3, 12 * 1024**3))
+    assert face_batch_for_device("cuda:0", 4) == 4

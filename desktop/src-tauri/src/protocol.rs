@@ -41,6 +41,8 @@ pub enum OutputFormat {
     Heic,
     /// A Linear DNG in the camera colours of a RAW photo; always 16-bit.
     Dng,
+    /// A 32-bit FITS file keeping the source header.
+    Fits,
 }
 
 impl FromStr for OutputFormat {
@@ -54,6 +56,7 @@ impl FromStr for OutputFormat {
             "webp" => Ok(Self::Webp),
             "heic" => Ok(Self::Heic),
             "dng" => Ok(Self::Dng),
+            "fits" => Ok(Self::Fits),
             _ => Err(AppError::Validation(format!(
                 "unsupported output format: {value}"
             ))),
@@ -152,6 +155,9 @@ pub enum VideoModelKind {
     SpandrelImage,
     Seedvr2,
     Flashvsr,
+    KandinskyVsr,
+    /// Live ×2 (Labs): whole frames on the Neural Engine, streamed (`core/live_video.py`).
+    LiveAne,
 }
 
 impl FromStr for VideoModelKind {
@@ -162,6 +168,8 @@ impl FromStr for VideoModelKind {
             "spandrel_image" => Ok(Self::SpandrelImage),
             "seedvr2" => Ok(Self::Seedvr2),
             "flashvsr" => Ok(Self::Flashvsr),
+            "kandinsky_vsr" => Ok(Self::KandinskyVsr),
+            "live_ane" => Ok(Self::LiveAne),
             _ => Err(AppError::Validation(format!(
                 "unsupported video model kind: {value}"
             ))),
@@ -271,7 +279,16 @@ pub struct ImageJobRequest {
         skip_serializing_if = "is_default_output_bit_depth"
     )]
     pub output_bit_depth: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo_bit_depth: Option<String>,
+    #[serde(
+        default = "default_fits_stretch",
+        skip_serializing_if = "is_default_fits_stretch"
+    )]
+    pub fits_stretch: String,
     pub device: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic_device: bool,
     #[serde(default = "default_tile_size")]
     pub tile_size: u32,
     #[serde(default = "default_halo")]
@@ -286,6 +303,10 @@ pub struct ImageJobRequest {
     pub safe_memory: bool,
     #[serde(default = "default_true")]
     pub neural_engine: bool,
+    /// Faster or Finest, sent only to an engine with the `speed_modes` feature; None (Balanced)
+    /// leaves the field out, so a Balanced job is the message it always was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_mode: Option<String>,
     #[serde(default = "default_true")]
     pub preview_enabled: bool,
     #[serde(default = "default_preview_max_fps")]
@@ -351,6 +372,8 @@ pub struct VideoJobRequest {
     #[serde(default)]
     pub fps: Option<f64>,
     pub device: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic_device: bool,
     #[serde(default = "default_tile_size")]
     pub tile_size: u32,
     #[serde(default = "default_halo")]
@@ -361,6 +384,9 @@ pub struct VideoJobRequest {
     pub safe_memory: bool,
     #[serde(default = "default_true")]
     pub neural_engine: bool,
+    /// As `ImageJobRequest::speed_mode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_mode: Option<String>,
     #[serde(default)]
     pub keyframe_interval: Option<u32>,
     #[serde(default)]
@@ -423,6 +449,8 @@ pub struct VideoJobRequest {
     pub scratch_directory: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_temporary_directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_output_dir_identity: Option<crate::verified_dir::FileIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temporary_directory: Option<String>,
 }
@@ -529,6 +557,8 @@ pub struct EditJobRequest {
     pub edit_allow_any_size: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub edit_allow_over_minimum: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub edit_exact_size: bool,
     /// Left out when full, so engines without the `edit_lightning` feature take the request.
     #[serde(default, skip_serializing_if = "EditSpeed::is_full")]
     pub speed: EditSpeed,
@@ -541,6 +571,17 @@ pub struct EditJobRequest {
     /// Reference image paths passed after the photo in order (`-r`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reference_paths: Vec<String>,
+    /// Expand (Labs): pixels added on each side; left out for an ordinary edit, so engines
+    /// without the `edit_expand` feature take the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expand: Option<crate::editing::ExpandInput>,
+    /// The installed Expand add-on; resolved again from the catalog when the job is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expand_lora_path: Option<String>,
+    /// Expand (Labs): the installed photo model (LocalSR Photo S) that enlarges the new area;
+    /// resolved only when the job is sent, and left out when it is not installed (bicubic).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expand_upscale_model_path: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -588,6 +629,14 @@ fn default_output_bit_depth() -> u8 {
 
 fn is_default_output_bit_depth(depth: &u8) -> bool {
     *depth == 8
+}
+
+fn default_fits_stretch() -> String {
+    "auto".into()
+}
+
+fn is_default_fits_stretch(stretch: &str) -> bool {
+    stretch.is_empty() || stretch == "auto"
 }
 
 fn default_preview_max_fps() -> f64 {
@@ -813,6 +862,42 @@ mod tests {
             let reserialized = serde_json::to_value(&typed).unwrap();
             assert!(validator.is_valid(&reserialized), "invalid: {reserialized}");
         }
+    }
+
+    #[test]
+    fn speed_mode_is_left_out_for_balanced_and_validates_when_sent() {
+        let validator = schema_validator();
+        let image = json!({
+            "type": "job_request",
+            "data": {
+                "job_id": "speed",
+                "image_path": "/in/photo.png",
+                "model_path": "/models/span.pth",
+                "output_path": "/out/photo.png",
+                "output_format": "png",
+                "device": "mps",
+                "tile_size": 256,
+                "halo": 32,
+                "precision": "auto",
+                "jpeg_quality": 98,
+                "preserve_metadata": true,
+                "safe_memory": false
+            }
+        });
+        let balanced: WorkerJobRequest = serde_json::from_value(image.clone()).unwrap();
+        let sent = serde_json::to_value(&balanced).unwrap();
+        assert!(sent["data"].get("speed_mode").is_none(), "{sent}");
+        for mode in ["faster", "finest"] {
+            let mut raw = image.clone();
+            raw["data"]["speed_mode"] = json!(mode);
+            let typed: WorkerJobRequest = serde_json::from_value(raw).unwrap();
+            let sent = serde_json::to_value(&typed).unwrap();
+            assert_eq!(sent["data"]["speed_mode"], json!(mode));
+            assert!(validator.is_valid(&sent), "invalid: {sent}");
+        }
+        let mut wrong = image.clone();
+        wrong["data"]["speed_mode"] = json!("turbo");
+        assert!(!validator.is_valid(&wrong));
     }
 
     #[test]

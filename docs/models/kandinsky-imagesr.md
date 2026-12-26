@@ -1,4 +1,4 @@
-# Kandinsky ImageSR 2.0 — Labs (`kandinsky_imagesr_2_q8`, `kandinsky_imagesr_2_bf16`)
+# Kandinsky ImageSR 2.0 — Labs (`kandinsky_imagesr_2_q8`, `kandinsky_imagesr_2_bf16`, `kandinsky_imagesr_2_int8`, `kandinsky_imagesr_2_flash_q8`)
 
 A one-step diffusion model for photos by Kandinsky Lab. Its Hugging Face repository was created
 on 24 November 2026 and its code published on 25 November; the weights LocalSR pins (×1 mode and
@@ -24,14 +24,19 @@ such embeddings and a model that was never trained to read them. The evidence (u
 
 ## Files
 
-Both variants install into `kandinsky_imagesr_2/` in the model folder and share the VAE file.
+All four variants install into `kandinsky_imagesr_2/` in the model folder and share the VAE file.
 
 | Variant | Transformer | Download | Weights in memory |
 | --- | --- | ---: | ---: |
-| Q8 (`kandinsky_imagesr_2_q8`) | `Kandinsky-ImageSR-2.0-x1-Q8_0.gguf` (GGUF Q8_0) | 4.41 GB | 3.95 GiB + VAE |
-| BF16 (`kandinsky_imagesr_2_bf16`) | `kandinsky_imagesr_2_transformer_bf16.safetensors` | 8.10 GB | 7.39 GiB + VAE |
+| Q8 (`kandinsky_imagesr_2_q8`) | `Kandinsky-ImageSR-2.0-x1-Q8_0.gguf` (4B GGUF Q8_0) | 4.41 GB | 3.95 GiB + VAE |
+| BF16 (`kandinsky_imagesr_2_bf16`) | `kandinsky_imagesr_2_transformer_bf16.safetensors` (4B BF16) | 8.10 GB | 7.39 GiB + VAE |
+| INT8, AMD only (`kandinsky_imagesr_2_int8`) | `Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors` (4B INT8 ConvRot) | 4.17 GB | 3.73 GiB + VAE |
+| Flash Q8 (`kandinsky_imagesr_2_flash_q8`, behind Labs switch) | `Kandinsky-ImageSR-2.0-Flash-Q8_0.gguf` (2B whole-photo GGUF Q8_0) | 2.37 GB | ~2.05 GiB + VAE |
 
-The VAE is FLUX.1-schnell's AutoencoderKL (`flux1_schnell_vae.safetensors`, 167.7 MB).
+The VAE is FLUX.1-schnell's AutoencoderKL (`flux1_schnell_vae.safetensors`, 167.7 MB). Q8, BF16
+and Flash offer an optional 9.8 MB fast preview decoder, madebyollin's `TAEF1` (MIT); it is not
+available for INT8. It affects the preview patch only; full exports use the original FLUX.1-schnell
+VAE.
 Revisions, sizes and SHA-256 digests are in [model licenses](../model-licenses.md); LocalSR
 checks every file against them before it loads the model. The release's configuration files are
 built into LocalSR's engine code (`src/localsr/image_models/kandinsky_sr`), which is adapted from
@@ -42,7 +47,7 @@ kandinsky-image-sr 1.1.1 (MIT).
 - **Upscale** offers it like any upscaler. At 1× it runs the ×1 mode (the result ends in
   `_enhanced`); at 2× the ×2 mode; at 3× and 4× the ×4 mode, and a 3× result is resized down
   when it is saved. Faces, Restore and video jobs do not use it; the fixes before an upscale do.
-- The photo is cut into tiles of 1024 output pixels that overlap by a quarter (256, 512 or 1024
+- The photo is cut into tiles of 1024 output pixels that normally overlap by a quarter (256, 512 or 1024
   input pixels at ×4, ×2 and ×1) and are blended with Hanning windows that stay flat at the edges
   of the photo, as the release pipeline does. The tile size is the model's own: the tile size
   setting does not change it, and a tile that does not fit in memory cannot be made smaller.
@@ -64,25 +69,116 @@ kandinsky-image-sr 1.1.1 (MIT).
   saved photo. Under Automatic the patch waits for `Update preview` until this computer has
   timed the model; its times are kept per mode (×1, ×2, ×4), and a square the engine answers
   from its cache is not counted as a time. Another creativity runs the model again.
-- Precision: BF16 (the release's) on Apple GPUs and NVIDIA or AMD GPUs that support it, FP16
-  otherwise or when the job asks for FP16; on the CPU the Q8 weights expand to FP32 per layer and
-  the BF16 ones stay BF16.
+- Precision: BF16 (the release's) on Apple GPUs, NVIDIA GPUs with native BF16 (`sm_80+`), and
+  AMD GPUs with native BF16; FP16 compute with an FP32 VAE encoder and FP16 decoder on AMD GPUs
+  without native BF16 (`gfx103x`, `gfx906`, measured 1.39–1.41× over FP32 at 60 dB+ PSNR); FP16
+  with automatic FP32 overflow retry on NVIDIA Turing (`sm_75`), and FP32 on Pascal (`sm_61`); on
+  the CPU the Q8 weights expand to FP32 per layer and the BF16 ones stay BF16.
+
+## Flash 2B whole-photo variant (Labs)
+
+Turning on **Fast generative upscaling (Flash)** in **Settings → Labs** adds **Kandinsky ImageSR
+2.0 Flash** (`kandinsky_imagesr_2_flash_q8`, 2B parameters, MIT transformer + shared Apache-2.0
+FLUX.1-schnell VAE). Unlike the tiled 4B variants, Flash processes the whole photo in one step.
+It can add detail that was absent from the original and change faces or lettering. The first
+download is about 2.4 GB including the shared VAE. It needs an Apple silicon Mac with at least
+24 GB of memory or a supported GPU with at least 8 GB of graphics memory. Larger results need
+more free memory.
+
+## MLX on Apple Silicon
+
+LocalSR selects MLX for Q8 BF16 jobs on Apple Silicon when MLX Metal is available and the GPU
+working set has at least 8 GiB available. LocalSR converts the installed GGUF into rotated
+8-bit matrix weights on first use and reports conversion progress.
+The versioned Safetensors cache lives beside the GGUF and takes about 4.49 GB of additional disk
+space. LocalSR checks disk space before converting and rebuilds the cache when the source file
+or conversion format changes.
+
+At ×2 and ×4, MLX uses 12.5% overlap along an axis when the wider stride removes a tile from that
+axis. The DiT uses FP16 for scaled dot-product attention, with BF16 activations before and after
+the attention kernel.
+
+PyTorch MPS handles jobs when the MLX route is unavailable or fails to prepare or run. Set
+`LOCALSR_KANDINSKY_MLX=0` in the worker's environment to select PyTorch MPS. Both backends
+share the Torch VAE and tile blending. Removing the Q8 model also removes its converted cache.
+
+On a 16 GB M1 Pro, warm 1024-pixel tiles took about 20–21 s with MLX and 29–31 s with the
+whole-VAE streaming MPS plan at ×1, ×2, and ×4. Across six matched crops, the lowest PSNR was
+40.87 dB and the highest LPIPS was 0.00245.
+
+## INT8 on AMD graphics cards
+
+The INT8 variant is the release's own INT8 ConvRot transformer (MIT): every attention and
+feed-forward weight of the 50 blocks is stored as int8 codes of the weight times a 256-wide
+Hadamard rotation, with one scale per output row. On AMD ROCm LocalSR rotates and quantizes each
+layer's input to int8 per row in one Triton kernel, multiplies with PyTorch's `torch._int_mm`
+(int8 in, int32 out) and rescales in a second kernel
+(`src/localsr/image_models/kandinsky_sr/int8_convrot.py`). Before the first tile it checks the
+kernels once against an FP32 product on the card. If that check or a later kernel call fails,
+or `LOCALSR_KANDINSKY_INT8_KERNELS=0` is set, the same weights run dequantized to BF16 behind
+the same rotation, which still measured a little faster than Q8. The Linux ROCm package leaves
+Triton out (`packaging/tauri_worker.spec`), so it always runs this fallback, 2.5 to 4.4 % faster
+than Q8 in the table below; the kernels run from a source install. The INT8 transformer always stays
+on the card: there is no block streaming for it, so it needs a 16 GB card. Apple GPUs and NVIDIA
+cards are refused with a pointer to Q8: Apple GPUs have no int8 matrix multiply in PyTorch (the
+Mac already runs Q8 through its own 8-bit MLX path), and on NVIDIA the upstream release measured
+its INT8 path slower than Q8 on an H100, and LocalSR has not measured it there.
+
+AMD Radeon RX 9060 XT with 16 GB (Linux, ROCm 7.2, PyTorch 2.13.0, the shipped ROCm worker's
+version), BF16 compute, one 1024 × 1024 tile at Creativity 4, median of 5 runs after a warm-up,
+22 December 2026 (lane 400):
+
+| Variant | ×1 | ×2 | ×4 | Weights on the card | Peak allocated |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| INT8 (LocalSR kernels) | 2.31 s | 2.32 s | 2.32 s | 3.98 GiB | 10.94 GiB |
+| INT8, dequantized fallback | 2.53 s | 2.59 s | 2.59 s | 3.98 GiB | 10.94 GiB |
+| Q8 | 2.64 s | 2.65 s | 2.66 s | 4.21 GiB | 11.16 GiB |
+
+Against BF16 on the same tile (PSNR), INT8 scored 44.4, 41.2 and 39.6 dB at ×1, ×2 and ×4,
+and Q8 44.5, 41.4 and 40.0 dB; LPIPS stayed at or below 0.003 for both. INT8 and Q8 differ from
+each other by 52, 48 and 44 dB. ComfyUI's comfy-kitchen HIP INT8 kernels on the same card (earlier K-bench run, same
+tile) took 2.10 s at 43.9, 40.9 and 39.3 dB; they were not adopted because they ship as a
+200 MB compiled library and do not run on `gfx906` cards.
 
 ## Where it runs
 
 The engine admits a job before it loads the model:
 
-| Device | Q8 | BF16 |
-| --- | --- | --- |
-| Apple GPU | a Mac with 16 GB of memory | a Mac with 24 GB |
-| NVIDIA CUDA, AMD ROCm | 8.0 GB free graphics memory (cards of 10 GB and more) | 11.5 GB free (16 GB cards) |
-| CPU | not offered: too slow (see Measurements) | the same |
+| Device | Q8 | BF16 | INT8 |
+| --- | --- | --- | --- |
+| Apple GPU | a Mac with 16 GB of memory | a Mac with 24 GB | not offered |
+| NVIDIA CUDA | Cards with 4 GB or more (6 GB on cards without native BF16, which run FP32), using block streaming when needed | Cards with 16 GB or more | not offered |
+| AMD ROCm | Cards with 4 GB or more, using block streaming when needed | Cards with 16 GB or more | Cards with 16 GB, resident only |
+| CPU | not offered: too slow (see Measurements) | the same | the same |
 
-DirectML, Intel XPU and OpenVINO devices cannot run it. The CUDA and ROCm figures are the
-release's measured peaks with compiled kernels (5.92 GiB for Q8, 9.35 GiB for BF16 at ×4 on an
-H100) plus the 1.9 GiB that its eager, uncompiled runs needed more in the release's own
-comparison, which is how LocalSR runs it. On a 16 GB AMD card (below) Q8 peaked at 11.2 GiB
-allocated and also finished when PyTorch was held to 8 GiB.
+DirectML, Intel XPU and OpenVINO devices cannot run it. The engine uses the memory currently
+available and logs its plan. When the resident plan fits, it keeps the release pipeline.
+Otherwise the transformer can stream its blocks from system memory and process attention in
+chunks. If the whole-tile VAE still needs too much memory, its encoder and decoder can run in
+horizontal bands. For Q8 on native BF16 the resident cutoff is 8.8 GiB and the streamed
+whole-tile estimate is 3.31 GiB (smallest banded plan 1.85 GiB). With MIOpen GEMM active on
+ROCm the 1024 px VAE decode can need a 4.50 GiB workspace. The Q8 cutoffs there are 13.5 GiB
+resident, 8.6 GiB streamed with the whole VAE, then 3.0 and 2.5 GiB with 128- and 64-row bands.
+The resident-only INT8 variant uses the same 13.5 GiB floor there.
+
+Flash Q8 keeps one latent for the whole photo. With MIOpen GEMM active it encodes and decodes
+overlapping patches up to 512 px, which can change the result slightly where they meet. The
+estimated BF16 minimum is 9.75 GiB free and the need grows with the result. With
+`MIOPEN_DEBUG_CONV_GEMM=0` Flash uses its usual 1024 px patches and 6.79 GiB minimum in BF16.
+
+On NVIDIA GPUs without native
+BF16 (FP32 default, calibrated on Kaggle T4 `sm_75`), the Q8 plan estimates include measured
+VAE-decode allocator headroom: 11.67 GiB resident, 6.90 GiB streamed whole-tile, 4.80 GiB with
+128-row VAE bands, and 4.40 GiB with 64-row VAE bands, so 4 GB FP32 cards are refused up front
+and 6 GB cards run the banded streaming plans. The 4 GB native-BF16 card tier has been tested
+with simulated budgets.
+
+On the M1 Pro, real Q8 runs established Metal budgets of 9.51 GiB for resident, 6.0 GiB for
+mapped streaming with the whole-tile VAE and 4.5 GiB for mapped streaming with bands. The
+first two produced byte-identical output on a 4× crop. The banded encoder changed the latent
+and the transformer amplified that difference to 38.57 dB PSNR against the resident tile.
+Below the smallest Metal budget, the engine tries that plan and can fall back to the VAE's
+512-pixel tiles.
 
 ## Measurements
 

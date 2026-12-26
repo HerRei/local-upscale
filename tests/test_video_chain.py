@@ -166,6 +166,9 @@ class _DeterministicTraceEngine:
     def prepare_tiles(self, tile_size, halo, model_path):
         self.trace.append(["engine.prepare_tiles", tile_size, halo, model_path])
 
+    def after_tile(self, device, safe_memory):
+        pass
+
     @property
     def _loaded_device(self):
         return torch.device("cpu")
@@ -214,6 +217,7 @@ class _DeterministicTraceEngine:
         halo,
         active_model,
         float_output=False,
+        tile_size=None,
     ):
         self.trace.append(
             [
@@ -242,6 +246,7 @@ class _DeterministicTraceEngine:
         tile_callback=None,
         whole_frame=True,
         float_output=False,
+        expected_video_frames=None,
     ):
         self.trace.append(
             [
@@ -654,6 +659,12 @@ def test_video_chain_byte_and_callback_identity(
         stage_cb=lambda stage, *counts: trace.append(["stage", stage, *counts]),
         synthesizer=synthesizer,
     )
+    decoded_frames = list(
+        decode_timed_frames(
+            str(result.output_path),
+            hdr_mode="preserve" if config.hdr_mode == "preserve" else "reject",
+        )
+    )
     decoded_hashes = [
         [
             frame.index,
@@ -662,15 +673,63 @@ def test_video_chain_byte_and_callback_identity(
             str(frame.time_base),
             _hash_array(frame.rgb),
         ]
-        for frame in decode_timed_frames(
-            str(result.output_path),
-            hdr_mode="preserve" if config.hdr_mode == "preserve" else "reject",
-        )
+        for frame in decoded_frames
     ]
 
     assert result.frames_processed == expected["frames_processed"]
-    assert decoded_hashes == expected["decoded_hashes"]
-    assert trace == expected["trace"]
+    from localsr.core import vimage_resize
+
+    vimage_resize_active = (
+        case_name == "output_scale_differs" and vimage_resize.is_vimage_available()
+    )
+    if vimage_resize_active:
+        assert [row[:4] for row in decoded_hashes] == [
+            row[:4] for row in expected["decoded_hashes"]
+        ]
+        # Re-run under Pillow fallback to verify >= 50 dB PSNR parity on decoded frames.
+        ref_dir = tmp_path / "pil_ref"
+        ref_dir.mkdir()
+        ref_engine = _DeterministicTraceEngine(_FakeClock())
+        ref_config, ref_synth = _case_config(case_name, ref_dir)
+        with monkeypatch.context() as mp:
+            mp.setattr(vimage_resize.sys, "platform", "linux")
+            ref_result = run_video_job(
+                ref_config, ref_engine, threading.Event(), synthesizer=ref_synth
+            )  # type: ignore[arg-type]
+        ref_frames = list(decode_timed_frames(str(ref_result.output_path), hdr_mode="reject"))
+        for actual_f, ref_f in zip(decoded_frames, ref_frames, strict=True):
+            diff = ref_f.rgb.astype(np.float64) - actual_f.rgb.astype(np.float64)
+            mse = float(np.mean(diff * diff))
+            psnr = float("inf") if mse == 0.0 else float(10.0 * np.log10((255.0 * 255.0) / mse))
+            assert psnr >= 50.0
+    else:
+        assert decoded_hashes == expected["decoded_hashes"]
+    if case_name in {"hdr_preserve", "output_scale_differs"}:
+        # When resize/HDR-anchor runs on its own stage overlapping the next frame's
+        # inference, frame i's post-resize callbacks (enhanced_frame, frame_completed,
+        # progress) occur after frame i+1's pre-resize callbacks, shifting fake-clock
+        # timestamps. Upstream and downstream callback streams remain identical.
+        downstream_kinds = {"enhanced_frame", "frame_completed", "progress", "engine.release_model"}
+
+        def split_streams(events):
+            up, down = [], []
+            for ev in events:
+                kind = ev[0]
+                norm = (
+                    [*ev[:5], ev[7]]
+                    if kind == "tile_progress"
+                    else ev[:3]
+                    if kind == "progress"
+                    else ev[:3]
+                    if vimage_resize_active and kind in {"enhanced_frame", "frame_completed"}
+                    else ev
+                )
+                (down if kind in downstream_kinds else up).append(norm)
+            return up, down
+
+        assert split_streams(trace) == split_streams(expected["trace"])
+    else:
+        assert trace == expected["trace"]
 
 
 def test_video_fix_stage_step_id_and_params_defaults() -> None:
@@ -930,3 +989,589 @@ def test_video_job_refuses_a_step_that_brings_its_own_model(tmp_path: Path, monk
                 ],
             },
         )
+
+
+def _wrap_pil_resize(monkeypatch, hook):
+    """Wrap the 8-bit video resize call so tests can observe/control resize calls."""
+    from localsr.core import video_chain
+
+    real_resize = video_chain.resize_rgb_chw_to_hwc
+
+    def wrapped_resize(planes, size):
+        return hook(lambda: real_resize(planes, size))
+
+    monkeypatch.setattr(video_chain, "resize_rgb_chw_to_hwc", wrapped_resize)
+
+
+def _resize_threads() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name == "localsr-video-resize"]
+
+
+def test_resize_stage_overlaps_next_frame_inference_and_is_byte_identical_8bit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from PIL import Image as PilImage
+
+    from localsr.core.video_io import uint8_chw_to_rgb_hwc
+
+    source = _make_clip(tmp_path / "in.mp4", frames=6, flicker=True)
+    clock = _FakeClock()
+    engine = _DeterministicTraceEngine(clock)
+    barrier = threading.Barrier(2, timeout=1.0)
+    orig_process = engine.process_frame
+    infer_calls = 0
+    resize_calls = 0
+
+    def overlapped_process(*args, **kwargs):
+        nonlocal infer_calls
+        idx = infer_calls
+        infer_calls += 1
+        if idx == 1:
+            barrier.wait()
+        return orig_process(*args, **kwargs)
+
+    def resize_hook(do_resize):
+        nonlocal resize_calls
+        idx = resize_calls
+        resize_calls += 1
+        if idx == 0:
+            barrier.wait()
+        return do_resize()
+
+    monkeypatch.setattr(engine, "process_frame", overlapped_process)
+    _wrap_pil_resize(monkeypatch, resize_hook)
+
+    enhanced: list[np.ndarray] = []
+    config = VideoJobConfig(
+        str(source),
+        "upscale4x.pth",
+        str(tmp_path / "out.mkv"),
+        _make_info(4),
+        "cpu",
+        "fp32",
+        16,
+        2,
+        False,
+        container="mkv",
+        video_codec="ffv1",
+        output_scale=2,
+    )
+    result = run_video_job(
+        config,
+        engine,  # type: ignore[arg-type]
+        threading.Event(),
+        enhanced_frame_cb=lambda idx, _t, rgb: enhanced.append((idx, rgb.copy())),
+    )
+    assert result.frames_processed == 6
+    assert [idx for idx, _ in enhanced] == list(range(6))
+
+    # Compute exact serial reference frame-by-frame without threading, plus Pillow PSNR parity.
+    from localsr.core.vimage_resize import resize_rgb_chw_to_hwc
+
+    ref_engine = _DeterministicTraceEngine(_FakeClock())
+    ref_engine.load_model("upscale4x.pth", "cpu", "fp32", _make_info(4))
+    for frame in decode_timed_frames(str(source)):
+        t = torch.from_numpy(frame.rgb.astype(np.float32) / 255.0).permute(2, 0, 1)
+        out_chw = ref_engine.process_frame(t, _make_info(4), 16, 2, threading.Event(), None)
+        expected = resize_rgb_chw_to_hwc(out_chw, (64, 48))
+        np.testing.assert_array_equal(enhanced[frame.index][1], expected)
+        pil_expected = np.array(
+            PilImage.fromarray(uint8_chw_to_rgb_hwc(out_chw)).resize(
+                (64, 48), PilImage.Resampling.LANCZOS
+            ),
+            dtype=np.uint8,
+        )
+        diff = pil_expected.astype(np.float64) - enhanced[frame.index][1].astype(np.float64)
+        mse = float(np.mean(diff * diff))
+        psnr = float("inf") if mse == 0.0 else float(10.0 * np.log10((255.0 * 255.0) / mse))
+        assert psnr >= 50.0
+    assert not _resize_threads()
+
+
+def test_resize_stage_overlaps_next_frame_inference_and_is_byte_identical_float_hdr(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from localsr.core import video_chain
+    from localsr.core.hdr import anchor_hdr_detail
+
+    source = _make_hdr_clip(tmp_path / "hdr.mkv", frames=4)
+    clock = _FakeClock()
+    engine = _DeterministicTraceEngine(clock)
+    barrier = threading.Barrier(2, timeout=1.0)
+    orig_process = engine.process_frame
+    real_anchor = video_chain.anchor_hdr_detail
+    infer_calls = 0
+    anchor_calls = 0
+
+    def overlapped_process(*args, **kwargs):
+        nonlocal infer_calls
+        idx = infer_calls
+        infer_calls += 1
+        if idx == 1:
+            barrier.wait()
+        return orig_process(*args, **kwargs)
+
+    def overlapped_anchor(src_rgb, out_rgb, transfer):
+        nonlocal anchor_calls
+        idx = anchor_calls
+        anchor_calls += 1
+        if idx == 0:
+            barrier.wait()
+        return real_anchor(src_rgb, out_rgb, transfer)
+
+    monkeypatch.setattr(engine, "process_frame", overlapped_process)
+    monkeypatch.setattr(video_chain, "anchor_hdr_detail", overlapped_anchor)
+
+    enhanced: list[tuple[int, np.ndarray]] = []
+    config = VideoJobConfig(
+        str(source),
+        "hat4x.pth",
+        str(tmp_path / "out.mkv"),
+        _make_info(4, "HAT"),
+        "cpu",
+        "fp16",
+        16,
+        2,
+        False,
+        container="mkv",
+        video_codec="ffv1",
+        hdr_mode="preserve",
+        output_scale=2,
+    )
+    result = run_video_job(
+        config,
+        engine,  # type: ignore[arg-type]
+        threading.Event(),
+        enhanced_frame_cb=lambda idx, _t, rgb: enhanced.append((idx, rgb.copy())),
+    )
+    assert result.frames_processed == 4
+    assert [idx for idx, _ in enhanced] == list(range(4))
+
+    ref_engine = _DeterministicTraceEngine(_FakeClock())
+    ref_engine.load_model("hat4x.pth", "cpu", "fp32", _make_info(4, "HAT"))
+    for frame in decode_timed_frames(str(source), hdr_mode="preserve"):
+        t = torch.from_numpy(frame.rgb).permute(2, 0, 1)
+        out_chw = ref_engine.process_frame(
+            t, _make_info(4, "HAT"), 16, 2, threading.Event(), None, float_output=True
+        )
+        resized = (
+            torch.nn.functional.interpolate(
+                torch.from_numpy(out_chw).unsqueeze(0),
+                size=(48, 64),
+                mode="bicubic",
+                align_corners=False,
+                antialias=True,
+            )[0]
+            .permute(1, 2, 0)
+            .clamp(0, 1)
+            .numpy()
+            .copy()
+        )
+        expected = anchor_hdr_detail(frame.rgb, resized, 16)
+        np.testing.assert_array_equal(enhanced[frame.index][1], expected)
+    assert not _resize_threads()
+
+
+def test_cancel_during_resize_stops_promptly_and_leaves_no_thread(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import time
+
+    source = _make_clip(tmp_path / "in.mp4", frames=8)
+    clock = _FakeClock()
+    engine = _DeterministicTraceEngine(clock)
+    cancel_event = threading.Event()
+    resize_entered = threading.Event()
+    resize_thread_names: list[str] = []
+
+    def blocking_resize(do_resize):
+        resize_thread_names.append(threading.current_thread().name)
+        resize_entered.set()
+        cancel_event.wait(timeout=2.0)
+        return do_resize()
+
+    _wrap_pil_resize(monkeypatch, blocking_resize)
+
+    config = VideoJobConfig(
+        str(source),
+        "upscale4x.pth",
+        str(tmp_path / "out.mkv"),
+        _make_info(4),
+        "cpu",
+        "fp32",
+        16,
+        2,
+        False,
+        container="mkv",
+        video_codec="ffv1",
+        output_scale=2,
+        keep_partial=False,
+    )
+
+    def trigger_cancel() -> None:
+        assert resize_entered.wait(timeout=2.0)
+        cancel_event.set()
+
+    canceller = threading.Thread(target=trigger_cancel, daemon=True)
+    canceller.start()
+    started_at = time.perf_counter()
+    with pytest.raises(InterruptedError):
+        run_video_job(config, engine, cancel_event)  # type: ignore[arg-type]
+    elapsed = time.perf_counter() - started_at
+    canceller.join(timeout=1.0)
+
+    assert elapsed < 0.8
+    assert resize_thread_names and "resize" in resize_thread_names[0]
+    assert not _resize_threads()
+    assert not (tmp_path / "out.mkv").exists()
+
+
+def test_exception_in_resize_thread_fails_job_with_same_error_and_leaves_no_thread(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from localsr.core.video_io import VideoStageError
+
+    source = _make_clip(tmp_path / "in.mp4", frames=4)
+    clock = _FakeClock()
+    engine = _DeterministicTraceEngine(clock)
+    caller_tid = threading.get_ident()
+    resize_tids: list[int] = []
+    calls = 0
+
+    def failing_resize(do_resize):
+        nonlocal calls
+        resize_tids.append(threading.get_ident())
+        calls += 1
+        if calls == 2:
+            raise ValueError("synthetic resize boom")
+        return do_resize()
+
+    _wrap_pil_resize(monkeypatch, failing_resize)
+    config = VideoJobConfig(
+        str(source),
+        "upscale4x.pth",
+        str(tmp_path / "out.mkv"),
+        _make_info(4),
+        "cpu",
+        "fp32",
+        16,
+        2,
+        False,
+        container="mkv",
+        video_codec="ffv1",
+        output_scale=2,
+    )
+    with pytest.raises(VideoStageError, match="synthetic resize boom") as exc_info:
+        run_video_job(config, engine, threading.Event())  # type: ignore[arg-type]
+    assert isinstance(exc_info.value.__cause__, ValueError)
+    assert resize_tids and any(tid != caller_tid for tid in resize_tids)
+    assert not _resize_threads()
+
+
+def test_resize_stage_keeps_bounded_frames_in_flight(monkeypatch) -> None:
+    from localsr.core import video_chain
+    from localsr.core.video_chain import StreamFrame, VideoChainContext, _resize_and_anchor_stage
+    from localsr.core.video_io import TimedVideoFrame
+
+    # Bounded in-flight guarantee: worker queue holds N=1 frame in flight while at most
+    # 1 more frame is pulled ahead during the overlap step (max 2 unyielded frames).
+    max_in_flight_allowed = 2
+    produced = 0
+    consumed = 0
+    max_in_flight = 0
+    second_pulled = threading.Event()
+    frame0_resize_started = threading.Event()
+
+    def resize_hook(do_resize):
+        frame0_resize_started.set()
+        # Prove frame 1 can be pulled while frame 0 is inside resize (overlap).
+        assert second_pulled.wait(timeout=1.0)
+        return do_resize()
+
+    _wrap_pil_resize(monkeypatch, resize_hook)
+
+    ctx = VideoChainContext(
+        config=SimpleNamespace(),  # type: ignore[arg-type]
+        engine=SimpleNamespace(),  # type: ignore[arg-type]
+        cancel_event=threading.Event(),
+        preserve_hdr=False,
+        transfer=16,
+        precision_str="fp32",
+        fps=24.0,
+        interpolation=None,
+        before_upscale=False,
+        total_frames=20,
+        remaining_time=None,
+        model_info=None,
+        native_scale=4,
+        output_scale=2,
+        skip_primary_sr=False,
+        use_face_aware=False,
+        output_width=16,
+        output_height=16,
+        job_started_at=0.0,
+        colour_index=None,
+        has_preprocess_stages=False,
+        stage_offsets=[],
+        stage_spans=[],
+        primary_stage_index=0,
+        frame_started_cb=None,
+        frame_completed_cb=None,
+        enhanced_frame_cb=None,
+        progress_cb=None,
+        tile_callback=None,
+        tile_progress_cb=None,
+        warning_callback=None,
+        source_frame_cb=None,
+        stage_cb=None,
+        synthesizer=None,
+        keep_partial=False,
+        now_fn=lambda: 0.0,
+        detect_faces_fn=lambda *_a, **_k: None,  # type: ignore[arg-type]
+        process_face_aware_fn=lambda *_a, **_k: None,  # type: ignore[arg-type]
+        deflicker_fn=lambda x, *_a, **_k: x,
+        prefetch_fn=lambda x, _d: x,
+        release_after_last_fn=lambda x, *_a: x,
+        should_keep_partial_fn=lambda _v: False,
+        colour_keyframe_interval=12,
+    )
+
+    def upstream():
+        nonlocal produced, max_in_flight
+        for idx in range(20):
+            if idx == 1:
+                assert frame0_resize_started.wait(timeout=1.0)
+                second_pulled.set()
+            rgb = np.full((8, 8, 3), idx, dtype=np.uint8)
+            out_chw = np.full((3, 32, 32), idx, dtype=np.uint8)
+            timed = TimedVideoFrame(idx, rgb, Fraction(idx, 24), Fraction(1, 24), Fraction(1, 24))
+            produced += 1
+            max_in_flight = max(max_in_flight, produced - consumed)
+            yield StreamFrame(frame=timed, frame_index=idx, out_chw=out_chw)
+
+    stage = _resize_and_anchor_stage(ctx)(upstream())
+    first = next(stage)
+    consumed += 1
+    assert first.frame_index == 0
+    # When paused between yields, at most N=1 frame sits in the resize worker.
+    assert produced - consumed <= 1
+    assert max_in_flight <= max_in_flight_allowed
+
+    # Drain two more frames then close early; thread must exit cleanly.
+    for _ in range(2):
+        item = next(stage)
+        consumed += 1
+        assert item.frame_index == consumed - 1
+    assert max_in_flight <= max_in_flight_allowed
+    assert produced < 10
+    stage.close()
+    assert not _resize_threads()
+    assert video_chain is not None
+
+
+def test_resize_stage_with_deflicker_and_ten_bit_sdr_is_byte_identical(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from localsr.core import video_chain
+
+    source = _make_clip(tmp_path / "in.mp4", frames=6, flicker=True)
+
+    def run_variant(out_name: str, *, serial: bool, deflicker: bool, bit_depth: int):
+        torch.manual_seed(0)
+        if serial:
+            monkeypatch.setattr(
+                video_chain,
+                "_resize_and_anchor_stage",
+                lambda c: (
+                    lambda frames: (video_chain._resize_and_anchor_frame(f, c) for f in frames)
+                ),
+            )
+        else:
+            monkeypatch.undo()
+        engine = _DeterministicTraceEngine(_FakeClock())
+        cfg = VideoJobConfig(
+            str(source),
+            "upscale4x.pth",
+            str(tmp_path / out_name),
+            _make_info(4),
+            "cpu",
+            "fp32",
+            16,
+            2,
+            False,
+            container="mkv",
+            video_codec="ffv1",
+            output_scale=2,
+            deflicker=deflicker,
+            video_bit_depth=bit_depth,
+        )
+        res = run_video_job(cfg, engine, threading.Event())  # type: ignore[arg-type]
+        return res.frames_processed, [f.rgb for f in decode_timed_frames(res.output_path)]
+
+    n_ser, frames_ser = run_variant("df_ser.mkv", serial=True, deflicker=True, bit_depth=8)
+    n_par, frames_par = run_variant("df_par.mkv", serial=False, deflicker=True, bit_depth=8)
+    assert n_ser == n_par == 6
+    for expected, actual in zip(frames_ser, frames_par, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+
+    n10_ser, f10_ser = run_variant("10_ser.mkv", serial=True, deflicker=False, bit_depth=10)
+    n10_par, f10_par = run_variant("10_par.mkv", serial=False, deflicker=False, bit_depth=10)
+    assert n10_ser == n10_par == 6
+    for expected, actual in zip(f10_ser, f10_par, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+    assert not _resize_threads()
+
+
+@pytest.mark.parametrize("fixed_shape", [False, True])
+def test_fix_reuses_tiles_only_when_their_halo_also_matches(monkeypatch, fixed_shape):
+    from localsr.core import inference, video_chain
+    from localsr.core.video_io import TimedVideoFrame
+
+    calls = []
+
+    def model(pixels):
+        calls.append(pixels.shape)
+        pooled = torch.nn.functional.avg_pool2d(pixels, 3, stride=1, padding=1)
+        return 0.5 * pooled + 0.5 * pixels.mean(dim=(2, 3), keepdim=True)
+
+    def enable_test_queue(_device):
+        return (lambda: SimpleNamespace(synchronize=lambda: None), lambda: None)
+
+    monkeypatch.setattr(inference, "_queue_backend", enable_test_queue)
+    if fixed_shape:
+        runner = object()
+        model.fixed_input_shape = (80, 80)
+        model.input_device = torch.device("cpu")
+        model.checked_tile_runner = lambda: runner
+    engine = InferenceEngine(SimpleNamespace())
+    engine.keep_loaded("jpeg", model, torch.device("cpu"), torch.float32, "cpu")
+    info = NormalizedModelInfo("FBCNN", 1, 3, 3, True, True, 1, 1, "fbcnn_color.pth", [])
+    fix = VideoFixStage("jpeg", info, model_id="fbcnn_color", step_id="jpeg")
+    shared = SimpleNamespace(
+        config=SimpleNamespace(tile_size=64, halo=8, safe_memory=False),
+        engine=engine,
+        cancel_event=threading.Event(),
+        float_frames=False,
+        working_tensor=lambda item: video_chain.rgb_to_tensor(item.frame.rgb),
+    )
+    step = video_chain.VideoStepContext(
+        shared, stage_index=0, report_tiles=False, is_final_stage=True
+    )
+    original = np.random.default_rng(13).integers(0, 256, (128, 176, 3), dtype=np.uint8)
+    changed = original.copy()
+    if fixed_shape:
+        # The partial right tile's fixed window includes x=110, outside its regular halo.
+        changed[32, 110] ^= 255
+    else:
+        changed[32, 64] ^= 255
+
+    def render():
+        frames = [
+            video_chain.StreamFrame(
+                TimedVideoFrame(i, rgb, Fraction(i, 25), Fraction(1, 25), Fraction(1, 25))
+            )
+            for i, rgb in enumerate((original, original.copy(), changed))
+        ]
+        stage = video_chain.VIDEO_STEP_HANDLERS["jpeg"](fix, step)
+        return [item.frame.rgb for item in stage(iter(frames))]
+
+    reused = render()
+    assert len(calls) == 8
+    monkeypatch.setattr(inference, "_queue_backend", lambda _device: None)
+    if fixed_shape:
+        model.checked_tile_runner = lambda: None
+    reference = render()
+    np.testing.assert_array_equal(reused, reference)
+
+
+def test_native_scale_sdr_frame_reuses_interleaved_model_output():
+    from localsr.core.video_chain import StreamFrame, _resize_and_anchor_frame
+    from localsr.core.video_io import TimedVideoFrame
+
+    rng = np.random.default_rng(148)
+    restored = rng.integers(0, 256, (12, 20, 3), dtype=np.uint8)
+    source = rng.integers(0, 256, (3, 5, 3), dtype=np.uint8)
+    timestamp = Fraction(1, 24)
+    item = StreamFrame(
+        frame=TimedVideoFrame(1, source, timestamp, timestamp, timestamp),
+        out_chw=restored.transpose(2, 0, 1),
+    )
+    context = SimpleNamespace(
+        skip_primary_sr=False,
+        float_frames=False,
+        output_scale=4,
+        native_scale=4,
+    )
+
+    result = _resize_and_anchor_frame(item, context)
+
+    np.testing.assert_array_equal(result.frame.rgb, restored)
+    assert result.frame.timestamp == timestamp
+    assert np.shares_memory(result.frame.rgb, restored)
+
+
+def test_hdr_tile_previews_are_anchored_only_when_the_live_preview_takes_them(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Lane 403: every completed HDR tile was anchored at full output size in the inference
+    # thread (~1.1 s for a 4K frame), then the 2 fps preview dropped most of them.
+    from localsr.core import hdr, video_chain
+
+    source = _make_hdr_clip(tmp_path / "hdr.mkv", frames=3)
+    anchors = 0
+    real_anchor = hdr.anchor_hdr_detail
+
+    def counted(src_rgb, out_rgb, transfer):
+        nonlocal anchors
+        anchors += 1
+        return real_anchor(src_rgb, out_rgb, transfer)
+
+    monkeypatch.setattr(hdr, "anchor_hdr_detail", counted)
+    monkeypatch.setattr(video_chain, "anchor_hdr_detail", counted)
+
+    def run(tile_callback):
+        enhanced: list[np.ndarray] = []
+        config = VideoJobConfig(
+            str(source),
+            "hat4x.pth",
+            str(tmp_path / f"out-{len(runs)}.mkv"),
+            _make_info(4, "HAT"),
+            "cpu",
+            "fp16",
+            16,
+            2,
+            False,
+            container="mkv",
+            video_codec="ffv1",
+            hdr_mode="preserve",
+        )
+        result = run_video_job(
+            config,
+            _DeterministicTraceEngine(_FakeClock()),  # type: ignore[arg-type]
+            threading.Event(),
+            enhanced_frame_cb=lambda _i, _t, rgb: enhanced.append(rgb.copy()),
+            tile_callback=tile_callback,
+        )
+        assert result.frames_processed == 3
+        runs.append(enhanced)
+
+    runs: list[list[np.ndarray]] = []
+    run(None)
+    assert anchors == 3
+
+    previews: list[tuple[int, int, np.ndarray | None]] = []
+
+    def tile_preview(phase, tile, pixels, done, count, width, height, size):
+        if phase == "completed":
+            previews.append((done, count, pixels))
+
+    # The live preview takes only each frame's last tile here (it is forced).
+    tile_preview.wants_pixels = lambda final: final  # type: ignore[attr-defined]
+    anchors = 0
+    run(tile_preview)
+    tiles_per_frame = previews[0][1]
+    assert tiles_per_frame > 1 and len(previews) == 3 * tiles_per_frame
+    assert all((pixels is not None) == (done == count) for done, count, pixels in previews)
+    assert anchors == 3 + 3  # one export anchor and one preview anchor per frame
+    # The exported frames do not change.
+    assert all(a.tobytes() == b.tobytes() for a, b in zip(runs[0], runs[1], strict=True))

@@ -10,19 +10,29 @@ conditioning and visual modulation are tables for 26 fixed timesteps."""
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
-from diffusers.models.transformers.transformer_kandinsky import (
-    Kandinsky5Attention,
-    Kandinsky5FeedForward,
-    Kandinsky5OutLayer,
-    Kandinsky5RoPE3D,
-    Kandinsky5VisualEmbeddings,
-    fractal_flatten,
-    fractal_unflatten,
-)
+
+if os.environ.get("LOCALSR_KANDINSKY_LAZY_DIFFUSERS", "1").strip() == "0":
+    from diffusers.models.transformers.transformer_kandinsky import (  # noqa: F401
+        Kandinsky5Attention,
+        Kandinsky5FeedForward,
+        Kandinsky5OutLayer,
+        Kandinsky5RoPE3D,
+        Kandinsky5VisualEmbeddings,
+        fractal_flatten,
+        fractal_unflatten,
+    )
+
+
+def _kandinsky_blocks():
+    from diffusers.models.transformers import transformer_kandinsky as tk
+
+    return tk
+
 
 # The timesteps the released bundle baked its tables for (SOURCE.json, transformer/config.json).
 BAKED_TIMESTEPS: tuple[float, ...] = (
@@ -86,19 +96,30 @@ def keeps_fp32(name: str) -> bool:
     return any(part in FP32_NAME_PARTS for part in name.split("."))
 
 
+def baked_timestep_index(config: TransformerConfig, timestep: float) -> int:
+    """Find the release's table row for a supported timestep."""
+    for index, value in enumerate(config.baked_timesteps):
+        if abs(float(value) - float(timestep)) <= 1e-6:
+            return index
+    raise ValueError(
+        f"timestep {timestep} is not baked; available values: {list(config.baked_timesteps)}"
+    )
+
+
 class KandinskyImageSRBakedBlock(nn.Module):
     """Kandinsky 5 visual block with zero-text cross-attention replaced by a table."""
 
     def __init__(self, model_dim: int, ff_dim: int, head_dim: int, num_timesteps: int) -> None:
         super().__init__()
+        tk = _kandinsky_blocks()
         self.register_buffer(
             "visual_modulation_table",
             torch.zeros(num_timesteps, 6 * model_dim, dtype=torch.bfloat16),
         )
         self.self_attention_norm = nn.LayerNorm(model_dim, elementwise_affine=False)
-        self.self_attention = Kandinsky5Attention(model_dim, head_dim)
+        self.self_attention = tk.Kandinsky5Attention(model_dim, head_dim)
         self.feed_forward_norm = nn.LayerNorm(model_dim, elementwise_affine=False)
-        self.feed_forward = Kandinsky5FeedForward(model_dim, ff_dim)
+        self.feed_forward = tk.Kandinsky5FeedForward(model_dim, ff_dim)
         self.register_buffer(
             "xattn_bias_table", torch.zeros(num_timesteps, model_dim, dtype=torch.float32)
         )
@@ -140,11 +161,12 @@ class KandinskyImageSRBakedTransformer(nn.Module):
         super().__init__()
         if not config.baked_timesteps:
             raise ValueError("baked_timesteps must not be empty")
+        tk = _kandinsky_blocks()
         self.config = config
-        self.visual_embeddings = Kandinsky5VisualEmbeddings(
+        self.visual_embeddings = tk.Kandinsky5VisualEmbeddings(
             config.in_visual_dim, config.model_dim, config.patch_size
         )
-        self.visual_rope_embeddings = Kandinsky5RoPE3D(config.axes_dims)
+        self.visual_rope_embeddings = tk.Kandinsky5RoPE3D(config.axes_dims)
         self.visual_transformer_blocks = nn.ModuleList(
             [
                 KandinskyImageSRBakedBlock(
@@ -156,7 +178,7 @@ class KandinskyImageSRBakedTransformer(nn.Module):
                 for _ in range(config.num_visual_blocks)
             ]
         )
-        self.out_layer = Kandinsky5OutLayer(
+        self.out_layer = tk.Kandinsky5OutLayer(
             config.model_dim, config.time_dim, config.out_visual_dim, config.patch_size
         )
         self.register_buffer(
@@ -166,13 +188,7 @@ class KandinskyImageSRBakedTransformer(nn.Module):
 
     def timestep_index(self, timestep: float) -> int:
         """The table row of ``timestep``; a value the release did not bake is refused."""
-        for index, value in enumerate(self.config.baked_timesteps):
-            if abs(float(value) - float(timestep)) <= 1e-6:
-                return index
-        raise ValueError(
-            f"timestep {timestep} is not baked; available values: "
-            f"{list(self.config.baked_timesteps)}"
-        )
+        return baked_timestep_index(self.config, timestep)
 
     def forward(self, hidden_states: torch.Tensor, timestep_index: torch.Tensor) -> torch.Tensor:
         """Predict the flow for one latent tile.
@@ -200,10 +216,11 @@ class KandinskyImageSRBakedTransformer(nn.Module):
         visual_embed = self.visual_embeddings(hidden_states)
         visual_shape = visual_embed.shape[:-1]
         visual_rope = self.visual_rope_embeddings(visual_shape, visual_rope_pos, (1.0, 1.0, 1.0))
-        visual_embed, visual_rope = fractal_flatten(
+        tk = _kandinsky_blocks()
+        visual_embed, visual_rope = tk.fractal_flatten(
             visual_embed, visual_rope, visual_shape, block_mask=False
         )
         for block in self.visual_transformer_blocks:
             visual_embed = block(visual_embed, visual_rope, timestep_index)
-        visual_embed = fractal_unflatten(visual_embed, visual_shape, block_mask=False)
+        visual_embed = tk.fractal_unflatten(visual_embed, visual_shape, block_mask=False)
         return self.out_layer(visual_embed, None, time_embed)

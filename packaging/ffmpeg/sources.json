@@ -49,12 +49,80 @@
     },
     {
       "name": "pyav",
-      "version": "18.1.0",
-      "filename": "av-18.1.0.tar.gz",
-      "url": "https://files.pythonhosted.org/packages/8d/f4/f22114d30d3435e38c6af2b4870f37b864403dca6ae7af747a289ce0a18e/av-18.1.0.tar.gz",
+      "version": "18.1.1",
+      "filename": "av-18.1.1.tar.gz",
+      "url": "https://files.pythonhosted.org/packages/d8/d0/879cbd987c085e3c0d45e1bb2e30445f8f5d9265603e3580c71c28687002/av-18.1.1.tar.gz",
       "mirrors": [],
-      "sha256": "47bfc286e1bc9de7ab4681fc2b575cd2460a66919d31ffe1bd5aa54fae531a28",
+      "sha256": "2e364c39521e10a1599c3cffad3f1039999fe727f56bd8545746beb311a060a2",
       "license": "BSD-3-Clause"
+    },
+    {
+      "name": "nv-codec-headers",
+      "version": "n13.0.19.0",
+      "filename": "nv-codec-headers-n13.0.19.0.tar.gz",
+      "url": "https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/refs/tags/n13.0.19.0",
+      "sha256": "86d15d1a7c0ac73a0eafdfc57bebfeba7da8264595bf531cf4d8db1c22940116",
+      "license": "MIT",
+      "hardware_platforms": [
+        "Linux",
+        "Windows"
+      ],
+      "hardware_x86_only": true
+    },
+    {
+      "name": "amf",
+      "version": "1.4.36",
+      "filename": "AMF-1.4.36-headers.tar",
+      "url": "https://codeload.github.com/GPUOpen-LibrariesAndSDKs/AMF/tar.gz/refs/tags/v1.4.36",
+      "sha256": "3f9f684c984f808123588f7a051918f6a5c1aa3de2e96600dc0879c8866f44cd",
+      "upstream_filename": "AMF-1.4.36.tar.gz",
+      "upstream_sha256": "240a42033babc7920e5476506d5ac0c5628f67908833168e746406808d0ef146",
+      "license": "MIT",
+      "hardware_platforms": [
+        "Linux",
+        "Windows"
+      ],
+      "hardware_x86_only": true
+    },
+    {
+      "name": "libvpl",
+      "version": "2.16.0",
+      "filename": "libvpl-2.16.0.tar.gz",
+      "url": "https://codeload.github.com/intel/libvpl/tar.gz/refs/tags/v2.16.0",
+      "sha256": "d60931937426130ddad9f1975c010543f0da99e67edb1c6070656b7947f633b6",
+      "license": "MIT",
+      "windows_patch": {
+        "filename": "libvpl-mingw.patch",
+        "url": "https://github.com/intel/libvpl/commit/412c5cffe3022d5ebb8a955c3b30afe7bd2e3929.patch",
+        "sha256": "9c21598dc127975c78a1289d4954481c6dc548a32a9756979e850d8735da6673"
+      },
+      "hardware_platforms": [
+        "Linux",
+        "Windows"
+      ],
+      "hardware_x86_only": true
+    },
+    {
+      "name": "libdrm",
+      "version": "2.4.130",
+      "filename": "libdrm-2.4.130.tar.xz",
+      "url": "https://dri.freedesktop.org/libdrm/libdrm-2.4.130.tar.xz",
+      "sha256": "a5c585ba8484c85fa8029bc8d0aad2af814e800b36e0f67150971b5037716ea5",
+      "license": "MIT",
+      "hardware_platforms": [
+        "Linux"
+      ]
+    },
+    {
+      "name": "libva",
+      "version": "2.23.0",
+      "filename": "libva-2.23.0.tar.gz",
+      "url": "https://codeload.github.com/intel/libva/tar.gz/refs/tags/2.23.0",
+      "sha256": "b10aceb30e93ddf13b2030eb70079574ba437be9b3b76065caf28a72c07e23e7",
+      "license": "MIT",
+      "hardware_platforms": [
+        "Linux"
+      ]
     }
   ]
 }

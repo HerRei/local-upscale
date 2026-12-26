@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "measured": true,
+  "data_version": "m2-2026-12-13",
+  "model_id": "kandinsky_imagesr_2_q8",
+  "checkpoint": "404eb3855947839a6fba2b0db821648eebdfb7bcd92b92fca8a1bfb8a3972b97",
+  "rules": [
+    {
+      "id": "damaged_4x",
+      "live": false,
+      "reason": "§7.4 letters gate: 6/19 eye-checked inputs with changed letters; owner decision pending",
+      "scale": 4,
+      "creativity": "faithful",
+      "trigger": "damage",
+      "baseline": {
+        "model_id": "realplksr_nomoswebphoto_x4",
+        "sha256": "a9db66c9b674c6a5025b6ef3bee71a57c33b8605d8a2de0980470f89002efbbe"
+      },
+      "evidence": {
+        "n": 28,
+        "kinds": 12,
+        "delta_dists": -0.055,
+        "delta_lpips": -0.069,
+        "delta_psnr_y": -0.24,
+        "dists_win_rate": 0.75,
+        "lpips_win_rate": 0.82,
+        "eye": {"pairs": 19, "preferred": 16, "changed_letters": 6, "changed_faces": 0},
+        "source_commit": "32160049",
+        "metrics_file": "guide/results/metrics.csv",
+        "diagnosis_file": "guide/results/check_photo_dbnet.jsonl",
+        "eye_file": "guide/eyecheck/judgements.jsonl",
+        "summary_file": "queue/ext-look-data/evidence.md",
+        "ground_truth": true,
+        "eye_approved": true
+      }
+    },
+    {
+      "id": "already_upscaled_1x",
+      "live": false,
+      "reason": "§7.4 letters gate: 1/12 eye-checked inputs with changed letters; owner decision pending",
+      "scale": 1,
+      "creativity": "balanced",
+      "trigger": "already_upscaled",
+      "evidence": {
+        "n": 12,
+        "kinds": 9,
+        "delta_dists": -0.076,
+        "delta_lpips": -0.230,
+        "delta_psnr_y": 0.61,
+        "dists_win_rate": 1.0,
+        "lpips_win_rate": 1.0,
+        "eye": {"pairs": 9, "preferred": 9, "changed_letters": 1, "changed_faces": 0},
+        "source_commit": "32160049",
+        "metrics_file": "guide/results/metrics_x1.csv",
+        "diagnosis_file": "guide/results/check_photo_dbnet.jsonl",
+        "eye_file": "guide/eyecheck/judgements.jsonl",
+        "summary_file": "queue/ext-look-data/evidence.md",
+        "ground_truth": true,
+        "eye_approved": true
+      }
+    }
+  ]
+}

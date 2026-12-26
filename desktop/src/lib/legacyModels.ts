@@ -1,3 +1,5 @@
+import { translate, type MessageKey, type Translator } from './i18n';
+
 /**
  * Models grouped below the default presets in the Model library:
  * - `STRICT_FAITHFUL_MODELS`: non-inventing classical transformers (HAT-S, HAT-L) trained
@@ -22,14 +24,19 @@ export const STRICT_FAITHFUL_MODELS: Record<string, StrictFaithfulEntry> = {
   },
   hat_l_x4_imagenet: {
     summary:
-      'Largest strict faithful Hybrid Attention Transformer (6 GB memory): paired ImageNet training with zero generative hallucination on clean photos',
+      'Largest strict faithful Hybrid Attention Transformer (6 GB memory): paired ImageNet training with no added texture on clean photos',
   },
+};
+
+const STRICT_FAITHFUL_KEYS: Record<string, MessageKey> = {
+  hat_s_x4: 'modelLibrary.strictFaithful.hatS',
+  hat_l_x4_imagenet: 'modelLibrary.strictFaithful.hatL',
 };
 
 export const LEGACY_MODELS: Record<string, LegacyEntry> = {
   span_photo_x4: {
     replacedBy: 'LocalSR Photo S',
-    reason: 'Slower (0.09× vs 0.08×) and lower quality; kept for Benchmark v2.1',
+    reason: 'Slower (0.09× vs 0.08×) and lower quality; kept for older setups',
   },
   realesrgan_x4plus: {
     replacedBy: 'LocalSR Photo M or RealPLKSR ×4',
@@ -47,9 +54,26 @@ export const LEGACY_MODELS: Record<string, LegacyEntry> = {
     replacedBy: 'ESRGAN HFA2k or Real-ESRGAN Anime 6B',
     reason: 'Softens fine lines and darkens white paper; slower than Anime 6B',
   },
-  nafnet_gopro_deblur: {
-    replacedBy: 'NAFNet REDS',
-    reason: 'Same 272 MB size and speed; superseded by NAFNet REDS for Blur',
+};
+
+const LEGACY_KEYS: Record<string, { replacedByKey?: MessageKey; reasonKey: MessageKey }> = {
+  span_photo_x4: {
+    reasonKey: 'modelLibrary.legacy.reason.spanPhoto',
+  },
+  realesrgan_x4plus: {
+    replacedByKey: 'modelLibrary.legacy.replacedBy.photoOrPlksr',
+    reasonKey: 'modelLibrary.legacy.reason.realesrganX4',
+  },
+  realesrgan_x2plus: {
+    replacedByKey: 'modelLibrary.legacy.replacedBy.photoOrPlksr',
+    reasonKey: 'modelLibrary.legacy.reason.realesrganX2',
+  },
+  swinir_m_real_x4_gan: {
+    reasonKey: 'modelLibrary.legacy.reason.swinir',
+  },
+  realplksr_hfa2k_anime_x4: {
+    replacedByKey: 'modelLibrary.legacy.replacedBy.hfa2kOrAnime6b',
+    reasonKey: 'modelLibrary.legacy.reason.realplksrAnime',
   },
 };
 
@@ -57,14 +81,26 @@ export function isStrictFaithfulModel(modelId: string): boolean {
   return modelId in STRICT_FAITHFUL_MODELS;
 }
 
-export function strictFaithfulInfo(modelId: string): StrictFaithfulEntry | undefined {
-  return STRICT_FAITHFUL_MODELS[modelId];
+export function strictFaithfulInfo(
+  modelId: string,
+  tr: Translator = translate,
+): StrictFaithfulEntry | undefined {
+  const key = STRICT_FAITHFUL_KEYS[modelId];
+  if (!key) return STRICT_FAITHFUL_MODELS[modelId];
+  return { summary: tr(key) };
 }
 
 export function isLegacyModel(modelId: string): boolean {
   return modelId in LEGACY_MODELS;
 }
 
-export function legacyInfo(modelId: string): LegacyEntry | undefined {
-  return LEGACY_MODELS[modelId];
+export function legacyInfo(modelId: string, tr: Translator = translate): LegacyEntry | undefined {
+  const entry = LEGACY_MODELS[modelId];
+  if (!entry) return undefined;
+  const keys = LEGACY_KEYS[modelId];
+  if (!keys) return entry;
+  return {
+    replacedBy: keys.replacedByKey ? tr(keys.replacedByKey) : entry.replacedBy,
+    reason: tr(keys.reasonKey),
+  };
 }

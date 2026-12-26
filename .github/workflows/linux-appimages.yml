@@ -22,12 +22,33 @@ name: Linux AppImages
 # (`deb`) and no feed entry: apt installs its updates, and GPU engines come from the app.
 # Given a release tag, the verified AppImages (split into 1.9 GB parts when larger than
 # GitHub's asset limit), the .deb, engine packages and bundles are attached.
+# The AppImages bundle a pinned upstream WebKitGTK (packaging/linux/webkitgtk.json) instead of
+# Ubuntu 22.04's 2.50.4, which gets no more security updates: the webkitgtk job builds it on
+# 22.04 (cached by pin and patches, about two hours cold) and every AppImage job installs it
+# over 22.04's copy before bundling. The .deb keeps depending on the system's WebKitGTK and is
+# built after 22.04's packages are put back.
+# The CUDA AppImage ships NVSHMEM's host library (torch's CUDA build cannot load without it)
+# built from NVIDIA's Apache-2.0 source (packaging/linux/nvshmem.json): the nvshmem job builds it
+# with CUDA 13.2 on 22.04 (cached by pin), and the CUDA job's worker uses it in place of the
+# nvidia-nvshmem-cu13 wheel's binary, which is under the CUDA Toolkit EULA and not distributable.
+# The CUDA 12 (Legacy) AppImage, a Labs edition for Pascal and Volta cards, does the same with the
+# same NVSHMEM source built with CUDA 12.6 (packaging/linux/nvshmem-cu12.json, the nvshmem-cu12
+# job) in place of the nvidia-nvshmem-cu12 wheel's binary.
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
         description: Existing GitHub release to attach the AppImages to (empty keeps them as artifacts)
+        required: false
+        default: ""
+      labs:
+        description: Build optional B-tier (Labs) targets (set false for hotfixes)
+        type: boolean
+        required: false
+        default: true
+      webkit_baseline_run:
+        description: Also probe the CPU AppImage of this earlier run (its run id) with probe_appimage_webkit.py
         required: false
         default: ""
 
@@ -39,10 +60,127 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  webkitgtk:
+    name: Build the pinned WebKitGTK on Ubuntu 22.04
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Keep the build on the large disk
+        run: |
+          sudo mkdir -p /mnt/lsr
+          sudo chown "$(id -u):$(id -g)" /mnt/lsr
+          df -h / /mnt
+      # Keyed on the pin (version, SHA-256, CMake options, recipe) and the patches, not on the
+      # script: its checks change without changing the build. The cached directory also holds
+      # the corresponding source (the tarball, patches, recipe and licence texts).
+      - name: Restore the built WebKitGTK
+        id: cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/webkitgtk
+          key: webkitgtk-ubuntu-22.04-${{ hashFiles('packaging/linux/webkitgtk.json', 'packaging/linux/webkitgtk-*.patch') }}
+      - name: Build it
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          LOCALSR_WEBKITGTK_WORK: /mnt/lsr/webkitgtk-work
+        run: scripts/build_webkitgtk.sh build /mnt/lsr/webkitgtk
+      - name: Check it (pinned version, core files, glibc 2.35 and GLIBCXX_3.4.30 at most)
+        run: scripts/build_webkitgtk.sh check-stage /mnt/lsr/webkitgtk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: webkitgtk-jammy
+          path: /mnt/lsr/webkitgtk
+          if-no-files-found: error
+          retention-days: 14
+
+  nvshmem:
+    name: Build NVSHMEM from its Apache-2.0 source on Ubuntu 22.04
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Keep the build on the large disk
+        run: |
+          sudo mkdir -p /mnt/lsr
+          sudo chown "$(id -u):$(id -g)" /mnt/lsr
+          df -h / /mnt
+      # Keyed on the pin (tag, SHA-256, CUDA toolkit packages, CMake options, recipe), not on the
+      # script: its checks change without changing the build. The cached directory also holds the
+      # corresponding source (the tarball, the recipe and NVSHMEM's licence texts).
+      - name: Restore the built NVSHMEM
+        id: cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/nvshmem
+          key: nvshmem-ubuntu-22.04-${{ hashFiles('packaging/linux/nvshmem.json') }}
+      - name: Build it (nvcc only, no GPU)
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          LOCALSR_NVSHMEM_WORK: /mnt/lsr/nvshmem-work
+        run: python3 scripts/build_nvshmem.py build /mnt/lsr/nvshmem
+      - name: Check it (pinned source, soname, marker, glibc 2.35 at most)
+        run: |
+          python3 scripts/build_nvshmem.py check-stage /mnt/lsr/nvshmem
+          python3 scripts/verify_appimage_libc.py /mnt/lsr/nvshmem/lib
+          cat /mnt/lsr/nvshmem/source/BUILD-INFO.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nvshmem-jammy
+          path: /mnt/lsr/nvshmem
+          if-no-files-found: error
+          retention-days: 14
+
+  # The same NVSHMEM source, built with CUDA 12.6 for the CUDA 12 (Legacy) Labs AppImage.
+  nvshmem-cu12:
+    name: Build NVSHMEM for CUDA 12 from its Apache-2.0 source on Ubuntu 22.04
+    if: ${{ inputs.labs != false }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Keep the build on the large disk
+        run: |
+          sudo mkdir -p /mnt/lsr
+          sudo chown "$(id -u):$(id -g)" /mnt/lsr
+          df -h / /mnt
+      - name: Restore the built NVSHMEM
+        id: cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/nvshmem
+          key: nvshmem-cu12-ubuntu-22.04-${{ hashFiles('packaging/linux/nvshmem-cu12.json') }}
+      - name: Build it (nvcc only, no GPU)
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          LOCALSR_NVSHMEM_WORK: /mnt/lsr/nvshmem-work
+        run: python3 scripts/build_nvshmem.py --pin packaging/linux/nvshmem-cu12.json build /mnt/lsr/nvshmem
+      - name: Check it (pinned source, soname, marker, glibc 2.35 at most)
+        run: |
+          python3 scripts/build_nvshmem.py check-stage /mnt/lsr/nvshmem
+          python3 scripts/verify_appimage_libc.py /mnt/lsr/nvshmem/lib
+          cat /mnt/lsr/nvshmem/source/BUILD-INFO.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nvshmem-cu12-jammy
+          path: /mnt/lsr/nvshmem
+          if-no-files-found: error
+          retention-days: 14
+
   appimage:
     name: Build Linux x86_64 ${{ matrix.backend }} AppImage
+    needs: [webkitgtk, nvshmem]
+    # The CPU and ROCm AppImages do not use NVSHMEM, so a failed nvshmem job stops only the CUDA
+    # one (its download of nvshmem-jammy fails).
+    if: ${{ !cancelled() && needs.webkitgtk.result == 'success' }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 330
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -61,7 +199,16 @@ jobs:
             source: Linux-ROCm-source-and-notices.tar.gz
     env:
       PIP_VERSION: "26.2.1"
+      # The public benchmark leaderboard is compiled in only when this repository variable
+      # holds its https address (docs/releasing.md); unset, the app has no board.
+      LOCALSR_LEADERBOARD_URL: ${{ vars.LOCALSR_LEADERBOARD_URL }}
     steps:
+      - name: Require the leaderboard address for a release
+        if: ${{ inputs.release_tag != '' && vars.LOCALSR_LEADERBOARD_URL == '' }}
+        run: |
+          echo "Set the LOCALSR_LEADERBOARD_URL repository variable before building a release."
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -122,7 +269,7 @@ jobs:
             nasm meson ninja-build cmake autoconf automake libtool zlib1g-dev patch \
             libnuma1 libelf1 libdw1 ocl-icd-libopencl1 \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-gl \
-            gstreamer1.0-alsa gstreamer1.0-pulseaudio
+            gstreamer1.0-alsa gstreamer1.0-pulseaudio zsync
           python -m pip install --disable-pip-version-check "pip==${PIP_VERSION}"
           python scripts/backend_wheelhouse.py --target "${{ matrix.id }}" \
             --cache-root /mnt/lsr/wheelhouses --report /mnt/lsr/out/dependency-wheelhouse.json
@@ -160,11 +307,57 @@ jobs:
           echo "VULKAN_SDK=$SDK" >> "$GITHUB_ENV"
           echo "$SDK/bin" >> "$GITHUB_PATH"
 
-      - name: Build, verify and smoke-test the AppImage
+      - name: Compute Ubuntu source package cache key
+        id: apt-source-key
         run: |
+          HASH=$(dpkg-query -W -f='${Package}=${Version} (${Source})\n' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Ubuntu source packages
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/apt-source-cache
+          key: ubuntu-sources-22.04-${{ matrix.id }}-${{ steps.apt-source-key.outputs.hash }}
+          restore-keys: |
+            ubuntu-sources-22.04-${{ matrix.id }}-
+            ubuntu-sources-22.04-
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: webkitgtk-jammy
+          path: /mnt/lsr/webkitgtk
+
+      # Removes 22.04's WebKitGTK packages (with --force-depends, so no apt-get install may run
+      # until the restore) and untars the pinned build in their place: Tauri's bundler then copies
+      # it, and no dpkg package can claim it for the source bundle or the dpkg gate.
+      - name: Install the pinned WebKitGTK over Ubuntu 22.04's
+        run: scripts/build_webkitgtk.sh install /mnt/lsr/webkitgtk
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: matrix.backend == 'CUDA'
+        with:
+          name: nvshmem-jammy
+          path: /mnt/lsr/nvshmem
+
+      # The ROCm torch wheel has no rocBLAS GEMM library for gfx906 (Radeon VII); the ROCm worker
+      # ships Fedora 44's gfx906 files, checked against packaging/linux/rocblas-gfx906.json.
+      - name: Fetch the gfx906 rocBLAS library for the ROCm worker
+        if: matrix.backend == 'AMD-ROCm'
+        run: python scripts/fetch_rocblas_gfx906.py fetch /mnt/lsr/rocblas-gfx906
+
+      - name: Build, verify and smoke-test the AppImage
+        env:
+          # The CUDA worker ships NVSHMEM built from source in place of the wheel's (tauri_worker.spec).
+          LOCALSR_NVSHMEM_BUILD: ${{ matrix.backend == 'CUDA' && '/mnt/lsr/nvshmem' || '' }}
+          LOCALSR_ROCBLAS_GFX906: ${{ matrix.backend == 'AMD-ROCm' && '/mnt/lsr/rocblas-gfx906' || '' }}
+        run: |
+          set -o pipefail
           python scripts/build_tauri_preview.py --skip-checks --bundles appimage
           if [ "${{ matrix.backend }}" = CUDA ]; then
             build/tauri-preview/worker-dist/engine/localsr-worker --check-cuda-arch
+          fi
+          if [ "${{ matrix.backend }}" = AMD-ROCm ]; then
+            python scripts/fetch_rocblas_gfx906.py check build/tauri-preview/worker-dist/engine/_internal/rocblas-gfx906
           fi
           BUNDLE="$CARGO_TARGET_DIR/release/bundle/appimage"
           SOURCE=$(find "$BUNDLE" -maxdepth 1 -type f -name '*.AppImage')
@@ -174,10 +367,32 @@ jobs:
           ARTIFACT="/mnt/lsr/out/$NAME"
           mv "$SOURCE" "$ARTIFACT"
           chmod +x "$ARTIFACT"
+          python - "$ARTIFACT" <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+
+          pin = json.loads(Path("packaging/linux/appimage-runtime.json").read_text(encoding="utf-8"))
+          marker = pin["binaries"]["x86_64"]["version_marker"]
+          out = subprocess.run(
+              [sys.argv[1], "--appimage-version"], capture_output=True, text=True, check=True
+          )
+          combined = out.stdout + out.stderr
+          assert marker in combined, f"AppImage runtime version mismatch: {combined!r} (expected {marker!r})"
+          PY
           python scripts/verify_codec_allowlist.py --tree "$BUNDLE" --output "/mnt/lsr/out/$NAME.codec-policy.json"
           python scripts/smoke_tauri_installer.py --backend "${{ matrix.backend }}" --timeout 900 \
             --artifact-glob "$ARTIFACT" --report "/mnt/lsr/out/$NAME.smoke.json" \
             --update-target "${{ matrix.id }}" --commit "$GITHUB_SHA"
+          # The host ran the pinned WebKitGTK, loaded from the AppImage rather than the system.
+          python - "/mnt/lsr/out/$NAME.smoke.json" "$(scripts/build_webkitgtk.sh version)" <<'PY'
+          import json, sys
+
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          version, library = report.get("webview_version"), report.get("webview_library") or ""
+          print(f"WebKitGTK {version} from {library}")
+          assert version == sys.argv[2], f"the AppImage ran WebKitGTK {version}, pinned {sys.argv[2]}"
+          assert library and not library.startswith("/usr/"), f"WebKitGTK came from {library!r}, not the AppImage"
+          PY
           python scripts/verify_tauri_release_package.py "$ARTIFACT" \
             --platform linux --architecture x86_64 --report "/mnt/lsr/out/$NAME.architecture.json"
           # The portable zip (#200), for the CPU AppImage only: it downloads the CUDA or ROCm
@@ -197,27 +412,82 @@ jobs:
             --report "/mnt/lsr/out/$NAME.libc.json"
           # The host's graphics stack loads ncurses and Wayland from the system, not the bundle (#203).
           python scripts/verify_appimage_host_libraries.py /mnt/lsr/extract/squashfs-root
+          # Every bundled WebKitGTK file is the pinned build's (GNU build-id), and the core four are there.
+          scripts/build_webkitgtk.sh check-appdir /mnt/lsr/extract/squashfs-root /mnt/lsr/webkitgtk
+          if [ "${{ matrix.backend }}" = CUDA ]; then
+            # Every libnvshmem_host is the source build (GNU build-id), NVSHMEM's notices sit beside
+            # it, the wheel's EULA metadata is gone and libtorch_nvshmem.so finds all its symbols.
+            python scripts/build_nvshmem.py check-tree /mnt/lsr/extract/squashfs-root /mnt/lsr/nvshmem
+          fi
           python scripts/verify_appimage_window.py --appdir /mnt/lsr/extract/squashfs-root \
             --appimage "$ARTIFACT" --screenshot "/mnt/lsr/out/$NAME.offline-window.png" \
             --report "/mnt/lsr/out/$NAME.offline-window.json"
+          python - /mnt/lsr/extract/squashfs-root "$VERSION" <<'PY'
+          import sys
+          from pathlib import Path
+
+          appdir = Path(sys.argv[1])
+          version = sys.argv[2]
+          desktops = sorted(appdir.glob("*.desktop"))
+          assert desktops, f"no root .desktop file in {appdir}"
+          expected = {
+              "X-AppImage-Homepage": "https://localsr.com",
+              "X-AppImage-Name": "LocalSR",
+              "X-AppImage-Version": version,
+              "X-AppImage-Arch": "x86_64",
+              "X-AppImage-UpdateURL": "https://github.com/HerRei/local-upscale/releases",
+          }
+          for desktop in desktops:
+              lines = desktop.read_text(encoding="utf-8").splitlines()
+              for key, value in expected.items():
+                  assert f"{key}={value}" in lines, f"missing {key}={value} in {desktop}"
+          PY
           # Corresponding source for exactly what the AppImage contains.
           sed -n 's/^deb /deb-src /p' /etc/apt/sources.list | sudo tee /etc/apt/sources.list.d/deb-src.list
           test -s /etc/apt/sources.list.d/deb-src.list
+          # The binaries come from the release, -updates and -security pockets, so the exact
+          # source versions need all three (build_source_bundle.py falls back to Launchpad for
+          # versions the archive has superseded since the runner image was built).
+          codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release)
+          for pocket in "$codename" "$codename-updates" "$codename-security"; do
+            grep -Eq "^deb-src( \[[^]]*\])? [^ ]+ $pocket( |$)" /etc/apt/sources.list.d/deb-src.list ||
+              { echo "deb-src lacks the $pocket pocket" >&2; exit 1; }
+          done
           sudo apt-get update
-          python scripts/verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root \
-            | tee "/mnt/lsr/out/$NAME.nvidia.json"
+          python scripts/verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root --output "/mnt/lsr/out/$NAME.nvidia.json"
+          # Native files new since the previous release that match a review_on_new entry need
+          # a review before a release (--preview only warns).
+          python scripts/previous_release_files.py --target "${{ matrix.id }}" --output /mnt/lsr/previous-engine-files.json
+          SHIPPED_BINARIES_ARGS=(/mnt/lsr/extract/squashfs-root --platform linux --verify-dpkg --check-notices --previous-files /mnt/lsr/previous-engine-files.json)
+          if [ -z "${{ inputs.release_tag }}" ]; then
+            SHIPPED_BINARIES_ARGS+=(--preview)
+          fi
+          python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           mapfile -t EXTRA < <(python scripts/fetch_extra_sources.py --platform linux-x86_64 \
             --destination /mnt/lsr/extra-sources)
+          if [ "${{ matrix.backend }}" = CUDA ]; then
+            EXTRA+=(--extra-source nvshmem=/mnt/lsr/nvshmem/source)
+          fi
           SOURCE_NAME="LocalSR-v${VERSION}-${{ matrix.source }}"
           python scripts/build_source_bundle.py --inventory /mnt/lsr/extract/squashfs-root \
             --output /mnt/lsr/source --commit "$GITHUB_SHA" \
             --media-source /mnt/lsr/lgpl-media/linux-x86_64/dist/corresponding-source \
             --opencv-source /mnt/lsr/lgpl-media/linux-x86_64/opencv/corresponding-source \
-            "${EXTRA[@]}" --apt-sources > "/mnt/lsr/out/$SOURCE_NAME.json"
+            "${EXTRA[@]}" --extra-source webkitgtk=/mnt/lsr/webkitgtk/source \
+            --apt-sources --apt-source-cache /mnt/lsr/apt-source-cache > "/mnt/lsr/out/$SOURCE_NAME.json"
+          # Every copyleft entry the gate matched needs its source in this bundle.
+          python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --source-report /mnt/lsr/source/manifest.json --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           tar -C /mnt/lsr -czf "/mnt/lsr/out/$SOURCE_NAME" source
           rm -rf /mnt/lsr/extract /mnt/lsr/source
           cd /mnt/lsr/out
           sha256sum "$NAME" > "$NAME.sha256"
+          if [ "${{ matrix.backend }}" = CPU ]; then
+            test "$("$ARTIFACT" --appimage-updateinformation)" = "gh-releases-zsync|HerRei|local-upscale|latest|*linux*cpu*.AppImage.zsync"
+            zsyncmake -u "$NAME" -o "$NAME.zsync" "$NAME"
+            test -s "$NAME.zsync"
+          else
+            test -z "$("$ARTIFACT" --appimage-updateinformation)"
+          fi
           if [ "$(stat -c %s "$NAME")" -gt 2000000000 ]; then
             split --bytes=1900M --numeric-suffixes=1 --suffix-length=4 "$NAME" "$NAME.part-"
             rm "$NAME"
@@ -227,11 +497,12 @@ jobs:
           # with it.
           python "$GITHUB_WORKSPACE/scripts/prepare_engine_payload.py" --target "${{ matrix.id }}" \
             --output /mnt/lsr/out --engine "$GITHUB_WORKSPACE/build/tauri-preview/worker-dist/engine"
-          # Content-defined engine chunk store (step 1 of docs/design/delta-updates.md).
+          # Content-defined engine chunk store (step 1 of docs/design/delta-updates.md). The engine
+          # folder is given by its real path: engine-chunks refuses the build/ link to /mnt/lsr/build.
           STEM="${NAME%.AppImage}"
-          cargo build --manifest-path "$GITHUB_WORKSPACE/desktop/src-tauri/Cargo.toml" --release --bin engine-chunks
+          cargo build --manifest-path "$GITHUB_WORKSPACE/desktop/src-tauri/Cargo.toml" --release --features release-tools --bin engine-chunks
           "$CARGO_TARGET_DIR/release/engine-chunks" build \
-            --engine-dir "$GITHUB_WORKSPACE/build/tauri-preview/worker-dist/engine" \
+            --engine-dir /mnt/lsr/build/tauri-preview/worker-dist/engine \
             --engine-files "/mnt/lsr/out/$STEM.engine-files.json" \
             --out-dir /mnt/lsr/out --stem "$STEM" > "/mnt/lsr/out/$STEM.engine-chunks.report.json"
           "$CARGO_TARGET_DIR/release/engine-chunks" verify \
@@ -252,6 +523,10 @@ jobs:
       - name: Build, verify and smoke-test the CPU .deb
         if: matrix.backend == 'CPU'
         run: |
+          set -o pipefail
+          # The .deb runs on the system's WebKitGTK: put 22.04's own packages back first, so the
+          # host is linked, checked and smoke-tested against them, and apt is consistent again.
+          scripts/build_webkitgtk.sh restore /mnt/lsr/webkitgtk
           # Reuses the worker built above; Tauri's deb bundler adds the host compiled with
           # the .deb's identity. WebKitGTK, GTK and GStreamer come from the system.
           python scripts/build_tauri_preview.py --skip-worker --skip-checks --bundles deb
@@ -281,8 +556,22 @@ jobs:
           dpkg-deb -x "$ARTIFACT" "$EXTRACT"
           # The AppImage's checks, on what the .deb installs.
           python scripts/verify_codec_allowlist.py --tree "$EXTRACT" --output "/mnt/lsr/out/$NAME.codec-policy.json"
-          python scripts/verify_nvidia_redistributables.py "$EXTRACT" | tee "/mnt/lsr/out/$NAME.nvidia.json"
+          python scripts/verify_nvidia_redistributables.py "$EXTRACT" --output "/mnt/lsr/out/$NAME.nvidia.json"
+          python scripts/previous_release_files.py --target linux-x86_64-cpu-deb --output /mnt/lsr/previous-deb-files.json
+          DEB_BINARIES_ARGS=("$EXTRACT" --platform linux --verify-dpkg --check-notices --previous-files /mnt/lsr/previous-deb-files.json)
+          if [ -z "${{ inputs.release_tag }}" ]; then
+            DEB_BINARIES_ARGS+=(--preview)
+          fi
+          python scripts/verify_shipped_binaries.py "${DEB_BINARIES_ARGS[@]}" --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           python scripts/verify_appimage_libc.py "$EXTRACT" --report "/mnt/lsr/out/$NAME.libc.json"
+          # Its host must import no webkit_/jsc_ function that 22.04's WebKitGTK lacks.
+          mapfile -t DEB_HOST < <(find "$EXTRACT/usr/bin" -maxdepth 1 -type f -perm -u+x)
+          test "${#DEB_HOST[@]}" = 1
+          scripts/build_webkitgtk.sh check-symbols "${DEB_HOST[0]}" \
+            /usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0 /usr/lib/x86_64-linux-gnu/libjavascriptcoregtk-4.1.so.0
+          python scripts/verify_tauri_release_package.py "$ARTIFACT" \
+            --platform linux --architecture x86_64 --deb-tree "$EXTRACT" \
+            --report "/mnt/lsr/out/$NAME.architecture.json"
           # Every system library it links comes with its Depends. Before the install, so
           # dpkg -S (here and in the source bundle) finds only the system's own copies.
           python scripts/verify_deb_dependencies.py "$EXTRACT" --package "$ARTIFACT" \
@@ -294,7 +583,8 @@ jobs:
             --output /mnt/lsr/deb-source --commit "$GITHUB_SHA" \
             --media-source /mnt/lsr/lgpl-media/linux-x86_64/dist/corresponding-source \
             --opencv-source /mnt/lsr/lgpl-media/linux-x86_64/opencv/corresponding-source \
-            "${EXTRA[@]}" --apt-sources > "/mnt/lsr/out/$SOURCE_NAME.json"
+            "${EXTRA[@]}" --apt-sources --apt-source-cache /mnt/lsr/apt-source-cache > "/mnt/lsr/out/$SOURCE_NAME.json"
+          python scripts/verify_shipped_binaries.py "${DEB_BINARIES_ARGS[@]}" --source-report /mnt/lsr/deb-source/manifest.json --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
           tar -C /mnt/lsr -czf "/mnt/lsr/out/$SOURCE_NAME" deb-source
           rm -rf "$EXTRACT" /mnt/lsr/deb-source
           # sudo apt-get install ./file.deb, start the installed host, sudo apt-get remove,
@@ -302,9 +592,151 @@ jobs:
           python scripts/smoke_tauri_installer.py --backend CPU --timeout 900 \
             --artifact-glob "$ARTIFACT" --report "/mnt/lsr/out/$NAME.smoke.json" \
             --update-target linux-x86_64-cpu-deb --commit "$GITHUB_SHA"
+          # The installed .deb ran the system's WebKitGTK.
+          python - "/mnt/lsr/out/$NAME.smoke.json" "$(dpkg-query -W -f='${Version}' libwebkit2gtk-4.1-0)" <<'PY'
+          import json, sys
+
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          version, library = report.get("webview_version"), report.get("webview_library") or ""
+          print(f"WebKitGTK {version} from {library} (system package {sys.argv[2]})")
+          assert version and sys.argv[2].startswith(version + "-"), f"the .deb ran WebKitGTK {version}"
+          assert library.startswith("/usr/lib/"), f"the .deb's WebKitGTK came from {library!r}"
+          PY
           (cd /mnt/lsr/out && sha256sum "$NAME" > "$NAME.sha256")
           ls -la /mnt/lsr/out
           df -h / /mnt
+
+      # How the bundled WebKitGTK runs, measured on the running app: the web process and the
+      # libraries must come from the AppImage, whether WebKit's bubblewrap sandbox is active, and
+      # whether a dropped javascript: URI runs in the page (it must not, CVE-2026-146739).
+      # docs/hardware-support.md says the x86-64 editions run on processors without AVX2. QEMU's
+      # Nehalem model (SSE4.2, no AVX) runs the CPU worker's libraries and a SPAN upscale through
+      # the engine (--cpu-smoke), and sd-cli --list-devices, which loads the ggml CPU backends and
+      # picks the x64 or SSE4.2 variant. An illegal instruction fails the step and names the library,
+      # and so does a run where PyTorch or NumPy saw AVX2 (not emulated).
+      # QEMU is Debian 13's static build, pinned by checksum (snapshot.debian.org keeps it once a
+      # newer one replaces it). No apt here: the pinned WebKitGTK replaces Ubuntu's until the end.
+      - name: Run the CPU engine on a processor without AVX2 (QEMU Nehalem)
+        if: matrix.backend == 'CPU'
+        env:
+          QEMU_DEB: qemu-user_10.0.13+ds-0+deb13u1_amd64.deb
+          QEMU_DEB_SHA1: dec1373851d29f91642c197f4a339d0d2ad25ed0
+          QEMU_DEB_SHA256: ca6ede739327a20ae5a3498230c8a3a9a072c586e131bc6bcc1201eb1725e336
+        run: |
+          DEB="$RUNNER_TEMP/$QEMU_DEB"
+          curl -fsSL --retry 3 -o "$DEB" "https://deb.debian.org/debian/pool/main/q/qemu/$QEMU_DEB" \
+            || curl -fsSL --retry 3 -o "$DEB" "https://snapshot.debian.org/file/$QEMU_DEB_SHA1"
+          echo "${QEMU_DEB_SHA256}  ${DEB}" | sha256sum --check
+          dpkg-deb -x "$DEB" "$RUNNER_TEMP/qemu"
+          rm "$DEB"
+          QEMU="$RUNNER_TEMP/qemu/usr/bin/qemu-x86_64"
+          "$QEMU" --version
+          ENGINE=build/tauri-preview/worker-dist/engine
+          python scripts/smoke_pre_avx2.py --qemu "$QEMU" --cpu Nehalem \
+            --worker "$ENGINE/localsr-worker" --edit-runtime "$ENGINE/_internal/edit" \
+            --report "$RUNNER_TEMP/pre-avx2-smoke.json"
+
+      - name: Probe the AppImage's WebKitGTK at run time
+        if: matrix.backend == 'CPU'
+        run: |
+          set -o pipefail
+          sudo apt-get install -y -q python3-gi gir1.2-gtk-3.0
+          VERSION=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          NAME="LocalSR-v${VERSION}-${{ matrix.suffix }}"
+          cd /mnt/lsr/out
+          if [ ! -f "$NAME" ]; then cat "$NAME".part-* > "/mnt/lsr/$NAME"; else cp "$NAME" "/mnt/lsr/$NAME"; fi
+          chmod +x "/mnt/lsr/$NAME"
+          rm -rf /mnt/lsr/probe && mkdir -p /mnt/lsr/probe
+          (cd /mnt/lsr/probe && "/mnt/lsr/$NAME" --appimage-extract > /dev/null)
+          cd "$GITHUB_WORKSPACE"
+          python scripts/probe_appimage_webkit.py --appdir /mnt/lsr/probe/squashfs-root \
+            --require-appdir --fail-on-javascript --screenshots /mnt/lsr/out/webkit-probe \
+            --report "/mnt/lsr/out/$NAME.webkit-probe.json"
+          rm -rf /mnt/lsr/probe "/mnt/lsr/$NAME"
+
+      # The 0.5.2 incident (docs/postmortems/2026-11-23-updates-from-0.5.0.md): the updaters
+      # of older releases, built from their tags, must accept this release's engine package,
+      # and this host must record and start the engine they install. The ROCm leg runs it too:
+      # its engine comes as split parts (updates.rs), a path the CPU AppImage never takes, and
+      # it is cheaper than CUDA's. Both legs build the same probes, so they share the cache.
+      - name: Make room for the ROCm upgrade check
+        if: matrix.backend == 'AMD-ROCm'
+        run: |
+          # The ROCm build leaves about 33 GB free; the check unpacks this engine and, for each
+          # chunk-capable release, that release's engine. The packages, reports and caches it
+          # needs stay (/mnt/lsr/out, the venv, the apt source cache).
+          df -h / /mnt
+          rm -rf /mnt/lsr/build/* /mnt/lsr/wheelhouses /mnt/lsr/pip /mnt/lsr/lgpl-media \
+            /mnt/lsr/vulkan-sdk /mnt/lsr/extra-sources "$CARGO_TARGET_DIR/release/bundle"
+          find /mnt/lsr/tmp -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          df -h / /mnt
+
+      - name: Compute older-release upgrade probe cache key
+        if: matrix.backend == 'CPU' || matrix.backend == 'AMD-ROCm'
+        id: upgrade-cache-key
+        run: |
+          python - << 'PY' >> "$GITHUB_OUTPUT"
+          import hashlib, pathlib, sys
+          sys.path.insert(0, "scripts")
+          import upgrade_check
+          rels = upgrade_check.older_releases_for("${{ matrix.id }}")
+          tags = ",".join(rels)
+          tag_hash = hashlib.sha256(tags.encode()).hexdigest()[:16]
+          probe_bytes = (
+              pathlib.Path("scripts/upgrade_check/old_release_probe.rs").read_bytes()
+              + pathlib.Path("scripts/upgrade_check/delta_release_probe.rs").read_bytes()
+          )
+          probe_hash = hashlib.sha256(probe_bytes).hexdigest()[:12]
+          last_tag = rels[-1]
+          print(f"key=upgrade-probes-ubuntu-22.04-x64-{last_tag}-{tag_hash}-{probe_hash}")
+          print("restore=upgrade-probes-ubuntu-22.04-x64-")
+          PY
+
+      # Restore and save are separate steps so the probes survive a failed or timed-out check
+      # (as in windows-installers.yml): with a single cache step nothing was saved when the job
+      # ran out of time. A partial set is saved under <key>-partial-<run>.
+      - name: Restore compiled older-release upgrade probes
+        if: matrix.backend == 'CPU' || matrix.backend == 'AMD-ROCm'
+        id: upgrade-probe-restore
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/upgrade-probe-cache
+          key: ${{ steps.upgrade-cache-key.outputs.key }}
+          restore-keys: |
+            ${{ steps.upgrade-cache-key.outputs.key }}-partial-
+            ${{ steps.upgrade-cache-key.outputs.restore }}
+
+      - name: Update from older releases with their own update code
+        if: matrix.backend == 'CPU' || matrix.backend == 'AMD-ROCm'
+        id: upgrade-check
+        # Leaves time for the probe cache save and the uploads within the job's limit.
+        timeout-minutes: 240
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          from=()
+          if [ "${{ matrix.backend }}" = "AMD-ROCm" ]; then
+            # The CPU leg updates from every older release on this OS with the same update
+            # code. The ROCm leg updates from the oldest and the newest of them: all 13 did not
+            # finish in the 240 minutes left after its build (run 51631112929).
+            mapfile -t ends < <(python -c "import sys; sys.path.insert(0, 'scripts'); import upgrade_check; r = upgrade_check.older_releases_for('${{ matrix.id }}'); print(r[0]); print(r[-1])")
+            from=(--from "${ends[0]}" --from "${ends[1]}")
+          fi
+          python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload /mnt/lsr/out \
+            --work /mnt/lsr/upgrade-check --cargo-target /mnt/lsr/cargo-old \
+            --probe-cache /mnt/lsr/upgrade-probe-cache --fetch-delta-seed --prune-cargo-target \
+            "${from[@]}"
+
+      - name: Save compiled older-release upgrade probes
+        if: >-
+          always() && (matrix.backend == 'CPU' || matrix.backend == 'AMD-ROCm')
+          && steps.upgrade-cache-key.outputs.key != ''
+          && steps.upgrade-probe-restore.outputs.cache-hit != 'true'
+          && (steps.upgrade-check.outcome == 'success' || steps.upgrade-check.outcome == 'failure')
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/upgrade-probe-cache
+          key: ${{ steps.upgrade-cache-key.outputs.key }}${{ steps.upgrade-check.outcome != 'success' && format('-partial-{0}-{1}', github.run_id, github.run_attempt) || '' }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -325,27 +757,74 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # The 0.5.2 incident (docs/postmortems/2026-11-23-updates-from-0.5.0.md): the updaters
-      # of older releases, built from their tags, must accept this release's engine package,
-      # and this host must record and start the engine they install.
-      - name: Update from older releases with their own update code
-        if: matrix.backend == 'CPU'
+  # Only when webkit_baseline_run is given: the same run-time probe on an earlier run's CPU
+  # AppImage (Ubuntu 22.04's WebKitGTK), for comparison. Never part of a release.
+  webkit-probe-baseline:
+    name: Probe an earlier CPU AppImage's WebKitGTK
+    if: ${{ inputs.webkit_baseline_run != '' && inputs.release_tag == '' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Download, extract and probe it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_RUN: ${{ inputs.webkit_baseline_run }}
         run: |
-          python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload /mnt/lsr/out \
-            --work /mnt/lsr/upgrade-check --cargo-target /mnt/lsr/cargo-old \
-            --fetch-delta-seed
+          set -o pipefail
+          test -n "$(printf '%s' "$BASELINE_RUN" | tr -d '0-9')" && { echo "run id must be numeric"; exit 1; }
+          sudo apt-get update -q
+          # The probe's own tools, and the graphics stack every desktop has and the AppImage
+          # leaves to the system (#203). The AppImage brings its WebKitGTK.
+          sudo apt-get install -y -q xvfb xdotool imagemagick python3-gi gir1.2-gtk-3.0 \
+            libegl1 libgl1 libgles2 libgbm1 libgl1-mesa-dri
+          sudo mkdir -p /mnt/lsr && sudo chown "$(id -u):$(id -g)" /mnt/lsr
+          gh run download "$BASELINE_RUN" -R "$GITHUB_REPOSITORY" -n linux-x86_64-cpu -D /mnt/lsr/baseline
+          mapfile -t IMAGES < <(find /mnt/lsr/baseline -maxdepth 1 -name '*-CPU-x86_64.AppImage')
+          test "${#IMAGES[@]}" = 1
+          chmod +x "${IMAGES[0]}"
+          mkdir -p /mnt/lsr/probe /mnt/lsr/report
+          (cd /mnt/lsr/probe && "${IMAGES[0]}" --appimage-extract > /dev/null)
+          status=0
+          python3 scripts/probe_appimage_webkit.py --appdir /mnt/lsr/probe/squashfs-root \
+            --screenshots /mnt/lsr/report --report /mnt/lsr/report/baseline-webkit-probe.json || status=$?
+          echo "probe exit $status"
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: webkit-probe-baseline
+          path: /mnt/lsr/report
+          if-no-files-found: warn
+          retention-days: 14
 
   attach:
     name: Attach verified AppImages and the .deb to the release
     needs: appimage
-    if: ${{ !cancelled() && inputs.release_tag != '' }}
+    if: ${{ success() && inputs.release_tag != '' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # A ROCm artifact alone exceeds the runner's spare root-disk space.
+      - name: Keep the download on the large disk
+        run: |
+          sudo mkdir -p /mnt/assets
+          sudo chown "$(id -u):$(id -g)" /mnt/assets
+          ln -s /mnt/assets assets
+          df -h / /mnt
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           path: assets
+          pattern: linux-*
           merge-multiple: true
       - name: Upload the AppImages, the .deb and their checksums
         env:
@@ -353,11 +832,404 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           shopt -s nullglob
-          files=(assets/*.AppImage assets/*.AppImage.part-* assets/*.AppImage.sha256 \
-            assets/*-portable.zip assets/*-portable.zip.sha256 \
-            assets/*.deb assets/*.deb.sha256 \
-            assets/*.engine.tar.gz.part-* assets/*.engine-payload.json assets/*.engine-update.json assets/*.engine-files.json \
+          files=()
+          for checksum in assets/*.AppImage.sha256 assets/*.deb.sha256 assets/*-portable.zip.sha256; do
+            pkg="${checksum%.sha256}"
+            # Attach only packages whose own checksum and smoke report exist.
+            if [ -f "$pkg.smoke.json" ]; then
+              if [ -f "$pkg" ]; then
+                files+=("$pkg" "$checksum")
+              else
+                parts=("$pkg".part-*)
+                if [ "${#parts[@]}" -gt 0 ]; then
+                  files+=("${parts[@]}" "$checksum")
+                fi
+              fi
+              if [ -f "$pkg.zsync" ]; then
+                files+=("$pkg.zsync")
+              fi
+            fi
+          done
+          files+=(assets/*.engine.tar.gz.part-* assets/*.engine-payload.json assets/*.engine-update.json assets/*.engine-files.json \
             assets/*.engine-chunks.json.zst assets/*.engine-chunks.pack-* \
             assets/*-source-and-notices.tar.gz)
           test "${#files[@]}" -gt 0
-          gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          python3 scripts/upload_release_assets.py "$GITHUB_REPOSITORY" "$RELEASE_TAG" "${files[@]}"
+
+  # B-tier (Labs) Linux targets: built and attached independently so a Labs failure never
+  # blocks Tier A releases or hotfixes (set labs=false for hotfixes). Licence, codec, smoke
+  # and source-bundle gates still apply; a failed gate fails the leg so nothing is uploaded.
+  plan-labs:
+    name: Plan Linux B-tier (Labs) targets
+    if: ${{ inputs.labs != false }}
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has_targets: ${{ steps.plan.outputs.has_targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Read Linux B-tier targets from registry
+        id: plan
+        run: |
+          MATRIX=$(python3 scripts/release_targets.py --platform linux --tier B)
+          HAS=$(python3 -c 'import json, sys; print("true" if json.loads(sys.argv[1]).get("include") else "false")' "$MATRIX")
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          echo "has_targets=$HAS" >> "$GITHUB_OUTPUT"
+
+  appimage-labs:
+    name: Build Linux x86_64 ${{ matrix.backend }} (Labs) AppImage
+    needs: [plan-labs, webkitgtk, nvshmem-cu12]
+    # Only the CUDA 12 (Legacy) AppImage uses nvshmem-cu12: a failed nvshmem-cu12 job stops only
+    # that leg (its download of nvshmem-cu12-jammy fails).
+    if: ${{ !cancelled() && inputs.labs != false && needs.plan-labs.outputs.has_targets == 'true' && needs.webkitgtk.result == 'success' }}
+    continue-on-error: true
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan-labs.outputs.matrix) }}
+    env:
+      PIP_VERSION: "26.2.1"
+      LOCALSR_LEADERBOARD_URL: ${{ vars.LOCALSR_LEADERBOARD_URL }}
+    steps:
+      - name: Require the leaderboard address for a release
+        if: ${{ inputs.release_tag != '' && vars.LOCALSR_LEADERBOARD_URL == '' }}
+        run: |
+          echo "Set the LOCALSR_LEADERBOARD_URL repository variable before building a release."
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Free disk space and keep build trees on the large disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /usr/local/share/powershell /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force > /dev/null || true
+          sudo mkdir -p /mnt/lsr
+          sudo chown "$(id -u):$(id -g)" /mnt/lsr
+          mkdir -p /mnt/lsr/tmp /mnt/lsr/pip /mnt/lsr/cargo-target /mnt/lsr/build /mnt/lsr/out
+          ln -s /mnt/lsr/build build
+          {
+            echo "TMPDIR=/mnt/lsr/tmp"
+            echo "PIP_CACHE_DIR=/mnt/lsr/pip"
+            echo "CARGO_TARGET_DIR=/mnt/lsr/cargo-target"
+          } >> "$GITHUB_ENV"
+          df -h / /mnt
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: stable
+
+      - name: Create the build environment
+        run: |
+          python -m venv /mnt/lsr/venv
+          echo "/mnt/lsr/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Validate release identity
+        run: |
+          python scripts/check_release_version.py
+          python scripts/check_desktop_architecture.py
+          python scripts/export_desktop_catalog.py --check
+
+      - name: Give the build its update and Labs identity
+        run: |
+          python scripts/release_targets.py --update-env "${{ matrix.id }}" --commit "$GITHUB_SHA" \
+            >> "$GITHUB_ENV"
+
+      - name: Install native packaging dependencies and the locked backend
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
+            xdg-utils xvfb dbus-x11 xdotool imagemagick librdmacm1 libibverbs1 squashfs-tools \
+            nasm meson ninja-build cmake autoconf automake libtool zlib1g-dev patch \
+            libnuma1 libelf1 libdw1 ocl-icd-libopencl1 \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-gl \
+            gstreamer1.0-alsa gstreamer1.0-pulseaudio zsync
+          python -m pip install --disable-pip-version-check "pip==${PIP_VERSION}"
+          python scripts/backend_wheelhouse.py --target "${{ matrix.id }}" \
+            --cache-root /mnt/lsr/wheelhouses --report /mnt/lsr/out/dependency-wheelhouse.json
+          python -m pip check
+          npm ci --prefix desktop
+
+      - name: Replace PyPI media wheels with the licensing-clean runtime
+        run: |
+          python packaging/ffmpeg/install_media_runtime.py \
+            --work-dir /mnt/lsr/lgpl-media/linux-x86_64 --source-cache /mnt/lsr/lgpl-media/sources --jobs 4
+          python scripts/verify_opencv_api.py \
+            --python-env /mnt/lsr/venv/bin/python --output /mnt/lsr/out/opencv-api.json
+
+      - name: Install the Vulkan SDK for the CUDA editing runtime
+        if: matrix.backend == 'CUDA'
+        env:
+          VULKAN_SDK_VERSION: "1.4.363.1"
+          VULKAN_SDK_SHA256: b7867d8ca658563813af666f34b93db87f1b1c7d9d69d97e924c210c7ba33eb8
+        run: |
+          # As in the appimage job: stable-diffusion.cpp's Vulkan backend is built from source.
+          sudo apt-get install -y libvulkan-dev
+          ARCHIVE="/mnt/lsr/vulkansdk-linux-x86_64-${VULKAN_SDK_VERSION}.tar.xz"
+          curl -fsSL --retry 3 -o "$ARCHIVE" \
+            "https://sdk.lunarg.com/sdk/download/${VULKAN_SDK_VERSION}/linux/vulkansdk-linux-x86_64-${VULKAN_SDK_VERSION}.tar.xz"
+          echo "${VULKAN_SDK_SHA256}  ${ARCHIVE}" | sha256sum --check
+          mkdir -p /mnt/lsr/vulkan-sdk
+          tar -C /mnt/lsr/vulkan-sdk -xJf "$ARCHIVE"
+          rm "$ARCHIVE"
+          SDK="/mnt/lsr/vulkan-sdk/${VULKAN_SDK_VERSION}/x86_64"
+          "$SDK/bin/glslc" --version
+          echo "VULKAN_SDK=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/bin" >> "$GITHUB_PATH"
+
+      - name: Compute Ubuntu source package cache key
+        id: apt-source-key
+        run: |
+          HASH=$(dpkg-query -W -f='${Package}=${Version} (${Source})\n' | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Ubuntu source packages
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: /mnt/lsr/apt-source-cache
+          key: ubuntu-sources-22.04-${{ matrix.id }}-${{ steps.apt-source-key.outputs.hash }}
+          restore-keys: |
+            ubuntu-sources-22.04-${{ matrix.id }}-
+            ubuntu-sources-22.04-
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: webkitgtk-jammy
+          path: /mnt/lsr/webkitgtk
+
+      # Removes 22.04's WebKitGTK packages (with --force-depends, so no apt-get install may run
+      # until the restore) and untars the pinned build in their place: Tauri's bundler then copies
+      # it, and no dpkg package can claim it for the source bundle or the dpkg gate.
+      - name: Install the pinned WebKitGTK over Ubuntu 22.04's
+        run: scripts/build_webkitgtk.sh install /mnt/lsr/webkitgtk
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: matrix.backend == 'CUDA'
+        with:
+          name: nvshmem-cu12-jammy
+          path: /mnt/lsr/nvshmem
+
+      - name: Build, verify and smoke-test the Labs AppImage
+        env:
+          # The CUDA 12 worker ships NVSHMEM built from source in place of the wheel's.
+          LOCALSR_NVSHMEM_BUILD: ${{ matrix.backend == 'CUDA' && '/mnt/lsr/nvshmem' || '' }}
+        run: |
+          set -o pipefail
+          python scripts/build_tauri_preview.py --skip-checks --bundles appimage
+          if [ "${{ matrix.backend }}" = CUDA ]; then
+            # The kernels of the cards this edition is for: Pascal (sm_60, which sm_61 runs) and Volta.
+            build/tauri-preview/worker-dist/engine/localsr-worker --check-cuda-arch sm_60 sm_70
+          fi
+          BUNDLE="$CARGO_TARGET_DIR/release/bundle/appimage"
+          SOURCE=$(find "$BUNDLE" -maxdepth 1 -type f -name '*.AppImage')
+          test "$(printf '%s\n' "$SOURCE" | sed '/^$/d' | wc -l | tr -d ' ')" = 1
+          VERSION=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          NAME="LocalSR-v${VERSION}-${{ matrix.suffix }}"
+          ARTIFACT="/mnt/lsr/out/$NAME"
+          mv "$SOURCE" "$ARTIFACT"
+          chmod +x "$ARTIFACT"
+          python - "$ARTIFACT" <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+
+          pin = json.loads(Path("packaging/linux/appimage-runtime.json").read_text(encoding="utf-8"))
+          marker = pin["binaries"]["x86_64"]["version_marker"]
+          out = subprocess.run(
+              [sys.argv[1], "--appimage-version"], capture_output=True, text=True, check=True
+          )
+          combined = out.stdout + out.stderr
+          assert marker in combined, f"AppImage runtime version mismatch: {combined!r} (expected {marker!r})"
+          PY
+          python scripts/verify_codec_allowlist.py --tree "$BUNDLE" --output "/mnt/lsr/out/$NAME.codec-policy.json"
+          python scripts/smoke_tauri_installer.py --backend "${{ matrix.backend }}" --timeout 900 \
+            --artifact-glob "$ARTIFACT" --report "/mnt/lsr/out/$NAME.smoke.json" \
+            --update-target "${{ matrix.id }}" --commit "$GITHUB_SHA"
+          # The host ran the pinned WebKitGTK, loaded from the AppImage rather than the system.
+          python - "/mnt/lsr/out/$NAME.smoke.json" "$(scripts/build_webkitgtk.sh version)" <<'PY'
+          import json, sys
+
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          version, library = report.get("webview_version"), report.get("webview_library") or ""
+          print(f"WebKitGTK {version} from {library}")
+          assert version == sys.argv[2], f"the AppImage ran WebKitGTK {version}, pinned {sys.argv[2]}"
+          assert library and not library.startswith("/usr/"), f"WebKitGTK came from {library!r}, not the AppImage"
+          PY
+          python scripts/verify_tauri_release_package.py "$ARTIFACT" \
+            --platform linux --architecture "${{ matrix.architecture }}" --report "/mnt/lsr/out/$NAME.architecture.json"
+          mkdir -p /mnt/lsr/extract
+          (cd /mnt/lsr/extract && "$ARTIFACT" --appimage-extract > /dev/null)
+          python scripts/verify_appimage_libc.py /mnt/lsr/extract/squashfs-root --appimage "$ARTIFACT" \
+            --report "/mnt/lsr/out/$NAME.libc.json"
+          python scripts/verify_appimage_host_libraries.py /mnt/lsr/extract/squashfs-root
+          # Every bundled WebKitGTK file is the pinned build's (GNU build-id), and the core four are there.
+          scripts/build_webkitgtk.sh check-appdir /mnt/lsr/extract/squashfs-root /mnt/lsr/webkitgtk
+          if [ "${{ matrix.backend }}" = CUDA ]; then
+            python scripts/build_nvshmem.py check-tree /mnt/lsr/extract/squashfs-root /mnt/lsr/nvshmem
+          fi
+          python scripts/verify_appimage_window.py --appdir /mnt/lsr/extract/squashfs-root \
+            --appimage "$ARTIFACT" --screenshot "/mnt/lsr/out/$NAME.offline-window.png" \
+            --report "/mnt/lsr/out/$NAME.offline-window.json"
+          # The same AppImage metadata the Tier A AppImages carry (AppImageHub and the
+          # update tools read it).
+          python - /mnt/lsr/extract/squashfs-root "$VERSION" "${{ matrix.architecture }}" <<'PY'
+          import sys
+          from pathlib import Path
+
+          appdir = Path(sys.argv[1])
+          version = sys.argv[2]
+          desktops = sorted(appdir.glob("*.desktop"))
+          assert desktops, f"no root .desktop file in {appdir}"
+          expected = {
+              "X-AppImage-Homepage": "https://localsr.com",
+              "X-AppImage-Name": "LocalSR",
+              "X-AppImage-Version": version,
+              "X-AppImage-Arch": sys.argv[3],
+              "X-AppImage-UpdateURL": "https://github.com/HerRei/local-upscale/releases",
+          }
+          for desktop in desktops:
+              lines = desktop.read_text(encoding="utf-8").splitlines()
+              for key, value in expected.items():
+                  assert f"{key}={value}" in lines, f"missing {key}={value} in {desktop}"
+          PY
+          sed -n 's/^deb /deb-src /p' /etc/apt/sources.list | sudo tee /etc/apt/sources.list.d/deb-src.list
+          test -s /etc/apt/sources.list.d/deb-src.list
+          # The binaries come from the release, -updates and -security pockets, so the exact
+          # source versions need all three (build_source_bundle.py falls back to Launchpad for
+          # versions the archive has superseded since the runner image was built).
+          codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release)
+          for pocket in "$codename" "$codename-updates" "$codename-security"; do
+            grep -Eq "^deb-src( \[[^]]*\])? [^ ]+ $pocket( |$)" /etc/apt/sources.list.d/deb-src.list ||
+              { echo "deb-src lacks the $pocket pocket" >&2; exit 1; }
+          done
+          sudo apt-get update
+          python scripts/verify_nvidia_redistributables.py /mnt/lsr/extract/squashfs-root --output "/mnt/lsr/out/$NAME.nvidia.json"
+          # Native files new since the previous release that match a review_on_new entry need
+          # a review before a release (--preview only warns).
+          python scripts/previous_release_files.py --target "${{ matrix.id }}" --output /mnt/lsr/previous-engine-files.json
+          SHIPPED_BINARIES_ARGS=(/mnt/lsr/extract/squashfs-root --platform linux --verify-dpkg --check-notices --previous-files /mnt/lsr/previous-engine-files.json)
+          if [ -z "${{ inputs.release_tag }}" ]; then
+            SHIPPED_BINARIES_ARGS+=(--preview)
+          fi
+          python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
+          mapfile -t EXTRA < <(python scripts/fetch_extra_sources.py --platform "linux-${{ matrix.architecture }}" \
+            --destination /mnt/lsr/extra-sources)
+          if [ "${{ matrix.backend }}" = CUDA ]; then
+            EXTRA+=(--extra-source nvshmem=/mnt/lsr/nvshmem/source)
+          fi
+          STEM="${NAME%.AppImage}"
+          SOURCE_NAME="${STEM}-source-and-notices.tar.gz"
+          python scripts/build_source_bundle.py --inventory /mnt/lsr/extract/squashfs-root \
+            --output /mnt/lsr/source --commit "$GITHUB_SHA" \
+            --media-source /mnt/lsr/lgpl-media/linux-x86_64/dist/corresponding-source \
+            --opencv-source /mnt/lsr/lgpl-media/linux-x86_64/opencv/corresponding-source \
+            "${EXTRA[@]}" --extra-source webkitgtk=/mnt/lsr/webkitgtk/source \
+            --apt-sources --apt-source-cache /mnt/lsr/apt-source-cache > "/mnt/lsr/out/$SOURCE_NAME.json"
+          # Every copyleft entry the gate matched needs its source in this bundle.
+          python scripts/verify_shipped_binaries.py "${SHIPPED_BINARIES_ARGS[@]}" --source-report /mnt/lsr/source/manifest.json --output "/mnt/lsr/out/$NAME.shipped-binaries.json"
+          tar -C /mnt/lsr -czf "/mnt/lsr/out/$SOURCE_NAME" source
+          rm -rf /mnt/lsr/extract /mnt/lsr/source
+          cd /mnt/lsr/out
+          sha256sum "$NAME" > "$NAME.sha256"
+          # Only the single-file CPU AppImage carries zsync update information; a Labs
+          # AppImage updates through the app, as the CUDA and ROCm ones do.
+          test -z "$("$ARTIFACT" --appimage-updateinformation)"
+          if [ "$(stat -c %s "$NAME")" -gt 2000000000 ]; then
+            split --bytes=1900M --numeric-suffixes=1 --suffix-length=4 "$NAME" "$NAME.part-"
+            rm "$NAME"
+          fi
+          python "$GITHUB_WORKSPACE/scripts/prepare_engine_payload.py" --target "${{ matrix.id }}" \
+            --output /mnt/lsr/out --engine "$GITHUB_WORKSPACE/build/tauri-preview/worker-dist/engine"
+          cargo build --manifest-path "$GITHUB_WORKSPACE/desktop/src-tauri/Cargo.toml" --release --features release-tools --bin engine-chunks
+          "$CARGO_TARGET_DIR/release/engine-chunks" build \
+            --engine-dir /mnt/lsr/build/tauri-preview/worker-dist/engine \
+            --engine-files "/mnt/lsr/out/$STEM.engine-files.json" \
+            --out-dir /mnt/lsr/out --stem "$STEM" > "/mnt/lsr/out/$STEM.engine-chunks.report.json"
+          "$CARGO_TARGET_DIR/release/engine-chunks" verify \
+            --index "/mnt/lsr/out/$STEM.engine-chunks.json.zst" \
+            --engine-files "/mnt/lsr/out/$STEM.engine-files.json" \
+            --packs-dir /mnt/lsr/out
+          ls -la /mnt/lsr/out
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: labs-${{ matrix.id }}
+          path: /mnt/lsr/out/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: reports-${{ matrix.id }}
+          path: |
+            /mnt/lsr/out/*.json
+            /mnt/lsr/out/*.png
+            /mnt/lsr/out/*.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  attach-labs:
+    name: Attach verified Labs AppImages to the release
+    needs: [plan-labs, appimage-labs]
+    if: ${{ success() && inputs.release_tag != '' && inputs.labs != false && needs.plan-labs.outputs.has_targets == 'true' }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Keep the download on the large disk
+        run: |
+          sudo mkdir -p /mnt/assets
+          sudo chown "$(id -u):$(id -g)" /mnt/assets
+          ln -s /mnt/assets assets
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          path: assets
+          pattern: labs-linux-*
+          merge-multiple: true
+      - name: Upload verified Labs AppImages and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          shopt -s nullglob
+          files=()
+          for checksum in assets/*.AppImage.sha256 assets/*-portable.zip.sha256; do
+            pkg="${checksum%.sha256}"
+            if [ -f "$pkg.smoke.json" ]; then
+              if [ -f "$pkg" ]; then
+                files+=("$pkg" "$checksum")
+              else
+                parts=("$pkg".part-*)
+                if [ "${#parts[@]}" -gt 0 ]; then
+                  files+=("${parts[@]}" "$checksum")
+                fi
+              fi
+            fi
+          done
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No verified B-tier (Labs) AppImage artifacts to attach."
+            exit 0
+          fi
+          files+=(assets/*.engine.tar.gz.part-* assets/*.engine-payload.json assets/*.engine-update.json assets/*.engine-files.json \
+            assets/*.engine-chunks.json.zst assets/*.engine-chunks.pack-* \
+            assets/*-source-and-notices.tar.gz)
+          python3 scripts/upload_release_assets.py "$GITHUB_REPOSITORY" "$RELEASE_TAG" "${files[@]}"

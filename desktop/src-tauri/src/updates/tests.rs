@@ -323,6 +323,7 @@ fn release_contract_separates_channels_backends_and_engine_versions() {
         engine: None,
         app_chunks: None,
         app_packs: Vec::new(),
+        mlx_component: None,
     };
     validate_contract(&config, "beta", "0.0.13-beta.1", &contract).unwrap();
     assert!(validate_contract(&config, "stable", "0.0.13-beta.1", &contract).is_err());
@@ -344,16 +345,21 @@ fn interrupted_and_cancelled_downloads_never_become_installable() {
         file.url = format!("http://{}/app", listener.local_addr().unwrap());
         let length = bytes.len();
         listener.set_nonblocking(true).unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let server_done = Arc::clone(&done);
         let server = std::thread::spawn(move || {
             let start = std::time::Instant::now();
             let mut socket = loop {
+                if server_done.load(Ordering::SeqCst) {
+                    return;
+                }
                 match listener.accept() {
                     Ok((socket, _)) => break socket,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         if start.elapsed() > Duration::from_secs(2) {
                             return;
                         }
-                        std::thread::sleep(Duration::from_millis(10));
+                        std::thread::sleep(Duration::from_millis(5));
                     }
                     Err(error) => panic!("{error}"),
                 }
@@ -375,6 +381,7 @@ fn interrupted_and_cancelled_downloads_never_become_installable() {
             &cancel,
             &mut |_| {},
         ));
+        done.store(true, Ordering::SeqCst);
         assert!(result.is_err());
         assert!(!root.path().join(&file.name).exists());
         assert!(!root.path().join(format!("{}.partial", file.name)).exists());
@@ -489,6 +496,7 @@ fn a_split_package_must_add_up_and_keep_every_part_below_the_file_limit() {
         engine: None,
         app_chunks: None,
         app_packs: Vec::new(),
+        mlx_component: None,
     };
     validate_contract(&config, "beta", "0.3.7-beta", &contract).unwrap();
     contract.parts[1].size -= 1;
@@ -1026,8 +1034,14 @@ fn a_second_appimage_install_waits_for_the_first() {
     let swap = SwapFixture::new();
     let held = fs::File::open(&swap.applications).unwrap();
     held.lock_exclusive().unwrap();
-    let result = swap.replace(|_| panic!("the swap must not start while another runs"));
-    assert!(result.unwrap_err().to_string().contains("Another"));
+    {
+        // Only while this test holds the rival lock: the refused swap took the journal
+        // folder's lock for a moment, and a child another test thread forked then keeps it
+        // until its exec, so the swap below must keep the usual wait for that.
+        let _immediate = update_storage::fault::immediate_lock_check();
+        let result = swap.replace(|_| panic!("the swap must not start while another runs"));
+        assert!(result.unwrap_err().to_string().contains("Another"));
+    }
     assert_eq!(fs::read(&swap.appimage).unwrap(), OLD_IMAGE);
     assert!(swap.leftovers().is_empty(), "{:?}", swap.leftovers());
     assert!(!swap.journal.exists());
@@ -1064,6 +1078,7 @@ fn the_appimage_install_survives_a_failure_or_a_crash_at_every_step() {
         };
         let accepted_at = steps.iter().position(|step| *step == "backup-remove");
         assert_eq!(accepted_at.is_some(), accept, "{steps:?}");
+        let _skip_sync = fault::skip_os_sync();
         for (index, step) in steps.iter().enumerate() {
             for mode in [Mode::Fail, Mode::Crash] {
                 let why = format!("{step} #{index} {mode:?} accept={accept}");
@@ -1552,6 +1567,7 @@ fn statement_contract() -> (UpdateConfig, ReleaseContract) {
         engine: Some(engine),
         app_chunks: None,
         app_packs: Vec::new(),
+        mlx_component: None,
     };
     (config, contract)
 }
@@ -2006,6 +2022,7 @@ fn round3_engine_file_names_are_safe_distinct_and_never_the_application_file() {
         }),
         app_chunks: None,
         app_packs: Vec::new(),
+        mlx_component: None,
     };
     let valid = |manifest: &str, parts: &[&str]| {
         validate_contract(&config, "beta", "0.0.13-beta.1", &contract(manifest, parts)).is_ok()
@@ -2298,8 +2315,6 @@ fn every_engine_start_rejects_same_size_changes_to_code_files() {
         fs::write(engine.join("model.safetensors"), b"data").unwrap();
         fs::write(engine.join("data.zip"), b"data").unwrap();
         assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
-        // Past one tick of the file clock (about 15 ms on NTFS), as a later edit would be.
-        std::thread::sleep(Duration::from_millis(20));
         fs::write(engine.join(name), b"edit").unwrap();
         assert_eq!(
             verify_active_engine_at_start(&paths, &mut failed).as_deref(),
@@ -2314,6 +2329,41 @@ fn every_engine_start_rejects_same_size_changes_to_code_files() {
         );
         assert!(!paths.next_root.join("active-engine.txt").exists());
     }
+}
+
+#[test]
+fn same_mtime_same_size_code_file_tamper_is_hashed_and_rejected() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "gpu";
+    let (paths, engine) = setup_cached_check_engine(root.path(), id);
+    let mut failed = HashSet::new();
+
+    // First verification passes and hashes both code files.
+    reset_engine_file_hash_count();
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+    assert_eq!(engine_file_hash_count(), 2);
+
+    // A second start check must still hash code files rather than trusting a same-tick
+    // mtime+size shortcut.
+    reset_engine_file_hash_count();
+    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
+    assert_eq!(engine_file_hash_count(), 2);
+
+    // Same-size overwrite with the original mtime restored (no sleep) is caught immediately.
+    let lib = engine.join("_internal/library.dylib");
+    let orig_mtime = fs::metadata(&lib).unwrap().modified().unwrap();
+    let mut file = fs::OpenOptions::new().write(true).open(&lib).unwrap();
+    file.write_all(b"evil1").unwrap();
+    file.set_modified(orig_mtime).unwrap();
+    drop(file);
+    assert_eq!(fs::metadata(&lib).unwrap().len(), 5);
+    assert_eq!(fs::metadata(&lib).unwrap().modified().unwrap(), orig_mtime);
+
+    assert_eq!(
+        verify_active_engine_at_start(&paths, &mut failed).as_deref(),
+        Some(id)
+    );
+    assert!(failed.contains(id));
 }
 
 #[test]
@@ -2734,7 +2784,7 @@ fn benchmark_engine_snapshot_checks() {
 }
 
 #[test]
-fn second_start_check_of_unchanged_engine_does_not_hash_again() {
+fn second_start_check_of_unchanged_engine_still_hashes_code_files() {
     let root = tempfile::tempdir().unwrap();
     let id = "gpu";
     let (paths, _engine) = setup_cached_check_engine(root.path(), id);
@@ -2744,15 +2794,14 @@ fn second_start_check_of_unchanged_engine_does_not_hash_again() {
     assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
     assert_eq!(engine_file_hash_count(), 2);
 
-    // The warm start must still choose the engine, not skip it.
+    // Every start hashes code files again rather than trusting a same-tick mtime+size shortcut.
     reset_engine_file_hash_count();
     let (choice, verification_failed) = verified_worker_engine_choice(&paths, None, &mut failed);
     assert!(!verification_failed);
     assert_eq!(choice.and_then(|(_, chosen)| chosen).as_deref(), Some(id));
-    assert_eq!(engine_file_hash_count(), 0);
+    assert_eq!(engine_file_hash_count(), 2);
 }
 
-#[cfg(unix)]
 #[test]
 fn changing_code_file_bytes_with_same_length_and_restored_mtime_rehashes_and_fails() {
     let root = tempfile::tempdir().unwrap();
@@ -2766,7 +2815,6 @@ fn changing_code_file_bytes_with_same_length_and_restored_mtime_rehashes_and_fai
 
     let lib = engine.join("_internal/library.dylib");
     let orig_mtime = fs::metadata(&lib).unwrap().modified().unwrap();
-    std::thread::sleep(Duration::from_millis(20));
 
     let mut file = fs::OpenOptions::new().write(true).open(&lib).unwrap();
     file.write_all(b"evil1").unwrap();
@@ -2781,7 +2829,7 @@ fn changing_code_file_bytes_with_same_length_and_restored_mtime_rehashes_and_fai
         verify_active_engine_at_start(&paths, &mut failed).as_deref(),
         Some(id)
     );
-    assert_eq!(engine_file_hash_count(), 1);
+    assert!(engine_file_hash_count() >= 1);
 }
 
 #[test]
@@ -2795,48 +2843,23 @@ fn replacing_code_file_by_rename_hashes_again() {
     assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
     assert_eq!(engine_file_hash_count(), 2);
 
-    std::thread::sleep(Duration::from_millis(20));
     let replacement = root.path().join("replacement.dylib");
     fs::write(&replacement, b"lib-1").unwrap();
     fs::rename(&replacement, engine.join("_internal/library.dylib")).unwrap();
 
     reset_engine_file_hash_count();
     assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
-    assert_eq!(engine_file_hash_count(), 1);
-}
-
-#[test]
-fn a_forgotten_engine_is_hashed_again_and_other_engines_keep_their_checks() {
-    let root = tempfile::tempdir().unwrap();
-    let other_root = tempfile::tempdir().unwrap();
-    let id = "gpu";
-    let (paths, _engine) = setup_cached_check_engine(root.path(), id);
-    let (other, _other_engine) = setup_cached_check_engine(other_root.path(), id);
-    let mut failed = HashSet::new();
-    for paths in [&paths, &other] {
-        reset_engine_file_hash_count();
-        assert_eq!(verify_active_engine_at_start(paths, &mut failed), None);
-        assert_eq!(engine_file_hash_count(), 2);
-    }
-
-    forget_verified_engine_code(&paths.next_root, id);
-    reset_engine_file_hash_count();
-    assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
     assert_eq!(engine_file_hash_count(), 2);
-    reset_engine_file_hash_count();
-    assert_eq!(verify_active_engine_at_start(&other, &mut failed), None);
-    assert_eq!(engine_file_hash_count(), 0);
 }
 
 #[test]
-fn full_check_after_cached_code_check_still_hashes_everything() {
+fn full_check_after_code_check_still_hashes_everything() {
     let root = tempfile::tempdir().unwrap();
     let id = "gpu";
     let (paths, _engine) = setup_cached_check_engine(root.path(), id);
     let meta = read_engine_meta(&paths.next_root, id).unwrap();
     let mut failed = HashSet::new();
 
-    // Full check neither writes nor reads the cache.
     reset_engine_file_hash_count();
     full_verify_engine_files(&paths.next_root, id, &meta).unwrap();
     assert_eq!(engine_file_hash_count(), 3);
@@ -2851,11 +2874,11 @@ fn full_check_after_cached_code_check_still_hashes_everything() {
 
     reset_engine_file_hash_count();
     assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
-    assert_eq!(engine_file_hash_count(), 0);
+    assert_eq!(engine_file_hash_count(), 2);
 }
 
 #[test]
-fn changed_expected_sha256_in_metadata_does_not_reuse_cache_entry() {
+fn changed_expected_sha256_in_metadata_does_not_trust_prior_check() {
     let root = tempfile::tempdir().unwrap();
     let id = "gpu";
     let (paths, _engine) = setup_cached_check_engine(root.path(), id);
@@ -2883,18 +2906,18 @@ fn changed_expected_sha256_in_metadata_does_not_reuse_cache_entry() {
     .unwrap();
     reset_engine_file_hash_count();
     assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
-    assert_eq!(engine_file_hash_count(), 0);
+    assert_eq!(engine_file_hash_count(), 2);
 
-    // A signed list with another digest does not reuse the cached result.
+    // A signed list with another digest fails immediately.
     crate::engine_files::test_signing::write_list(&paths.next_root, id, &changed);
     reset_engine_file_hash_count();
     assert_eq!(
         verify_active_engine_at_start(&paths, &mut failed).as_deref(),
         Some(id)
     );
-    assert_eq!(engine_file_hash_count(), 1);
+    assert!(engine_file_hash_count() >= 1);
 
-    // The mismatch removed the entry, so verifying against the original list re-hashes it.
+    // Restoring the original list verifies and hashes code files again.
     failed.clear();
     write_engine_meta(&paths.next_root, &original_meta).unwrap();
     crate::engine_files::test_signing::write_list(&paths.next_root, id, &original_meta.files);
@@ -2902,7 +2925,7 @@ fn changed_expected_sha256_in_metadata_does_not_reuse_cache_entry() {
 
     reset_engine_file_hash_count();
     assert_eq!(verify_active_engine_at_start(&paths, &mut failed), None);
-    assert_eq!(engine_file_hash_count(), 1);
+    assert_eq!(engine_file_hash_count(), 2);
 }
 
 #[test]
@@ -4025,6 +4048,79 @@ fn older_nvidia_skips_installed_and_bundled_cuda_and_runs_a_verified_fallback() 
 }
 
 #[test]
+fn the_cuda_12_legacy_host_runs_its_engine_on_pascal_and_volta_and_falls_back_below() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let legacy = HostEngine {
+        compiled_id: "linux-x86_64-cuda12-legacy-080",
+        backend: "cuda12",
+        os: "linux",
+        arch: "x86_64",
+        store: false,
+        cuda_fallback: None,
+    };
+    let bundled = engine_beside_the_app(root.path(), Some(legacy.compiled_id));
+    let launch = |host: &HostEngine<'_>| {
+        verified_worker_engine_start_for(&paths, Some(bundled.clone()), &mut HashSet::new(), host)
+    };
+    // Pascal or Volta: the main CUDA engine is ruled out, the CUDA 12 one is the one to use.
+    let pascal = HostEngine {
+        cuda_fallback: Some("cuda12"),
+        ..legacy
+    };
+    for host in [&legacy, &pascal] {
+        assert!(host.allows_backend("cuda12"));
+        assert_eq!(launch(host).choice, Some((bundled.clone(), None)));
+        assert_eq!(chosen_backend_for_host(&paths, host), "cuda12");
+    }
+    assert!(!pascal.allows_backend("cuda") && legacy.allows_backend("cuda"));
+    assert!(engine_id_allows_start(
+        &paths,
+        &pascal,
+        "linux-x86_64-cuda12-legacy-079"
+    ));
+    assert!(!engine_id_allows_start(
+        &paths,
+        &pascal,
+        "linux-x86_64-cuda-080"
+    ));
+
+    // Kepler or Maxwell, or a driver before 525: the CPU engine, never the bundled CUDA 12 one.
+    let kepler = HostEngine {
+        cuda_fallback: Some("cpu"),
+        ..legacy
+    };
+    assert!(!kepler.allows_backend("cuda12"));
+    assert!(!engine_id_allows_start(
+        &paths,
+        &kepler,
+        "linux-x86_64-cuda12-legacy-079"
+    ));
+    assert_eq!(launch(&kepler).choice, None);
+    assert_eq!(chosen_backend_for_host(&paths, &kepler), "cpu");
+    let cpu_id = "linux-x86_64-cpu-080";
+    engine_from_a_0_6_update(&paths.next_root, cpu_id, "cpu", "linux");
+    crate::engine_files::test_signing::write_list_on(
+        &paths.next_root,
+        cpu_id,
+        &test_engine_files(&paths.next_root, cpu_id),
+        "linux",
+        "x86_64",
+    );
+    assert_eq!(launch(&kepler).choice.unwrap().1.as_deref(), Some(cpu_id));
+
+    // The main CUDA host on Pascal keeps its CPU fallback and never starts a CUDA 12 engine.
+    let main = HostEngine {
+        compiled_id: "linux-x86_64-cuda-080",
+        backend: "cuda",
+        cuda_fallback: Some("cpu"),
+        ..legacy
+    };
+    assert!(!main.allows_backend("cuda") && !main.allows_backend("cuda12"));
+    assert!(main.allows_backend("cpu") && main.allows_backend("rocm"));
+}
+
+#[test]
 fn a_windows_cuda_host_runs_the_engine_its_own_installer_put_beside_it() {
     // A manual reinstall of 0.7.0 over a copy whose active engine is an older list-less
     // download: the installer's engine is this host's, and it runs.
@@ -4619,6 +4715,7 @@ mod engine_from_app_archive {
             engine: Some(engine),
             app_chunks: None,
             app_packs: Vec::new(),
+            mlx_component: None,
         };
         let config = mac_config("https://localsr.com/updates");
         validate_contract(
@@ -5263,6 +5360,7 @@ mod engine_from_app_archive {
                     name: "LocalSR-v0.7.0-beta.1-macOS-arm64.app-chunks.pack-0001".into(),
                     url: "https://github.com/HerRei/local-upscale/releases/download/v0.7.0-beta.1/LocalSR-v0.7.0-beta.1-macOS-arm64.app-chunks.pack-0001".into(),
                 }],
+                mlx_component: None,
             };
             let config = UpdateConfig {
                 public_key: "key".into(),
@@ -5434,4 +5532,457 @@ fn update_count_is_sent_once_per_utc_day_and_retried_after_a_failure() {
     assert_eq!(sent.get(), 2);
     assert!(run(next_day, true), "next UTC day: sent again");
     assert_eq!(fs::read_to_string(&file).unwrap(), "2026-12-07");
+}
+
+#[test]
+fn missing_edition_in_newer_feed_reports_edition_not_ready_instead_of_unreachable() {
+    let body = serde_json::json!({
+        "version": "99.0.0-beta",
+        "notes": "Release without this Labs edition",
+        "platforms": {
+            "linux-x86_64-cpu-native": {
+                "url": "https://example.invalid/LocalSR-v99.0.0-beta-Linux-CPU-x86_64.AppImage",
+                "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduCg=="
+            }
+        }
+    })
+    .to_string();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut request = [0u8; 2048];
+        let _ = socket.read(&mut request);
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        socket.write_all(response.as_bytes()).unwrap();
+    });
+
+    let (_bytes, _file, mut config) = fixture();
+    config.feed = format!("http://{addr}");
+    config.backend = "xpu".into();
+    config.kind = "native".into();
+    let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
+    ctx.config_mut().plugins.0.insert(
+        "updater".into(),
+        serde_json::json!({
+            "pubkey": config.public_key,
+            "endpoints": [],
+        }),
+    );
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .build(ctx)
+        .unwrap();
+    let endpoints = config.feed_urls("beta").unwrap();
+    let outcome = tauri::async_runtime::block_on(check_feed_endpoints(
+        app.handle(),
+        &config,
+        &endpoints,
+        #[cfg(target_os = "windows")]
+        None,
+        #[cfg(target_os = "windows")]
+        "",
+    ));
+    server.join().unwrap();
+    match outcome {
+        Ok(FeedCheckOutcome::EditionNotReady) => {}
+        Ok(FeedCheckOutcome::Checked(Some(update))) => {
+            panic!("expected EditionNotReady, got update {}", update.version);
+        }
+        Ok(FeedCheckOutcome::Checked(None)) => {
+            panic!("expected EditionNotReady, got up-to-date None");
+        }
+        Err(error) => {
+            panic!("expected EditionNotReady, got error: {error}");
+        }
+    }
+}
+
+#[test]
+fn unreachable_feed_still_reports_unreachable_error_and_fallback_with_edition_wins() {
+    let missing_body = serde_json::json!({
+        "version": "99.0.0-beta",
+        "notes": "Primary without this edition",
+        "platforms": {
+            "linux-x86_64-cpu-native": {
+                "url": "https://example.invalid/cpu.AppImage",
+                "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduCg=="
+            }
+        }
+    })
+    .to_string();
+    let current_body = serde_json::json!({
+        "version": "0.1.0-beta",
+        "notes": "Not newer",
+        "platforms": {}
+    })
+    .to_string();
+
+    let spawn_once = |status: &'static str, body: String| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let thread = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0u8; 2048];
+            let _ = socket.read(&mut request);
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).unwrap();
+        });
+        (addr, thread)
+    };
+
+    let (_bytes, _file, base_config) = fixture();
+    let build_app = |pubkey: &str| {
+        let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
+        ctx.config_mut().plugins.0.insert(
+            "updater".into(),
+            serde_json::json!({ "pubkey": pubkey, "endpoints": [] }),
+        );
+        tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(ctx)
+            .unwrap()
+    };
+
+    // Case 1: HTTP 503 on every endpoint still produces coded unreachable error.
+    let (err_addr, err_server) = spawn_once("503 Service Unavailable", "{}".into());
+    let mut cfg1 = base_config.clone();
+    cfg1.feed = format!("http://{err_addr}");
+    cfg1.backend = "xpu".into();
+    cfg1.kind = "native".into();
+    let app1 = build_app(&cfg1.public_key);
+    let ep1 = cfg1.feed_urls("beta").unwrap();
+    let res1 = tauri::async_runtime::block_on(check_feed_endpoints(
+        app1.handle(),
+        &cfg1,
+        &ep1,
+        #[cfg(target_os = "windows")]
+        None,
+        #[cfg(target_os = "windows")]
+        "",
+    ));
+    err_server.join().unwrap();
+    match res1 {
+        Err(AppError::Coded(payload)) => {
+            assert_eq!(payload["code"], "unreachable");
+        }
+        other => panic!("expected coded unreachable error, got {}", other.is_ok()),
+    }
+
+    // Case 2: Primary lacks target (TargetNotFound), fallback answers cleanly -> fallback wins.
+    let (addr_primary, t_primary) = spawn_once("200 OK", missing_body);
+    let (addr_fallback, t_fallback) = spawn_once("200 OK", current_body);
+    let mut cfg2 = base_config;
+    cfg2.feed = format!("http://{addr_primary},http://{addr_fallback}");
+    cfg2.backend = "xpu".into();
+    cfg2.kind = "native".into();
+    let app2 = build_app(&cfg2.public_key);
+    let ep2 = cfg2.feed_urls("beta").unwrap();
+    let res2 = tauri::async_runtime::block_on(check_feed_endpoints(
+        app2.handle(),
+        &cfg2,
+        &ep2,
+        #[cfg(target_os = "windows")]
+        None,
+        #[cfg(target_os = "windows")]
+        "",
+    ));
+    t_primary.join().unwrap();
+    t_fallback.join().unwrap();
+    assert!(matches!(res2, Ok(FeedCheckOutcome::Checked(None))));
+}
+
+#[test]
+fn chosen_engine_missing_from_release_is_informational_not_an_error() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let arch = "x86_64";
+    let id = "linux-x86_64-xpu-080";
+    engine_from_a_0_6_update(&paths.next_root, id, "xpu", "linux");
+    crate::engine_files::test_signing::write_list_on(
+        &paths.next_root,
+        id,
+        &test_engine_files(&paths.next_root, id),
+        "linux",
+        arch,
+    );
+    fs::write(paths.next_root.join("active-engine.txt"), id).unwrap();
+    let (_bytes, _file, mut config) = fixture();
+    config.backend = "cpu".into();
+    config.kind = "native".into();
+    assert_eq!(chosen_backend_for(&paths, &config, "linux", arch), "xpu");
+    let contract = ReleaseContract {
+        channel: "beta".into(),
+        backend: "cpu".into(),
+        kind: "native".into(),
+        protocol: PROTOCOL_VERSION,
+        engine_id: "linux-cpu-081".into(),
+        size: 100,
+        unpacked_size: 200,
+        sha256: "0".repeat(64),
+        parts: vec![],
+        statement_v2: String::new(),
+        statement_v2_signature: String::new(),
+        engine: None,
+        app_chunks: None,
+        app_packs: vec![],
+        mlx_component: None,
+    };
+    let feed = serde_json::json!({
+        "version": "0.8.1-beta",
+        "platforms": {
+            platform_key("linux", arch, "cpu", "native"): {
+                "localsr": serde_json::to_value(&contract).unwrap()
+            }
+        }
+    });
+    let resolved = resolve_update_engine_outcome_on(
+        &feed,
+        &config,
+        &contract,
+        "beta",
+        "0.8.1-beta",
+        "0.8.0-beta",
+        &paths,
+        "linux",
+        arch,
+    )
+    .unwrap();
+    assert!(resolved.is_none());
+
+    let mut status = UpdateStatus {
+        configured: true,
+        channel: "beta".into(),
+        target: "linux-x86_64-xpu-native".into(),
+        stage: "checking".into(),
+        version: "0.8.1-beta".into(),
+        ..Default::default()
+    };
+    show_edition_not_ready(&mut status);
+    assert_eq!(status.stage, "unavailable");
+    assert!(status.version.is_empty());
+    assert_eq!(status.message, EDITION_NOT_READY_MESSAGE);
+}
+
+#[test]
+fn macos_fallback_install_refuses_when_bundle_parent_is_not_writable() {
+    use crate::macos_bundle_installer::BundleSwapEligibility;
+    use crate::native_strings::NativeStrings;
+
+    let default_strings = NativeStrings::default();
+    assert_eq!(
+        macos_fallback_install_decision(
+            &BundleSwapEligibility::ParentNotWritable,
+            &default_strings,
+        ),
+        MacosFallbackInstallDecision::RefuseAdminRequired(
+            "An administrator must install this update from the download page.".to_owned()
+        )
+    );
+
+    let de_strings = NativeStrings::from_pairs(&[(
+        MACOS_ADMIN_UPDATE_REQUIRED_KEY,
+        "Ein Administrator muss dieses Update über die Download-Seite installieren.",
+    )]);
+    assert_eq!(
+        macos_fallback_install_decision(&BundleSwapEligibility::ParentNotWritable, &de_strings),
+        MacosFallbackInstallDecision::RefuseAdminRequired(
+            "Ein Administrator muss dieses Update über die Download-Seite installieren.".to_owned()
+        )
+    );
+
+    assert_eq!(
+        macos_fallback_install_decision(
+            &BundleSwapEligibility::Eligible(PathBuf::from("/Users/me/Applications/LocalSR.app")),
+            &default_strings,
+        ),
+        MacosFallbackInstallDecision::AllowPluginInstall
+    );
+    assert_eq!(
+        macos_fallback_install_decision(
+            &BundleSwapEligibility::NotReplaceable("not a bundle".to_owned()),
+            &default_strings,
+        ),
+        MacosFallbackInstallDecision::AllowPluginInstall
+    );
+
+    #[cfg(unix)]
+    {
+        use crate::macos_bundle_installer::check_delta_swap_bundle;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ro_parent = dir.path().join("ro-apps");
+        let ro_exe = ro_parent.join("LocalSR.app/Contents/MacOS/localsr-next");
+        fs::create_dir_all(ro_exe.parent().unwrap()).unwrap();
+        fs::write(&ro_exe, b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o555)).unwrap();
+        let eligibility = check_delta_swap_bundle(&ro_exe);
+        fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o755)).unwrap();
+        if unsafe { libc::geteuid() } != 0 {
+            assert_eq!(eligibility, BundleSwapEligibility::ParentNotWritable);
+            assert_eq!(
+                macos_fallback_install_decision(&eligibility, &default_strings),
+                MacosFallbackInstallDecision::RefuseAdminRequired(
+                    "An administrator must install this update from the download page.".to_owned()
+                )
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn macos_fallback_install_sees_through_a_linked_install_folder() {
+    // The running app's path is resolved first, so an install folder reached through a
+    // symlink is judged by the real folder: a read-only one is still refused, never handed
+    // to the plugin's administrator prompt as "not replaceable".
+    use crate::macos_bundle_installer::{check_delta_swap_bundle, BundleSwapEligibility};
+    use crate::native_strings::NativeStrings;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real-apps");
+    let exe = real.join("LocalSR.app/Contents/MacOS/localsr-next");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, b"#!/bin/sh\n").unwrap();
+    let linked = dir.path().join("linked-apps");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let through_link = linked.join("LocalSR.app/Contents/MacOS/localsr-next");
+
+    assert!(matches!(
+        check_delta_swap_bundle(&through_link),
+        BundleSwapEligibility::Eligible(_)
+    ));
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o555)).unwrap();
+    let eligibility = check_delta_swap_bundle(&through_link);
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).unwrap();
+    if unsafe { libc::geteuid() } != 0 {
+        assert_eq!(eligibility, BundleSwapEligibility::ParentNotWritable);
+        assert!(matches!(
+            macos_fallback_install_decision(&eligibility, &NativeStrings::default()),
+            MacosFallbackInstallDecision::RefuseAdminRequired(_)
+        ));
+    }
+}
+
+#[test]
+fn l3_intel_mac_feed_key_isolation_edition_not_ready_and_app_archive_engine_source() {
+    assert_eq!(
+        platform_key("macos", "x86_64", "cpu", "native"),
+        "darwin-x86_64-cpu-native"
+    );
+    assert_eq!(
+        platform_key("macos", "aarch64", "mps", "native"),
+        "darwin-aarch64-mps-native"
+    );
+
+    let (_bytes, _file, mut config) = fixture();
+    config.backend = "cpu".into();
+    config.kind = "native".into();
+    assert_eq!(
+        engine_source_with_delta("macos", &config, "cpu", false, true, false),
+        EngineSource::AppArchive
+    );
+
+    // A release containing only Apple silicon (darwin-aarch64-mps-native) must report
+    // EditionNotReady rather than picking the arm64 entry or reporting unreachable.
+    let body = serde_json::json!({
+        "version": "99.0.0-beta",
+        "notes": "Arm64-only release before Intel Labs is attached",
+        "platforms": {
+            "darwin-aarch64-mps-native": {
+                "url": "https://example.invalid/LocalSR-v99.0.0-beta-macOS-arm64.app.tar.gz",
+                "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduCg=="
+            }
+        }
+    })
+    .to_string();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut request = [0u8; 2048];
+        let _ = socket.read(&mut request);
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        socket.write_all(response.as_bytes()).unwrap();
+    });
+
+    config.feed = format!("http://{addr}");
+    let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
+    ctx.config_mut().plugins.0.insert(
+        "updater".into(),
+        serde_json::json!({
+            "pubkey": config.public_key,
+            "endpoints": [],
+        }),
+    );
+    let app = tauri::test::mock_builder()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .build(ctx)
+        .unwrap();
+    let endpoints = config.feed_urls("beta").unwrap();
+    let outcome = tauri::async_runtime::block_on(check_feed_endpoints(
+        app.handle(),
+        &config,
+        &endpoints,
+        #[cfg(target_os = "windows")]
+        None,
+        #[cfg(target_os = "windows")]
+        "",
+    ));
+    server.join().unwrap();
+    match outcome {
+        Ok(FeedCheckOutcome::EditionNotReady) => {}
+        Ok(FeedCheckOutcome::Checked(Some(update))) => {
+            panic!("expected EditionNotReady, got update {}", update.version);
+        }
+        Ok(FeedCheckOutcome::Checked(None)) => {
+            panic!("expected EditionNotReady, got up-to-date None");
+        }
+        Err(error) => {
+            panic!("expected EditionNotReady, got error: {error}");
+        }
+    }
+}
+
+#[test]
+fn a_chosen_channel_is_saved_without_a_check() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(root.path())).unwrap();
+    assert_eq!(channel(&state), "beta");
+    set_update_channel_checked(&state, "stable").unwrap();
+    assert_eq!(channel(&state), "stable");
+    // A second state over the same folder is the next launch.
+    let next_launch = AppState::from_paths(crate::paths::AppPaths::under(root.path())).unwrap();
+    assert_eq!(channel(&next_launch), "stable");
+    set_update_channel_checked(&state, "beta").unwrap();
+    assert_eq!(channel(&state), "beta");
+
+    assert!(set_update_channel_checked(&state, "nightly").is_err());
+    assert_eq!(channel(&state), "beta");
+
+    *lock(&state.updates.staged).unwrap() = Some(StagedUpdate {
+        directory: root.path().join("downloads"),
+        version: "0.9.0".into(),
+        target: "test".into(),
+        artifact: StagedArtifact::FullArchive,
+    });
+    let refused = set_update_channel_checked(&state, "stable").unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "Discard the downloaded update before changing channels"
+    );
+    assert_eq!(channel(&state), "beta");
 }

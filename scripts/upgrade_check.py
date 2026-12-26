@@ -32,10 +32,12 @@ import io
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -48,6 +50,7 @@ from release_targets import (
     expected_update_identity,
     protocol_version,
     target,
+    target_tier,
     update_files,
     version,
 )
@@ -71,6 +74,10 @@ OLDER_RELEASES = (
     "v0.7.3-beta",
     "v0.7.4-beta",
 )
+# CUDA downloads (Windows and Linux) of releases before v0.7.0-beta were withdrawn from
+# GitHub Releases because they contained NVIDIA profiling libraries that may not be
+# redistributed. Releases from v0.7.0-beta onward carry clean CUDA assets.
+CUDA_MIN_RELEASE = "v0.7.0-beta"
 NEW_HOST_TEST = (
     "updates::tests::"
     "upgrade_check_the_new_host_records_and_starts_the_engine_an_older_updater_installed"
@@ -146,6 +153,8 @@ def _ensure_engine_chunks_binary(cargo_target: Path) -> Path:
             "--manifest-path",
             str(ROOT / "desktop/src-tauri/Cargo.toml"),
             "--release",
+            "--features",
+            "release-tools",
             "--bin",
             "engine-chunks",
         ],
@@ -375,6 +384,102 @@ def _inject_probe(source: Path, probe_file: Path) -> None:
     (dist / "index.html").write_text("<!doctype html><title>probe</title>\n")
 
 
+def _probe_cache_path(probe_cache: Path, tag: str, kind: str, probe_file: Path) -> Path:
+    host_os, host_arch = _current_host_os_arch()
+    probe_hash = hashlib.sha256(probe_file.read_bytes()).hexdigest()[:12]
+    suffix = ".exe" if sys.platform == "win32" else ""
+    safe_tag = re.sub(r"[^A-Za-z0-9._-]", "_", tag)
+    return probe_cache / f"{safe_tag}-{kind}-{host_os}-{host_arch}-{probe_hash}{suffix}"
+
+
+def _extract_test_executable(cargo_json_output: str) -> Path:
+    executable: Path | None = None
+    for line in cargo_json_output.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if message.get("reason") != "compiler-artifact":
+            continue
+        target_info = message.get("target") or {}
+        profile = message.get("profile") or {}
+        exe = message.get("executable")
+        if (
+            isinstance(exe, str)
+            and exe
+            and profile.get("test") is True
+            and "lib" in (target_info.get("kind") or [])
+        ):
+            executable = Path(exe)
+    if executable is None:
+        raise RuntimeError("cargo test --no-run did not report a library test executable")
+    return executable
+
+
+def _ensure_probe_binary(
+    tag: str,
+    kind: str,
+    probe_file: Path,
+    work: Path,
+    cargo_target: Path,
+    probe_cache: Path,
+    *,
+    prune_cargo_target: bool = False,
+) -> Path:
+    cached = _probe_cache_path(probe_cache, tag, kind, probe_file)
+    if cached.is_file():
+        return cached
+    env = os.environ | {"CARGO_TARGET_DIR": str(cargo_target)}
+    if prune_cargo_target:
+        env["CARGO_INCREMENTAL"] = "0"
+    source = work / f"source-{tag}"
+    _checkout(tag, source)
+    try:
+        crate = source / "desktop" / "src-tauri"
+        _inject_probe(source, probe_file)
+        build_output = _run(
+            [
+                "cargo",
+                "test",
+                "--manifest-path",
+                str(crate / "Cargo.toml"),
+                "--lib",
+                "--no-run",
+                "--message-format=json",
+            ],
+            env=env,
+        )
+        built = _extract_test_executable(build_output)
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        staged = cached.with_name(f".{cached.name}.{os.getpid()}.tmp")
+        try:
+            shutil.copy2(built, staged)
+            os.replace(staged, cached)
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
+        host_os, host_arch = _current_host_os_arch()
+        safe_tag = re.sub(r"[^A-Za-z0-9._-]", "_", tag)
+        prefix = f"{safe_tag}-{kind}-{host_os}-{host_arch}-"
+        for sibling in cached.parent.iterdir():
+            if sibling != cached and sibling.name.startswith(prefix) and sibling.is_file():
+                sibling.unlink(missing_ok=True)
+        return cached
+    finally:
+        shutil.rmtree(source, ignore_errors=True)
+
+
+def _prune_old_cargo_target(cargo_target: Path) -> None:
+    """Remove per-tag debug artifacts from `cargo_target` between tags so disk usage stays bounded.
+
+    Leaves `cargo_target/release` (where `engine-chunks` may have been built) intact.
+    """
+    shutil.rmtree(cargo_target / "debug", ignore_errors=True)
+
+
 def check_from(
     tag: str,
     feed: Path,
@@ -385,17 +490,15 @@ def check_from(
     cargo_target: Path,
     *,
     run_new_host: bool = True,
+    probe_cache: Path | None = None,
+    prune_cargo_target: bool = False,
 ) -> list[str]:
     """Update from release `tag` with its own code; returns the problems found."""
-    source = work / f"source-{tag}"
     profile = work / f"from-{tag}"
-    shutil.rmtree(profile, ignore_errors=True)
-    next_root = profile / "LocalSR" / "next"
-    next_root.mkdir(parents=True)
-    _checkout(tag, source)
     try:
-        crate = source / "desktop" / "src-tauri"
-        _inject_probe(source, PROBE)
+        shutil.rmtree(profile, ignore_errors=True)
+        next_root = profile / "LocalSR" / "next"
+        next_root.mkdir(parents=True)
         env = os.environ | {
             "CARGO_TARGET_DIR": str(cargo_target),
             "LSR_PROBE_FEED": str(feed),
@@ -405,64 +508,94 @@ def check_from(
             "LSR_PROBE_NEXT_ROOT": str(next_root),
             "LSR_PROBE_FILES": str(files),
         }
+        if prune_cargo_target:
+            env["CARGO_INCREMENTAL"] = "0"
+        if probe_cache is not None:
+            try:
+                binary = _ensure_probe_binary(
+                    tag,
+                    "parts",
+                    PROBE,
+                    work,
+                    cargo_target,
+                    probe_cache,
+                    prune_cargo_target=prune_cargo_target,
+                )
+                output = _run(
+                    [str(binary), "upgrade_probe", "--nocapture", "--test-threads", "1"],
+                    env=env,
+                )
+            except RuntimeError as error:
+                failed = [line for line in str(error).splitlines() if "PROBE FAILED" in line]
+                return [f"{tag}'s updater: {failed[0] if failed else str(error)[-2000:]}"]
+            if "LSR_PROBE_WORKER=" not in output:
+                return [f"{tag}'s updater: the probe did not run (no LSR_PROBE_WORKER line)"]
+        else:
+            source = work / f"source-{tag}"
+            _checkout(tag, source)
+            try:
+                crate = source / "desktop" / "src-tauri"
+                _inject_probe(source, PROBE)
+                try:
+                    output = _run(
+                        [
+                            "cargo",
+                            "test",
+                            "--manifest-path",
+                            str(crate / "Cargo.toml"),
+                            "--lib",
+                            "upgrade_probe",
+                            "--",
+                            "--nocapture",
+                            "--test-threads",
+                            "1",
+                        ],
+                        env=env,
+                    )
+                except RuntimeError as error:
+                    failed = [line for line in str(error).splitlines() if "PROBE FAILED" in line]
+                    return [f"{tag}'s updater: {failed[0] if failed else str(error)[-2000:]}"]
+                if "LSR_PROBE_WORKER=" not in output:
+                    return [f"{tag}'s updater: the probe did not run (no LSR_PROBE_WORKER line)"]
+            finally:
+                shutil.rmtree(source, ignore_errors=True)
+        if not run_new_host:
+            return []
+        # This release's host, at its first start after that update.
         try:
             output = _run(
                 [
                     "cargo",
                     "test",
                     "--manifest-path",
-                    str(crate / "Cargo.toml"),
+                    str(ROOT / "desktop/src-tauri/Cargo.toml"),
                     "--lib",
-                    "upgrade_probe",
                     "--",
+                    "--ignored",
+                    "--exact",
+                    NEW_HOST_TEST,
                     "--nocapture",
-                    "--test-threads",
-                    "1",
                 ],
-                env=env,
+                env=os.environ
+                | {
+                    "LSR_PROBE_ROOT": str(profile),
+                    "LSR_PROBE_ENGINE_ID": contract["engine_id"],
+                    "LSR_PROBE_BACKEND": contract["backend"],
+                    # The new host fetches the engine's signed file list from the feed's files.
+                    "LSR_PROBE_FEED": str(feed),
+                    "LSR_PROBE_KEY": contract["feed_key"],
+                    "LSR_PROBE_PUBLIC_KEY": key.public_key,
+                    "LSR_PROBE_FILES": str(files),
+                },
             )
         except RuntimeError as error:
             failed = [line for line in str(error).splitlines() if "PROBE FAILED" in line]
-            return [f"{tag}'s updater: {failed[0] if failed else str(error)[-2000:]}"]
-        if "LSR_PROBE_WORKER=" not in output:
-            return [f"{tag}'s updater: the probe did not run (no LSR_PROBE_WORKER line)"]
-    finally:
-        shutil.rmtree(source, ignore_errors=True)
-    if not run_new_host:
+            return [f"new host after {tag}'s update: {failed[0] if failed else str(error)[-2000:]}"]
+        if "LSR_PROBE_HOST=" not in output:
+            return [f"new host after {tag}'s update: the check did not run"]
         return []
-    # This release's host, at its first start after that update.
-    try:
-        output = _run(
-            [
-                "cargo",
-                "test",
-                "--manifest-path",
-                str(ROOT / "desktop/src-tauri/Cargo.toml"),
-                "--lib",
-                "--",
-                "--ignored",
-                "--exact",
-                NEW_HOST_TEST,
-                "--nocapture",
-            ],
-            env=os.environ
-            | {
-                "LSR_PROBE_ROOT": str(profile),
-                "LSR_PROBE_ENGINE_ID": contract["engine_id"],
-                "LSR_PROBE_BACKEND": contract["backend"],
-                # The new host fetches the engine's signed file list from the feed's files.
-                "LSR_PROBE_FEED": str(feed),
-                "LSR_PROBE_KEY": contract["feed_key"],
-                "LSR_PROBE_PUBLIC_KEY": key.public_key,
-                "LSR_PROBE_FILES": str(files),
-            },
-        )
-    except RuntimeError as error:
-        failed = [line for line in str(error).splitlines() if "PROBE FAILED" in line]
-        return [f"new host after {tag}'s update: {failed[0] if failed else str(error)[-2000:]}"]
-    if "LSR_PROBE_HOST=" not in output:
-        return [f"new host after {tag}'s update: the check did not run"]
-    return []
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
 
 
 def seed_delta_install(
@@ -583,6 +716,8 @@ def fetch_release_seed(
     include_app: bool = False,
 ) -> tuple[Path, Path, Path | None]:
     """Download and unpack `tag`'s published engine (and optional macOS `.app`) into `dest`."""
+    if _cuda_assets_withdrawn(tag, target_id):
+        raise ValueError(f"{tag} ({target_id}): CUDA assets withdrawn before {CUDA_MIN_RELEASE}")
     entry = target(target_id)
     rel_version = tag.removeprefix("v")
     files = update_files(entry, rel_version)
@@ -619,6 +754,24 @@ def fetch_release_seed(
     return engine_dir, files_path, app_bundle
 
 
+def fetch_release_seed_if_present(
+    tag: str,
+    target_id: str,
+    dest: Path,
+    *,
+    include_app: bool = False,
+) -> tuple[Path, Path, Path | None] | None:
+    """Like `fetch_release_seed`, returning None on HTTP 404 for optional B-tier targets."""
+    entry = target(target_id)
+    try:
+        return fetch_release_seed(tag, target_id, dest, include_app=include_app)
+    except urllib.error.HTTPError as error:
+        if error.code == 404 and target_tier(entry) == "B":
+            shutil.rmtree(dest, ignore_errors=True)
+            return None
+        raise
+
+
 def check_delta_from(
     tag: str,
     target_id: str,
@@ -633,25 +786,22 @@ def check_delta_from(
     seed_files: Path | None = None,
     seed_app: Path | None = None,
     test_engine_delta: bool = False,
+    probe_cache: Path | None = None,
+    prune_cargo_target: bool = False,
 ) -> tuple[list[str], dict | None]:
     """Run `tag`'s delta updater against `feed` from a seeded install; return `(problems, metrics)`."""
     entry = target(target_id)
-    source = work / f"source-{tag}"
     profile = work / f"delta-from-{tag}"
-    next_root, old_engine_id, copied_app = seed_delta_install(
-        profile,
-        tag,
-        entry,
-        key,
-        seed_engine=seed_engine,
-        seed_files=seed_files,
-        seed_app=seed_app,
-    )
-    _checkout(tag, source)
-    metrics: dict | None = None
     try:
-        crate = source / "desktop" / "src-tauri"
-        _inject_probe(source, DELTA_PROBE)
+        next_root, old_engine_id, copied_app = seed_delta_install(
+            profile,
+            tag,
+            entry,
+            key,
+            seed_engine=seed_engine,
+            seed_files=seed_files,
+            seed_app=seed_app,
+        )
         env = os.environ | {
             "CARGO_TARGET_DIR": str(cargo_target),
             "LSR_PROBE_FEED": str(feed),
@@ -664,54 +814,92 @@ def check_delta_from(
             "LSR_PROBE_TARGET_OS": entry["platform"],
             "LSR_PROBE_TARGET_ARCH": UPDATE_ARCH[entry["architecture"]],
         }
+        if prune_cargo_target:
+            env["CARGO_INCREMENTAL"] = "0"
         if copied_app is not None:
             env["LSR_PROBE_APP_BUNDLE"] = str(copied_app)
         if test_engine_delta:
             env["LSR_PROBE_TEST_ENGINE_DELTA"] = "1"
-        try:
-            output = _run(
-                [
-                    "cargo",
-                    "test",
-                    "--manifest-path",
-                    str(crate / "Cargo.toml"),
-                    "--lib",
-                    "upgrade_delta_probe",
-                    "--",
-                    "--nocapture",
-                    "--test-threads",
-                    "1",
-                ],
-                env=env,
-            )
-        except RuntimeError as error:
-            failed = [line for line in str(error).splitlines() if "PROBE FAILED" in line]
-            return [f"{tag}'s delta updater: {failed[0] if failed else str(error)[-2000:]}"], None
-        marker = "LSR_DELTA_PROBE_RESULT="
-        lines = [line for line in output.splitlines() if marker in line]
-        if not lines:
-            return [f"{tag}'s delta updater: missing {marker} output"], None
-        metrics = json.loads(lines[-1].split(marker, 1)[1])
+        metrics: dict | None = None
+        if probe_cache is not None:
+            try:
+                binary = _ensure_probe_binary(
+                    tag,
+                    "delta",
+                    DELTA_PROBE,
+                    work,
+                    cargo_target,
+                    probe_cache,
+                    prune_cargo_target=prune_cargo_target,
+                )
+                output = _run(
+                    [str(binary), "upgrade_delta_probe", "--nocapture", "--test-threads", "1"],
+                    env=env,
+                )
+            except RuntimeError as error:
+                failed = [line for line in str(error).splitlines() if "PROBE FAILED" in line]
+                return [
+                    f"{tag}'s delta updater: {failed[0] if failed else str(error)[-2000:]}"
+                ], None
+            marker = "LSR_DELTA_PROBE_RESULT="
+            lines = [line for line in output.splitlines() if marker in line]
+            if not lines:
+                return [f"{tag}'s delta updater: missing {marker} output"], None
+            metrics = json.loads(lines[-1].split(marker, 1)[1])
+        else:
+            source = work / f"source-{tag}"
+            _checkout(tag, source)
+            try:
+                crate = source / "desktop" / "src-tauri"
+                _inject_probe(source, DELTA_PROBE)
+                try:
+                    output = _run(
+                        [
+                            "cargo",
+                            "test",
+                            "--manifest-path",
+                            str(crate / "Cargo.toml"),
+                            "--lib",
+                            "upgrade_delta_probe",
+                            "--",
+                            "--nocapture",
+                            "--test-threads",
+                            "1",
+                        ],
+                        env=env,
+                    )
+                except RuntimeError as error:
+                    failed = [line for line in str(error).splitlines() if "PROBE FAILED" in line]
+                    return [
+                        f"{tag}'s delta updater: {failed[0] if failed else str(error)[-2000:]}"
+                    ], None
+                marker = "LSR_DELTA_PROBE_RESULT="
+                lines = [line for line in output.splitlines() if marker in line]
+                if not lines:
+                    return [f"{tag}'s delta updater: missing {marker} output"], None
+                metrics = json.loads(lines[-1].split(marker, 1)[1])
+            finally:
+                shutil.rmtree(source, ignore_errors=True)
+        problems: list[str] = []
+        for section_key in ("engine_delta", "app_delta"):
+            section = metrics.get(section_key)
+            if not isinstance(section, dict):
+                continue
+            if section.get("full_archive_requests", 1) != 0:
+                problems.append(f"{tag} {section_key}: downloaded full archive")
+            if section.get("bytes_downloaded", 0) >= section.get("full_archive_size", 0):
+                problems.append(
+                    f"{tag} {section_key}: downloaded {section.get('bytes_downloaded')} >= full {section.get('full_archive_size')}"
+                )
+            if section.get("chunks_reused", 0) <= 0:
+                problems.append(f"{tag} {section_key}: reused 0 chunks")
+            if section.get("verified") is not True:
+                problems.append(f"{tag} {section_key}: result did not verify")
+        if "engine_delta" not in metrics and "app_delta" not in metrics:
+            problems.append(f"{tag}'s delta updater: neither engine_delta nor app_delta ran")
+        return problems, metrics
     finally:
-        shutil.rmtree(source, ignore_errors=True)
-    problems: list[str] = []
-    for section_key in ("engine_delta", "app_delta"):
-        section = metrics.get(section_key)
-        if not isinstance(section, dict):
-            continue
-        if section.get("full_archive_requests", 1) != 0:
-            problems.append(f"{tag} {section_key}: downloaded full archive")
-        if section.get("bytes_downloaded", 0) >= section.get("full_archive_size", 0):
-            problems.append(
-                f"{tag} {section_key}: downloaded {section.get('bytes_downloaded')} >= full {section.get('full_archive_size')}"
-            )
-        if section.get("chunks_reused", 0) <= 0:
-            problems.append(f"{tag} {section_key}: reused 0 chunks")
-        if section.get("verified") is not True:
-            problems.append(f"{tag} {section_key}: result did not verify")
-    if "engine_delta" not in metrics and "app_delta" not in metrics:
-        problems.append(f"{tag}'s delta updater: neither engine_delta nor app_delta ran")
-    return problems, metrics
+        shutil.rmtree(profile, ignore_errors=True)
 
 
 def _older(tag: str, candidate: str) -> bool:
@@ -726,6 +914,21 @@ def _older(tag: str, candidate: str) -> bool:
 
 def _has_chunks(tag: str) -> bool:
     return not _older(tag, "0.7.0-beta")
+
+
+def _is_cuda_target(target_id: str) -> bool:
+    return target(target_id)["update"]["backend"] == "cuda"
+
+
+def _cuda_assets_withdrawn(tag: str, target_id: str) -> bool:
+    return _is_cuda_target(target_id) and _older(tag, CUDA_MIN_RELEASE)
+
+
+def older_releases_for(
+    target_id: str, releases: tuple[str, ...] | list[str] = OLDER_RELEASES
+) -> tuple[str, ...]:
+    """Older releases to check for `target_id` (excludes withdrawn pre-0.7 CUDA releases)."""
+    return tuple(tag for tag in releases if not _cuda_assets_withdrawn(tag, target_id))
 
 
 def _format_delta_summary(metrics: dict) -> list[str]:
@@ -765,6 +968,11 @@ def main() -> int:
     parser.add_argument("--from", dest="tags", action="append", help="Older release tag")
     parser.add_argument("--work", type=Path, default=ROOT / "build" / "upgrade-check")
     parser.add_argument("--cargo-target", type=Path, help="Target folder for the old builds")
+    parser.add_argument(
+        "--probe-cache",
+        type=Path,
+        help="Cache directory for compiled older-release probe binaries",
+    )
     parser.add_argument(
         "--as-in-0.5.2",
         dest="as_in_052",
@@ -815,11 +1023,17 @@ def main() -> int:
         "--candidate-engine-id",
         help="Override candidate engine_id (for synthetic candidate runs)",
     )
+    parser.add_argument(
+        "--prune-cargo-target",
+        action="store_true",
+        help="Prune old-host debug build artifacts from --cargo-target between tags",
+    )
     args = parser.parse_args()
     release_version = args.version or version()
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     cargo_target = (args.cargo_target or work / "cargo-target").resolve()
+    probe_cache = args.probe_cache.resolve() if args.probe_cache else None
     if args.payload is not None and args.payload.is_dir():
         names = update_files(target(args.target), release_version)
         args.payload = args.payload / names["engine_manifest"]
@@ -846,80 +1060,100 @@ def main() -> int:
         if not _older(tag, release_version):
             print(f"skip update {tag} -> {release_version}: not an older release")
             continue
-        if args.skip_parts_check:
-            pass
-        elif not native_host:
-            message = (
-                f"skip update {tag} -> {release_version} ({args.target}): "
-                f"cross-os host ({host_os}/{host_arch}); parts probe requires native host"
-            )
-            print(message)
-            # CI always runs each target on its own OS: a skip there means the host
-            # detection broke, and the older-release check would silently vanish.
-            if os.environ.get("CI"):
-                problems.append(message)
-        else:
-            found = check_from(
-                tag,
-                feed,
-                files,
-                contract,
-                key,
-                work,
-                cargo_target,
-                run_new_host=native_host,
-            )
+        if _cuda_assets_withdrawn(tag, args.target):
             print(
-                f"{'FAIL' if found else 'ok  '} update {tag} -> {release_version} ({args.target})"
+                f"update {tag} -> {release_version} ({args.target}): skipped: CUDA assets withdrawn"
             )
-            for problem in found:
-                print(f"     {problem}")
-            problems += found
-        if (
-            _has_chunks(tag)
-            and not args.no_delta
-            and not args.as_in_052
-            and (args.delta_seed_engine is not None or args.fetch_delta_seed)
-        ):
-            seed_engine = args.delta_seed_engine
-            seed_files = args.delta_seed_files
-            seed_app = args.delta_seed_app
-            fetched_dir: Path | None = None
-            if seed_engine is None:
-                fetched_dir = work / f"fetched-seed-{tag}"
-                include_app = bool(args.app_archive and entry["platform"] == "macos")
-                seed_engine, seed_files, fetched_app = fetch_release_seed(
-                    tag, args.target, fetched_dir, include_app=include_app
+            continue
+        try:
+            if args.skip_parts_check:
+                pass
+            elif not native_host:
+                message = (
+                    f"skip update {tag} -> {release_version} ({args.target}): "
+                    f"cross-os host ({host_os}/{host_arch}); parts probe requires native host"
                 )
-                if seed_app is None:
-                    seed_app = fetched_app
-            try:
-                delta_found, metrics = check_delta_from(
+                print(message)
+                # CI always runs each target on its own OS: a skip there means the host
+                # detection broke, and the older-release check would silently vanish.
+                if os.environ.get("CI"):
+                    problems.append(message)
+            else:
+                found = check_from(
                     tag,
-                    args.target,
                     feed,
                     files,
                     contract,
                     key,
                     work,
                     cargo_target,
-                    seed_engine=seed_engine,
-                    seed_files=seed_files,
-                    seed_app=seed_app,
-                    test_engine_delta=args.test_engine_delta,
+                    run_new_host=native_host,
+                    probe_cache=probe_cache,
+                    prune_cargo_target=args.prune_cargo_target,
                 )
-            finally:
-                if fetched_dir is not None:
-                    shutil.rmtree(fetched_dir, ignore_errors=True)
-            print(
-                f"{'FAIL' if delta_found else 'ok  '} delta  {tag} -> {release_version} ({args.target})"
-            )
-            if metrics is not None:
-                for line in _format_delta_summary(metrics):
-                    print(line)
-            for problem in delta_found:
-                print(f"     {problem}")
-            problems += delta_found
+                print(
+                    f"{'FAIL' if found else 'ok  '} update {tag} -> {release_version} ({args.target})"
+                )
+                for problem in found:
+                    print(f"     {problem}")
+                problems += found
+            if (
+                _has_chunks(tag)
+                and not args.no_delta
+                and not args.as_in_052
+                and (args.delta_seed_engine is not None or args.fetch_delta_seed)
+            ):
+                seed_engine = args.delta_seed_engine
+                seed_files = args.delta_seed_files
+                seed_app = args.delta_seed_app
+                fetched_dir: Path | None = None
+                if seed_engine is None:
+                    fetched_dir = work / f"fetched-seed-{tag}"
+                    include_app = bool(args.app_archive and entry["platform"] == "macos")
+                    fetched = fetch_release_seed_if_present(
+                        tag, args.target, fetched_dir, include_app=include_app
+                    )
+                    if fetched is None:
+                        print(
+                            f"skip delta  {tag} -> {release_version} ({args.target}): "
+                            f"B-tier target was not published in {tag}"
+                        )
+                        continue
+                    seed_engine, seed_files, fetched_app = fetched
+                    if seed_app is None:
+                        seed_app = fetched_app
+                try:
+                    delta_found, metrics = check_delta_from(
+                        tag,
+                        args.target,
+                        feed,
+                        files,
+                        contract,
+                        key,
+                        work,
+                        cargo_target,
+                        seed_engine=seed_engine,
+                        seed_files=seed_files,
+                        seed_app=seed_app,
+                        test_engine_delta=args.test_engine_delta,
+                        probe_cache=probe_cache,
+                        prune_cargo_target=args.prune_cargo_target,
+                    )
+                finally:
+                    if fetched_dir is not None:
+                        shutil.rmtree(fetched_dir, ignore_errors=True)
+                print(
+                    f"{'FAIL' if delta_found else 'ok  '} delta  {tag} -> {release_version} ({args.target})"
+                )
+                if metrics is not None:
+                    for line in _format_delta_summary(metrics):
+                        print(line)
+                for problem in delta_found:
+                    print(f"     {problem}")
+                problems += delta_found
+        finally:
+            if args.prune_cargo_target:
+                _prune_old_cargo_target(cargo_target)
     return 1 if problems else 0
 
 

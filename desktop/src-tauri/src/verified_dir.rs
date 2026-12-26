@@ -45,7 +45,12 @@ pub struct VerifiedDirHandle {
 impl VerifiedDirHandle {
     /// Open an existing local directory without following symlinks or reparse points.
     pub fn open_existing(path: &Path) -> io::Result<Self> {
-        walk_dir(path, false, 0o755)
+        walk_dir(path, false, 0o755, false)
+    }
+
+    /// Open an existing directory with the listing access needed by `sweep_children`.
+    pub fn open_existing_for_sweep(path: &Path) -> io::Result<Self> {
+        walk_dir(path, false, 0o755, true)
     }
 
     /// Open or create a local directory component-by-component without following symlinks or
@@ -53,12 +58,12 @@ impl VerifiedDirHandle {
     /// any missing descendants.
     #[cfg(all(test, unix))]
     pub fn open_or_create(path: &Path) -> io::Result<Self> {
-        walk_dir(path, true, 0o755)
+        walk_dir(path, true, 0o755, false)
     }
 
     /// Open or create a private (`0o700` on Unix) directory without following links.
     pub fn open_or_create_private(path: &Path) -> io::Result<Self> {
-        walk_dir(path, true, 0o700)
+        walk_dir(path, true, 0o700, false)
     }
 
     /// Walk the longest existing non-symlink prefix of `path` without creating any directories,
@@ -402,6 +407,34 @@ impl VerifiedDirHandle {
         }
     }
 
+    /// Rename a file created in this private directory, without reopening the directory by path.
+    pub fn rename_child_file(&self, from: &str, file: &File, to: &str) -> io::Result<()> {
+        check_single_component(from)?;
+        check_single_component(to)?;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            use std::ffi::CString;
+            use std::os::fd::AsRawFd;
+            let _ = file;
+            let from = CString::new(from).expect("validated child name");
+            let to = CString::new(to).expect("validated child name");
+            let fd = self.dir_fd.as_raw_fd();
+            if unsafe { libc::renameat(fd, from.as_ptr(), fd, to.as_ptr()) } != 0 {
+                return Err(Error::last_os_error());
+            }
+            Ok(())
+        }
+        #[cfg(windows)]
+        {
+            win::rename_open_file(&self.dir_handle, file, to)
+        }
+        #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
+        {
+            let _ = file;
+            fs::rename(self.path.join(from), self.path.join(to))
+        }
+    }
+
     /// Verify that direct child `name` inside `self` is STILL a plain single-link regular file
     /// with identity `expected_id`, without following symlinks or reparse points.
     pub fn verify_child_regular_file(
@@ -472,6 +505,21 @@ impl VerifiedDirHandle {
         name: &str,
         require_owner: bool,
     ) -> io::Result<(File, FileIdentity, fs::Metadata)> {
+        self.open_file_ro(name, require_owner, true)
+    }
+
+    /// Read a user-selected regular file through its verified parent, allowing hard links.
+    pub fn open_media_file_ro(&self, name: &str) -> io::Result<File> {
+        self.open_file_ro(name, false, false)
+            .map(|(file, _, _)| file)
+    }
+
+    fn open_file_ro(
+        &self,
+        name: &str,
+        require_owner: bool,
+        single_link: bool,
+    ) -> io::Result<(File, FileIdentity, fs::Metadata)> {
         check_single_component(name)?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
@@ -493,10 +541,10 @@ impl VerifiedDirHandle {
             // SAFETY: `fd` was just opened by `openat`.
             let file = unsafe { File::from_raw_fd(fd) };
             let meta = file.metadata()?;
-            if !meta.file_type().is_file() || meta.nlink() != 1 {
+            if !meta.file_type().is_file() || (single_link && meta.nlink() != 1) {
                 return Err(Error::new(
                     ErrorKind::InvalidInput,
-                    "entry is not a plain single-link regular file",
+                    "entry is not a plain regular file with the required link count",
                 ));
             }
             if require_owner {
@@ -522,11 +570,11 @@ impl VerifiedDirHandle {
         #[cfg(windows)]
         {
             let _ = require_owner;
-            win::open_relative_plain_file_ro(&self.dir_handle, name)
+            win::open_relative_plain_file_ro(&self.dir_handle, name, single_link)
         }
         #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
         {
-            let _ = require_owner;
+            let _ = (require_owner, single_link);
             let file = File::open(self.path.join(name))?;
             let meta = file.metadata()?;
             let identity = file_identity_of_file(&file)?;
@@ -708,6 +756,34 @@ impl VerifiedDirHandle {
         }
     }
 
+    /// Remove direct children that are not kept, using this directory for both listing and
+    /// removal. Open the directory with `open_existing_for_sweep`. Descendants are opened
+    /// without following links.
+    pub fn sweep_children(&self, keep: &dyn Fn(&std::ffi::OsStr) -> bool) -> io::Result<()> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            unix_sweep_dir_fd(&self.dir_fd, keep)
+        }
+        #[cfg(windows)]
+        {
+            win::sweep_relative_dir_handle(&self.dir_handle, keep)
+        }
+        #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
+        {
+            for entry in fs::read_dir(&self.path)? {
+                let entry = entry?;
+                if !keep(&entry.file_name()) {
+                    if entry.file_type()?.is_dir() {
+                        fs::remove_dir_all(entry.path())?;
+                    } else {
+                        fs::remove_file(entry.path())?;
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
     /// On Unix, verify that this directory is owned by the current user and inaccessible to
     /// group/others (`mode & 0o077 == 0`). On Windows, returns `Ok(())` (profile dir is user-owned).
     pub fn verify_private_owner(&self) -> io::Result<()> {
@@ -741,7 +817,15 @@ impl VerifiedDirHandle {
 /// open across the whole cleanup. Never traverses symlinks.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn unix_empty_dir_fd(dir_fd: &std::os::fd::OwnedFd) -> io::Result<()> {
-    use std::ffi::CStr;
+    unix_sweep_dir_fd(dir_fd, &|_| false)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn unix_sweep_dir_fd(
+    dir_fd: &std::os::fd::OwnedFd,
+    keep: &dyn Fn(&std::ffi::OsStr) -> bool,
+) -> io::Result<()> {
+    use std::ffi::{CStr, OsStr};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     struct DirGuard(*mut libc::DIR);
@@ -755,7 +839,15 @@ fn unix_empty_dir_fd(dir_fd: &std::os::fd::OwnedFd) -> io::Result<()> {
         }
     }
 
-    let raw_fd = unsafe { libc::dup(dir_fd.as_raw_fd()) };
+    use std::os::unix::ffi::OsStrExt;
+
+    let raw_fd = unsafe {
+        libc::openat(
+            dir_fd.as_raw_fd(),
+            c".".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
     if raw_fd < 0 {
         return Err(Error::last_os_error());
     }
@@ -775,7 +867,10 @@ fn unix_empty_dir_fd(dir_fd: &std::os::fd::OwnedFd) -> io::Result<()> {
             break;
         }
         let c_name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
-        if c_name.to_bytes() == b"." || c_name.to_bytes() == b".." {
+        if c_name.to_bytes() == b"."
+            || c_name.to_bytes() == b".."
+            || keep(OsStr::from_bytes(c_name.to_bytes()))
+        {
             continue;
         }
         names.push(c_name.to_owned());
@@ -896,13 +991,15 @@ pub fn regular_file_identity(path: &Path) -> io::Result<FileIdentity> {
     file_identity_of_file(&file)
 }
 
+/// A backslash separates path parts only on Windows; on Linux and macOS it is an ordinary
+/// character a file name may hold (A2-03), so only Windows refuses it here.
 fn check_single_component(name: &str) -> io::Result<()> {
     if name.is_empty()
         || name == "."
         || name == ".."
         || name.contains('\0')
         || name.contains('/')
-        || name.contains('\\')
+        || (cfg!(windows) && name.contains('\\'))
     {
         return Err(Error::new(
             ErrorKind::InvalidInput,
@@ -950,7 +1047,12 @@ fn unix_identity_of_fd(fd: libc::c_int) -> io::Result<FileIdentity> {
     })
 }
 
-fn walk_dir(raw_path: &Path, create_missing: bool, mode: u32) -> io::Result<VerifiedDirHandle> {
+fn walk_dir(
+    raw_path: &Path,
+    create_missing: bool,
+    mode: u32,
+    _list_final: bool,
+) -> io::Result<VerifiedDirHandle> {
     if !raw_path.is_absolute() || !grants::is_local_volume(raw_path) {
         return Err(Error::new(
             ErrorKind::InvalidInput,
@@ -1058,7 +1160,7 @@ fn walk_dir(raw_path: &Path, create_missing: bool, mode: u32) -> io::Result<Veri
     #[cfg(windows)]
     {
         let _ = mode;
-        win::windows_walk_dir(&path, create_missing)
+        win::windows_walk_dir(&path, create_missing, _list_final)
     }
 
     #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
@@ -1268,6 +1370,10 @@ mod win {
     }
 
     pub(super) fn windows_verify_plain_file(file: &File) -> io::Result<FileIdentity> {
+        verify_regular_file(file, true)
+    }
+
+    fn verify_regular_file(file: &File, single_link: bool) -> io::Result<FileIdentity> {
         let info = info_of(file)?;
         if (info.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
             || (info.dw_file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0
@@ -1277,7 +1383,7 @@ mod win {
                 "entry is a reparse point or directory",
             ));
         }
-        if info.n_number_of_links != 1 {
+        if single_link && info.n_number_of_links != 1 {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
                 "file has multiple hard links",
@@ -1395,20 +1501,27 @@ mod win {
         Ok(())
     }
 
-    pub(super) fn delete_open_handle(file: &File) -> io::Result<()> {
+    fn reopen_handle(file: &File, access: u32, flags: u32) -> io::Result<File> {
         let reopened = unsafe {
             ReOpenFile(
                 file.as_raw_handle(),
-                DELETE,
+                access,
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                0,
+                flags,
             )
         };
         if reopened.is_null() || reopened == (-1isize as *mut core::ffi::c_void) {
             return Err(Error::last_os_error());
         }
-        let del_file = unsafe { File::from_raw_handle(reopened as RawHandle) };
-        set_delete_on_close(&del_file)
+        Ok(unsafe { File::from_raw_handle(reopened as RawHandle) })
+    }
+
+    pub(super) fn delete_open_handle(file: &File) -> io::Result<()> {
+        set_delete_on_close(&reopen_handle(file, DELETE, 0)?)
+    }
+
+    pub(super) fn rename_open_file(parent: &File, file: &File, name: &str) -> io::Result<()> {
+        rename_relative_no_replace(&reopen_handle(file, DELETE, 0)?, parent, name)
     }
 
     pub(super) fn final_path_of_handle(file: &File) -> io::Result<PathBuf> {
@@ -1585,6 +1698,7 @@ mod win {
     pub(super) fn open_relative_plain_file_ro(
         parent: &File,
         name: &str,
+        single_link: bool,
     ) -> io::Result<(File, FileIdentity, fs::Metadata)> {
         let wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
         let file = nt_create_relative_wide(
@@ -1597,7 +1711,7 @@ mod win {
             FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_OPT | FILE_SYNCHRONOUS_IO_NONALERT,
         )
         .map_err(|s| ntstatus_to_io_error(s, "could not open relative file"))?;
-        let id = windows_verify_plain_file(&file)?;
+        let id = verify_regular_file(&file, single_link)?;
         let meta = file.metadata()?;
         Ok((file, id, meta))
     }
@@ -1641,7 +1755,12 @@ mod win {
         Ok((file, id, meta))
     }
 
-    fn empty_relative_dir_handle(dir: &File) -> io::Result<()> {
+    pub(super) fn sweep_relative_dir_handle(
+        dir: &File,
+        keep: &dyn Fn(&OsStr) -> bool,
+    ) -> io::Result<()> {
+        use std::os::windows::ffi::OsStringExt;
+
         let mut child_names: Vec<Vec<u16>> = Vec::new();
         let mut buf = vec![0u8; 64 * 1024];
         let mut restart = 1u8;
@@ -1676,13 +1795,13 @@ mod win {
                 ));
             }
             let mut offset = 0usize;
-            while offset + std::mem::size_of::<FileNamesInfoHeader>() <= buf.len() {
+            while offset + std::mem::size_of::<FileNamesInfoHeader>() <= io_status.information {
                 let hdr = unsafe {
                     std::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<FileNamesInfoHeader>())
                 };
                 let name_start = offset + std::mem::size_of::<FileNamesInfoHeader>();
                 let name_bytes = hdr.file_name_length as usize;
-                if name_start + name_bytes <= buf.len() && name_bytes % 2 == 0 {
+                if name_start + name_bytes <= io_status.information && name_bytes % 2 == 0 {
                     let count = name_bytes / 2;
                     let mut wide = Vec::with_capacity(count);
                     for idx in 0..count {
@@ -1691,7 +1810,7 @@ mod win {
                         wide.push(u16::from_le_bytes([lo, hi]));
                     }
                     let is_dot = wide == [b'.' as u16] || wide == [b'.' as u16, b'.' as u16];
-                    if !is_dot && !wide.is_empty() {
+                    if !is_dot && !wide.is_empty() && !keep(&OsString::from_wide(&wide)) {
                         child_names.push(wide);
                     }
                 }
@@ -1719,7 +1838,7 @@ mod win {
             let is_real_dir = (info.dw_file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0
                 && (info.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
             if is_real_dir {
-                empty_relative_dir_handle(&child)?;
+                sweep_relative_dir_handle(&child, &|_| false)?;
             }
             set_delete_on_close(&child)?;
         }
@@ -1751,17 +1870,19 @@ mod win {
                 ));
             }
         }
-        empty_relative_dir_handle(&child)?;
+        sweep_relative_dir_handle(&child, &|_| false)?;
         set_delete_on_close(&child)
     }
 
     pub(super) fn windows_walk_dir(
         path: &Path,
         create_missing: bool,
+        list_final: bool,
     ) -> io::Result<VerifiedDirHandle> {
         let mut built = PathBuf::new();
         let mut last_handle: Option<(File, FileIdentity)> = None;
-        for component in path.components() {
+        let mut components = path.components().peekable();
+        while let Some(component) = components.next() {
             match component {
                 Component::Prefix(prefix) => {
                     built.push(prefix.as_os_str());
@@ -1782,7 +1903,12 @@ mod win {
                         Error::new(ErrorKind::InvalidInput, "directory path has no root")
                     })?;
                     let wide: Vec<u16> = part.encode_wide().collect();
-                    let access = FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE;
+                    let mut access = FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE;
+                    // Request listing access on the pinned sweep root at the initial open.
+                    // ReOpenFile on the traversal-only directory handle can fail on Windows.
+                    if list_final && components.peek().is_none() {
+                        access |= FILE_LIST_DIRECTORY;
+                    }
                     let child = match nt_open_relative_dir_wide(parent, &wide, access, FILE_OPEN) {
                         Ok(dir) => dir,
                         Err(STATUS_OBJECT_NAME_NOT_FOUND) if create_missing => {
@@ -1823,6 +1949,27 @@ mod win {
 mod tests {
     use super::*;
     use std::io::{Seek, SeekFrom, Write};
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_is_an_ordinary_file_name_character_on_unix() {
+        // A2-03: `back\slash_like.png` is a legal Linux/macOS name.
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("back\\slash_like.png"), b"photo").unwrap();
+        let dir = VerifiedDirHandle::open_existing(root.path()).unwrap();
+        let mut file = dir.open_media_file_ro("back\\slash_like.png").unwrap();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
+        assert_eq!(bytes, b"photo");
+        assert!(check_single_component("a/b.png").is_err());
+        assert!(check_single_component("..").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_backslash_is_a_separator_on_windows() {
+        assert!(check_single_component("back\\slash.png").is_err());
+    }
 
     #[cfg(unix)]
     #[test]

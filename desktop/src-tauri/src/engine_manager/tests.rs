@@ -476,6 +476,7 @@ fn fixture_engine_files_from(
         engine: Some(engine_update.clone()),
         app_chunks: None,
         app_packs: Vec::new(),
+        mlx_component: None,
     };
     let config = UpdateConfig {
         public_key,
@@ -3339,9 +3340,7 @@ fn an_engine_in_a_moved_portable_folder_is_checked_again_against_its_signed_list
         .join(id)
         .join("engine")
         .join(worker_executable_name());
-    // The start hashes a code file again when its stamp changes; NTFS stamps writes with a
-    // clock that moves only every ~15 ms, and the copy kept the original's write time.
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    // The start hashes code files unconditionally, catching same-tick writes without sleeping.
     fs::write(&worker, b"enginf").unwrap();
     assert!(updates::full_verify_engine_files(&moved.next_root, id, &meta).is_err());
     assert_eq!(start(&moved), None);
@@ -3642,4 +3641,1411 @@ fn older_nvidia_snapshot_omits_cuda_offers_and_marks_no_compatible_engine() {
     assert!(snapshot.active_backend.is_empty());
     assert!(snapshot.active_engine_id.is_empty());
     assert!(snapshot.installed.iter().all(|engine| !engine.active));
+}
+
+fn build_test_mlx_component_archive(
+    entries: &[(&str, &[u8])],
+) -> (
+    Vec<u8>,
+    Vec<crate::engine_payload::InstalledEngineFile>,
+    u64,
+) {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut files = Vec::new();
+    let mut unpacked_bytes = 0u64;
+    {
+        let mut tar = tar::Builder::new(&mut encoder);
+        for (path, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, path, *data).unwrap();
+            unpacked_bytes += data.len() as u64;
+            files.push(crate::engine_payload::InstalledEngineFile {
+                path: (*path).to_owned(),
+                size: data.len() as u64,
+                sha256: sha256_hex(data),
+            });
+        }
+        tar.finish().unwrap();
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    (encoder.finish().unwrap(), files, unpacked_bytes)
+}
+
+#[test]
+fn mlx_component_manifest_verification_checks_signature_platform_and_required_files() {
+    let public_key = crate::engine_files::test_signing::public_key();
+    let (archive, files, unpacked_bytes) = build_test_mlx_component_archive(&[
+        ("mlx/core.cpython-311-darwin.so", b"core-so"),
+        ("mlx/lib/libmlx.dylib", b"libmlx-dylib"),
+        ("mlx/lib/mlx.metallib", b"MTLB-metallib"),
+    ]);
+    let manifest_json =
+        |component_id: &str,
+         os: &str,
+         arch: &str,
+         listed: &[crate::engine_payload::InstalledEngineFile]| {
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 1,
+                "component": "mlx",
+                "format": "tar.gz",
+                "version": "0.8.0-rc2",
+                "mlx_version": "0.32.4",
+                "python_abi": "cp311",
+                "os": os,
+                "arch": arch,
+                "protocol_version": PROTOCOL_VERSION,
+                "component_id": component_id,
+                "archive": {
+                    "filename": "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.tar.gz",
+                    "size": archive.len() as u64,
+                    "sha256": sha256_hex(&archive),
+                },
+                "file_count": listed.len() as u64,
+                "unpacked_bytes": listed.iter().map(|f| f.size).sum::<u64>(),
+                "files": listed,
+            }))
+            .unwrap()
+        };
+
+    let valid_bytes = manifest_json("mlx-0324-cp311-macos-aarch64", "macos", "aarch64", &files);
+    let valid_sig = crate::engine_files::test_signing::sign(&valid_bytes);
+    let verified =
+        verify_mlx_component_manifest(&valid_bytes, &valid_sig, &public_key, "macos", "aarch64")
+            .unwrap();
+    assert_eq!(
+        verified.manifest.component_id,
+        "mlx-0324-cp311-macos-aarch64"
+    );
+    assert_eq!(verified.manifest.unpacked_bytes, unpacked_bytes);
+
+    // Wrong key signature is refused.
+    let bad_sig = crate::engine_files::test_signing::sign_with_another_key(&valid_bytes);
+    assert!(
+        verify_mlx_component_manifest(&valid_bytes, &bad_sig, &public_key, "macos", "aarch64",)
+            .is_err()
+    );
+
+    // Wrong OS/arch is refused.
+    assert!(verify_mlx_component_manifest(
+        &valid_bytes,
+        &valid_sig,
+        &public_key,
+        "linux",
+        "x86_64",
+    )
+    .is_err());
+
+    // Path traversal component_id is refused.
+    let traversal = manifest_json("../escape", "macos", "aarch64", &files);
+    let traversal_sig = crate::engine_files::test_signing::sign(&traversal);
+    assert!(verify_mlx_component_manifest(
+        &traversal,
+        &traversal_sig,
+        &public_key,
+        "macos",
+        "aarch64",
+    )
+    .is_err());
+
+    // Missing required mlx.metallib is refused.
+    let without_metallib: Vec<_> = files
+        .iter()
+        .filter(|file| !file.path.ends_with("mlx.metallib"))
+        .cloned()
+        .collect();
+    let missing = manifest_json(
+        "mlx-missing-metallib",
+        "macos",
+        "aarch64",
+        &without_metallib,
+    );
+    let missing_sig = crate::engine_files::test_signing::sign(&missing);
+    assert!(
+        verify_mlx_component_manifest(&missing, &missing_sig, &public_key, "macos", "aarch64",)
+            .is_err()
+    );
+}
+
+#[test]
+fn mlx_component_install_isolates_path_and_reuses_offline() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.privacy_choice_made = true;
+    }
+    let public_key = crate::engine_files::test_signing::public_key();
+    let component_id = "mlx-0324-cp311-macos-aarch64-test";
+    let (archive_bytes, files, unpacked_bytes) = build_test_mlx_component_archive(&[
+        ("mlx/core.cpython-311-darwin.so", b"core-so-payload"),
+        ("mlx/lib/libmlx.dylib", b"libmlx-dylib-payload"),
+        ("mlx/lib/mlx.metallib", b"MTLB-metallib-payload"),
+        ("mlx/utils.py", b"VALUE = 1\n"),
+    ]);
+    let archive_name = "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.tar.gz";
+    let manifest_name = "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.mlx-component.json";
+    let manifest_bytes = serde_json::to_vec(&serde_json::json!({
+        "schema_version": 1,
+        "component": "mlx",
+        "format": "tar.gz",
+        "version": "0.8.0-rc2",
+        "mlx_version": "0.32.4",
+        "python_abi": "cp311",
+        "os": "macos",
+        "arch": "aarch64",
+        "protocol_version": PROTOCOL_VERSION,
+        "component_id": component_id,
+        "archive": {
+            "filename": archive_name,
+            "size": archive_bytes.len() as u64,
+            "sha256": sha256_hex(&archive_bytes),
+        },
+        "file_count": files.len() as u64,
+        "unpacked_bytes": unpacked_bytes,
+        "files": files,
+    }))
+    .unwrap();
+    let manifest_sig = crate::engine_files::test_signing::sign(&manifest_bytes);
+    let archive_sig = crate::engine_files::test_signing::sign(&archive_bytes);
+
+    let source_dir = tempfile::tempdir().unwrap();
+    fs::write(source_dir.path().join(manifest_name), &manifest_bytes).unwrap();
+    fs::write(
+        source_dir.path().join(format!("{manifest_name}.sig")),
+        &manifest_sig,
+    )
+    .unwrap();
+    fs::write(source_dir.path().join(archive_name), &archive_bytes).unwrap();
+    fs::write(
+        source_dir.path().join(format!("{archive_name}.sig")),
+        &archive_sig,
+    )
+    .unwrap();
+
+    let config = UpdateConfig {
+        public_key: public_key.clone(),
+        feed: "http://127.0.0.1:1/unreachable-offline.json".into(),
+        backend: "mps".into(),
+        engine_id: "macos-arm64-mps-test".into(),
+        kind: "native".into(),
+    };
+
+    // Install from verified local manifest + archive (isolated from engines/ and models/).
+    let installed_runtime = install_mlx_component_from_dir_for(
+        &state,
+        None,
+        &config,
+        &source_dir.path().join(manifest_name),
+        "macos",
+        "aarch64",
+    )
+    .unwrap();
+
+    let expected_runtime = paths
+        .next_root
+        .join("components")
+        .join("mlx")
+        .join(component_id)
+        .join("runtime");
+    assert_eq!(installed_runtime, expected_runtime);
+    assert!(expected_runtime.join("mlx/lib/libmlx.dylib").is_file());
+    assert!(expected_runtime.join("mlx/lib/mlx.metallib").is_file());
+    // Install path isolation: engines/ and models/ remain untouched.
+    assert!(!paths.next_root.join("engines").join(component_id).exists());
+    assert!(!paths.model_root.join(component_id).exists());
+    let listed_engines = list_installed_engines_for(&paths, &config, None, "macos", "aarch64");
+    assert!(listed_engines.iter().all(|item| item.id != component_id));
+
+    // Offline reuse: with an unreachable feed URL, resolving and ensuring MLX succeeds
+    // completely offline without any network call.
+    let reused =
+        resolve_installed_mlx_runtime_dir_for(&paths.next_root, &public_key, "macos", "aarch64");
+    assert_eq!(reused.as_deref(), Some(expected_runtime.as_path()));
+    let ensured = tauri::async_runtime::block_on(ensure_mlx_component_for(
+        &state,
+        None,
+        &config,
+        "0.8.0-rc2",
+        "macos",
+        "aarch64",
+    ))
+    .unwrap();
+    assert_eq!(ensured, expected_runtime);
+
+    // Tampering with an installed file (even same-size corruption) invalidates offline reuse.
+    fs::write(
+        expected_runtime.join("mlx/lib/libmlx.dylib"),
+        b"Xibmlx-dylib-payload",
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_installed_mlx_runtime_dir_for(&paths.next_root, &public_key, "macos", "aarch64"),
+        None
+    );
+
+    // Removal cleans up components/mlx cleanly without touching engines/ or models/.
+    remove_mlx_component_in(&state, None).unwrap();
+    assert!(!paths.next_root.join("components/mlx").exists());
+}
+
+#[test]
+fn mlx_component_online_download_verifies_and_isolates_from_engines() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.privacy_choice_made = true;
+    }
+    let public_key = crate::engine_files::test_signing::public_key();
+    let component_id = "mlx-0324-cp311-macos-aarch64-http";
+    let (archive_bytes, files, unpacked_bytes) = build_test_mlx_component_archive(&[
+        ("mlx/core.cpython-311-darwin.so", b"http-core-so"),
+        ("mlx/lib/libmlx.dylib", b"http-libmlx-dylib"),
+        ("mlx/lib/mlx.metallib", b"MTLB-http-metallib"),
+    ]);
+    let archive_name = "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.tar.gz";
+    let manifest_name = "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.mlx-component.json";
+    let manifest_bytes = serde_json::to_vec(&serde_json::json!({
+        "schema_version": 1,
+        "component": "mlx",
+        "format": "tar.gz",
+        "version": "0.8.0-rc2",
+        "mlx_version": "0.32.4",
+        "python_abi": "cp311",
+        "os": "macos",
+        "arch": "aarch64",
+        "protocol_version": PROTOCOL_VERSION,
+        "component_id": component_id,
+        "archive": {
+            "filename": archive_name,
+            "size": archive_bytes.len() as u64,
+            "sha256": sha256_hex(&archive_bytes),
+        },
+        "file_count": files.len() as u64,
+        "unpacked_bytes": unpacked_bytes,
+        "files": files,
+    }))
+    .unwrap();
+    let manifest_sig = crate::engine_files::test_signing::sign(&manifest_bytes);
+    let archive_sig = crate::engine_files::test_signing::sign(&archive_bytes);
+
+    let (base, _seen_ranges, server) = serve_with_ranges(
+        vec![
+            (manifest_name.to_owned(), manifest_bytes.clone()),
+            (archive_name.to_owned(), archive_bytes.clone()),
+        ],
+        2,
+    );
+
+    let config = UpdateConfig {
+        public_key: public_key.clone(),
+        feed: format!("{base}/beta.json"),
+        backend: "mps".into(),
+        engine_id: "macos-arm64-mps-test".into(),
+        kind: "native".into(),
+    };
+    *lock(&state.engines.mlx_catalog).unwrap() = Some(VerifiedMlxCatalogEntry {
+        component_id: component_id.into(),
+        version: "0.8.0-rc2".into(),
+        size: (manifest_bytes.len() + archive_bytes.len()) as u64,
+        component: MlxComponentUpdate {
+            id: component_id.into(),
+            manifest: DownloadFile {
+                name: manifest_name.into(),
+                url: format!("{base}/{manifest_name}"),
+                size: manifest_bytes.len() as u64,
+                sha256: sha256_hex(&manifest_bytes),
+                signature: manifest_sig,
+            },
+            archive: DownloadFile {
+                name: archive_name.into(),
+                url: format!("{base}/{archive_name}"),
+                size: archive_bytes.len() as u64,
+                sha256: sha256_hex(&archive_bytes),
+                signature: archive_sig,
+            },
+        },
+    });
+
+    let runtime_dir = tauri::async_runtime::block_on(install_mlx_component_for(
+        &state,
+        None,
+        &config,
+        "0.8.0-rc2",
+        "macos",
+        "aarch64",
+    ))
+    .unwrap();
+    server.join().unwrap();
+
+    assert_eq!(
+        runtime_dir,
+        paths
+            .next_root
+            .join("components")
+            .join("mlx")
+            .join(component_id)
+            .join("runtime")
+    );
+    // Server has stopped: a second ensure call succeeds completely offline.
+    let offline_dir = tauri::async_runtime::block_on(ensure_mlx_component_for(
+        &state,
+        None,
+        &config,
+        "0.8.0-rc2",
+        "macos",
+        "aarch64",
+    ))
+    .unwrap();
+    assert_eq!(offline_dir, runtime_dir);
+
+    let snap = mlx_component_snapshot_for(&state, &config, "macos", "aarch64").unwrap();
+    assert!(snap.installed);
+    assert!(snap.available);
+    assert_eq!(snap.component_id.as_deref(), Some(component_id));
+    assert_eq!(snap.stage, "installed");
+    // Non-macOS returns None.
+    assert!(mlx_component_snapshot_for(&state, &config, "linux", "x86_64").is_none());
+}
+
+#[test]
+fn mlx_component_install_defers_without_stopping_worker_when_job_admitted_during_download() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.privacy_choice_made = true;
+    }
+    let (worker_tx, worker_rx) = std::sync::mpsc::channel::<String>();
+    *lock(&state.worker.sender).unwrap() = Some(worker_tx);
+    state.worker.pid.store(4242, Ordering::SeqCst);
+    lock(&state.runtime).unwrap().worker = "ready".into();
+
+    let public_key = crate::engine_files::test_signing::public_key();
+    let component_id = "mlx-0324-cp311-macos-aarch64-race";
+    let (archive_bytes, files, unpacked_bytes) = build_test_mlx_component_archive(&[
+        ("mlx/core.cpython-311-darwin.so", b"race-core-so"),
+        ("mlx/lib/libmlx.dylib", b"race-libmlx-dylib"),
+        ("mlx/lib/mlx.metallib", b"MTLB-race-metallib"),
+    ]);
+    let archive_name = "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.tar.gz";
+    let manifest_name = "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.mlx-component.json";
+    let manifest_bytes = serde_json::to_vec(&serde_json::json!({
+        "schema_version": 1,
+        "component": "mlx",
+        "format": "tar.gz",
+        "version": "0.8.0-rc2",
+        "mlx_version": "0.32.4",
+        "python_abi": "cp311",
+        "os": "macos",
+        "arch": "aarch64",
+        "protocol_version": PROTOCOL_VERSION,
+        "component_id": component_id,
+        "archive": {
+            "filename": archive_name,
+            "size": archive_bytes.len() as u64,
+            "sha256": sha256_hex(&archive_bytes),
+        },
+        "file_count": files.len() as u64,
+        "unpacked_bytes": unpacked_bytes,
+        "files": files,
+    }))
+    .unwrap();
+    let manifest_sig = crate::engine_files::test_signing::sign(&manifest_bytes);
+    let archive_sig = crate::engine_files::test_signing::sign(&archive_bytes);
+
+    let (archive_paused_tx, archive_paused_rx) = std::sync::mpsc::channel::<()>();
+    let (resume_archive_tx, resume_archive_rx) = std::sync::mpsc::channel::<()>();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server_manifest = manifest_bytes.clone();
+    let server_archive = archive_bytes.clone();
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 2048];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let count = socket.read(&mut buffer).unwrap();
+                if count == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..count]);
+            }
+            let req_text = String::from_utf8_lossy(&request);
+            let path = req_text
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("/")
+                .trim_start_matches('/');
+            let body = if path == manifest_name {
+                &server_manifest
+            } else if path == archive_name {
+                archive_paused_tx.send(()).unwrap();
+                resume_archive_rx
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+                &server_archive
+            } else {
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                continue;
+            };
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            socket.write_all(body).unwrap();
+        }
+    });
+
+    let config = UpdateConfig {
+        public_key: public_key.clone(),
+        feed: format!("{base}/beta.json"),
+        backend: "mps".into(),
+        engine_id: "macos-arm64-mps-test".into(),
+        kind: "native".into(),
+    };
+    *lock(&state.engines.mlx_catalog).unwrap() = Some(VerifiedMlxCatalogEntry {
+        component_id: component_id.into(),
+        version: "0.8.0-rc2".into(),
+        size: (manifest_bytes.len() + archive_bytes.len()) as u64,
+        component: MlxComponentUpdate {
+            id: component_id.into(),
+            manifest: DownloadFile {
+                name: manifest_name.into(),
+                url: format!("{base}/{manifest_name}"),
+                size: manifest_bytes.len() as u64,
+                sha256: sha256_hex(&manifest_bytes),
+                signature: manifest_sig,
+            },
+            archive: DownloadFile {
+                name: archive_name.into(),
+                url: format!("{base}/{archive_name}"),
+                size: archive_bytes.len() as u64,
+                sha256: sha256_hex(&archive_bytes),
+                signature: archive_sig,
+            },
+        },
+    });
+
+    let install_state = state.clone();
+    let install_config = config.clone();
+    let restart_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let restart_counter = restart_calls.clone();
+    let restart_state = state.clone();
+    let restart_hook: RestartHook = Arc::new(move || {
+        restart_counter.fetch_add(1, Ordering::SeqCst);
+        assert!(
+            restart_state.worker.engine_files.try_lock().is_ok(),
+            "engine_files must be released before restarting the worker"
+        );
+        assert!(
+            restart_state.scheduler.try_lock().is_err(),
+            "scheduler must stay held across commit and restart"
+        );
+        worker::stop_for_engine_switch(&restart_state)?;
+        assert!(worker::clear_switch_shutdown(&restart_state));
+        Ok(())
+    });
+    let first_restart = restart_hook.clone();
+    let installer = std::thread::spawn(move || {
+        tauri::async_runtime::block_on(install_mlx_component_with(
+            &install_state,
+            None,
+            &install_config,
+            "0.8.0-rc2",
+            "macos",
+            "aarch64",
+            Some(first_restart),
+        ))
+    });
+
+    // Wait until the initial idle check has passed and the archive download is suspended.
+    archive_paused_rx
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+
+    // Admit an active job under the scheduler while MLX is downloading.
+    {
+        let _scheduler = lock(&state.scheduler).unwrap();
+        lock(&state.runtime).unwrap().active_job_id = "job-active".into();
+    }
+
+    // Resume the download and let the installer reach commit/restart.
+    resume_archive_tx.send(()).unwrap();
+    let result = installer.join().unwrap();
+    server.join().unwrap();
+
+    assert!(
+        result.is_err(),
+        "MLX installation must not commit while an active job is running: {result:?}"
+    );
+    assert_eq!(
+        restart_calls.load(Ordering::SeqCst),
+        0,
+        "restart must not run while a job is active"
+    );
+    assert_eq!(
+        resolve_installed_mlx_runtime_dir_for(&paths.next_root, &public_key, "macos", "aarch64"),
+        None,
+        "MLX component must remain uncommitted while a job is active"
+    );
+    assert!(
+        !state.worker.shutting_down.load(Ordering::SeqCst),
+        "active worker must not be marked shutting_down"
+    );
+    assert!(
+        worker_rx.try_recv().is_err(),
+        "active worker must not receive shutdown_request"
+    );
+    let cache_dir = paths
+        .next_root
+        .join("updates")
+        .join("component-cache")
+        .join("mlx")
+        .join(component_id);
+    assert!(
+        cache_dir.join(manifest_name).is_file() && cache_dir.join(archive_name).is_file(),
+        "verified downloaded files must be retained in cache_dir when deferred"
+    );
+
+    // Once the job ends, retrying uses the retained verified cache without contacting the stopped
+    // server, commits MLX, releases engine_files before restart, and stops the idle worker cleanly.
+    lock(&state.runtime).unwrap().active_job_id.clear();
+    let worker_exiter = {
+        let state = state.clone();
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !state.worker.shutting_down.load(Ordering::SeqCst) {
+                if std::time::Instant::now() > deadline {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            state.worker.pid.store(0, Ordering::SeqCst);
+        })
+    };
+    let installed_dir = tauri::async_runtime::block_on(install_mlx_component_with(
+        &state,
+        None,
+        &config,
+        "0.8.0-rc2",
+        "macos",
+        "aarch64",
+        Some(restart_hook),
+    ))
+    .unwrap();
+    worker_exiter.join().unwrap();
+    assert_eq!(restart_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        resolve_installed_mlx_runtime_dir_for(&paths.next_root, &public_key, "macos", "aarch64")
+            .as_deref(),
+        Some(installed_dir.as_path())
+    );
+    assert!(!state.worker.shutting_down.load(Ordering::SeqCst));
+}
+
+#[test]
+fn mlx_component_install_and_remove_propagate_restart_failures() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.privacy_choice_made = true;
+    }
+
+    let public_key = crate::engine_files::test_signing::public_key();
+    let component_id = "mlx-0324-cp311-macos-aarch64-restart-err";
+    let (archive_bytes, files, unpacked_bytes) = build_test_mlx_component_archive(&[
+        ("mlx/core.cpython-311-darwin.so", b"err-core-so"),
+        ("mlx/lib/libmlx.dylib", b"err-libmlx-dylib"),
+        ("mlx/lib/mlx.metallib", b"MTLB-err-metallib"),
+    ]);
+    let archive_name = "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.tar.gz";
+    let manifest_name = "LocalSR-v0.8.0-rc2-macOS-arm64-mlx.mlx-component.json";
+    let manifest_bytes = serde_json::to_vec(&serde_json::json!({
+        "schema_version": 1,
+        "component": "mlx",
+        "format": "tar.gz",
+        "version": "0.8.0-rc2",
+        "mlx_version": "0.32.4",
+        "python_abi": "cp311",
+        "os": "macos",
+        "arch": "aarch64",
+        "protocol_version": PROTOCOL_VERSION,
+        "component_id": component_id,
+        "archive": {
+            "filename": archive_name,
+            "size": archive_bytes.len() as u64,
+            "sha256": sha256_hex(&archive_bytes),
+        },
+        "file_count": files.len() as u64,
+        "unpacked_bytes": unpacked_bytes,
+        "files": files,
+    }))
+    .unwrap();
+    let manifest_sig = crate::engine_files::test_signing::sign(&manifest_bytes);
+    let archive_sig = crate::engine_files::test_signing::sign(&archive_bytes);
+
+    let (base, _seen_ranges, server) = serve_with_ranges(
+        vec![
+            (manifest_name.to_owned(), manifest_bytes.clone()),
+            (archive_name.to_owned(), archive_bytes.clone()),
+        ],
+        2,
+    );
+    let config = UpdateConfig {
+        public_key: public_key.clone(),
+        feed: format!("{base}/beta.json"),
+        backend: "mps".into(),
+        engine_id: "macos-arm64-mps-test".into(),
+        kind: "native".into(),
+    };
+    *lock(&state.engines.mlx_catalog).unwrap() = Some(VerifiedMlxCatalogEntry {
+        component_id: component_id.into(),
+        version: "0.8.0-rc2".into(),
+        size: (manifest_bytes.len() + archive_bytes.len()) as u64,
+        component: MlxComponentUpdate {
+            id: component_id.into(),
+            manifest: DownloadFile {
+                name: manifest_name.into(),
+                url: format!("{base}/{manifest_name}"),
+                size: manifest_bytes.len() as u64,
+                sha256: sha256_hex(&manifest_bytes),
+                signature: manifest_sig,
+            },
+            archive: DownloadFile {
+                name: archive_name.into(),
+                url: format!("{base}/{archive_name}"),
+                size: archive_bytes.len() as u64,
+                sha256: sha256_hex(&archive_bytes),
+                signature: archive_sig,
+            },
+        },
+    });
+
+    let install_state = state.clone();
+    let failing_install_restart: RestartHook = Arc::new(move || {
+        assert!(
+            install_state.worker.engine_files.try_lock().is_ok(),
+            "engine_files must be released before install restart"
+        );
+        Err(AppError::Worker("simulated install restart timeout".into()))
+    });
+    let install_err = tauri::async_runtime::block_on(install_mlx_component_with(
+        &state,
+        None,
+        &config,
+        "0.8.0-rc2",
+        "macos",
+        "aarch64",
+        Some(failing_install_restart),
+    ))
+    .expect_err("install must propagate worker restart failure");
+    server.join().unwrap();
+    assert!(install_err
+        .to_string()
+        .contains("simulated install restart timeout"));
+    let status = lock(&state.engines.mlx_status).unwrap().clone();
+    assert_eq!(status.stage, "error");
+    assert!(status
+        .error
+        .as_deref()
+        .is_some_and(|msg| msg.contains("simulated install restart timeout")));
+
+    let remove_state = state.clone();
+    let failing_remove_restart = move || -> AppResult<()> {
+        assert!(
+            remove_state.worker.engine_files.try_lock().is_ok(),
+            "engine_files must be released before removal restart"
+        );
+        Err(AppError::Worker("simulated remove restart timeout".into()))
+    };
+    let remove_err = remove_mlx_component_with(&state, None, Some(&failing_remove_restart))
+        .expect_err("removal must propagate worker restart failure");
+    assert!(remove_err
+        .to_string()
+        .contains("simulated remove restart timeout"));
+    assert!(!paths.next_root.join("components/mlx").exists());
+}
+
+#[test]
+fn nvidia_pack_actions_require_the_current_licence_consent() {
+    assert!(validate_nvidia_pack_action("install", None).is_err());
+    assert!(validate_nvidia_pack_action("install", Some("old-version")).is_err());
+    assert!(validate_nvidia_pack_action("install", Some("TensorRT-SLA-10.16.1.11")).is_ok());
+    assert!(validate_nvidia_pack_action("remove", None).is_ok());
+    assert!(validate_nvidia_pack_action("status", None).is_err());
+}
+
+#[cfg(unix)]
+fn nvidia_helper(script: &str) -> std::process::Command {
+    let mut command = std::process::Command::new("sh");
+    command.args(["-c", script]);
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn nvidia_pack_download_runs_without_the_scheduler_lock_and_swaps_with_the_engine_stopped() {
+    let root = tempfile::tempdir().unwrap();
+    let state = Arc::new(AppState::from_paths(AppPaths::under(root.path())).unwrap());
+    let events = Mutex::new(Vec::<&str>::new());
+    let mut progress = Vec::new();
+    install_nvidia_pack_with(
+        &state,
+        &|step| {
+            Ok(match step {
+                "fetch" => nvidia_helper(
+                    r#"echo '{"downloaded":0,"total":10}'; sleep 0.2; echo 'not json'; echo '{"downloaded":10,"total":10}'"#,
+                ),
+                "activate" => {
+                    events.lock().unwrap().push("activate");
+                    nvidia_helper("exit 0")
+                }
+                other => panic!("unexpected helper step {other}"),
+            })
+        },
+        &mut |step| {
+            // Clicking a photo, saving settings or quitting takes this lock on the main
+            // thread; the multi-GB download must not hold it.
+            assert!(
+                state.scheduler.try_lock().is_ok(),
+                "the scheduler is held during the download"
+            );
+            assert!(
+                events.lock().unwrap().is_empty(),
+                "the engine was stopped before the download finished"
+            );
+            progress.push(step);
+        },
+        &|| {
+            assert!(state.scheduler.try_lock().is_err(), "swap without the scheduler");
+            events.lock().unwrap().push("stop");
+            Ok(())
+        },
+        &|| {
+            events.lock().unwrap().push("restart");
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        progress,
+        vec![
+            NvidiaPackProgress {
+                downloaded: 0,
+                total: 10
+            },
+            NvidiaPackProgress {
+                downloaded: 10,
+                total: 10
+            }
+        ]
+    );
+    assert_eq!(*events.lock().unwrap(), vec!["activate", "stop", "restart"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn nvidia_pack_download_can_be_cancelled_without_touching_the_engine() {
+    let root = tempfile::tempdir().unwrap();
+    let state = Arc::new(AppState::from_paths(AppPaths::under(root.path())).unwrap());
+    let started = std::time::Instant::now();
+    let error = install_nvidia_pack_with(
+        &state,
+        &|step| {
+            assert_eq!(step, "fetch", "no swap after a cancel");
+            Ok(nvidia_helper(
+                r#"echo '{"downloaded":1,"total":10}'; exec sleep 30"#,
+            ))
+        },
+        &mut |_| state.engines.cancel.store(true, Ordering::SeqCst),
+        &|| -> AppResult<()> { panic!("engine stopped for a cancelled download") },
+        &|| -> AppResult<()> { panic!("engine restarted for a cancelled download") },
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("cancelled"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[cfg(unix)]
+#[test]
+fn nvidia_pack_failed_download_or_new_job_leaves_the_engine_running() {
+    let root = tempfile::tempdir().unwrap();
+    let state = Arc::new(AppState::from_paths(AppPaths::under(root.path())).unwrap());
+    let never = || -> AppResult<()> { panic!("engine stopped or restarted") };
+    let error = install_nvidia_pack_with(
+        &state,
+        &|step| {
+            assert_eq!(step, "fetch");
+            Ok(nvidia_helper(
+                "echo 'NVIDIA wheel size or hash mismatch' >&2; exit 1",
+            ))
+        },
+        &mut |_| {},
+        &never,
+        &never,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("hash mismatch"), "{error}");
+
+    // A job started during the download keeps the engine; the staged download stays for
+    // the next Install click.
+    let error = install_nvidia_pack_with(
+        &state,
+        &|step| {
+            assert_eq!(step, "fetch");
+            Ok(nvidia_helper(r#"echo '{"downloaded":10,"total":10}'"#))
+        },
+        &mut |_| lock(&state.runtime).unwrap().active_job_id = "job-1".into(),
+        &never,
+        &never,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("Finish or cancel"), "{error}");
+}
+
+#[test]
+fn linux_xpu_backend_is_supported_parsed_normalized_and_inferred() {
+    use crate::engine_files::test_signing;
+    use base64::Engine;
+
+    assert!(backend_supported_on_os("linux", "x86_64", "xpu"));
+    // The Windows Intel XPU (windows-x86_64-xpu) and AMD ROCm (windows-x86_64-rocm) Labs
+    // editions update through their own feed entries.
+    assert!(backend_supported_on_os("windows", "x86_64", "xpu"));
+    assert!(backend_supported_on_os("windows", "x86_64", "rocm"));
+    assert_eq!(
+        infer_backend_from_id("windows-x86_64-xpu-0123456789ab").as_deref(),
+        Some("xpu")
+    );
+    assert!(!backend_supported_on_os("macos", "aarch64", "rocm"));
+    assert!(!backend_supported_on_os("macos", "x86_64", "rocm"));
+    assert!(!backend_supported_on_os("macos", "aarch64", "xpu"));
+    assert!(!backend_supported_on_os("macos", "x86_64", "xpu"));
+    assert_eq!(normalized_manifest_backend("XPU").unwrap(), "xpu");
+    assert_eq!(
+        infer_backend_from_id("linux-x86_64-xpu-0123456789ab").as_deref(),
+        Some("xpu")
+    );
+    assert!(graphics_backend("xpu"));
+    assert!(backend_sort_rank("xpu") < backend_sort_rank("cpu"));
+    // The Linux CUDA 12 (Legacy) edition's engine (Pascal and Volta).
+    assert!(backend_supported_on_os("linux", "x86_64", "cuda12"));
+    assert!(!backend_supported_on_os("windows", "x86_64", "cuda12"));
+    assert!(!backend_supported_on_os("macos", "aarch64", "cuda12"));
+    assert!(!backend_supported_on_os("macos", "x86_64", "cuda12"));
+    assert_eq!(normalized_manifest_backend("CUDA12").unwrap(), "cuda12");
+    assert_eq!(
+        infer_backend_from_id("linux-x86_64-cuda12-legacy-0123456789ab").as_deref(),
+        Some("cuda12")
+    );
+    assert!(graphics_backend("cuda12"));
+    assert!(backend_sort_rank("cuda12") < backend_sort_rank("rocm"));
+
+    let base_url = "http://127.0.0.1:1";
+    let version = "0.8.0-beta";
+    let engine_id = "linux-x86_64-xpu-0123456789ab";
+    let manifest_bytes = b"{\"schema_version\":2,\"backend\":\"XPU\"}";
+    let part_bytes = b"xpu-part";
+    let manifest_sha = sha256_hex(manifest_bytes);
+    let part_sha = sha256_hex(part_bytes);
+    let pkg_sha = sha256_hex(b"xpu-package");
+    let manifest_file = DownloadFile {
+        name: "engine-payload.json".into(),
+        url: format!("{base_url}/engine-payload.json"),
+        size: manifest_bytes.len() as u64,
+        sha256: manifest_sha.clone(),
+        signature: test_signing::sign(manifest_bytes),
+    };
+    let part_file = DownloadFile {
+        name: "engine-part-00.tar.gz".into(),
+        url: format!("{base_url}/engine-part-00.tar.gz"),
+        size: part_bytes.len() as u64,
+        sha256: part_sha.clone(),
+        signature: test_signing::sign(part_bytes),
+    };
+    let statement_json = serde_json::to_vec(&serde_json::json!({
+        "schema_version": 2,
+        "version": version,
+        "channel": "beta",
+        "target": "linux-x86_64-xpu-native",
+        "backend": "xpu",
+        "kind": "native",
+        "protocol": PROTOCOL_VERSION,
+        "engine_id": engine_id,
+        "size": 21u64,
+        "unpacked_size": 1024u64,
+        "sha256": pkg_sha,
+        "parts": [],
+        "engine_manifest": {
+            "name": manifest_file.name,
+            "size": manifest_file.size,
+            "sha256": manifest_sha,
+        },
+        "engine_parts": [{
+            "name": part_file.name,
+            "size": part_file.size,
+            "sha256": part_sha,
+        }],
+    }))
+    .unwrap();
+    let contract = ReleaseContract {
+        channel: "beta".into(),
+        backend: "xpu".into(),
+        kind: "native".into(),
+        protocol: PROTOCOL_VERSION,
+        engine_id: engine_id.into(),
+        size: 21,
+        unpacked_size: 1024,
+        sha256: pkg_sha,
+        parts: Vec::new(),
+        statement_v2: base64::engine::general_purpose::STANDARD.encode(&statement_json),
+        statement_v2_signature: test_signing::sign(&statement_json),
+        engine: Some(EngineUpdate {
+            id: engine_id.into(),
+            manifest: manifest_file,
+            parts: vec![part_file],
+            files: None,
+            chunks: None,
+            packs: Vec::new(),
+        }),
+        app_chunks: None,
+        app_packs: Vec::new(),
+        mlx_component: None,
+    };
+    let config = UpdateConfig {
+        public_key: test_signing::public_key(),
+        feed: base_url.into(),
+        backend: "cpu".into(),
+        engine_id: "linux-x86_64-cpu-000000000000".into(),
+        kind: "native".into(),
+    };
+    let feed = serde_json::json!({
+        "version": version,
+        "notes": "Test release",
+        "platforms": {
+            "linux-x86_64-xpu-native": {
+                "url": "http://127.0.0.1:1/xpu.AppImage",
+                "signature": "unused",
+                "localsr": serde_json::to_value(&contract).unwrap(),
+            }
+        }
+    });
+    let entries =
+        parse_feed_engines_for(&feed, &config, "beta", version, "linux", "x86_64").unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].backend, "xpu");
+    assert_eq!(entries[0].engine_id, engine_id);
+}
+
+#[test]
+fn macos_engines_follow_the_processor() {
+    // The Intel Mac edition's own engine (feed key darwin-x86_64-cpu-native) is a CPU
+    // engine; Apple silicon runs Metal. Neither is offered the other's engine.
+    assert!(backend_supported_on_os("macos", "x86_64", "cpu"));
+    assert!(!backend_supported_on_os("macos", "x86_64", "mps"));
+    assert!(backend_supported_on_os("macos", "aarch64", "mps"));
+    assert!(!backend_supported_on_os("macos", "aarch64", "cpu"));
+    for backend in ["cuda", "rocm", "directml", "qnn", "xpu"] {
+        assert!(
+            !backend_supported_on_os("macos", "x86_64", backend),
+            "{backend}"
+        );
+        assert!(
+            !backend_supported_on_os("macos", "aarch64", backend),
+            "{backend}"
+        );
+    }
+    // Windows and Linux do not depend on the processor.
+    assert!(backend_supported_on_os("windows", "aarch64", "qnn"));
+    assert!(backend_supported_on_os("linux", "x86_64", "cpu"));
+}
+
+#[test]
+fn an_unnamed_bundled_backend_is_mps_only_on_apple_silicon() {
+    assert_eq!(default_bundled_backend("macos", "aarch64"), "mps");
+    // The Intel Mac edition runs on the processor only (BuildInfo::allows_mps).
+    assert_eq!(default_bundled_backend("macos", "x86_64"), "cpu");
+    assert_eq!(default_bundled_backend("windows", "x86_64"), "cpu");
+    assert_eq!(default_bundled_backend("linux", "x86_64"), "cpu");
+}
+
+#[test]
+fn the_tensorrt_pack_needs_a_fast_fp16_card_and_never_comes_to_the_cuda_12_edition() {
+    let device = |device_type: &str, supports_fp16: bool| crate::types::DeviceInfo {
+        id: format!("{device_type}:0"),
+        device_type: device_type.into(),
+        supports_fp16,
+        ..Default::default()
+    };
+    let v100 = [device("cpu", false), device("cuda", true)];
+    assert!(nvidia_pack_hardware_for(&v100, "cuda"));
+    assert!(nvidia_pack_hardware_for(&v100, ""));
+    assert!(!nvidia_pack_hardware_for(&v100, "cuda12"));
+    // A GTX 1080's FP16 is slow (supports_fp16 false): no pack in any edition.
+    assert!(!nvidia_pack_hardware_for(&[device("cuda", false)], "cuda"));
+    assert!(!nvidia_pack_hardware_for(&[device("rocm", true)], "rocm"));
+}
+
+#[test]
+fn import_schema1_refuses_downgrade_and_checks_signatures_before_manifest_metadata() {
+    let (config, _, manifest_bytes, part_name, part_bytes, engine, _) =
+        host_fixture_engine_files("http://127.0.0.1:1");
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    let os = host_test_os();
+
+    // First verify that an unsigned/forged schema-2 manifest with wrong OS fails on
+    // signature verification before trusting or reporting manifest OS metadata.
+    let unsigned_dir = root.path().join("unsigned");
+    fs::create_dir_all(&unsigned_dir).unwrap();
+    let forged_manifest = unsigned_dir.join("forged.engine-payload.json");
+    fs::write(
+        &forged_manifest,
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": 2,
+            "format": "tar.gz.parts",
+            "backend": host_test_backend().to_ascii_uppercase(),
+            "version": "9.9.9-beta",
+            "os": if os == "windows" { "linux" } else { "windows" },
+            "arch": "x86_64",
+            "protocol_version": PROTOCOL_VERSION,
+            "engine_id": "forged-engine-id",
+            "file_count": 2,
+            "unpacked_bytes": 20,
+            "parts": [{
+                "filename": part_name,
+                "size": part_bytes.len(),
+                "sha256": engine.parts[0].sha256,
+            }],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let forged_err = import_engine_for(
+        &state,
+        None,
+        &config,
+        &forged_manifest,
+        "0.5.1-beta",
+        os,
+        "x86_64",
+        |_| Ok(()),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        forged_err.contains("signature") || forged_err.contains(".sig"),
+        "expected signature error before trusting metadata, got: {forged_err}"
+    );
+
+    // Install a newer engine (2.0.0-beta) for the same backend, then try to import a
+    // validly-signed schema-1 .engine-update.json whose signed file list is 1.2.3-beta.
+    let newer_id = format!("{}-{}-newer", os, host_test_backend());
+    let newer_dir = paths
+        .next_root
+        .join("engines")
+        .join(&newer_id)
+        .join("engine");
+    fs::create_dir_all(&newer_dir).unwrap();
+    fs::write(newer_dir.join(worker_executable_name_for_os(os)), b"newer").unwrap();
+    let newer_files = vec![engine_payload::InstalledEngineFile {
+        path: worker_executable_name_for_os(os).into(),
+        size: 5,
+        sha256: sha256_hex(b"newer"),
+    }];
+    let newer_meta = EngineMeta {
+        id: newer_id.clone(),
+        backend: host_test_backend().into(),
+        os: os.into(),
+        arch: "x86_64".into(),
+        protocol_version: PROTOCOL_VERSION,
+        handshake_passed: true,
+        verified_install: true,
+        version: "2.0.0-beta".into(),
+        files: newer_files.clone(),
+    };
+    write_engine_meta(&paths.next_root, &newer_meta).unwrap();
+    crate::engine_files::test_signing::write_list_on(
+        &paths.next_root,
+        &newer_id,
+        &newer_files,
+        os,
+        "x86_64",
+    );
+    fs::write(paths.next_root.join("active-engine.txt"), &newer_id).unwrap();
+
+    let import_dir = root.path().join("schema1-downgrade");
+    fs::create_dir_all(&import_dir).unwrap();
+    let s1_manifest = import_dir.join("LocalSR-old.engine-update.json");
+    fs::write(&s1_manifest, &manifest_bytes).unwrap();
+    fs::write(
+        import_dir.join("LocalSR-old.engine-update.json.sig"),
+        &engine.manifest.signature,
+    )
+    .unwrap();
+    fs::write(import_dir.join(&part_name), &part_bytes).unwrap();
+    fs::write(
+        import_dir.join(format!("{part_name}.sig")),
+        &engine.parts[0].signature,
+    )
+    .unwrap();
+    write_import_list(&s1_manifest, host_test_engine_id(), os);
+
+    let downgrade = import_engine_for(
+        &state,
+        None,
+        &config,
+        &s1_manifest,
+        "2.0.0-beta",
+        os,
+        "x86_64",
+        |_| Ok(()),
+    );
+    assert!(
+        downgrade.is_err(),
+        "schema-1 offline import must not bypass downgrade protection"
+    );
+    assert_eq!(
+        fs::read_to_string(paths.next_root.join("active-engine.txt")).unwrap(),
+        newer_id
+    );
+}
+
+#[test]
+fn use_engine_prefers_catalog_id_else_highest_semver_over_lexical_id() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    let (mut config, ..) = host_fixture_engine_files("http://127.0.0.1:1");
+    config.engine_id.clear();
+    let os = host_test_os();
+    let backend = host_test_backend();
+
+    let install_fake = |id: &str, version: &str| {
+        let dir = paths.next_root.join("engines").join(id).join("engine");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(worker_executable_name_for_os(os)),
+            version.as_bytes(),
+        )
+        .unwrap();
+        let files = vec![engine_payload::InstalledEngineFile {
+            path: worker_executable_name_for_os(os).into(),
+            size: version.len() as u64,
+            sha256: sha256_hex(version.as_bytes()),
+        }];
+        let meta = EngineMeta {
+            id: id.into(),
+            backend: backend.into(),
+            os: os.into(),
+            arch: "x86_64".into(),
+            protocol_version: PROTOCOL_VERSION,
+            handshake_passed: true,
+            verified_install: true,
+            version: version.into(),
+            files: files.clone(),
+        };
+        write_engine_meta(&paths.next_root, &meta).unwrap();
+        crate::engine_files::test_signing::write_list_on(
+            &paths.next_root,
+            id,
+            &files,
+            os,
+            "x86_64",
+        );
+    };
+
+    // Older release has an ID that sorts lexically BEFORE the newer release's ID.
+    let older_id = format!("{os}-x86_64-{backend}-000older");
+    let newer_id = format!("{os}-x86_64-{backend}-zzznewer");
+    install_fake(&older_id, "0.7.4-beta");
+    install_fake(&newer_id, "0.8.0-beta");
+
+    use_engine_for(&state, None, &config, backend, os, "x86_64", |_| Ok(())).unwrap();
+    assert_eq!(
+        fs::read_to_string(paths.next_root.join("active-engine.txt")).unwrap(),
+        newer_id
+    );
+
+    // When the active channel's signed catalog names a specific installed engine_id, it wins.
+    let (_, _, _, _, _, engine_upd, _) = host_fixture_engine_files("http://127.0.0.1:1");
+    state.engines.set_catalog_for_channel(
+        "beta",
+        vec![VerifiedCatalogEntry {
+            backend: backend.into(),
+            engine_id: older_id.clone(),
+            version: "0.7.4-beta".into(),
+            size: 100,
+            manifest_url: "https://example.invalid/manifest.json".into(),
+            engine: engine_upd,
+        }],
+    );
+    use_engine_for(&state, None, &config, backend, os, "x86_64", |_| Ok(())).unwrap();
+    assert_eq!(
+        fs::read_to_string(paths.next_root.join("active-engine.txt")).unwrap(),
+        older_id
+    );
+}
+
+#[test]
+fn changing_update_channel_clears_cached_engine_and_mlx_catalogs() {
+    let (config, _, _, _, _, _, contract) = host_fixture_engine_files("http://127.0.0.1:1");
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths).unwrap());
+    let entries = parse_feed_engines_for(
+        &feed_json_with_host_backend("0.3.7-beta", &contract),
+        &config,
+        "beta",
+        "0.3.7-beta",
+        host_test_os(),
+        "x86_64",
+    )
+    .unwrap();
+    *lock(&state.engines.catalog).unwrap() = entries;
+    let fake_dl = DownloadFile {
+        name: "mlx.json".into(),
+        url: "https://example.invalid/mlx.json".into(),
+        size: 10,
+        sha256: "a".repeat(64),
+        signature: "sig".into(),
+    };
+    *lock(&state.engines.mlx_catalog).unwrap() = Some(VerifiedMlxCatalogEntry {
+        component_id: "mlx-beta".into(),
+        version: "0.3.7-beta".into(),
+        size: 20,
+        component: MlxComponentUpdate {
+            id: "mlx-beta".into(),
+            manifest: fake_dl.clone(),
+            archive: fake_dl,
+        },
+    });
+
+    updates::set_update_channel_checked(&state, "stable").unwrap();
+    assert!(lock(&state.engines.catalog).unwrap().is_empty());
+    assert!(lock(&state.engines.mlx_catalog).unwrap().is_none());
+}
+
+#[test]
+fn commit_installed_engine_refuses_when_app_update_is_busy_or_installing() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    let id = "gpu";
+    let meta = write_replacement_fixture(&paths.next_root, id, b"new");
+    let staged = updates::stage_engine_with(
+        &paths.next_root,
+        id,
+        |destination| {
+            fs::create_dir(destination)?;
+            fs::write(destination.join(worker_executable_name()), b"new")?;
+            Ok((
+                meta.files.clone(),
+                crate::engine_files::test_signing::list_of(id, &meta.files.clone()),
+            ))
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    state.updates.installing.store(true, Ordering::SeqCst);
+    let res = commit_installed_engine(&state, None, staged, &meta);
+    state.updates.installing.store(false, Ordering::SeqCst);
+    assert!(
+        res.is_err(),
+        "commit_installed_engine must refuse when an app update is running"
+    );
+}
+
+#[test]
+fn exclusive_busy_guards_and_active_cuda12_nvidia_pack_guard() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+
+    // Mutual exclusion between app update and engine operations under busy_gate.
+    {
+        let _u = updates::acquire_update_exclusive_owned(&state).unwrap();
+        assert!(updates::acquire_engine_exclusive(&state).is_err());
+        assert!(updates::acquire_update_exclusive(&state).is_err());
+    }
+    {
+        let _e = updates::acquire_engine_exclusive(&state).unwrap();
+        assert!(updates::acquire_update_exclusive(&state).is_err());
+        assert!(updates::acquire_update_exclusive_owned(&state).is_err());
+    }
+
+    // Channel-mismatched cached catalog entries are rejected even without set_update_channel_checked.
+    let (config, _, _, _, _, _, contract) = host_fixture_engine_files("http://127.0.0.1:1");
+    let entries = parse_feed_engines_for(
+        &feed_json_with_host_backend("0.3.7-beta", &contract),
+        &config,
+        "beta",
+        "0.3.7-beta",
+        host_test_os(),
+        "x86_64",
+    )
+    .unwrap();
+    state.engines.set_catalog_for_channel("beta", entries);
+    assert_eq!(state.engines.catalog_for_channel("beta").len(), 1);
+    assert!(state.engines.catalog_for_channel("stable").is_empty());
+
+    // Active cuda12 installed engine disables CUDA 13 TensorRT pack even on a non-cuda12 build.
+    lock(&state.capabilities).unwrap().devices = vec![crate::types::DeviceInfo {
+        id: "cuda:0".into(),
+        device_type: "cuda".into(),
+        supports_fp16: true,
+        ..Default::default()
+    }];
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    let cuda12_id = "linux-x86_64-cuda12-legacy-test";
+    let dir = paths
+        .next_root
+        .join("engines")
+        .join(cuda12_id)
+        .join("engine");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(worker_executable_name_for_os(os)), b"cuda12").unwrap();
+    let files = vec![engine_payload::InstalledEngineFile {
+        path: worker_executable_name_for_os(os).into(),
+        size: 6,
+        sha256: sha256_hex(b"cuda12"),
+    }];
+    let meta = EngineMeta {
+        id: cuda12_id.into(),
+        backend: "cuda12".into(),
+        os: os.into(),
+        arch: arch.into(),
+        protocol_version: PROTOCOL_VERSION,
+        handshake_passed: true,
+        verified_install: true,
+        version: "0.8.0-beta".into(),
+        files: files.clone(),
+    };
+    write_engine_meta(&paths.next_root, &meta).unwrap();
+    crate::engine_files::test_signing::write_list_on(&paths.next_root, cuda12_id, &files, os, arch);
+    fs::write(paths.next_root.join("active-engine.txt"), cuda12_id).unwrap();
+    assert_eq!(active_nvidia_pack_backend(&state), "cuda12");
+    assert_eq!(
+        nvidia_pack_hardware_in(&state).unwrap(),
+        (false, "cuda12".to_owned())
+    );
 }

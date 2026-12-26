@@ -3,12 +3,17 @@
  * photo's finished tiles lie. Nothing here knows the layout.
  */
 import { formatVideoClock } from './format';
+import { formatNumber, translate, type Translator } from './i18n';
 import type { ResultSummary } from './types';
 
 /** A finished tile as the host reports it: x, y, width, height in pixels of the saved file. */
 export type TileRect = [number, number, number, number];
 
-const counted = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+const counted = (
+  count: number,
+  key: 'unfinished.frameCount' | 'unfinished.tileCount',
+  tr: Translator,
+) => tr(key, { count, formatted: formatNumber(count, { useGrouping: false }) });
 
 /** Under this many seconds a kept part is counted in frames: "0:00" says nothing. */
 const FRAMES_BELOW_SECONDS = 1;
@@ -20,28 +25,38 @@ const FRAMES_BELOW_SECONDS = 1;
 export function keptVideoText(
   kept: { seconds?: number | null; frames?: number | null; fps?: number },
   totalSeconds = 0,
+  tr: Translator = translate,
 ): string {
   const fps = kept.fps && kept.fps > 0 ? kept.fps : 0;
   const frames = kept.frames && kept.frames > 0 ? Math.round(kept.frames) : 0;
   const seconds =
     kept.seconds && kept.seconds > 0 ? kept.seconds : frames && fps ? frames / fps : 0;
-  if (!seconds) return frames ? counted(frames, 'frame') : '';
+  if (!seconds) return frames ? counted(frames, 'unfinished.frameCount', tr) : '';
   if (seconds >= FRAMES_BELOW_SECONDS) {
     const clock = formatVideoClock(Math.floor(seconds));
     const total = totalSeconds > seconds ? formatVideoClock(totalSeconds) : '';
-    return total && total !== clock ? `${clock} of ${total}` : clock;
+    return total && total !== clock ? tr('unfinished.of', { done: clock, total }) : clock;
   }
   const shown = frames || (fps ? Math.max(1, Math.round(seconds * fps)) : 0);
-  if (!shown) return 'under a second';
+  if (!shown) return tr('unfinished.underSecond');
   const all = fps && totalSeconds > seconds ? Math.round(totalSeconds * fps) : 0;
-  return all > shown ? `${shown} of ${counted(all, 'frame')}` : counted(shown, 'frame');
+  return all > shown
+    ? tr('unfinished.of', {
+        done: formatNumber(shown, { useGrouping: false }),
+        total: counted(all, 'unfinished.frameCount', tr),
+      })
+    : counted(shown, 'unfinished.frameCount', tr);
 }
 
 /** The kept part of a photo: "12 of 40 tiles". '' when the host recorded no tiles. */
-export function keptTilesText(finished: number, total: number): string {
-  if (total > 0 && finished >= 0)
-    return `${Math.min(finished, total)} of ${counted(total, 'tile')}`;
-  return finished > 0 ? counted(finished, 'tile') : '';
+export function keptTilesText(finished: number, total: number, tr: Translator = translate): string {
+  if (total > 0 && finished >= 0) {
+    return tr('unfinished.of', {
+      done: formatNumber(Math.min(finished, total), { useGrouping: false }),
+      total: counted(total, 'unfinished.tileCount', tr),
+    });
+  }
+  return finished > 0 ? counted(finished, 'unfinished.tileCount', tr) : '';
 }
 
 /** Seconds a stopped video kept; older results carry them only in the file name. */
@@ -60,10 +75,15 @@ function partialKeptSeconds(
 }
 
 /** What is there of a kept result, without the word Unfinished. */
-function keptText(result: ResultSummary, totalDuration = 0, sourceFps = 0): string {
+function keptText(
+  result: ResultSummary,
+  totalDuration = 0,
+  sourceFps = 0,
+  tr: Translator = translate,
+): string {
   if (!result.partial) return '';
   if (result.kind !== 'video' && (result.finished_tiles || result.total_tiles))
-    return keptTilesText(result.finished_tiles?.length ?? 0, result.total_tiles ?? 0);
+    return keptTilesText(result.finished_tiles?.length ?? 0, result.total_tiles ?? 0, tr);
   return keptVideoText(
     {
       seconds: partialKeptSeconds(result),
@@ -71,14 +91,20 @@ function keptText(result: ResultSummary, totalDuration = 0, sourceFps = 0): stri
       fps: result.output_fps || sourceFps,
     },
     Math.max(result.output_duration_seconds || 0, totalDuration || 0),
+    tr,
   );
 }
 
 /** The mark of a kept result: "Unfinished · 2 of 54 frames". '' for a finished one. */
-export function unfinishedLabel(result: ResultSummary, totalDuration = 0, sourceFps = 0): string {
+export function unfinishedLabel(
+  result: ResultSummary,
+  totalDuration = 0,
+  sourceFps = 0,
+  tr: Translator = translate,
+): string {
   if (!result.partial) return '';
-  const kept = keptText(result, totalDuration, sourceFps);
-  return kept ? `Unfinished · ${kept}` : 'Unfinished';
+  const kept = keptText(result, totalDuration, sourceFps, tr);
+  return kept ? tr('unfinished.labelWithDetail', { detail: kept }) : tr('unfinished.label');
 }
 
 /** A photo's finished tiles with the pixel size of the saved file they are measured in. */

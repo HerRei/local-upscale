@@ -35,15 +35,16 @@ def lightning():
 
 
 def test_catalog_lists_the_lora_as_an_add_on_and_never_as_an_edit_model():
-    raw = json.loads(image_edit.CATALOG_PATH.read_text(encoding="utf-8"))
+    doc = json.loads(image_edit.CATALOG_PATH.read_text(encoding="utf-8"))
+    raw = doc["models"] if isinstance(doc, dict) else doc
     addon = lightning()
     assert addon in raw
     assert addon["model_id"] == "qwen_edit_2511_lightning_4step"
     assert addon["kind"] == "speed_addon" and addon["speed"] == "lightning"
     assert addon["model_id"] not in {m["model_id"] for m in image_edit.edit_catalog()}
     assert all("kind" not in m for m in image_edit.edit_catalog())
-    # The Lightning add-on and Reflections' three sizes are no models to edit with.
-    assert len(image_edit.edit_catalog()) == len(raw) - 1 - len(image_edit.step_models("dereflect"))
+    # The Lightning add-on, the Expand add-on and Reflections' three sizes are no edit models.
+    assert len(image_edit.edit_catalog()) == len(raw) - 2 - len(image_edit.step_models("dereflect"))
     (lora,) = addon["files"]
     assert lora == {
         "role": "lora",
@@ -170,9 +171,9 @@ def test_requests_without_speed_stay_valid_and_mean_full():
 
 
 def test_worker_refuses_a_lightning_request_it_cannot_run():
-    with pytest.raises(ValueError, match="Lightning file, which is not downloaded"):
+    with pytest.raises(ValueError, match="add-on file, which is not downloaded"):
         image_edit.validate_request(request_data(speed="lightning"))
-    with pytest.raises(ValueError, match="Quick is not available"):
+    with pytest.raises(ValueError, match="Lightning is not available"):
         image_edit.validate_request(
             request_data(
                 model_id="flux2_klein_4b_q4_0",
@@ -201,7 +202,7 @@ def test_worker_refuses_quick_for_your_own_edit_model(tmp_path):
     )
     assert image_edit.validate_request(own)["model_id"] == image_edit.CUSTOM_EDIT_MODEL_ID
     # The Lightning file of the family is made for LocalSR's Qwen bundles, not for own files.
-    with pytest.raises(ValueError, match="Quick is not available for Your edit model"):
+    with pytest.raises(ValueError, match="Lightning is not available for Your edit model"):
         image_edit.validate_request(
             {**own, "speed": "lightning", "lightning_lora_path": f"/m/{LORA_NAME}"}
         )
@@ -275,11 +276,11 @@ def test_16gb_mac_admits_q2k_with_and_without_lightning_and_smaller_macs_refuse(
     assert fast.max_dimension == 512
     # The measured run's 9.0 GiB footprint stays under the supervisor's process limit.
     assert fast.process_limit > 9.0 * GIB
-    with pytest.raises(MemoryError, match="smaller"):
+    with pytest.raises(MemoryError, match="16 GB of memory on this Mac"):
         plan_edit(qwen(), EditMemory(15 * GIB, 15 * GIB, unified=True))
     # The measured batch on the busy 16 GB Mac: 9.1 GiB free was refused at 9.6 GiB.
     busy = EditMemory(16 * GIB, int(11.1 * GIB), unified=True)
-    with pytest.raises(MemoryError, match="currently available"):
+    with pytest.raises(MemoryError, match="GB is free now"):
         plan_edit(edit_memory.with_addon(qwen(), lightning()), busy)
 
 
@@ -334,7 +335,7 @@ def test_runtime_without_lora_options_cannot_run_lightning(tmp_path, monkeypatch
         lambda path, option: subprocess.CompletedProcess([str(path), option], 0, listing[0], ""),
     )
     checked = image_edit.check_runtime(str(runtime))
-    with pytest.raises(ValueError, match="cannot run Quick"):
+    with pytest.raises(ValueError, match="cannot run Lightning"):
         image_edit.require_lora_support(checked)
     runtime.write_bytes(b"runtime with LoRA options")
     listing[0] += " " + " ".join(image_edit.LORA_FLAGS)
@@ -416,6 +417,11 @@ def test_lightning_edit_runs_four_steps_with_the_host_named_lora(monkeypatch, tm
     assert any("LoRA tags were removed" in log for log in logs)
     progress = [m for m in messages if type(m).__name__ == "ProgressUpdate"]
     assert progress and all(m.total_tiles == 4 for m in progress)
+    first_progress = json.loads(progress[0].to_json())["data"]
+    assert first_progress["detail_phase"] == "checking_files"
+    assert first_progress["detail_completed"] == 0
+    assert first_progress["detail_total"] == 0
+
     done = json.loads(messages[-1].to_json())
     assert done["type"] == "job_completed"
     assert done["data"]["notes"].endswith("Lightning: 4 steps.")
@@ -437,7 +443,7 @@ def test_lightning_without_a_named_lora_fails_before_any_work(monkeypatch, tmp_p
     monkeypatch.setattr(
         image_edit, "check_runtime", lambda _: pytest.fail("Runtime must not start")
     )
-    with pytest.raises(ValueError, match="Lightning file, which is not downloaded"):
+    with pytest.raises(ValueError, match="add-on file, which is not downloaded"):
         image_edit.run_edit_job(
             request_data(speed="lightning", output_path=str(tmp_path / "out.png")),
             threading.Event(),

@@ -125,10 +125,12 @@ pub(crate) async fn change_model_directory_with_env<R: tauri::Runtime>(
             "The model folder cannot be changed until you open the newer LocalSR.".into(),
         ));
     }
-    ensure_idle_for_move(state)?;
-    let _guard = MovingGuard::acquire(state)?;
-    // Re-check after acquiring the move flag so no job or download slipped in.
-    ensure_idle_for_move(state)?;
+    let _guard = {
+        let _scheduler = lock(&state.scheduler)?;
+        let guard = MovingGuard::acquire(state)?;
+        ensure_idle_for_move(state)?;
+        guard
+    };
 
     let (setting_value, dest_root) = resolve_destination(state, target)?;
     let old_root = state.model_root();
@@ -274,18 +276,29 @@ pub(crate) async fn change_model_directory_with_env<R: tauri::Runtime>(
 
 fn ensure_idle_for_move(state: &AppState) -> AppResult<()> {
     if !lock(&state.runtime)?.active_job_id.is_empty() {
-        return Err(AppError::Validation(
-            "Finish or cancel the current job before changing the model folder.".into(),
+        return Err(AppError::coded(
+            "errors.host.modelFolderActiveJob",
+            "Finish or cancel the current job before changing the model folder.",
         ));
     }
     if lock(&state.database)?.has_inflight_jobs()? {
-        return Err(AppError::Validation(
-            "Finish or cancel queued jobs before changing the model folder.".into(),
+        return Err(AppError::coded(
+            "errors.host.modelFolderQueuedJobs",
+            "Finish or cancel queued jobs before changing the model folder.",
         ));
     }
     if !lock(&state.downloads)?.is_empty() {
-        return Err(AppError::Validation(
-            "Wait for active downloads to finish before changing the model folder.".into(),
+        return Err(AppError::coded(
+            "errors.host.modelFolderActiveDownloads",
+            "Wait for active downloads to finish before changing the model folder.",
+        ));
+    }
+    // A model being converted for this computer (MLX on a Mac) writes its cache into the
+    // model folder; moving the folder would kill the conversion and strand the cache.
+    if !lock(&state.worker.preparing_models)?.is_empty() {
+        return Err(AppError::coded(
+            "errors.host.modelFolderPreparingModels",
+            "Wait until models finish preparing before changing the model folder.",
         ));
     }
     Ok(())
@@ -304,6 +317,8 @@ fn resolve_destination(state: &AppState, target: Option<&str>) -> AppResult<(Str
         }
         Some(raw) => {
             let requested = Path::new(raw);
+            let engine_roots = crate::settings::state_engine_roots(state);
+            crate::settings::reject_engine_folder(requested, "model folder", &engine_roots)?;
             state.grants.check_model_folder(requested)?;
             if !requested.is_dir() {
                 return Err(AppError::Validation(
@@ -338,6 +353,9 @@ fn collect_entries(
     {
         let catalog = lock(&state.catalog)?;
         for model in catalog.models.iter().chain(&catalog.step_downloads) {
+            if model.is_coming_soon() {
+                continue;
+            }
             let filename = safe_model_filename(&model.filename)?;
             let rel = PathBuf::from(filename);
             if !seen.insert(rel.clone()) {
@@ -377,7 +395,29 @@ fn collect_entries(
             }
         }
 
+        // Kandinsky ImageSR's optional fast-preview autoencoder is downloaded on demand directly
+        // into the model root (`KANDINSKY_TAEF1` in `model_catalog.py`).
+        let taef1_rel = PathBuf::from("taef1.safetensors");
+        if seen.insert(taef1_rel.clone()) {
+            let source = old_root.join(&taef1_rel);
+            if let Ok(meta) = fs::symlink_metadata(&source) {
+                if meta.file_type().is_file() {
+                    entries.push(MoveEntry {
+                        destination: dest_root.join(&taef1_rel),
+                        relative: taef1_rel,
+                        source,
+                        size_bytes: meta.len(),
+                        expected_sha256: None,
+                        bundle_family: None,
+                    });
+                }
+            }
+        }
+
         for bundle in crate::catalog::bundles(&catalog) {
+            if bundle.is_coming_soon() {
+                continue;
+            }
             let family = safe_model_filename(&bundle.family)?;
             for file in &bundle.files {
                 let filename = safe_model_filename(&file.filename)?;
@@ -403,6 +443,9 @@ fn collect_entries(
 
     // Editing bundles and their add-ons live in the family's folder.
     for bundle in crate::editing::entries_in(old_root)? {
+        if bundle.is_coming_soon() {
+            continue;
+        }
         let family = safe_model_filename(&bundle.family)?;
         for file in &bundle.files {
             let filename = safe_model_filename(&file.filename)?;
@@ -543,16 +586,34 @@ fn execute_move(
     // Check existing destinations before changing anything on disk.
     let mut already_present = vec![false; entries.len()];
     let mut copy_bytes_needed = 0_u64;
+    let can_hard_link_dest = destination_supports_hard_links(dest_root);
+    let mut budgeted_digests: HashSet<(String, u64)> = HashSet::new();
     for (index, entry) in entries.iter().enumerate() {
+        let digest_key = entry
+            .expected_sha256
+            .as_deref()
+            .filter(|sha| !sha.is_empty())
+            .map(|sha| (sha.to_ascii_lowercase(), entry.size_bytes));
         if entry.destination.exists() {
             if destination_matches_source(entry)? {
                 already_present[index] = true;
+                if can_hard_link_dest {
+                    if let Some(key) = digest_key {
+                        budgeted_digests.insert(key);
+                    }
+                }
             } else {
                 return Err(AppError::Validation(format!(
                     "The destination already has a different file for \"{}\". Remove it manually or choose another folder.",
                     entry.relative.display()
                 )));
             }
+        } else if can_hard_link_dest
+            && digest_key
+                .as_ref()
+                .is_some_and(|key| !budgeted_digests.insert(key.clone()))
+        {
+            // Shared family weight will hard-link to the first verified copy on dest_root.
         } else {
             copy_bytes_needed = copy_bytes_needed.saturating_add(entry.size_bytes);
         }
@@ -680,6 +741,20 @@ fn try_rename_all(
     })
 }
 
+fn destination_supports_hard_links(dest_root: &Path) -> bool {
+    let token = Uuid::new_v4();
+    let probe_a = dest_root.join(format!(".link-probe-{token}.a"));
+    let probe_b = dest_root.join(format!(".link-probe-{token}.b"));
+    let Ok(file) = File::create(&probe_a) else {
+        return false;
+    };
+    drop(file);
+    let supported = fs::hard_link(&probe_a, &probe_b).is_ok();
+    let _ = fs::remove_file(&probe_b);
+    let _ = fs::remove_file(&probe_a);
+    supported
+}
+
 fn copy_and_verify_all(
     entries: &[MoveEntry],
     already_present: &[bool],
@@ -690,6 +765,8 @@ fn copy_and_verify_all(
 ) -> AppResult<MoveExecution> {
     let mut created_files: Vec<PathBuf> = Vec::new();
     let mut created_dirs: Vec<PathBuf> = Vec::new();
+    let mut copied_by_digest: std::collections::HashMap<(String, u64), PathBuf> =
+        std::collections::HashMap::new();
     let mut moved_bytes = 0_u64;
     let total_files = entries.len();
 
@@ -706,7 +783,17 @@ fn copy_and_verify_all(
     };
 
     for (index, entry) in entries.iter().enumerate() {
+        let digest_key = entry
+            .expected_sha256
+            .as_deref()
+            .filter(|sha| !sha.is_empty())
+            .map(|sha| (sha.to_ascii_lowercase(), entry.size_bytes));
         if already_present[index] {
+            if let Some(key) = digest_key {
+                copied_by_digest
+                    .entry(key)
+                    .or_insert_with(|| entry.destination.clone());
+            }
             moved_bytes = moved_bytes.saturating_add(entry.size_bytes);
             emit_progress(
                 on_progress,
@@ -729,36 +816,47 @@ fn copy_and_verify_all(
             }
             created_dirs.push(parent.to_path_buf());
         }
-        let temp = parent.join(format!(".move-{}.tmp", Uuid::new_v4()));
-        let expected_hash = match entry.expected_sha256.clone() {
-            Some(hash) => hash,
-            None => match sha256_file(&entry.source) {
-                Ok(hash) => hash,
-                Err(error) => {
-                    cleanup_copied(created_files, created_dirs, Some(&temp));
-                    return Err(error);
-                }
-            },
-        };
-        let copy_result = copy_and_hash(
-            &entry.source,
-            &temp,
-            entry.size_bytes,
-            &expected_hash,
-            moved_bytes,
-            total_bytes,
-            index,
-            total_files,
-            &entry.relative,
-            on_progress,
-        );
-        if let Err(error) = copy_result {
-            cleanup_copied(created_files, created_dirs, Some(&temp));
-            return Err(error);
-        }
-        if let Err(error) = fs::rename(&temp, &entry.destination) {
-            cleanup_copied(created_files, created_dirs, Some(&temp));
-            return Err(error.into());
+        let hard_linked = digest_key
+            .as_ref()
+            .and_then(|key| copied_by_digest.get(key))
+            .is_some_and(|existing_dest| fs::hard_link(existing_dest, &entry.destination).is_ok());
+        if !hard_linked {
+            let temp = parent.join(format!(".move-{}.tmp", Uuid::new_v4()));
+            let expected_hash = match entry.expected_sha256.clone() {
+                Some(hash) => hash,
+                None => match sha256_file(&entry.source) {
+                    Ok(hash) => hash,
+                    Err(error) => {
+                        cleanup_copied(created_files, created_dirs, Some(&temp));
+                        return Err(error);
+                    }
+                },
+            };
+            let copy_result = copy_and_hash(
+                &entry.source,
+                &temp,
+                entry.size_bytes,
+                &expected_hash,
+                moved_bytes,
+                total_bytes,
+                index,
+                total_files,
+                &entry.relative,
+                on_progress,
+            );
+            if let Err(error) = copy_result {
+                cleanup_copied(created_files, created_dirs, Some(&temp));
+                return Err(error);
+            }
+            if let Err(error) = fs::rename(&temp, &entry.destination) {
+                cleanup_copied(created_files, created_dirs, Some(&temp));
+                return Err(error.into());
+            }
+            if let Some(key) = digest_key {
+                copied_by_digest
+                    .entry(key)
+                    .or_insert_with(|| entry.destination.clone());
+            }
         }
         created_files.push(entry.destination.clone());
 
@@ -1052,6 +1150,7 @@ fn same_volume(_left: &Path, _right: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_sparse::SparseLen;
     use crate::{
         catalog::bundled_catalog,
         paths::AppPaths,
@@ -1647,7 +1746,7 @@ mod tests {
                     downloaded_bytes: 10,
                     total_bytes: 20,
                     received_bytes: 0,
-                    verifying: false,
+                    phase: "downloading",
                     planned_files: Vec::new(),
                     cancellation: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     cancel_notify: Arc::new(tokio::sync::Notify::new()),
@@ -1662,6 +1761,26 @@ mod tests {
             .await
             .unwrap_err();
             assert!(err.to_string().contains("downloads"));
+            state.downloads.lock().unwrap().clear();
+
+            // A model still preparing for this computer (Kandinsky's MLX conversion).
+            state
+                .worker
+                .preparing_models
+                .lock()
+                .unwrap()
+                .insert("test_img".into(), (40.0, "Preparing".into()));
+            let err = change_model_directory_with_env::<tauri::Wry>(
+                &state,
+                None,
+                Some(&dest.to_string_lossy()),
+                MoveEnv::default(),
+            )
+            .await
+            .unwrap_err();
+            assert!(err.to_string().contains("preparing"), "{err}");
+            assert!(state.paths.model_root.join("test_img.pth").is_file());
+            assert!(!dest.join("test_img.pth").exists());
         });
     }
 
@@ -1694,7 +1813,7 @@ mod tests {
             let model = bundled_catalog().unwrap().models[0].clone();
             fs::File::create(recovered.join(&model.filename))
                 .unwrap()
-                .set_len(model.size_bytes)
+                .set_sparse_len(model.size_bytes)
                 .unwrap();
             state.grants.grant_model_folder(&recovered);
             change_model_directory_with_env::<tauri::Wry>(
@@ -1818,6 +1937,156 @@ mod tests {
                     !face_s.exists() && !face_l.exists(),
                     "force_copy={force_copy}"
                 );
+            }
+        });
+    }
+
+    #[test]
+    fn start_jobs_and_model_trials_refuse_while_models_are_moving() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _, _, _) = test_state_with_catalog(dir.path());
+        state.moving_models.store(true, Ordering::SeqCst);
+
+        let input: crate::types::StartBatchInput = serde_json::from_value(serde_json::json!({
+            "media_ids": ["m1"],
+            "batch_mode": false,
+            "task": "upscale",
+            "model_id": "test_img",
+            "video_model_id": "frame_by_frame",
+            "fix_stages": [],
+            "custom_model_path": "",
+            "output_directory": "",
+            "output_format": "png",
+            "output_scale": 4,
+            "preserve_metadata": true,
+            "jpeg_quality": 98,
+            "device": "cpu",
+            "tile_size": 256,
+            "halo": 32,
+            "precision": "fp32",
+            "safe_memory": false,
+            "deflicker": false,
+            "deflicker_window": 3,
+            "video_container": "mp4",
+            "video_crf": 18,
+            "enable_face_model": false,
+            "face_fidelity": 70,
+            "enable_live_preview": true,
+            "allow_unsafe_pickle_model": false
+        }))
+        .unwrap();
+
+        let start_err = crate::commands::start_jobs_checked(&state, input.clone()).unwrap_err();
+        assert!(
+            start_err
+                .to_string()
+                .contains("Wait for the model folder move to finish first"),
+            "{start_err}"
+        );
+
+        let trials_err = crate::commands::admit_model_trials(
+            &state,
+            "m1",
+            &["test_img".into(), "other_img".into()],
+            &input,
+        )
+        .unwrap_err();
+        assert!(
+            trials_err
+                .to_string()
+                .contains("Wait for the model folder move to finish first"),
+            "{trials_err}"
+        );
+    }
+
+    #[test]
+    fn move_relocates_taef1_and_preserves_shared_weight_hard_links_across_copy() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (state, _, _, _) = test_state_with_catalog(dir.path());
+            let shared_bytes = b"shared-qwen-encoder-weights-payload".to_vec();
+            let shared_sha = sha256_hex(&shared_bytes);
+            let taef1_bytes = b"taef1-fast-preview-decoder".to_vec();
+
+            {
+                let mut catalog = state.catalog.lock().unwrap();
+                let base_video = bundled_catalog().unwrap().interpolation_models[0].clone();
+                let shared_file = ModelFile {
+                    role: "encoder".into(),
+                    filename: "shared_encoder.safetensors".into(),
+                    size_bytes: shared_bytes.len() as u64,
+                    sha256: shared_sha,
+                    download_url: "https://example.com/shared".into(),
+                };
+                catalog.interpolation_models = vec![
+                    CatalogVideoModel {
+                        model_id: "bundle_one".into(),
+                        name: "Bundle One".into(),
+                        family: "family_one".into(),
+                        files: vec![shared_file.clone()],
+                        ..base_video.clone()
+                    },
+                    CatalogVideoModel {
+                        model_id: "bundle_two".into(),
+                        name: "Bundle Two".into(),
+                        family: "family_two".into(),
+                        files: vec![shared_file],
+                        ..base_video
+                    },
+                ];
+            }
+
+            let fam1 = state.paths.model_root.join("family_one");
+            let fam2 = state.paths.model_root.join("family_two");
+            fs::create_dir_all(&fam1).unwrap();
+            fs::create_dir_all(&fam2).unwrap();
+            let src1 = fam1.join("shared_encoder.safetensors");
+            let src2 = fam2.join("shared_encoder.safetensors");
+            fs::write(&src1, &shared_bytes).unwrap();
+            if fs::hard_link(&src1, &src2).is_err() {
+                fs::write(&src2, &shared_bytes).unwrap();
+            }
+            let taef1_src = state.paths.model_root.join("taef1.safetensors");
+            fs::write(&taef1_src, &taef1_bytes).unwrap();
+
+            let dest = dir.path().join("moved-cross-vol");
+            fs::create_dir_all(&dest).unwrap();
+            state.grants.grant_model_folder(&dest);
+
+            change_model_directory_with_env::<tauri::Wry>(
+                &state,
+                None,
+                Some(&dest.to_string_lossy()),
+                MoveEnv {
+                    force_copy: true,
+                    available_space_override: Some(10_000_000),
+                    fail_after_files: None,
+                },
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(
+                fs::read(dest.join("taef1.safetensors")).unwrap(),
+                taef1_bytes
+            );
+            assert!(!taef1_src.exists());
+
+            let dst1 = dest.join("family_one/shared_encoder.safetensors");
+            let dst2 = dest.join("family_two/shared_encoder.safetensors");
+            assert_eq!(fs::read(&dst1).unwrap(), shared_bytes);
+            assert_eq!(fs::read(&dst2).unwrap(), shared_bytes);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let m1 = fs::metadata(&dst1).unwrap();
+                let m2 = fs::metadata(&dst2).unwrap();
+                assert_eq!(m1.ino(), m2.ino());
+                assert_eq!(m1.nlink(), 2);
             }
         });
     }

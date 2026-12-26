@@ -1109,3 +1109,325 @@ def test_hfs_plus_nfd_expansion_is_refused_or_shortened_cleanly(tmp_path):
         assert valid.is_file()
     finally:
         subprocess.run(["hdiutil", "detach", "-force", str(mnt)], capture_output=True)
+
+
+# FAT32 and exFAT under macOS give an empty file a temporary number and, once it holds data,
+# the number of its first cluster: a number read while a file is still empty is not the one
+# it has later. Folders keep theirs. "Next to each original" saves onto such cards.
+_STAT_EXTRA = (
+    "st_atime",
+    "st_mtime",
+    "st_ctime",
+    "st_atime_ns",
+    "st_mtime_ns",
+    "st_ctime_ns",
+    "st_blksize",
+    "st_blocks",
+    "st_rdev",
+    "st_flags",
+    "st_gen",
+    "st_birthtime",
+    "st_birthtime_ns",
+)
+
+
+def _number_files_like_fat(monkeypatch) -> None:
+    def renumbered(result):
+        if not stat.S_ISREG(result.st_mode) or result.st_size:
+            return result
+        fields = list(result)
+        fields[stat.ST_INO] = result.st_ino ^ (1 << 62)
+        extra = {name: getattr(result, name) for name in _STAT_EXTRA if hasattr(result, name)}
+        return os.stat_result(fields, extra)
+
+    for name in ("stat", "fstat", "lstat"):
+        real = getattr(os, name)
+        monkeypatch.setattr(
+            os, name, lambda *args, _real=real, **kwargs: renumbered(_real(*args, **kwargs))
+        )
+
+
+def _identity(path: Path) -> dict[str, int]:
+    st = os.stat(path)
+    return {"dev": st.st_dev, "ino": st.st_ino}
+
+
+def _beside_folder(root: Path) -> tuple[Path, Path]:
+    """A photo folder with the job folder the host makes in it for a Beside job."""
+    folder = root / "DCIM"
+    folder.mkdir()
+    scratch = folder / ".localsr-job-0e3c6f0e-2f7d-4c1e-9a55-6d1f3f0f5a10"
+    scratch.mkdir(mode=0o700)
+    return folder, scratch
+
+
+def _save_beside(destination: Path, scratch: Path, bit_depth: int = 8) -> None:
+    ImageManager().save_from_writer(
+        np.zeros((3, 16, 16), dtype=np.uint8),
+        str(destination),
+        "png",
+        98,
+        False,
+        None,
+        {},
+        1,
+        temporary_directory=scratch,
+        output_bit_depth=bit_depth,
+        expected_dir_identity=_identity(destination.parent),
+        expected_scratch_dir_identity=_identity(scratch),
+    )
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the POSIX publication path")
+@pytest.mark.parametrize("bit_depth", [8, 16])
+def test_a_beside_photo_is_saved_where_a_file_gets_its_number_once_it_has_data(
+    tmp_path, monkeypatch, bit_depth
+):
+    folder, scratch = _beside_folder(tmp_path.resolve())
+    original = folder / "IMG_0001.JPG"
+    original.write_bytes(EXISTING)
+    result = folder / "IMG_0001_upscaled_2x.png"
+    _number_files_like_fat(monkeypatch)
+    _save_beside(result, scratch, bit_depth)
+    monkeypatch.undo()
+    with Image.open(result) as written:
+        assert written.size == (16, 16)
+    assert original.read_bytes() == EXISTING
+    assert _names(folder) == sorted([original.name, result.name, scratch.name])
+    assert _names(scratch) == []
+
+
+class _NoLinksNoExclusiveRename:
+    """A file system without hard links or a rename that refuses an existing name."""
+
+    def renameat2(self, *_args):
+        output_publish.ctypes.set_errno(errno.ENOSYS)
+        return -1
+
+    def renameatx_np(self, *_args):
+        output_publish.ctypes.set_errno(errno.ENOTSUP)
+        return -1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the POSIX publication path")
+def test_the_anchored_copy_leaves_only_the_result_where_a_file_gets_its_number_late(
+    tmp_path, monkeypatch
+):
+    import hashlib
+
+    folder, scratch = _beside_folder(tmp_path.resolve())
+    staged = scratch / ".localsr-image-0123456789abcdef.tmp"
+    staged.write_bytes(b"new-bytes")
+    staged_id = _identity(staged)
+    folder_id, scratch_id = _identity(folder), _identity(scratch)
+    monkeypatch.setattr(
+        os, "link", lambda *_a, **_kw: (_ for _ in ()).throw(OSError(errno.ENOTSUP, "no links"))
+    )
+    monkeypatch.setattr(
+        output_publish.ctypes, "CDLL", lambda *_a, **_kw: _NoLinksNoExclusiveRename()
+    )
+    _number_files_like_fat(monkeypatch)
+    digest = publish_output(
+        staged,
+        folder / "result.png",
+        expected_dir_identity=folder_id,
+        expected_scratch_dir_identity=scratch_id,
+        expected_staged_file_identity=staged_id,
+    )
+    monkeypatch.undo()
+    assert digest == hashlib.sha256(b"new-bytes").hexdigest()
+    assert (folder / "result.png").read_bytes() == b"new-bytes"
+    assert _names(folder) == sorted(["result.png", scratch.name])
+    assert _names(scratch) == []
+
+
+def _fresh_card(tmp_path: Path, kind: str) -> tuple[Path, Path]:
+    """A blank disk image formatted as `kind` and mounted inside `tmp_path`, never in /Volumes."""
+    import subprocess
+
+    image = tmp_path / f"{kind}.dmg"
+    mount = tmp_path / f"{kind}-card"
+    mount.mkdir()
+    subprocess.run(
+        ["hdiutil", "create", "-size", "64m", "-layout", "NONE", "-type", "UDIF", str(image)],
+        check=True,
+        capture_output=True,
+    )
+    attached = subprocess.run(
+        ["hdiutil", "attach", "-nomount", str(image)], check=True, capture_output=True, text=True
+    ).stdout.split()[0]
+    try:
+        assert attached.startswith("/dev/disk"), attached
+        raw = attached.replace("/dev/disk", "/dev/rdisk", 1)
+        formatter = (
+            ["newfs_msdos", "-F", "32", "-v", "LSRCARD", raw]
+            if kind == "fat32"
+            else ["newfs_exfat", "-v", "LSRCARD", raw]
+        )
+        subprocess.run(formatter, check=True, capture_output=True)
+    finally:
+        subprocess.run(["hdiutil", "detach", attached], check=True, capture_output=True)
+    subprocess.run(
+        ["hdiutil", "attach", "-nobrowse", "-mountpoint", str(mount), str(image)],
+        check=True,
+        capture_output=True,
+    )
+    return image, mount
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS mounts FAT32 and exFAT disk images")
+@pytest.mark.parametrize("kind", ["fat32", "exfat"])
+def test_beside_photos_are_saved_on_memory_cards_and_never_replace_a_file(tmp_path, kind):
+    import subprocess
+
+    _, mount = _fresh_card(tmp_path.resolve(), kind)
+    try:
+        folder, scratch = _beside_folder(mount)
+        original = folder / "IMG_0001.JPG"
+        original.write_bytes(EXISTING)
+        result = folder / "IMG_0001_upscaled_2x.png"
+        _save_beside(result, scratch)
+        first = result.read_bytes()
+        with Image.open(result) as written:
+            assert written.size == (16, 16)
+        # The result's own name in other letter case, and the original itself.
+        for taken in (result, folder / "img_0001_UPSCALED_2x.PNG", original):
+            with pytest.raises(OutputExistsError, match="Nothing was replaced"):
+                _save_beside(taken, scratch)
+        assert original.read_bytes() == EXISTING
+        assert result.read_bytes() == first
+        assert _names(folder) == sorted([original.name, result.name, scratch.name])
+        assert _names(scratch) == []
+    finally:
+        subprocess.run(["hdiutil", "detach", "-force", str(mount)], capture_output=True)
+
+
+def _platform_dir_identity(path: Path) -> dict[str, int]:
+    """The folder identity the platform's verified publication checks (Windows: volume, index)."""
+    if os.name == "posix":
+        return _identity(path)
+    _, kernel32, *_ = output_publish._win_nt_helpers()
+    handle, identity = output_publish._open_verified_windows_dir(path)
+    kernel32.CloseHandle(handle)
+    return identity
+
+
+def _ignores_letter_case(folder: Path) -> bool:
+    probe = folder / "Letter-Case"
+    probe.write_bytes(b"")
+    try:
+        return (folder / "letter-case").exists()
+    finally:
+        probe.unlink()
+
+
+def test_a_verified_beside_publish_never_replaces_a_result_a_case_twin_or_the_original(tmp_path):
+    # Runs the handle-anchored publication of the platform: POSIX link and rename that
+    # refuse an existing name, or Windows NtSetInformationFile with ReplaceIfExists off.
+    folder, scratch = _beside_folder(tmp_path.resolve())
+    original = folder / "IMG_0001.JPG"
+    original.write_bytes(EXISTING)
+    older = folder / "IMG_0001_upscaled_2x.png"
+    older.write_bytes(b"an older result")
+    stage = scratch / ".localsr-image-stage.tmp"
+    stage.write_bytes(b"the new result")
+    with open(stage, "rb") as handle:
+        staged = output_publish.file_identity_of_open_file(handle)
+    identities = {
+        "expected_dir_identity": _platform_dir_identity(folder),
+        "expected_scratch_dir_identity": _platform_dir_identity(scratch),
+        "expected_staged_file_identity": staged,
+    }
+    taken = [older, original]
+    if _ignores_letter_case(folder):
+        taken += [folder / "img_0001_UPSCALED_2x.PNG", folder / "img_0001.jpg"]
+    for destination in taken:
+        with pytest.raises(OutputExistsError):
+            publish_output(stage, destination, **identities)
+        assert original.read_bytes() == EXISTING
+        assert older.read_bytes() == b"an older result"
+        assert stage.read_bytes() == b"the new result"
+        assert _names(folder) == sorted([original.name, older.name, scratch.name])
+    fresh = folder / "IMG_0001_upscaled_2x_1.png"
+    publish_output(stage, fresh, **identities)
+    assert fresh.read_bytes() == b"the new result"
+    assert _names(scratch) == []
+    assert _names(folder) == sorted([original.name, older.name, fresh.name, scratch.name])
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a backslash is a path separator on Windows")
+def test_a_source_photo_with_a_backslash_in_its_name_opens_on_posix(tmp_path):
+    # A2-03: `back\slash_like.png` is a legal Linux/macOS name and must not fail the job.
+    source = tmp_path / "back\\slash_like.png"
+    source.write_bytes(b"photo bytes")
+    st = os.stat(source)
+    identity = {"dev": int(st.st_dev), "ino": int(st.st_ino)}
+    assert output_publish.open_verified_source_bytes(source, identity) == b"photo bytes"
+
+
+@pytest.mark.parametrize(
+    ("name", "posix_ok", "windows_ok"),
+    [
+        ("photo.png", True, True),
+        ("back\\slash.png", True, False),
+        ('dq"quoted".png', True, False),
+        ("a:b.png", True, False),
+        ("what?.png", True, False),
+        ("a/b.png", False, False),
+        ("", False, False),
+        (".", False, False),
+        ("..", False, False),
+    ],
+)
+def test_child_name_rules_follow_the_os(name, posix_ok, windows_ok):
+    assert output_publish.is_valid_child_name(name, windows=False) is posix_ok
+    assert output_publish.is_valid_child_name(name, windows=True) is windows_ok
+
+
+def test_delete_open_verified_file_refreshes_fat_file_identity_after_write(tmp_path, monkeypatch):
+    scratch = tmp_path / ".localsr-job-fat-del"
+    scratch.mkdir()
+    dir_id = _platform_dir_identity(scratch)
+    if os.name == "posix":
+        _number_files_like_fat(monkeypatch)
+
+    tmp_file, handle = output_publish.open_owned_temporary_verified(
+        scratch,
+        "output",
+        expected_dir_identity=dir_id,
+        mode="w+b",
+    )
+    zero_byte_identity = output_publish.file_identity_of_open_file(handle)
+    handle.write(b"allocated clusters")
+    handle.flush()
+    output_publish.delete_open_verified_file(
+        scratch,
+        tmp_file.name,
+        handle,
+        expected_dir_identity=dir_id,
+        expected_file_identity=zero_byte_identity,
+    )
+    assert not tmp_file.exists()
+
+    if os.name == "posix":
+        # If the directory entry was swapped to a different file, refreshing from the
+        # still-open descriptor keeps the replacement safe from deletion.
+        tmp_file2, handle2 = output_publish.open_owned_temporary_verified(
+            scratch,
+            "output",
+            expected_dir_identity=dir_id,
+            mode="w+b",
+        )
+        zero_id2 = output_publish.file_identity_of_open_file(handle2)
+        handle2.write(b"original temp bytes")
+        handle2.flush()
+        tmp_file2.unlink()
+        tmp_file2.write_bytes(b"replacement user file")
+        output_publish.delete_open_verified_file(
+            scratch,
+            tmp_file2.name,
+            handle2,
+            expected_dir_identity=dir_id,
+            expected_file_identity=zero_id2,
+        )
+        assert tmp_file2.read_bytes() == b"replacement user file"

@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_sparse::SparseLen;
 use base64::Engine;
 
 #[test]
@@ -79,6 +80,402 @@ fn a_new_installation_starts_on_the_gpu_and_ranks_directml_adapters() {
         Some("directml:2")
     );
     assert_eq!(first_run_device(&[device("cpu")]), None);
+    // VERIFIED #16: fallback includes Intel XPU (same tier as CUDA/MPS) and OpenVINO (beside DirectML).
+    assert_eq!(
+        first_run_device(&[
+            device("cpu"),
+            adapter("directml:0", false, 8),
+            adapter("xpu:0", false, 16),
+        ])
+        .as_deref(),
+        Some("xpu:0")
+    );
+    assert_eq!(
+        first_run_device(&[
+            device("cpu"),
+            adapter("openvino:GPU.0", true, 16),
+            adapter("openvino:GPU.1", false, 8),
+        ])
+        .as_deref(),
+        Some("openvino:GPU.1")
+    );
+}
+
+#[test]
+fn first_run_falls_back_to_an_openvino_npu_without_a_gpu() {
+    let cpu = DeviceInfo {
+        id: "cpu".into(),
+        device_type: "cpu".into(),
+        ..DeviceInfo::default()
+    };
+    let npu = DeviceInfo {
+        id: "openvino:NPU".into(),
+        device_type: "npu".into(),
+        ..DeviceInfo::default()
+    };
+    assert_eq!(
+        first_run_device(&[cpu, npu]).as_deref(),
+        Some("openvino:NPU")
+    );
+}
+
+#[test]
+fn automatic_hardware_starts_as_the_default_and_survives_an_early_settings_save() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let first = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    assert!(lock(&first.settings).unwrap().automatic_device);
+    // Setup or another settings write may run before the first hardware report.
+    first.persist_settings().unwrap();
+    let restarted = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    let mut early_settings = lock(&restarted.settings).unwrap().clone();
+    report_automatic_hardware(&restarted, "directml:0", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(saved.automatic_device);
+    assert!(saved.automatic_device_migrated);
+
+    // A save from a window that still has the pre-detection settings preserves the migration.
+    early_settings.jpeg_quality = 92;
+    crate::commands::save_settings_checked(&restarted, early_settings).unwrap();
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(saved.automatic_device);
+    assert!(saved.automatic_device_migrated);
+    assert_eq!(saved.jpeg_quality, 92);
+}
+
+fn report_automatic_hardware(state: &Arc<AppState>, choice: &str, supported: bool) {
+    report_hardware(
+        state,
+        &["cpu", "directml:0", "directml:1"],
+        choice,
+        supported,
+    );
+}
+
+fn report_hardware(state: &Arc<AppState>, ids: &[&str], choice: &str, supported: bool) {
+    *lock(&state.engine).unwrap() = Some(EngineInfo {
+        protocol_version: PROTOCOL_VERSION,
+        minimum_protocol_version: PROTOCOL_VERSION,
+        engine_id: "test".into(),
+        engine_version: "0.8.0".into(),
+        features: if supported {
+            vec!["automatic_device".into()]
+        } else {
+            vec![]
+        },
+        model_formats: vec![],
+        video_engines: vec![],
+    });
+    let capabilities = CapabilityInfo {
+        system_ram_total: 16 * 1024 * 1024 * 1024,
+        devices: ids
+            .iter()
+            .map(|id| DeviceInfo {
+                id: (*id).into(),
+                ..DeviceInfo::default()
+            })
+            .collect(),
+        device_choice: Some(crate::types::DeviceChoice {
+            device_id: choice.into(),
+            code: if choice == "cpu" && ids.len() == 1 {
+                "only_device"
+            } else if choice == "cpu" {
+                "cpu_faster"
+            } else {
+                "picked"
+            }
+            .into(),
+            slower_name: None,
+            ..Default::default()
+        }),
+        ..CapabilityInfo::default()
+    };
+    apply_worker_envelope(state, &envelope("capabilities_info", json!(capabilities))).unwrap();
+}
+
+#[test]
+fn automatic_hardware_follows_engine_switch() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:0", true);
+    assert_eq!(crate::settings::load(&paths).0.device_id, "directml:0");
+
+    state.choose_device.store(true, Ordering::SeqCst);
+    report_hardware(&state, &["cpu", "cuda:0"], "cuda:0", true);
+    let saved = crate::settings::load(&paths).0;
+    let job_device = crate::commands::resolve_device(&state, &saved.device_id).unwrap();
+    assert_eq!(
+        (saved.device_id.as_str(), job_device.as_str()),
+        ("cuda:0", "cuda:0")
+    );
+    assert!(saved.automatic_device);
+    assert!(saved.automatic_device_migrated);
+}
+
+#[test]
+fn automatic_hardware_follows_adapter_reorder() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:1", true);
+    assert_eq!(crate::settings::load(&paths).0.device_id, "directml:1");
+
+    report_automatic_hardware(&state, "directml:0", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(saved.automatic_device);
+}
+
+#[test]
+fn automatic_hardware_skips_crashed_device_while_manual_choice_stays() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_hardware(
+        &state,
+        &["openvino:0", "directml:0", "cpu"],
+        "openvino:0",
+        true,
+    );
+    assert_eq!(crate::settings::load(&paths).0.device_id, "openvino:0");
+    assert!(crate::settings::load(&paths).0.automatic_device);
+
+    // Engine records a crash on openvino:0 and reports directml:0 as next-best.
+    let skipped_caps = CapabilityInfo {
+        system_ram_total: 16 * 1024 * 1024 * 1024,
+        devices: ["openvino:0", "directml:0", "cpu"]
+            .iter()
+            .map(|id| DeviceInfo {
+                id: (*id).into(),
+                ..DeviceInfo::default()
+            })
+            .collect(),
+        device_choice: Some(crate::types::DeviceChoice {
+            device_id: "directml:0".into(),
+            code: "picked".into(),
+            skipped_device_id: Some("openvino:0".into()),
+            skipped_name: Some("Intel UHD Graphics 620 (OpenVINO)".into()),
+            skipped_recorded: Some("2026-12-21T23:00:00+00:00".into()),
+            ..Default::default()
+        }),
+        ..CapabilityInfo::default()
+    };
+    apply_worker_envelope(&state, &envelope("capabilities_info", json!(skipped_caps))).unwrap();
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(saved.automatic_device);
+    let stored_choice = lock(&state.capabilities)
+        .unwrap()
+        .device_choice
+        .clone()
+        .unwrap();
+    assert_eq!(
+        stored_choice.skipped_device_id.as_deref(),
+        Some("openvino:0")
+    );
+    assert_eq!(
+        stored_choice.skipped_name.as_deref(),
+        Some("Intel UHD Graphics 620 (OpenVINO)")
+    );
+
+    // Manual override to openvino:0 stays saved even when another skipped report arrives.
+    let mut manual = saved;
+    manual.device_id = "openvino:0".into();
+    manual.automatic_device = false;
+    crate::commands::save_settings_checked(&state, manual).unwrap();
+    apply_worker_envelope(&state, &envelope("capabilities_info", json!(skipped_caps))).unwrap();
+    let after_manual = crate::settings::load(&paths).0;
+    assert_eq!(after_manual.device_id, "openvino:0");
+    assert!(!after_manual.automatic_device);
+}
+
+#[test]
+fn clear_device_crash_checked_forwards_request_and_rejects_blank() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    let (sender, receiver) = std::sync::mpsc::channel::<String>();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+
+    assert!(crate::commands::clear_device_crash_checked(&state, "   ", None).is_err());
+
+    crate::commands::clear_device_crash_checked(&state, "openvino:0", Some("SPAN")).unwrap();
+    let sent: serde_json::Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["type"], "clear_device_crash_request");
+    assert_eq!(sent["data"]["device_id"], "openvino:0");
+    assert_eq!(sent["data"]["family"], "SPAN");
+}
+
+#[test]
+fn automatic_hardware_survives_a_stale_settings_save_after_reorder() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:1", true);
+    let mut stale = lock(&state.settings).unwrap().clone();
+    report_automatic_hardware(&state, "directml:0", true);
+    assert_eq!(crate::settings::load(&paths).0.device_id, "directml:0");
+
+    // A full settings save (e.g. choosing the Start scope) can have been captured
+    // before the window received the capability event and refreshed the settings.
+    stale.jpeg_quality = 92;
+    crate::commands::save_settings_checked(&state, stale).unwrap();
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(saved.automatic_device);
+    assert_eq!(saved.jpeg_quality, 92);
+
+    let mut explicit = saved;
+    explicit.device_id = "directml:1".into();
+    explicit.automatic_device = false;
+    crate::commands::save_settings_checked(&state, explicit).unwrap();
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:1");
+    assert!(!saved.automatic_device);
+}
+
+#[test]
+fn automatic_hardware_follows_gpu_after_gpu_less_first_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_hardware(&state, &["cpu"], "cpu", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "cpu");
+    assert!(saved.automatic_device && saved.automatic_device_migrated);
+
+    let restarted = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_hardware(&restarted, &["cpu", "cuda:0"], "cuda:0", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "cuda:0");
+    assert!(saved.automatic_device);
+}
+
+#[test]
+fn automatic_hardware_follows_cpu_choice() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:0", true);
+    report_automatic_hardware(&state, "cpu", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "cpu");
+    assert!(saved.automatic_device);
+}
+
+#[test]
+fn automatic_hardware_keeps_explicit_device_on_engine_switch() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:0", true);
+    let mut explicit = lock(&state.settings).unwrap().clone();
+    explicit.automatic_device = false;
+    crate::commands::save_settings_checked(&state, explicit).unwrap();
+
+    state.choose_device.store(true, Ordering::SeqCst);
+    report_hardware(&state, &["cpu", "cuda:0"], "cuda:0", true);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(!saved.automatic_device);
+    assert_eq!(
+        crate::commands::resolve_device(&state, &saved.device_id).unwrap(),
+        "cpu"
+    );
+}
+
+#[test]
+fn automatic_hardware_migrates_only_the_saved_default_once() {
+    for (choice, saved_device) in [
+        ("directml:0", "directml:0"),
+        ("directml:0", "cpu"),
+        ("directml:0", "directml:1"),
+        ("cpu", "cpu"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(directory.path());
+        let initial = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+        {
+            let mut settings = lock(&initial.settings).unwrap();
+            settings.device_id = saved_device.into();
+            settings.automatic_device = false;
+        }
+        initial.persist_settings().unwrap();
+        // Settings from the previous release contain neither automatic field.
+        let mut legacy: Value =
+            serde_json::from_slice(&std::fs::read(&paths.settings).unwrap()).unwrap();
+        legacy["ui"]
+            .as_object_mut()
+            .unwrap()
+            .remove("automatic_device_migrated");
+        std::fs::write(&paths.settings, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+        report_automatic_hardware(&state, choice, false);
+        assert!(!lock(&state.settings).unwrap().automatic_device);
+        assert!(!lock(&state.settings).unwrap().automatic_device_migrated);
+        report_automatic_hardware(&state, choice, true);
+        let saved = crate::settings::load(&paths).0;
+        assert_eq!(saved.device_id, saved_device);
+        assert_eq!(saved.automatic_device, saved_device == choice);
+        assert!(saved.automatic_device_migrated);
+
+        // Choosing even the GPU that Automatic picked must stay explicit. For the
+        // other-device cases the marker must also survive the first normal save.
+        let mut explicit = lock(&state.settings).unwrap().clone();
+        explicit.device_id = "directml:0".into();
+        explicit.automatic_device = false;
+        crate::commands::save_settings_checked(&state, explicit).unwrap();
+        let restarted = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+        report_automatic_hardware(&restarted, "directml:0", true);
+        assert_eq!(lock(&restarted.settings).unwrap().device_id, "directml:0");
+        assert!(!lock(&restarted.settings).unwrap().automatic_device);
+        assert!(!crate::settings::load(&paths).0.automatic_device);
+        assert!(crate::settings::load(&paths).0.automatic_device_migrated);
+    }
+}
+
+#[test]
+fn automatic_hardware_returns_when_settings_are_reset() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:0", true);
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.device_id = "directml:1".into();
+        settings.automatic_device = false;
+    }
+    state.persist_settings().unwrap();
+    // Reset the persisted settings to their factory defaults.
+    crate::settings::save(&paths, &crate::types::UiSettings::default(), &[]).unwrap();
+    let reset = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&reset, "directml:0", true);
+    let saved = crate::settings::load(&paths).0;
+    assert!(saved.automatic_device);
+    assert_eq!(saved.device_id, "directml:0");
+
+    // The application's Recover settings action also resets to factory defaults, with
+    // capabilities already available. Its newly written settings must resolve immediately.
+    std::fs::write(&paths.settings, b"{broken settings").unwrap();
+    crate::updates::recover_update_settings_checked(&reset).unwrap();
+    let saved = crate::settings::load(&paths).0;
+    assert!(saved.automatic_device);
+    assert!(saved.automatic_device_migrated);
+    assert_eq!(saved.device_id, "directml:0");
+}
+
+#[test]
+fn automatic_hardware_requires_engine_support_on_first_installation() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    report_automatic_hardware(&state, "directml:0", false);
+    let saved = crate::settings::load(&paths).0;
+    assert_eq!(saved.device_id, "directml:0");
+    assert!(!saved.automatic_device);
 }
 
 #[test]
@@ -86,26 +483,21 @@ fn directml_is_selected_only_on_the_first_installation() {
     let directory = tempfile::tempdir().unwrap();
     let paths = crate::paths::AppPaths::under(directory.path());
     let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
-    let capabilities = CapabilityInfo {
-        devices: vec![DeviceInfo {
-            id: "directml:1".into(),
-            ..DeviceInfo::default()
-        }],
-        ..CapabilityInfo::default()
-    };
-    let report = envelope(
-        "capabilities_info",
-        serde_json::to_value(capabilities).unwrap(),
-    );
-    apply_worker_envelope(&state, &report).unwrap();
+    report_automatic_hardware(&state, "directml:1", true);
     assert_eq!(lock(&state.settings).unwrap().device_id, "directml:1");
     assert_eq!(crate::settings::load(&paths).0.device_id, "directml:1");
+    assert!(crate::settings::load(&paths).0.automatic_device);
 
-    lock(&state.settings).unwrap().device_id = "cpu".into();
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.device_id = "cpu".into();
+        settings.automatic_device = false;
+    }
     state.persist_settings().unwrap();
     let restarted = Arc::new(AppState::from_paths(paths.clone()).unwrap());
-    apply_worker_envelope(&restarted, &report).unwrap();
+    report_automatic_hardware(&restarted, "directml:1", true);
     assert_eq!(lock(&restarted.settings).unwrap().device_id, "cpu");
+    assert!(!lock(&restarted.settings).unwrap().automatic_device);
 
     // A Windows save interrupted between renames leaves the previous copy only.
     std::fs::rename(
@@ -114,7 +506,7 @@ fn directml_is_selected_only_on_the_first_installation() {
     )
     .unwrap();
     let recovered = Arc::new(AppState::from_paths(paths).unwrap());
-    apply_worker_envelope(&recovered, &report).unwrap();
+    report_automatic_hardware(&recovered, "directml:1", true);
     assert_eq!(lock(&recovered.settings).unwrap().device_id, "cpu");
 }
 
@@ -126,7 +518,11 @@ fn an_engine_start_without_the_saved_gpu_keeps_it_saved() {
     let paths = crate::paths::AppPaths::under(directory.path());
     let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
     state.choose_device.store(false, Ordering::SeqCst);
-    lock(&state.settings).unwrap().device_id = "mps".into();
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.device_id = "mps".into();
+        settings.automatic_device = false;
+    }
     state.persist_settings().unwrap();
     let report = |ids: &[&str]| {
         envelope(
@@ -275,6 +671,290 @@ fn high_frequency_worker_events_are_sampled_but_final_progress_is_forwarded() {
     assert!(!gate.should_forward(&bench_tile(2), started + Duration::from_millis(10)));
     assert!(gate.should_forward(&bench_tile(3), started + Duration::from_millis(75)));
     assert!(gate.should_forward(&bench_tile(4), started + Duration::from_millis(76)));
+}
+
+#[test]
+fn held_back_progress_goes_out_latest_first_when_its_interval_ends() {
+    let started = Instant::now();
+    let at = |ms: u64| started + Duration::from_millis(ms);
+    let mut gate = WorkerEventGate::default();
+    let progress = |completed: u64| WorkerEnvelope {
+        message_type: "progress".into(),
+        data: json!({"job_id": "job-1", "completed_tiles": completed, "total_tiles": 100}),
+    };
+    let tiles = |out: Vec<WorkerEnvelope>| -> Vec<u64> {
+        out.iter()
+            .map(|envelope| envelope.data["completed_tiles"].as_u64().unwrap_or(0))
+            .collect()
+    };
+    assert_eq!(tiles(gate.admit(progress(1), at(0))), vec![1]);
+    // A burst inside the interval: only the newest waits, none goes out yet.
+    for completed in 2..=9 {
+        assert!(gate
+            .admit(progress(completed), at(completed * 5))
+            .is_empty());
+    }
+    assert_eq!(gate.next_due(), Some(at(100)));
+    assert!(gate.take_due(at(99)).is_empty());
+    assert_eq!(tiles(gate.take_due(at(100))), vec![9]);
+    assert_eq!(gate.next_due(), None);
+    // The interval counts from what was last sent.
+    assert!(gate.admit(progress(10), at(150)).is_empty());
+    assert_eq!(gate.next_due(), Some(at(200)));
+    // A fresh value past the interval replaces the held one.
+    assert_eq!(tiles(gate.admit(progress(11), at(201))), vec![11]);
+    assert_eq!(gate.next_due(), None);
+
+    // Tile positions pass held progress; the window keeps the higher count.
+    assert!(gate.admit(progress(12), at(210)).is_empty());
+    let tile = WorkerEnvelope {
+        message_type: "tile_update".into(),
+        data: json!({"job_id": "job-1", "phase": "started", "completed_tiles": 12}),
+    };
+    assert_eq!(gate.admit(tile, at(211)).len(), 1);
+    // A stage or the end of the job sends what is held first, so nothing arrives after it.
+    let completed = WorkerEnvelope {
+        message_type: "job_completed".into(),
+        data: json!({"job_id": "job-1"}),
+    };
+    let out = gate.admit(completed, at(212));
+    assert_eq!(
+        out.iter()
+            .map(|envelope| envelope.message_type.as_str())
+            .collect::<Vec<_>>(),
+        vec!["progress", "job_completed"]
+    );
+    assert_eq!(gate.next_due(), None);
+
+    // What a job held back does not reach the next one.
+    let other = |completed: u64| WorkerEnvelope {
+        message_type: "progress".into(),
+        data: json!({"job_id": "job-2", "completed_tiles": completed, "total_tiles": 10}),
+    };
+    assert_eq!(gate.admit(other(1), at(300)).len(), 1);
+    assert!(gate.admit(other(2), at(310)).is_empty());
+    assert_eq!(tiles(gate.admit(progress(50), at(320))), vec![50]);
+    assert_eq!(gate.next_due(), None);
+    // The last tile is never held.
+    assert_eq!(tiles(gate.admit(progress(100), at(321))), vec![100]);
+}
+
+fn kinds(out: &[WorkerEnvelope]) -> Vec<String> {
+    out.iter()
+        .map(|envelope| {
+            let phase = string(&envelope.data, "phase");
+            if phase.is_empty() {
+                envelope.message_type.clone()
+            } else {
+                format!("{} {phase}", envelope.message_type)
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_tile_reset_sends_what_is_held_first() {
+    let started = Instant::now();
+    let at = |ms: u64| started + Duration::from_millis(ms);
+    for kind in ["tile_update", "benchmark_tile"] {
+        let mut gate = WorkerEventGate::default();
+        let tile = |completed: u64| {
+            envelope(
+                kind,
+                json!({"job_id": "job-1", "phase": "completed", "completed_tiles": completed,
+                       "total_tiles": 40, "jpeg_base64": "AAAA"}),
+            )
+        };
+        let progress = |completed: u64| {
+            envelope(
+                "progress",
+                json!({"job_id": "job-1", "completed_tiles": completed, "total_tiles": 40}),
+            )
+        };
+        assert_eq!(gate.admit(tile(1), at(0)).len(), 1);
+        assert_eq!(gate.admit(progress(1), at(0)).len(), 1);
+        assert!(gate.admit(tile(2), at(10)).is_empty());
+        assert!(gate.admit(progress(2), at(11)).is_empty());
+        // A smaller tile after running out of memory: the old grid's tile and count must
+        // not reach the window after the reset that clears it.
+        let out = gate.admit(
+            envelope(kind, json!({"job_id": "job-1", "phase": "reset"})),
+            at(20),
+        );
+        assert_eq!(
+            kinds(&out),
+            vec![
+                format!("{kind} completed"),
+                "progress".to_string(),
+                format!("{kind} reset")
+            ]
+        );
+        assert_eq!(gate.next_due(), None);
+    }
+}
+
+#[test]
+fn events_sent_ahead_of_a_stage_count_toward_their_interval() {
+    let started = Instant::now();
+    let at = |ms: u64| started + Duration::from_millis(ms);
+    let mut gate = WorkerEventGate::default();
+    let progress = |completed: u64| {
+        envelope(
+            "progress",
+            json!({"job_id": "job-1", "completed_tiles": completed, "total_tiles": 100}),
+        )
+    };
+    assert_eq!(gate.admit(progress(1), at(0)).len(), 1);
+    assert!(gate.admit(progress(2), at(10)).is_empty());
+    let stage = envelope(
+        "stage_started",
+        json!({"job_id": "job-1", "stage_index": 1}),
+    );
+    assert_eq!(
+        kinds(&gate.admit(stage, at(20))),
+        vec!["progress", "stage_started"]
+    );
+    // Sent 90 ms after the one that went out ahead of the stage: held, not sent.
+    assert!(gate.admit(progress(3), at(110)).is_empty());
+    assert_eq!(gate.next_due(), Some(at(120)));
+}
+
+#[test]
+fn per_frame_stage_progress_and_memory_reports_keep_frame_events_to_their_rate() {
+    let started = Instant::now();
+    let at = |ms: u64| started + Duration::from_millis(ms);
+    let mut gate = WorkerEventGate::default();
+    let frames = |out: Vec<WorkerEnvelope>| {
+        out.iter()
+            .filter(|envelope| envelope.message_type == "video_frame_completed")
+            .count()
+    };
+    let frame = |done: u64| {
+        envelope(
+            "video_frame_completed",
+            json!({"job_id": "job-1", "frames_processed": done, "total_frames": 300}),
+        )
+    };
+    // One second at 30 frames a second, with de-flicker on: each frame brings its stage
+    // progress, a memory sample, a log line and a warning.
+    let mut sent = 0;
+    for index in 0..30u64 {
+        let ms = index * 33;
+        sent += frames(gate.take_due(at(ms)));
+        sent += frames(gate.admit(frame(index + 1), at(ms)));
+        let reports = [
+            envelope(
+                "video_stage_progress",
+                json!({"job_id": "job-1", "stage": "deflickering", "completed": index + 1,
+                       "total": 300}),
+            ),
+            envelope("video_memory", json!({"job_id": "job-1"})),
+            envelope("log", json!({"level": "info", "message": "frame"})),
+            envelope("warning", json!({"message": "slow disk"})),
+        ];
+        for (offset, report) in (1..).zip(reports) {
+            sent += frames(gate.admit(report, at(ms + offset)));
+        }
+    }
+    sent += frames(gate.take_due(at(1000)));
+    assert!(sent <= 11, "{sent} frame events went out in one second");
+    // A new stage still sends what is held first.
+    assert!(gate.admit(frame(40), at(1010)).is_empty());
+    let saving = envelope(
+        "video_stage_progress",
+        json!({"job_id": "job-1", "stage": "saving"}),
+    );
+    assert_eq!(
+        kinds(&gate.admit(saving, at(1020))),
+        vec!["video_frame_completed", "video_stage_progress"]
+    );
+}
+
+/// A flusher on its own thread, as for an engine: what it sends, and a note when it ends.
+fn flusher_for(
+    gate: &Arc<SharedGate>,
+) -> (
+    mpsc::Receiver<(Instant, WorkerEnvelope)>,
+    mpsc::Receiver<()>,
+) {
+    let (sent, received) = mpsc::channel();
+    let (ended, flusher_ended) = mpsc::channel();
+    let gate = gate.clone();
+    thread::spawn(move || {
+        run_flusher(&gate, |envelope| {
+            let _ = sent.send((Instant::now(), envelope));
+        });
+        let _ = ended.send(());
+    });
+    (received, flusher_ended)
+}
+
+fn progress_of(completed: u64) -> WorkerEnvelope {
+    envelope(
+        "progress",
+        json!({"job_id": "job-1", "completed_tiles": completed, "total_tiles": 100}),
+    )
+}
+
+#[test]
+fn the_flusher_sends_a_held_event_once_it_is_due_and_ends_with_the_engine() {
+    let gate = Arc::new(SharedGate::default());
+    let (received, flusher_ended) = flusher_for(&gate);
+    let first = Instant::now();
+    let mut now_sent = Vec::new();
+    let mut send_now = |envelope: WorkerEnvelope| now_sent.push(envelope);
+    assert_eq!(
+        admit_into(&gate, progress_of(1), first, &mut send_now),
+        Some(true)
+    );
+    let later = first + Duration::from_millis(10);
+    assert_eq!(
+        admit_into(&gate, progress_of(2), later, &mut send_now),
+        Some(false)
+    );
+    let (when, held) = received
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the held progress goes out");
+    assert_eq!(held.data["completed_tiles"], 2);
+    assert!(when >= first + Duration::from_millis(100));
+    close_gate(&gate);
+    flusher_ended
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the flusher ends with the engine");
+    assert_eq!(now_sent.len(), 1);
+}
+
+#[test]
+fn the_flusher_ends_without_sending_what_is_held_when_the_engine_stops() {
+    let gate = Arc::new(SharedGate::default());
+    let (received, flusher_ended) = flusher_for(&gate);
+    let now = Instant::now();
+    assert_eq!(admit_into(&gate, progress_of(1), now, |_| {}), Some(true));
+    assert_eq!(admit_into(&gate, progress_of(2), now, |_| {}), Some(false));
+    close_gate(&gate);
+    flusher_ended
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the flusher ends with the engine");
+    assert!(received.try_recv().is_err());
+    assert_eq!(gate.state.lock().unwrap().0.next_due(), None);
+}
+
+#[test]
+fn the_flusher_ends_when_the_reader_fails_while_holding_the_gate() {
+    let gate = Arc::new(SharedGate::default());
+    let (_received, flusher_ended) = flusher_for(&gate);
+    // Let the flusher wait for work first, as it does while an engine runs.
+    thread::sleep(Duration::from_millis(50));
+    let reader_gate = gate.clone();
+    let reader = thread::spawn(move || {
+        let _close_gate = CloseGateOnDrop(reader_gate.clone());
+        let _holding = reader_gate.state.lock();
+        panic!("the reader failed");
+    });
+    assert!(reader.join().is_err());
+    flusher_ended
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the flusher ends after the reader failed");
 }
 
 #[test]
@@ -753,6 +1433,41 @@ fn legacy_capability_devices_default_to_discrete_memory() {
     .unwrap();
 
     assert!(!capability.devices[0].is_integrated);
+    // No fallback note from an engine without one, and none written back to the app.
+    assert!(capability.gpu_fallback.is_null());
+    assert!(serde_json::to_value(&capability)
+        .unwrap()
+        .get("gpu_fallback")
+        .is_none());
+}
+
+#[test]
+fn the_windows_xpu_fallback_note_reaches_the_app_unchanged() {
+    let fallback = json!({
+        "route": "xpu",
+        "route_name": "Intel XPU",
+        "reason": "unsupported",
+        "device_name": "Intel UHD Graphics 620",
+        "fallback_device_id": "directml:0",
+        "fallback_name": "Intel UHD Graphics 620 (DirectML)"
+    });
+    let capability: CapabilityInfo = serde_json::from_value(json!({
+        "system_ram_total": 16,
+        "system_ram_available": 8,
+        "system_memory_pressure_percent": 0.0,
+        "system_memory_pressure_level": "unknown",
+        "system_compressed_memory": 0,
+        "system_swap_total": 0,
+        "system_swap_used": 0,
+        "devices": [],
+        "gpu_fallback": fallback.clone()
+    }))
+    .unwrap();
+
+    assert_eq!(
+        serde_json::to_value(&capability).unwrap()["gpu_fallback"],
+        fallback
+    );
 }
 
 #[test]
@@ -1097,6 +1812,7 @@ fn pending(messages: &[Value]) -> Vec<crate::database::PendingJob> {
     messages
         .iter()
         .map(|message| crate::database::PendingJob {
+            chained_from: None,
             id: string(&message["data"], "job_id"),
             request_json: message.to_string(),
         })
@@ -1509,7 +2225,7 @@ fn a_queued_quick_edit_loads_the_lightning_file_installed_when_it_is_sent() {
         let path = folder.join(&addon.files[0].filename);
         std::fs::File::create(&path)
             .unwrap()
-            .set_len(addon.files[0].size_bytes)
+            .set_sparse_len(addon.files[0].size_bytes)
             .unwrap();
         path
     };
@@ -1835,6 +2551,9 @@ fn granted_request(kind: &str, root: &Path) -> Value {
     for (key, value) in common.as_object().unwrap() {
         request["data"][key] = value.clone();
     }
+    if kind == "edit_job_request" {
+        request["data"]["device"] = json!("mps");
+    }
     request
 }
 
@@ -1872,6 +2591,91 @@ fn queued_in_granted_folders(root: &Path, request: &Value) -> Arc<AppState> {
 }
 
 #[test]
+fn host_security_dispatch_preflight_refuses_ungranted_outputs() {
+    for (kind, field) in [
+        ("job_request", "output_path"),
+        ("edit_job_request", "output_path"),
+        ("video_job_request", "output_video_path"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let request = granted_request(kind, root);
+        let state = queued_in_granted_folders(root, &request);
+        assert!(crate::commands::check_queued_request(&state, "p", &request.to_string()).is_ok());
+        let mut outside = request.clone();
+        outside["data"][field] = json!(root.join("elsewhere").join("output.png"));
+        assert!(
+            crate::commands::check_queued_request(&state, "p", &outside.to_string()).is_err(),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn host_security_dispatch_preflight_refuses_unc_output_text() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let mut request = granted_request("job_request", root);
+    let state = queued_in_granted_folders(root, &request);
+    request["data"]["output_path"] = json!(r"\\test.invalid\share\output.png");
+    assert!(crate::commands::check_queued_request(&state, "p", &request.to_string()).is_err());
+}
+
+#[test]
+fn host_security_dispatch_preflight_and_tidy_use_row_identity() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let request = granted_request("job_request", root);
+    let state = queued_in_granted_folders(root, &request);
+    let old = root.join("old.gguf");
+    std::fs::write(&old, b"fixture").unwrap();
+    state
+        .grants
+        .reconcile_models(old.to_str().unwrap(), &[], &Default::default(), &[]);
+    state
+        .grants
+        .hold_models_for_job("other", std::slice::from_ref(&old));
+    state
+        .grants
+        .reconcile_models("", &[], &Default::default(), &[]);
+    assert!(state.grants.check_queued_model_path(&old, "other").is_ok());
+    let mut mismatched = request;
+    mismatched["data"]["job_id"] = json!("other");
+    rewrite_queued_request(&state, "p", &mismatched);
+    tidy_before_dispatch(&state);
+    let refusal = crate::commands::check_queued_request(&state, "p", &mismatched.to_string());
+    let released = state.grants.check_queued_model_path(&old, "other").is_err();
+    assert_eq!((refusal.is_err(), released), (true, true));
+}
+
+#[test]
+fn host_security_a_full_output_volume_only_fails_its_own_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = batch_state(root);
+    ready_for_batches(&state);
+    let full = root.join("full");
+    std::fs::create_dir(&full).unwrap();
+    state.grants.grant_output_folder(&full);
+    state.grants.grant_output_folder(&root.join("out"));
+    let mut first = photo_job("a");
+    first["data"]["output_path"] = json!(full.join("a.png"));
+    rewrite_queued_request(&state, "a", &first);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    crate::disk_room::set_test_folder_volume(Some((full, short_volume())));
+    let outcome = begin_dispatch(&state, false);
+    crate::disk_room::set_test_folder_volume(None);
+    assert!(outcome.unwrap());
+    assert_eq!(status(&state, "a"), "failed");
+    assert_eq!(status(&state, "b"), "starting");
+    let sent: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["data"]["job_id"], "b");
+    assert_eq!(status(&state, "c"), "queued");
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
 fn a_queued_job_naming_a_file_outside_what_localsr_may_use_now_fails_unsent() {
     let directory = tempfile::tempdir().unwrap();
     type Elsewhere = fn(&Path) -> PathBuf;
@@ -1902,6 +2706,52 @@ fn a_queued_job_naming_a_file_outside_what_localsr_may_use_now_fails_unsent() {
         std::fs::write(root.join("elsewhere").join("p.png"), b"png").unwrap();
         std::os::unix::fs::symlink(root.join("elsewhere").join("p.png"), &link).unwrap();
         link
+    }));
+    // EQ H-3: the folder the host copies references into allows a plain file in a folder of
+    // its own there, nothing a queue row can make point elsewhere.
+    fn copies(root: &Path) -> (PathBuf, PathBuf) {
+        let next_root = crate::paths::AppPaths::under(root).next_root;
+        let folder = crate::reference_copies::copies_root(&next_root).join("f");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(root.join("elsewhere").join("p.png"), b"png").unwrap();
+        (next_root, folder)
+    }
+    let hard_link: Elsewhere = |root| {
+        // A second name in the copies' folder for a file outside it.
+        let (_, folder) = copies(root);
+        let link = folder.join("0-hard.png");
+        std::fs::hard_link(root.join("elsewhere").join("p.png"), &link).unwrap();
+        link
+    };
+    cases.push(("edit_job_request", "/data/reference_paths/0", hard_link));
+    cases.push(("edit_job_request", "/data/reference_paths/0", |root| {
+        // Out of the folder with `..`, to a file the host keeps beside it.
+        let (next_root, folder) = copies(root);
+        std::fs::write(next_root.join("settings.png"), b"png").unwrap();
+        folder.join("..").join("..").join("settings.png")
+    }));
+    cases.push(("edit_job_request", "/data/reference_paths/0", |root| {
+        // A file at the top of the copies' folder, in no folder of its own.
+        let (_, folder) = copies(root);
+        let top = folder.parent().unwrap().join("top.png");
+        std::fs::write(&top, b"png").unwrap();
+        top
+    }));
+    #[cfg(unix)]
+    cases.push(("edit_job_request", "/data/reference_paths/0", |root| {
+        // A link in a copy folder to a file outside it.
+        let (_, folder) = copies(root);
+        let link = folder.join("0-link.png");
+        std::os::unix::fs::symlink(root.join("elsewhere").join("p.png"), &link).unwrap();
+        link
+    }));
+    #[cfg(unix)]
+    cases.push(("edit_job_request", "/data/reference_paths/0", |root| {
+        // A copy folder that is a link to a folder outside.
+        let (_, folder) = copies(root);
+        let linked = folder.parent().unwrap().join("g");
+        std::os::unix::fs::symlink(root.join("elsewhere"), &linked).unwrap();
+        linked.join("p.png")
     }));
     let dispatch = |state: &Arc<AppState>| -> Option<Value> {
         let (sender, receiver) = mpsc::channel();
@@ -2092,6 +2942,100 @@ fn queued_into_a_then_b_chosen(root: &Path) -> Arc<AppState> {
 }
 
 #[test]
+fn host_security_a_replaced_output_folder_needs_a_current_grant() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = queued_into_a_then_b_chosen(root);
+    let pending = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let request: Value = serde_json::from_str(&pending.request_json).unwrap();
+    assert!(request["data"]["expected_output_dir_identity"].is_object());
+    assert!(
+        crate::commands::check_queued_request(&state, &pending.id, &pending.request_json).is_ok()
+    );
+    let output = root.join("A");
+    std::fs::rename(&output, root.join("old")).unwrap();
+    std::fs::create_dir(&output).unwrap();
+    assert!(
+        crate::commands::check_queued_request(&state, &pending.id, &pending.request_json).is_err()
+    );
+    state.grants.grant_output_folder(&output);
+    let identity =
+        crate::commands::check_queued_request(&state, &pending.id, &pending.request_json).unwrap();
+    assert_eq!(
+        identity,
+        crate::verified_dir::VerifiedDirHandle::open_existing(&output)
+            .unwrap()
+            .identity()
+    );
+}
+
+#[test]
+fn host_security_cpu_retry_only_holds_a_currently_granted_model() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    let output = root.join("out");
+    choose_output(&state, &output);
+    crate::commands::start_jobs_checked(&state, start_into(&output)).unwrap();
+    let job = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let model = root.join("custom.safetensors");
+    std::fs::write(&model, b"checkpoint fixture").unwrap();
+    let grant = |path| {
+        state
+            .grants
+            .reconcile_models(path, &[], &Default::default(), &[])
+    };
+    grant(model.to_str().unwrap());
+    state
+        .grants
+        .hold_models_for_job(&job.id, std::slice::from_ref(&model));
+    let mut request: Value = serde_json::from_str(&job.request_json).unwrap();
+    request["data"]["model_path"] = json!(model);
+    rewrite_queued_request(&state, &job.id, &request);
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&job.id, "failed", "", "out of memory")
+        .unwrap();
+
+    grant("");
+    assert!(state
+        .grants
+        .check_queued_model_path(&model, &job.id)
+        .is_ok());
+    let error = crate::commands::retry_job_on_cpu_checked(&state, &job.id).unwrap_err();
+    assert!(
+        error.to_string().contains("checkpoint that you chose"),
+        "{error}"
+    );
+    assert!(lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .is_none());
+
+    grant(model.to_str().unwrap());
+    crate::commands::retry_job_on_cpu_checked(&state, &job.id).unwrap();
+    let retried = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    grant("");
+    assert!(state
+        .grants
+        .check_queued_model_path(&model, &retried.id)
+        .is_ok());
+}
+
+#[test]
 fn a_job_queued_into_a_folder_the_settings_no_longer_name_still_runs_into_it() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -2252,6 +3196,33 @@ fn a_job_whose_scratch_folder_cannot_be_made_fails_and_the_queue_goes_on() {
 }
 
 #[test]
+fn a_last_job_whose_output_folder_cannot_be_used_says_could_not_finish_with_why() {
+    // A2-04: the only job fails before the engine gets it; the status line kept the earlier
+    // job's "Complete" and the reason was only in the row's tooltip.
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    {
+        let db = lock(&state.database).unwrap();
+        db.cancel_queued_jobs().unwrap();
+        db.insert_media("bad", &fixture("/in/bad.png"), "bad", "image")
+            .unwrap();
+        let mut job = photo_job("bad");
+        job["data"]["output_path"] = json!(directory.path().join("gone").join("bad.png"));
+        db.insert_job("bad", "bad", &job.to_string()).unwrap();
+    }
+    ready_for_batches(&state);
+    lock(&state.runtime).unwrap().status_title = "Complete".into();
+    let (sender, _receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    assert_eq!(status(&state, "bad"), "failed");
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.status_title, "Could not finish");
+    assert_eq!(runtime.status_detail, failure(&state, "bad"));
+    assert!(!runtime.status_detail.is_empty());
+}
+
+#[test]
 fn a_benchmark_result_that_cannot_be_read_fails_the_benchmark_and_not_the_engine() {
     let directory = tempfile::tempdir().unwrap();
     let state =
@@ -2337,9 +3308,24 @@ fn finished_notice_names_the_completed_file_and_respects_the_notification_settin
         finished_notice(&state, &done).as_deref(),
         Some("a is ready.")
     );
+    // Notes alone are information (a target size's resize, the route taken); a skipped fix
+    // comes in the job's skipped list.
     assert_eq!(
-        finished_notice(&state, &json!({"job_id": "a", "notes": "Blur fix skipped"})).as_deref(),
-        Some("a is ready. A fix was skipped; open LocalSR for details.")
+        finished_notice(
+            &state,
+            &json!({"job_id": "a", "notes": "Upscaled 4×, then resized to 3000 × 2000."})
+        )
+        .as_deref(),
+        Some("a is ready.")
+    );
+    // An edit's notes only say where it ran; that is not a skipped fix.
+    assert_eq!(
+        finished_notice(
+            &state,
+            &json!({"job_id": "a", "notes": "Text encoder and VAE ran on the GPU.", "notes_are_info": true})
+        )
+        .as_deref(),
+        Some("a is ready.")
     );
     assert_eq!(
         finished_notice(
@@ -2352,6 +3338,61 @@ fn finished_notice_names_the_completed_file_and_respects_the_notification_settin
 
     lock(&state.settings).unwrap().notify_on_finish = false;
     assert_eq!(finished_notice(&state, &done), None);
+}
+
+#[test]
+fn finished_notice_uses_localized_native_strings_when_set() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    lock(&state.native_strings)
+        .unwrap()
+        .update(std::collections::HashMap::from([
+            (
+                "native.notification.fileReady".into(),
+                "{{name}} ist fertig.".into(),
+            ),
+            (
+                "native.notification.doneSkippedOne".into(),
+                "{{subject}}: fertig. {{step}} übersprungen: {{reason}}".into(),
+            ),
+        ]));
+    assert_eq!(
+        finished_notice(&state, &json!({"job_id": "a"})).as_deref(),
+        Some("a ist fertig.")
+    );
+    assert_eq!(
+        finished_notice(&state, &json!({"job_id": "a", "notes": "Blur skipped"})).as_deref(),
+        Some("a ist fertig.")
+    );
+    assert_eq!(
+        finished_notice(
+            &state,
+            &json!({"job_id": "a", "skipped": [{"step": "Blur", "reason": "no faces"}]})
+        )
+        .as_deref(),
+        Some("a: fertig. Blur übersprungen: no faces")
+    );
+    lock(&state.native_strings)
+        .unwrap()
+        .update(std::collections::HashMap::from([
+            (
+                "native.notification.doneSkippedOne".into(),
+                "{{subject}}: fertig. {{step}} übersprungen: {{reason}}".into(),
+            ),
+            ("benchmark.role.blur".into(), "Unschärfe".into()),
+            (
+                "backend.detail.noFaces".into(),
+                "Es wurden keine Gesichter gefunden.".into(),
+            ),
+        ]));
+    assert_eq!(
+        finished_notice(
+            &state,
+            &json!({"job_id": "a", "skipped": [{"step": "Blur", "reason": "No faces were found."}]})
+        )
+        .as_deref(),
+        Some("a: fertig. Unschärfe übersprungen: Es wurden keine Gesichter gefunden.")
+    );
 }
 
 fn ready_for_batches(state: &AppState) {
@@ -3101,16 +4142,20 @@ fn a_retry_is_refused_in_every_other_state_and_changes_nothing() {
 }
 
 fn short_volume() -> crate::disk_room::Volume {
-    // 4.7 GB free on a 500 GB system volume, as on the incident's Mac.
+    // Less free space than the platform's system reserve.
     crate::disk_room::Volume {
-        free: 4_700_000_000,
+        free: if cfg!(windows) {
+            2_700_000_000
+        } else {
+            4_700_000_000
+        },
         total: 500_000_000_000,
         system: true,
     }
 }
 
 #[test]
-fn a_job_that_does_not_fit_fails_before_it_is_sent_and_stops_the_queue_once() {
+fn jobs_on_a_full_volume_each_fail_before_they_are_sent() {
     let directory = tempfile::tempdir().unwrap();
     let state = batch_state(directory.path());
     ready_for_batches(&state);
@@ -3130,17 +4175,13 @@ fn a_job_that_does_not_fit_fails_before_it_is_sent_and_stops_the_queue_once() {
     assert_eq!(status(&state, "a"), "failed");
     assert!(error("a").starts_with("Not enough free disk space in "));
     assert!(error("a").contains("must stay free so the computer keeps working."));
-    // The jobs behind it end as not started, once, instead of failing the same way.
+    // The remaining jobs are checked independently and carry their own disk error.
     for id in ["b", "c"] {
-        assert_eq!(status(&state, id), "cancelled");
-        assert_eq!(error(id), crate::disk_room::NOT_STARTED);
+        assert_eq!(status(&state, id), "failed");
+        assert!(error(id).starts_with("Not enough free disk space in "));
     }
+    assert!(!state.worker.disk_stop.load(Ordering::SeqCst));
     let runtime = lock(&state.runtime).unwrap();
-    assert_eq!(runtime.status_title, "Could not finish");
-    assert!(runtime
-        .status_detail
-        .starts_with("The queue stopped. Not enough free disk space in "));
-    assert!(!runtime.status_detail.contains("the disk is full"));
     assert!(runtime.active_job_id.is_empty());
 }
 
@@ -3169,10 +4210,144 @@ fn space_is_checked_again_before_every_job_of_a_queue() {
     begin_dispatch(&state, false).unwrap();
     crate::disk_room::set_test_volume(None);
     assert!(receiver.try_recv().is_err());
-    // The finished result is kept; the next job failed and the one after it was not started.
+    // The finished result is kept and each later job on the full disk fails independently.
     assert_eq!(status(&state, "a"), "completed");
     assert_eq!(status(&state, "b"), "failed");
-    assert_eq!(status(&state, "c"), "cancelled");
+    assert_eq!(status(&state, "c"), "failed");
+}
+
+#[test]
+fn chained_upscale_dispatch_disk_check_uses_the_edit_output_dimensions() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths).unwrap());
+    let output = directory.path().join("out");
+    std::fs::create_dir_all(&output).unwrap();
+    let source = directory.path().join("a.png");
+    let edit_out = output.join("a_localsr_edit_11111111.png");
+    let edit_out_masked = output.join("a_localsr_edit_22222222.png");
+    let upscale_out = output.join("a_localsr_edit_11111111_upscaled_2x.png");
+    let upscale_out_masked = output.join("a_localsr_edit_22222222_upscaled_2x.png");
+    std::fs::write(&source, b"source").unwrap();
+    std::fs::write(&edit_out, b"edited").unwrap();
+    std::fs::write(&edit_out_masked, b"edited").unwrap();
+
+    let edit_req = json!({
+        "type": "edit_job_request",
+        "data": {
+            "job_id": "edit-1",
+            "image_path": source,
+            "output_path": edit_out,
+            "max_dimension": 512,
+        }
+    });
+    let masked_edit_req = json!({
+        "type": "edit_job_request",
+        "data": {
+            "job_id": "edit-masked",
+            "image_path": source,
+            "output_path": edit_out_masked,
+            "max_dimension": 512,
+            "mask_path": directory.path().join("mask.png"),
+        }
+    });
+    let child_req = |job_id: &str, image_path: &std::path::Path, output_path: &std::path::Path| {
+        json!({
+            "type": "job_request",
+            "data": {
+                "job_id": job_id,
+                "image_path": image_path,
+                "output_path": output_path,
+                "output_format": "png",
+                "output_scale": 2,
+                "stages": [{
+                    "role": "primary",
+                    "kind": "upscale",
+                    "model_id": "hat_s_x4",
+                    "model_path": "/models/hat.pth",
+                }],
+            }
+        })
+    };
+
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("a", source.to_str().unwrap(), "a.png", "image")
+            .unwrap();
+        db.update_media_probe(
+            source.to_str().unwrap(),
+            "image",
+            6000,
+            4000,
+            1,
+            0.0,
+            0.0,
+            "",
+            "",
+            "",
+            false,
+            "",
+        )
+        .unwrap();
+        db.insert_job("edit-1", "a", &edit_req.to_string()).unwrap();
+        db.finish_job("edit-1", "completed", edit_out.to_str().unwrap(), "")
+            .unwrap();
+        db.insert_job("edit-masked", "a", &masked_edit_req.to_string())
+            .unwrap();
+        db.finish_job(
+            "edit-masked",
+            "completed",
+            edit_out_masked.to_str().unwrap(),
+            "",
+        )
+        .unwrap();
+        db.admit_jobs(|_| {
+            Ok(vec![
+                crate::database::NewJob {
+                    id: "up-1".into(),
+                    media_id: "a".into(),
+                    request_json: child_req("up-1", &edit_out, &upscale_out).to_string(),
+                    ui_json: String::new(),
+                    chained_from: Some("edit-1".into()),
+                },
+                crate::database::NewJob {
+                    id: "up-masked".into(),
+                    media_id: "a".into(),
+                    request_json: child_req("up-masked", &edit_out_masked, &upscale_out_masked)
+                        .to_string(),
+                    ui_json: String::new(),
+                    chained_from: Some("edit-masked".into()),
+                },
+            ])
+        })
+        .unwrap();
+    }
+    let waiting = lock(&state.database).unwrap().queued_job_window(4).unwrap();
+    let unmasked_child = waiting.iter().find(|job| job.id == "up-1").unwrap();
+    let masked_child = waiting.iter().find(|job| job.id == "up-masked").unwrap();
+
+    let probe = crate::disk_room::Volume {
+        free: 0,
+        total: 500_000_000_000,
+        system: true,
+    };
+    let reserve = crate::disk_room::reserve(&probe);
+    crate::disk_room::set_test_volume(Some(crate::disk_room::Volume {
+        free: reserve + 500_000_000,
+        ..probe
+    }));
+    let unmasked_refusal = short_of_disk(&state, unmasked_child).unwrap();
+    let masked_refusal = short_of_disk(&state, masked_child).unwrap();
+    crate::disk_room::set_test_volume(None);
+
+    assert!(
+        unmasked_refusal.is_none(),
+        "unmasked chained upscale should fit on 500 MB free above reserve, got: {unmasked_refusal:?}"
+    );
+    assert!(
+        masked_refusal.is_some(),
+        "masked chained upscale keeps original 6000x4000 size and must still be refused"
+    );
 }
 
 #[test]
@@ -3520,6 +4695,39 @@ fn drain_engine_stderr_keeps_bounded_tail_under_flood_and_long_lines() {
 }
 
 #[test]
+fn drain_engine_stderr_filters_rocm_null_no_such_file_noise() {
+    use std::io::Cursor;
+
+    let input = concat!(
+        "(null): No such file or directory\n",
+        "(null): No such file or directory\n",
+        "Real warning line\n",
+        "  (null): No such file or directory  \n",
+        "RuntimeError: real failure\n",
+    );
+    let tail = std::sync::Mutex::new(StderrTail::default());
+    let mut error_lines = Vec::new();
+    drain_engine_stderr(Cursor::new(input.as_bytes()), &tail, |line| {
+        error_lines.push(line.to_owned())
+    });
+
+    assert_eq!(error_lines, ["RuntimeError: real failure"]);
+    let text = tail.lock().unwrap().text();
+    assert!(
+        !text.contains("(null): No such file or directory"),
+        "{text}"
+    );
+    assert!(text.contains("Real warning line"), "{text}");
+    assert!(text.contains("RuntimeError: real failure"), "{text}");
+
+    let from_text = StderrTail::from_text(input).text();
+    assert!(
+        !from_text.contains("(null): No such file or directory"),
+        "{from_text}"
+    );
+}
+
+#[test]
 fn partial_video_output_must_match_requested_name_and_directory() {
     let requested = Path::new("/output/video.mp4");
     assert!(partial_output(
@@ -3859,6 +5067,55 @@ fn de_flickering_is_named_and_keeps_the_progress_and_estimate() {
 }
 
 #[test]
+fn de_flickering_keeps_the_status_line_while_frame_events_move_the_progress() {
+    // De-flicker runs three frames behind the upscaler, one frame between two of its
+    // frames, so frame events keep arriving after it until the job's last frame.
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        runtime.active_job_id = "a".into();
+        runtime.estimated_remaining_seconds = 90.0;
+    }
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "video_stage_progress",
+            json!({"job_id": "a", "stage": "deflickering", "completed": 6, "total": 52}),
+        ),
+    )
+    .unwrap();
+    for (kind, data) in [
+        (
+            "video_frame_completed",
+            json!({"job_id": "a", "frames_processed": 9, "total_frames": 52,
+                   "elapsed_seconds": 9.0, "estimated_remaining_seconds": 43.0}),
+        ),
+        (
+            "video_frame_started",
+            json!({"job_id": "a", "frame_index": 9, "total_frames": 52}),
+        ),
+        (
+            "video_tile_progress",
+            json!({"job_id": "a", "frame_index": 9, "total_frames": 52, "completed_tiles": 1,
+                   "total_tiles": 4, "elapsed_seconds": 9.5, "estimated_remaining_seconds": 42.0}),
+        ),
+    ] {
+        apply_worker_envelope(&state, &envelope(kind, data)).unwrap();
+        let runtime = lock(&state.runtime).unwrap();
+        assert_eq!(runtime.status_title, "De-flickering", "after {kind}");
+        assert_eq!(
+            runtime.status_detail, "Frame 6 of 52 · ETA 1:30",
+            "after {kind}"
+        );
+    }
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.frames_processed, 9);
+    assert!((runtime.progress - 9.25 / 52.0 * 100.0).abs() < 1e-9);
+    assert_eq!(runtime.estimated_remaining_seconds, 42.0);
+}
+
+#[test]
 fn videos_and_photos_can_keep_their_finished_part() {
     let directory = tempfile::tempdir().unwrap();
     let state = batch_state(directory.path());
@@ -3960,6 +5217,25 @@ fn auto_video_codec_keep_partial_follows_resolved_platform_route() {
     assert!(job_can_keep_partial(
         &state,
         &request(json!({"model_kind": "flashvsr", "video_codec": "av1"}))
+    ));
+    // Live ×2 streams to the system encoder and can keep its finished part (bug hunt V9),
+    // also from an odd-sized source, since its output is always twice the size.
+    for codec in ["auto", "h264", "hevc", "prores"] {
+        assert!(
+            job_can_keep_partial(
+                &state,
+                &request(json!({"model_kind": "live_ane", "video_codec": codec}))
+            ),
+            "{codec}"
+        );
+    }
+    assert!(job_can_keep_partial(
+        &state,
+        &request(json!({"model_kind": "live_ane", "video_path": "/odd.mp4"}))
+    ));
+    assert!(!job_can_keep_partial(
+        &state,
+        &request(json!({"model_kind": "live_ane", "video_codec": "hevc", "start_frame": 10}))
     ));
     assert!(!job_can_keep_partial(
         &state,
@@ -4634,8 +5910,9 @@ fn preview_files_are_cleaned_on_remove_clear_results_clear_media_and_startup_swe
     assert!(shared_file.is_file());
 
     // Write an unreferenced orphan file and an old legacy data: URL row, then restart AppState.
-    let orphan = paths.preview_root.join("orphan-preview.jpg");
-    std::fs::write(&orphan, b"orphan").unwrap();
+    let orphan_url = crate::preview_cache::save_jpeg_bytes(&paths.preview_root, b"orphan").unwrap();
+    let orphan =
+        crate::preview_cache::confined_preview_path(&paths.preview_root, &orphan_url).unwrap();
     {
         let db = lock(&state.database).unwrap();
         db.insert_media("m4", "/photos/4.jpg", "4.jpg", "image")
@@ -6333,6 +7610,674 @@ mod edit_batches {
         assert_eq!(of("b").status, "cancelled");
         assert_eq!(of("c").status, "cancelled");
     }
+
+    /// LocalSR is quit and opened again with `directory`'s profile: the queue file and the
+    /// list of photos are what is left; references and every grant made in the session are not.
+    fn restarted(directory: &Path) -> (Arc<AppState>, mpsc::Receiver<String>) {
+        let paths = crate::paths::AppPaths::under(&directory.join("app"));
+        let state = Arc::new(AppState::from_paths(paths).unwrap());
+        *lock(&state.edit_runtime).unwrap() =
+            directory.join("sd-cli").to_string_lossy().into_owned();
+        *lock(&state.engine).unwrap() = Some(
+            serde_json::from_value(json!({"protocol_version": 1, "minimum_protocol_version": 1,
+                "engine_id": "e", "engine_version": "1",
+                "features": ["image", "image_edit", "edit_mask", "edit_references"],
+                "model_formats": [], "video_engines": []}))
+            .unwrap(),
+        );
+        lock(&state.runtime).unwrap().worker = "ready".into();
+        let (sender, receiver) = mpsc::channel();
+        *lock(&state.worker.sender).unwrap() = Some(sender);
+        (state, receiver)
+    }
+
+    fn first_queued(state: &AppState) -> String {
+        lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn queue_contract_dispatches_only_the_upscale_whose_edit_produced_a_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(edit_state(directory.path()));
+        crate::commands::tests::edit_batches::set_chained_upscale_model(&state);
+        let mut input = edit_input(&["a", "b"]);
+        input.then_upscale = true;
+        crate::commands::start_edit_checked(&state, input).unwrap();
+        let (edit_output, upscale) = {
+            let db = lock(&state.database).unwrap();
+            let jobs = db.queued_job_window(4).unwrap();
+            let [bad_edit, skipped, good_edit, upscale] = jobs.as_slice() else {
+                panic!("expected two edit and upscale pairs")
+            };
+            let wrong_order =
+                [&skipped.id, &bad_edit.id, &good_edit.id, &upscale.id].map(Clone::clone);
+            assert!(db.reorder_waiting_jobs(&wrong_order, &[]).is_err());
+            db.finish_job(&bad_edit.id, "failed", "", "The edit engine failed.")
+                .unwrap();
+            let skipped = db
+                .jobs_by_id(std::slice::from_ref(&skipped.id))
+                .unwrap()
+                .remove(&skipped.id)
+                .unwrap();
+            assert_eq!(skipped.status, "failed");
+            assert_eq!(skipped.error, "Not started: the edit failed.");
+            let request = db.job_request(&good_edit.id).unwrap().unwrap();
+            let output = request["data"]["output_path"].as_str().unwrap().to_owned();
+            std::fs::write(&output, b"saved edit").unwrap();
+            db.finish_job(&good_edit.id, "completed", &output, "")
+                .unwrap();
+            (output, upscale.id.clone())
+        };
+        assert!(state
+            .grants
+            .check_media_input(Path::new(&edit_output))
+            .is_err());
+        let (sender, receiver) = mpsc::channel();
+        *lock(&state.worker.sender).unwrap() = Some(sender);
+        assert!(begin_dispatch(&state, false).unwrap());
+        let message: Value = serde_json::from_str(
+            &receiver
+                .try_recv()
+                .unwrap_or_else(|_| panic!("upscale was not sent: {}", failure(&state, &upscale))),
+        )
+        .unwrap();
+        assert_eq!(message["data"]["job_id"], upscale);
+        assert_eq!(message["data"]["image_path"], edit_output);
+        assert_eq!(
+            message["data"]["expected_source_file_identity"],
+            serde_json::to_value(
+                crate::verified_dir::regular_file_identity(Path::new(&edit_output)).unwrap()
+            )
+            .unwrap()
+        );
+        assert!(state
+            .grants
+            .check_media_input(Path::new(&edit_output))
+            .is_err());
+        assert!(receiver.try_recv().is_err());
+        lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    }
+
+    #[test]
+    fn host_security_cancelling_or_removing_a_waiting_edit_cleans_its_copy() {
+        for action in ["cancel queue", "cancel media", "remove"] {
+            let directory = tempfile::tempdir().unwrap();
+            let state = edit_state(directory.path());
+            let reference = crate::commands::tests::edit_batches::ready_reference(
+                &state,
+                directory.path(),
+                "ref.png",
+            );
+            let mut input = edit_input(&["a"]);
+            input.reference_ids = vec![reference];
+            crate::commands::start_edit_checked(&state, input).unwrap();
+            let pending = lock(&state.database)
+                .unwrap()
+                .next_queued_job()
+                .unwrap()
+                .unwrap();
+            let request: Value = serde_json::from_str(&pending.request_json).unwrap();
+            let copy = Path::new(request["data"]["reference_paths"][0].as_str().unwrap());
+            assert!(copy.is_file());
+            match action {
+                "cancel queue" => crate::commands::cancel_jobs_checked(&state, false).unwrap(),
+                "cancel media" => {
+                    crate::commands::cancel_jobs_for_media_checked(&state, "a", false).unwrap()
+                }
+                _ => crate::commands::remove_queued_checked(&state, &pending.id).unwrap(),
+            }
+            assert!(!copy.exists(), "{action}");
+        }
+    }
+
+    #[test]
+    fn host_security_shutdown_preserves_only_copies_of_waiting_edits() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        let reference = crate::commands::tests::edit_batches::ready_reference(
+            &state,
+            directory.path(),
+            "ref.png",
+        );
+        for photo in ["a", "b"] {
+            let mut input = edit_input(&[photo]);
+            input.reference_ids = vec![reference.clone()];
+            crate::commands::start_edit_checked(&state, input).unwrap();
+        }
+        let waiting = lock(&state.database).unwrap().queued_job_window(2).unwrap();
+        let copy_path = |row: &crate::database::PendingJob| {
+            let request: Value = serde_json::from_str(&row.request_json).unwrap();
+            PathBuf::from(request["data"]["reference_paths"][0].as_str().unwrap())
+        };
+        let running_copy = copy_path(&waiting[0]);
+        let queued_copy = copy_path(&waiting[1]);
+        lock(&state.database)
+            .unwrap()
+            .set_job_status(&waiting[0].id, "running")
+            .unwrap();
+        assert!(running_copy.is_file() && queued_copy.is_file());
+
+        shutdown(&state);
+        tidy_after_shutdown(&state);
+        assert!(!running_copy.exists());
+        assert!(queued_copy.is_file());
+    }
+
+    /// EQ H-3, the failing-first test of eq/h3-failing-test.rs with the edit queued as Start
+    /// queues it: the edit reads copies of its references that LocalSR made in its own folder
+    /// when it was queued, so it runs after a restart and after the person's file is gone.
+    #[test]
+    fn a_queued_edit_keeps_its_references_across_a_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        {
+            let state = edit_state(directory.path());
+            let reference = crate::commands::tests::edit_batches::ready_reference(
+                &state,
+                directory.path(),
+                "ref.png",
+            );
+            let mut input = edit_input(&["a"]);
+            input.reference_ids = vec![reference];
+            crate::commands::start_edit_checked(&state, input).unwrap();
+        }
+        // The reference the person picked is deleted after the edit was queued.
+        std::fs::remove_file(directory.path().join("refs").join("ref.png")).unwrap();
+        let (state, receiver) = restarted(directory.path());
+        let id = first_queued(&state);
+        begin_dispatch(&state, true).unwrap();
+        let sent: Value = serde_json::from_str(
+            &receiver
+                .try_recv()
+                .unwrap_or_else(|_| panic!("not sent: {}", failure(&state, &id))),
+        )
+        .unwrap();
+        assert_eq!(sent["type"], "edit_job_request");
+        let reference = PathBuf::from(sent["data"]["reference_paths"][0].as_str().unwrap());
+        assert_eq!(std::fs::read(&reference).unwrap(), b"reference ref.png");
+        lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    }
+
+    /// EQ H-3: the copies go once no job that waits or runs names them, and only those.
+    #[test]
+    fn the_copies_of_references_go_when_their_edits_ended() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(edit_state(directory.path()));
+        let reference = crate::commands::tests::edit_batches::ready_reference(
+            &state,
+            directory.path(),
+            "ref.png",
+        );
+        let mut input = edit_input(&["a", "b"]);
+        input.reference_ids = vec![reference];
+        crate::commands::start_edit_checked(&state, input).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        *lock(&state.worker.sender).unwrap() = Some(sender);
+        let first = next_sent(&state, &receiver);
+        let copy = PathBuf::from(first["data"]["reference_paths"][0].as_str().unwrap());
+        complete(&state, &first);
+        // The second edit names the same copy: it stays.
+        let second = next_sent(&state, &receiver);
+        assert_eq!(
+            second["data"]["reference_paths"][0],
+            first["data"]["reference_paths"][0]
+        );
+        assert!(copy.is_file());
+        complete(&state, &second);
+        // Nothing is left to send; nothing names the copy any more.
+        assert!(!begin_dispatch(&state, true).unwrap());
+        assert!(!copy.exists());
+        assert!(!copy.parent().unwrap().exists());
+        // The folder itself stays, and nothing outside it was touched.
+        assert!(state.paths.next_root.join("edit-refs").is_dir());
+        assert!(directory.path().join("refs").join("ref.png").is_file());
+    }
+
+    /// EQ H-4: a photo replaced by another file after its edit was queued fails that edit with
+    /// a sentence that says so, and the next edit is sent.
+    #[test]
+    fn a_photo_replaced_after_its_edit_was_queued_fails_that_edit_and_the_next_runs() {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, receiver) = batch_of_three(directory.path());
+        let a_job = first_queued(&state);
+        // Another program saves a new file in a's place: written beside it, renamed over it.
+        let replacement = directory.path().join("a.tmp");
+        std::fs::write(&replacement, b"another picture").unwrap();
+        std::fs::rename(&replacement, directory.path().join("a.png")).unwrap();
+        let sent = next_sent(&state, &receiver);
+        assert_eq!(photo_of(&sent), "b");
+        assert!(
+            sent["data"]["expected_source_file_identity"].is_object(),
+            "{sent}"
+        );
+        assert_eq!(status(&state, &a_job), "failed");
+        assert_eq!(
+            failure(&state, &a_job),
+            "a.png was changed or moved after this job was added. Add it again."
+        );
+        lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    }
+}
+
+/// EQ H-4: the same for a photo job: a source replaced after Start fails its job unsent.
+#[test]
+fn a_photo_replaced_after_it_was_queued_fails_its_job_unsent() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let job = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let request: Value = serde_json::from_str(&job.request_json).unwrap();
+    assert!(
+        request["data"]["expected_source_file_identity"].is_object(),
+        "{request}"
+    );
+    let replacement = root.join("photos").join("a.tmp");
+    std::fs::write(&replacement, b"another picture").unwrap();
+    std::fs::rename(&replacement, root.join("photos").join("a.png")).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    assert!(receiver.try_recv().is_err());
+    assert_eq!(
+        failure(&state, &job.id),
+        "a.png was changed or moved after this job was added. Add it again."
+    );
+}
+
+/// The device list the engine reports: the CPU, with `free` bytes free.
+fn cpu_with_free_memory(state: &AppState, free: u64) {
+    lock(&state.capabilities).unwrap().devices = vec![crate::types::DeviceInfo {
+        id: "cpu".into(),
+        device_type: "cpu".into(),
+        name: "CPU".into(),
+        total_memory: 64 << 30,
+        free_memory: free,
+        ..Default::default()
+    }];
+}
+
+/// EQ H-6: the tile size is picked when the job is sent, from the memory free then. A photo
+/// added while another job held the memory gets the tile an idle engine picks, and its row
+/// records the tile that ran, so its time counts for that work.
+#[test]
+fn a_photo_queued_while_memory_was_low_gets_the_tile_the_memory_at_its_turn_allows() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    cpu_with_free_memory(&state, 1 << 30);
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let job = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let queued: Value = serde_json::from_str(&job.request_json).unwrap();
+    assert_eq!(queued["data"]["tile_size"], 256, "{queued}");
+    // The running job ended: its memory is free again when this one's turn comes.
+    cpu_with_free_memory(&state, 32 << 30);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    let sent: Value = serde_json::from_str(
+        &receiver
+            .try_recv()
+            .unwrap_or_else(|_| panic!("not sent: {}", failure(&state, &job.id))),
+    )
+    .unwrap();
+    assert_eq!(sent["data"]["tile_size"], 512, "{sent}");
+    let recorded: Value = serde_json::from_str(
+        &lock(&state.database)
+            .unwrap()
+            .job_for_cpu_retry(&job.id)
+            .unwrap()
+            .unwrap()
+            .request_json,
+    )
+    .unwrap();
+    assert_eq!(recorded["data"]["tile_size"], 512);
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+/// EQ H-6: low memory at the job's turn keeps the smaller tile; a tile the person chose is
+/// never changed.
+#[test]
+fn the_tile_at_a_jobs_turn_stays_small_when_memory_is_short_and_a_chosen_one_stays() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    cpu_with_free_memory(&state, 1 << 30);
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let mut chosen = start_into(&root.join("out"));
+    chosen.tile_size = 384;
+    chosen.output_scale = 2;
+    crate::commands::start_jobs_checked(&state, chosen).unwrap();
+    cpu_with_free_memory(&state, 32 << 30);
+    let first = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&first.id, "cancelled", "", "")
+        .unwrap();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    let sent: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["data"]["tile_size"], 384);
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    // Short memory at the turn: the job keeps the small tile.
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    cpu_with_free_memory(&state, 1 << 30);
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    let sent: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["data"]["tile_size"], 256);
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+/// EQ H-6: a photo added while a job runs keeps 256 px in the queue, whatever memory the last
+/// report showed then; its tile is picked at its turn.
+#[test]
+fn a_photo_added_while_a_job_runs_gets_its_tile_only_at_its_turn() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job("running".into());
+    cpu_with_free_memory(&state, 32 << 30);
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let job = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let queued: Value = serde_json::from_str(&job.request_json).unwrap();
+    assert_eq!(queued["data"]["tile_size"], 256, "{queued}");
+    // At its turn the memory is short: it keeps 256 px.
+    cpu_with_free_memory(&state, 1 << 30);
+    lock(&state.runtime).unwrap().take_active_job();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    let sent: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["data"]["tile_size"], 256);
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+/// EQ H-2: the same photo can be queued again with other settings; the same job again is
+/// refused while it waits.
+#[test]
+fn a_photo_is_queued_again_with_another_scale_but_not_twice_with_the_same_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let mut twice = start_into(&root.join("out"));
+    twice.output_scale = 2;
+    crate::commands::start_jobs_checked(&state, twice).unwrap();
+    let error = crate::commands::start_jobs_checked(&state, start_into(&root.join("out")))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        error,
+        "This file is already in the queue with these settings."
+    );
+    assert_eq!(
+        lock(&state.database).unwrap().queued_job_count().unwrap(),
+        2
+    );
+}
+
+/// EQ H-5: settings saved while a job runs. The waiting job's request stays as it was
+/// queued, byte for byte.
+#[test]
+fn a_settings_save_during_a_run_leaves_the_waiting_jobs_request_unchanged() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("out"));
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("out"))).unwrap();
+    let before = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap()
+        .request_json;
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job("running".into());
+    let mut changed = lock(&state.settings).unwrap().clone();
+    changed.output_scale = 2;
+    changed.halo = 8;
+    changed.tile_size = 512;
+    changed.output_format = "tif".into();
+    crate::commands::save_settings_checked(&state, changed).unwrap();
+    assert_eq!(lock(&state.settings).unwrap().output_scale, 2);
+    let after = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap()
+        .request_json;
+    assert_eq!(after, before);
+}
+
+/// EQ-5: Save to changed while a job runs. The waiting job keeps the folder it was added with
+/// and is sent to write there; the old folder is not kept as a grant for anything new.
+#[test]
+fn a_folder_change_during_a_run_leaves_the_waiting_jobs_output_and_lets_it_write() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("A"));
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("A"))).unwrap();
+    let queued = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job("running".into());
+    choose_output(&state, &root.join("B"));
+    assert!(state.grants.check_output_folder(&root.join("A")).is_err());
+    assert_eq!(
+        lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap()
+            .request_json,
+        queued.request_json
+    );
+    // The running job ends; the waiting one is sent into A.
+    lock(&state.runtime).unwrap().take_active_job();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, false).unwrap());
+    let sent: Value = serde_json::from_str(
+        &receiver
+            .try_recv()
+            .unwrap_or_else(|_| panic!("not sent: {}", failure(&state, &queued.id))),
+    )
+    .unwrap();
+    let output = PathBuf::from(sent["data"]["output_path"].as_str().unwrap());
+    assert_eq!(
+        output.parent().unwrap(),
+        std::fs::canonicalize(root.join("A")).unwrap()
+    );
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+/// EQ-5 / H-5: your own edit model's files changed while an edit of them waits. The waiting
+/// edit still runs with the files it was queued with (chosen in LocalSR's dialog, kept for
+/// that job alone); once it ended, the old files are no longer allowed.
+#[test]
+fn a_waiting_edit_of_your_own_model_runs_after_its_files_were_changed_mid_run() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let state = Arc::new(crate::commands::tests::own_qwen_edit_state(dir));
+    // The files were saved in the settings: they are the saved model grants.
+    let saved = lock(&state.settings).unwrap().clone();
+    crate::commands::save_settings_checked(&state, saved).unwrap();
+    let old = lock(&state.settings).unwrap().custom_edit_model.clone();
+    crate::commands::start_edit_checked(
+        &state,
+        crate::editing::StartEditInput {
+            then_upscale: false,
+            then_scale: None,
+            media_id: "m1".into(),
+            media_ids: Vec::new(),
+            launch_ids: Vec::new(),
+            model_id: crate::editing::CUSTOM_EDIT_MODEL_ID.into(),
+            prompt: "Remove the scratches".into(),
+            runtime_path: String::new(),
+            device: "mps".into(),
+            max_dimension: 512,
+            steps: 40,
+            seed: 42,
+            accepted_terms: false,
+            output_directory: String::new(),
+            ask_output_directory: None,
+            edit_text_encoder: "auto".into(),
+            edit_vae: "auto".into(),
+            edit_vram_limit_mb: None,
+            edit_allow_any_size: None,
+            edit_allow_over_minimum: None,
+            speed: "full".into(),
+            reference_ids: Vec::new(),
+            expand: None,
+        },
+    )
+    .unwrap();
+    let id = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap()
+        .id;
+    // Another job runs; the person chooses other files and saves.
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job("running".into());
+    let other = dir.join("own2");
+    std::fs::create_dir_all(&other).unwrap();
+    let mut changed = lock(&state.settings).unwrap().clone();
+    for (slot, name) in [
+        (
+            &mut changed.custom_edit_model.diffusion_path,
+            "diffusion.gguf",
+        ),
+        (
+            &mut changed.custom_edit_model.text_encoder_path,
+            "text_encoder.gguf",
+        ),
+        (&mut changed.custom_edit_model.vision_path, "vision.gguf"),
+        (&mut changed.custom_edit_model.vae_path, "vae.safetensors"),
+    ] {
+        let path = other.join(name);
+        std::fs::write(&path, b"other weights").unwrap();
+        state.grants.grant_model_file(&path);
+        *slot = path.to_string_lossy().into_owned();
+    }
+    crate::commands::save_settings_checked(&state, changed).unwrap();
+    // The old files are no longer granted for anything new, only for the edit that waits.
+    let old_file = Path::new(&old.diffusion_path);
+    assert!(state.grants.check_model_file(old_file).is_err());
+    assert!(state
+        .grants
+        .check_queued_model_path(old_file, "other")
+        .is_err());
+    // The running job ends; the waiting edit is sent with its own files.
+    lock(&state.runtime).unwrap().take_active_job();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    begin_dispatch(&state, false).unwrap();
+    let sent: Value = serde_json::from_str(
+        &receiver
+            .try_recv()
+            .unwrap_or_else(|_| panic!("not sent: {}", failure(&state, &id))),
+    )
+    .unwrap();
+    assert_eq!(
+        sent["data"]["custom_files"]["diffusion"],
+        json!(old.diffusion_path)
+    );
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    // Once that edit ended, the old files are no longer usable.
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&id, "completed", "", "")
+        .unwrap();
+    lock(&state.runtime).unwrap().take_active_job();
+    begin_dispatch(&state, false).unwrap();
+    assert!(state.grants.check_queued_model_path(old_file, &id).is_err());
+}
+
+/// EQ-5: a queue row cannot get a model file held: the host holds files only for the jobs it
+/// queued, at that moment, and only files granted then.
+#[test]
+fn a_model_file_is_held_only_for_the_job_the_host_queued() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let state = Arc::new(crate::commands::tests::own_qwen_edit_state(dir));
+    let saved = lock(&state.settings).unwrap().clone();
+    crate::commands::save_settings_checked(&state, saved).unwrap();
+    let old = lock(&state.settings).unwrap().custom_edit_model.clone();
+    let held = PathBuf::from(&old.diffusion_path);
+    state
+        .grants
+        .hold_models_for_job("queued-by-host", std::slice::from_ref(&held));
+    // A file that was never granted is not held, whatever job asks.
+    let stranger = dir.join("stranger.gguf");
+    std::fs::write(&stranger, b"x").unwrap();
+    state
+        .grants
+        .hold_models_for_job("queued-by-host", std::slice::from_ref(&stranger));
+    assert!(state
+        .grants
+        .check_queued_model_path(&stranger, "queued-by-host")
+        .is_err());
+    // The settings stop naming the file: only the job it was held for may use it.
+    let mut changed = lock(&state.settings).unwrap().clone();
+    changed.custom_edit_model = Default::default();
+    crate::commands::save_settings_checked(&state, changed).unwrap();
+    assert!(state
+        .grants
+        .check_queued_model_path(&held, "queued-by-host")
+        .is_ok());
+    assert!(state
+        .grants
+        .check_queued_model_path(&held, "hostile-row")
+        .is_err());
+    // The job is not in the queue (the row is gone): the hold goes at the next dispatch.
+    begin_dispatch(&state, false).unwrap();
+    assert!(state
+        .grants
+        .check_queued_model_path(&held, "queued-by-host")
+        .is_err());
 }
 
 #[test]
@@ -6386,8 +8331,8 @@ fn a_portable_copy_without_any_engine_waits_for_one_instead_of_failing() {
     assert_eq!((worker, title), ("unavailable", "No engine yet"));
     assert_eq!(
         detail,
-        "This portable copy carries no engine: the NVIDIA CUDA engine is larger than one \
-         download may be. Download it, or import its files under Settings › Performance › \
+        "This portable copy carries no engine: the NVIDIA CUDA engine is too large for a \
+         single download. Download it, or import its files under Settings › Performance › \
          Engine."
     );
     assert!(!detail.contains("missing its bundled inference engine"));
@@ -6789,6 +8734,81 @@ fn hipc_give_up_on_engine_fails_loading_compare_and_pair_slots() {
 }
 
 #[test]
+fn engine_ready_retries_errored_compare_slots() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    let photo = directory.path().join("photo.png");
+    std::fs::write(&photo, b"pixels").unwrap();
+    state.grants.grant_media_file(&photo);
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m1", photo.to_str().unwrap(), "photo.png", "image")
+            .unwrap();
+    }
+    *lock(&state.engine).unwrap() = Some(EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "e".into(),
+        engine_version: "1".into(),
+        features: vec!["compare_regions".into()],
+        model_formats: Vec::new(),
+        video_engines: Vec::new(),
+    });
+    let (old_sender, _old_rx) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(old_sender);
+
+    crate::commands::request_compare_checked(
+        &state,
+        &[crate::compare::ComparePick::Original {
+            media_id: "m1".into(),
+        }],
+    )
+    .unwrap();
+    mark_engine_unavailable(&state, "The engine stopped repeatedly.".into());
+    assert_eq!(
+        lock(&state.runtime).unwrap().compare.slots[0].status,
+        crate::compare::CompareStatus::Error
+    );
+
+    let (new_sender, new_rx) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(new_sender);
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "engine_info",
+            json!({
+                "protocol_version": 1,
+                "minimum_protocol_version": 1,
+                "engine_id": "e",
+                "engine_version": "1",
+                "features": ["compare_regions"],
+                "model_formats": [],
+                "video_engines": []
+            }),
+        ),
+    )
+    .unwrap();
+    let messages: Vec<Value> = new_rx
+        .try_iter()
+        .map(|line| serde_json::from_str::<Value>(&line).unwrap())
+        .collect();
+    let resent = messages
+        .iter()
+        .find(|msg| msg["type"] == "preview_request" && msg["data"]["slot"] == "slot1");
+    assert!(
+        resent.is_some(),
+        "replacement engine must re-request Error Compare slots; got {messages:?}"
+    );
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(
+        runtime.compare.slots[0].status,
+        crate::compare::CompareStatus::Loading
+    );
+    assert!(runtime.compare.slots[0].error.is_empty());
+}
+
+#[test]
 fn hipc_engine_exit_wakes_scan_check_and_model_speeds_and_clears_patch() {
     let directory = tempfile::tempdir().unwrap();
     let state =
@@ -7080,7 +9100,7 @@ fn hipc_app_restart_mid_queue_interrupts_running_and_resumes_queued() {
 }
 
 #[test]
-fn hipc_remove_media_refuses_running_or_active_batch_but_removes_non_batch_queued() {
+fn hipc_remove_media_refuses_running_and_waiting_photos() {
     let directory = tempfile::tempdir().unwrap();
     let state = batch_state(directory.path());
     ready_for_batches(&state);
@@ -7110,7 +9130,9 @@ fn hipc_remove_media_refuses_running_or_active_batch_but_removes_non_batch_queue
     assert!(crate::commands::remove_media_checked(&state, "a").is_err());
     assert!(crate::commands::remove_media_checked(&state, "b").is_err());
 
-    // Removing non-batch queued photo "d" succeeds and deletes its queued job via cascade.
+    // Taking the separate waiting job out of the queue lets its media be removed.
+    assert!(crate::commands::remove_media_checked(&state, "d").is_err());
+    crate::commands::remove_queued_checked(&state, "d").unwrap();
     crate::commands::remove_media_checked(&state, "d").unwrap();
     let db = lock(&state.database).unwrap();
     assert!(db.get_media("d").unwrap().is_none());
@@ -7189,4 +9211,1293 @@ fn crop_answers_that_leave_the_zoom_soft_are_kept_for_a_report() {
     assert_eq!(recent.len(), 2, "{recent:?}");
     assert!(recent[0].ends_with("engine_failed: original: Image exceeds the Compare cache budget"));
     assert!(recent[1].ends_with("store_failed: showing: access denied"));
+}
+
+// The save contract: a photo's result is shown from the moment the engine holds it in memory,
+// by its job id, and the job ends only when its file is in place.
+
+/// One photo job "a" on screen, sent alone (not as a batch).
+fn running_photo(directory: &std::path::Path) -> Arc<AppState> {
+    let state = batch_state(directory);
+    let mut runtime = lock(&state.runtime).unwrap();
+    runtime.worker = "ready".into();
+    runtime.active_job_id = "a".into();
+    drop(runtime);
+    state
+}
+
+/// The engine's status as job `id`'s result begins to be written (`emit_save_status`).
+fn writing(id: &str) -> WorkerEnvelope {
+    envelope(
+        "engine_status",
+        json!({"job_id": id, "message": "Writing a 6,400 × 4,268 PNG (27 MP)."}),
+    )
+}
+
+fn picture_ready(id: &str) -> WorkerEnvelope {
+    envelope(
+        "result_picture_ready",
+        json!({"job_id": id, "width": 6400, "height": 4268}),
+    )
+}
+
+/// The engine's answer to a preview_request by job id: the picture, with no path.
+fn picture_preview(id: &str, bytes: &[u8]) -> WorkerEnvelope {
+    envelope(
+        "preview_ready",
+        json!({"job_id": id, "image_path": "", "width": 6400, "height": 4268,
+               "preview_width": 2048, "preview_height": 1366,
+               "jpeg_base64": base64::engine::general_purpose::STANDARD.encode(bytes)}),
+    )
+}
+
+fn preview_bytes(state: &AppState, url: &str) -> Option<Vec<u8>> {
+    let path = crate::preview_cache::confined_preview_path(&state.paths.preview_root, url)?;
+    std::fs::read(path).ok()
+}
+
+fn preview_files(state: &AppState) -> usize {
+    std::fs::read_dir(&state.paths.preview_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .count()
+}
+
+#[test]
+fn the_shown_photo_s_finished_picture_is_asked_for_by_its_job_id() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = running_batch(directory.path());
+    assert!(accept_envelope(&state, &envelope("job_started", json!({"job_id": "a"}))).unwrap());
+    assert!(accept_envelope(&state, &writing("a")).unwrap());
+    assert!(accept_envelope(&state, &picture_ready("a")).unwrap());
+    let request = saving_preview_request(&state, &picture_ready("a"));
+    assert_eq!(
+        request,
+        Some(json!({"type": "preview_request", "data": {
+            "job_id": "a", "max_dimension": RESULT_PREVIEW_MAX_DIMENSION
+        }}))
+    );
+    assert!(protocol_validator().is_valid(&request.unwrap()));
+    // Overlapped saves: the next photo starts while "a" is still being written. "a" is off
+    // screen from then on, and nothing would show its picture.
+    assert!(accept_envelope(&state, &envelope("job_started", json!({"job_id": "b"}))).unwrap());
+    assert!(accept_envelope(&state, &picture_ready("a")).unwrap());
+    assert_eq!(saving_preview_request(&state, &picture_ready("a")), None);
+    // The picture of a job the host never sent is ignored; nothing is asked for it.
+    assert!(!accept_envelope(&state, &picture_ready("ghost")).unwrap());
+    assert_eq!(
+        saving_preview_request(&state, &picture_ready("ghost")),
+        None
+    );
+    assert!(lock(&state.runtime)
+        .unwrap()
+        .saving
+        .iter()
+        .all(|entry| entry.job_id != "ghost"));
+}
+
+#[test]
+fn a_saving_photo_is_listed_by_its_job_until_its_file_is_in_place() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = running_photo(directory.path());
+    let output = directory
+        .path()
+        .join("out")
+        .join("a.png")
+        .to_string_lossy()
+        .into_owned();
+    let apply = |message: WorkerEnvelope| apply_worker_envelope(&state, &message).unwrap();
+    let saving = || lock(&state.runtime).unwrap().saving.clone();
+    apply(envelope("job_started", json!({"job_id": "a"})));
+    assert!(saving().is_empty());
+    apply(writing("a"));
+    assert_eq!(
+        saving(),
+        [crate::types::SavingResult {
+            job_id: "a".into(),
+            ..Default::default()
+        }]
+    );
+    apply(picture_ready("a"));
+    assert_eq!((saving()[0].width, saving()[0].height), (6400, 4268));
+    apply(picture_preview("a", b"the picture in memory"));
+    let entry = saving()[0].clone();
+    assert_eq!((entry.preview_width, entry.preview_height), (2048, 1366));
+    assert_eq!(
+        preview_bytes(&state, &entry.preview_url).as_deref(),
+        Some(b"the picture in memory".as_slice())
+    );
+    {
+        // The job's own: not a finished result, not a comparison found by its empty path.
+        let runtime = lock(&state.runtime).unwrap();
+        assert!(runtime.result_preview_data_url.is_empty());
+        assert!(runtime.comparison_preview_data_url.is_empty());
+        assert!(runtime.comparison_error.is_empty());
+        // The folder sweep keeps it while it is shown.
+        let database = lock(&state.database).unwrap();
+        crate::preview_cache::sweep_unreferenced(
+            &state.paths.preview_root,
+            &database,
+            Some(&runtime),
+        )
+        .unwrap();
+    }
+    assert!(preview_bytes(&state, &entry.preview_url).is_some());
+    // A window that reloads while the file is written finds the save in the snapshot.
+    assert_eq!(state.snapshot().unwrap().runtime.saving, saving());
+
+    apply(envelope(
+        "job_completed",
+        json!({"job_id": "a", "output_path": output}),
+    ));
+    assert!(saving().is_empty());
+    // The finished picture stays on screen until the saved file's own preview replaces it.
+    let shown = lock(&state.runtime)
+        .unwrap()
+        .result_preview_data_url
+        .clone();
+    assert_eq!(shown, entry.preview_url);
+    assert!(preview_bytes(&state, &shown).is_some());
+    apply(envelope(
+        "preview_ready",
+        json!({"image_path": output, "width": 6400, "height": 4268,
+               "jpeg_base64": base64::engine::general_purpose::STANDARD.encode(b"the saved file")}),
+    ));
+    let shown = lock(&state.runtime)
+        .unwrap()
+        .result_preview_data_url
+        .clone();
+    assert_eq!(
+        preview_bytes(&state, &shown).as_deref(),
+        Some(b"the saved file".as_slice())
+    );
+    assert_eq!(preview_bytes(&state, &entry.preview_url), None);
+}
+
+#[test]
+fn overlapping_saves_keep_their_own_state_by_job_id() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = running_batch(directory.path());
+    let output = |id: &str| {
+        directory
+            .path()
+            .join("out")
+            .join(format!("{id}.png"))
+            .to_string_lossy()
+            .into_owned()
+    };
+    let apply = |message: WorkerEnvelope| apply_worker_envelope(&state, &message).unwrap();
+    let ids = || -> Vec<String> {
+        lock(&state.runtime)
+            .unwrap()
+            .saving
+            .iter()
+            .map(|entry| entry.job_id.clone())
+            .collect()
+    };
+    apply(envelope("job_started", json!({"job_id": "a"})));
+    apply(writing("a"));
+    // "b" starts before "a" is written; "a"'s picture and end come after that.
+    apply(envelope("job_started", json!({"job_id": "b"})));
+    apply(picture_ready("a"));
+    assert_eq!(ids(), ["a"]);
+    assert_eq!(lock(&state.runtime).unwrap().saving[0].width, 6400);
+    apply(writing("b"));
+    assert_eq!(ids(), ["a", "b"]);
+    apply(envelope(
+        "job_completed",
+        json!({"job_id": "a", "output_path": output("a")}),
+    ));
+    assert_eq!(ids(), ["b"]);
+    assert_eq!(status(&state, "a"), "completed");
+    {
+        let runtime = lock(&state.runtime).unwrap();
+        assert_eq!(runtime.active_job_id, "b");
+        assert!(runtime.result_preview_data_url.is_empty());
+    }
+    // A picture answered for "a" after it ended is kept nowhere.
+    apply(picture_preview("a", b"late"));
+    assert_eq!(preview_files(&state), 0);
+    assert_eq!(ids(), ["b"]);
+    apply(envelope(
+        "job_failed",
+        json!({"job_id": "b", "error_message": "The disk went away."}),
+    ));
+    assert!(ids().is_empty());
+}
+
+#[test]
+fn a_picture_answered_by_job_id_is_never_matched_by_its_empty_path() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    // Nothing runs, nothing is compared: the result and comparison paths are empty, as the
+    // answer's path is.
+    apply_worker_envelope(&state, &picture_preview("a", b"a job's picture")).unwrap();
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "preview_failed",
+            json!({"job_id": "a", "image_path": "",
+                   "error_message": "That result's picture is no longer available."}),
+        ),
+    )
+    .unwrap();
+    let runtime = lock(&state.runtime).unwrap().clone();
+    assert!(runtime.result_preview_data_url.is_empty());
+    assert!(runtime.comparison_preview_data_url.is_empty());
+    assert!(runtime.comparison_error.is_empty());
+    assert!(runtime.saving.is_empty());
+    assert_eq!(preview_files(&state), 0);
+}
+
+#[test]
+fn a_withdrawn_or_failed_save_ends_without_a_result() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = running_photo(directory.path());
+    let apply = |message: WorkerEnvelope| apply_worker_envelope(&state, &message).unwrap();
+    apply(envelope("job_started", json!({"job_id": "a"})));
+    apply(writing("a"));
+    apply(picture_ready("a"));
+    // The engine no longer has the picture (a later photo's replaced it): the job is still
+    // being saved, without a preview.
+    apply(envelope(
+        "preview_failed",
+        json!({"job_id": "a", "image_path": "",
+               "error_message": "That result's picture is no longer available."}),
+    ));
+    {
+        let runtime = lock(&state.runtime).unwrap();
+        assert_eq!(runtime.saving.len(), 1);
+        assert!(runtime.saving[0].preview_url.is_empty());
+        assert!(runtime.comparison_error.is_empty());
+    }
+    apply(picture_preview("a", b"offered while it was written"));
+    let offered = lock(&state.runtime).unwrap().saving[0].preview_url.clone();
+    assert!(preview_bytes(&state, &offered).is_some());
+    // The rename refused: a file of that name appeared meanwhile. The job fails with no file
+    // and no result, and its picture is let go.
+    apply(envelope(
+        "job_failed",
+        json!({"job_id": "a", "error_message": "A file named \"a.png\" already exists in the output folder. Nothing was replaced, and this result was not saved."}),
+    ));
+    assert_eq!(state.worker.save_failures.load(Ordering::SeqCst), 1);
+    let runtime = lock(&state.runtime).unwrap().clone();
+    assert!(runtime.saving.is_empty());
+    assert!(runtime.result_preview_data_url.is_empty());
+    assert_eq!(runtime.status_title, "Could not finish");
+    assert_eq!(preview_bytes(&state, &offered), None);
+}
+
+#[test]
+fn the_window_learns_of_a_save_by_its_job_id() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = running_photo(directory.path());
+    let apply = |message: &WorkerEnvelope| apply_worker_envelope(&state, message).unwrap();
+    apply(&envelope("job_started", json!({"job_id": "a"})));
+    // The status that the write began reaches the window marked, keyed by the job.
+    let mut started = writing("a");
+    apply(&started);
+    mark_save_start(&mut started);
+    assert_eq!(started.data["saving"], true);
+    assert_eq!(started.data["job_id"], "a");
+    let mut other = envelope(
+        "engine_status",
+        json!({"job_id": "a", "message": "Preparing the model for the Neural Engine."}),
+    );
+    mark_save_start(&mut other);
+    assert!(other.data.get("saving").is_none());
+    // The picture reaches it as a preview-folder URL, without its pixels.
+    apply(&picture_ready("a"));
+    let mut preview = picture_preview("a", b"the picture in memory");
+    apply(&preview);
+    attach_preview_url_to_envelope(&state, &mut preview);
+    let entry = lock(&state.runtime).unwrap().saving[0].clone();
+    assert!(preview.data.get("jpeg_base64").is_none());
+    assert_eq!(preview.data["preview_url"], entry.preview_url.as_str());
+    assert_eq!(preview.data["job_id"], "a");
+}
+
+#[test]
+fn an_engine_that_stops_ends_every_save_it_was_making() {
+    let mut runtime = RuntimeStatus {
+        saving: vec![
+            crate::types::SavingResult {
+                job_id: "a".into(),
+                preview_url: "asset://localhost/a.jpg".into(),
+                ..Default::default()
+            },
+            crate::types::SavingResult {
+                job_id: "b".into(),
+                ..Default::default()
+            },
+        ],
+        ..RuntimeStatus::default()
+    };
+    assert_eq!(runtime.take_saving(), ["asset://localhost/a.jpg"]);
+    assert!(runtime.saving.is_empty());
+}
+
+#[test]
+fn the_save_status_is_the_one_the_engine_sends() {
+    // Photo and edit jobs both take their save line from save_status_message.
+    let engine = include_str!("../../../../src/localsr/core/output_publish.py");
+    assert!(
+        engine.contains(&format!("f\"{SAVE_STATUS_PREFIX}{{width:,}}")),
+        "save_status_message in output_publish.py no longer starts with {SAVE_STATUS_PREFIX:?}"
+    );
+}
+
+const MODEL_SPEED_BENCHMARK: &str = "benchmark-model-speeds";
+const SPAN_CHECKPOINT: &str = "3a9037c36de90e7825c030176c8e193dfd7897ef4b5df91b8bdc59ffb6ab65ca";
+const FBCNN_CHECKPOINT: &str = "8b0e4ef23d59cf7ac934a342cb31a17619e4fa4a0b3374a9d78c5174312387e8";
+const MEASUREMENT_CATALOG: &str = "worker-catalog-revision";
+
+fn begin_model_speed_benchmark(state: &AppState) {
+    let mut runtime = lock(&state.runtime).unwrap();
+    runtime.begin_active_job(MODEL_SPEED_BENCHMARK.into());
+    runtime.benchmark = Some(crate::benchmark_speeds::BenchmarkProgress::new(true));
+}
+
+fn benchmark_speed_measurement() -> Value {
+    json!({
+        "model_id":"span_photo_x4", "device":"mps", "backend":"mps+coreml", "precision":"float32",
+        "model_sha256":SPAN_CHECKPOINT, "catalog_revision":MEASUREMENT_CATALOG,
+        "tile":256, "halo":16, "unit":"out_mp", "seconds":0.028, "samples":3, "cv_percent":4,
+        "load_seconds":1.2, "status":"ok", "neural_engine":true, "measured_at":1234
+    })
+}
+
+fn benchmark_measurement_event(row: Value) -> WorkerEnvelope {
+    envelope(
+        "benchmark_model_speed",
+        json!({"job_id": MODEL_SPEED_BENCHMARK, "measurement": row}),
+    )
+}
+
+fn benchmark_speed_completion(rows: Option<Value>) -> WorkerEnvelope {
+    let mut result = json!({
+        "workload_version": "localsr-benchmark-v3.1", "backend": "mps",
+        "device": "mps", "model_id": "span_photo_x4", "model_name": "SPAN",
+        "scale": 4, "input_width": 256, "input_height": 256, "warmup_count": 1,
+        "measured_frame_count": 3, "median_inference_ms": 10, "p95_inference_ms": 11,
+        "end_to_end_fps": 10, "processed_megapixels_per_second": 5, "total_elapsed_seconds": 8,
+        "peak_memory_bytes": null, "score": 1000
+    });
+    if let Some(rows) = rows {
+        result["model_speeds"] = rows;
+    }
+    envelope(
+        "benchmark_completed",
+        json!({"job_id": MODEL_SPEED_BENCHMARK, "result": result}),
+    )
+}
+
+#[test]
+fn benchmark_model_speed_stores_only_valid_catalog_events_as_they_arrive() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    let good = benchmark_speed_measurement();
+    let event = benchmark_measurement_event(good.clone());
+    let stray_was_accepted = accept_envelope(&state, &event).unwrap();
+    begin_model_speed_benchmark(&state);
+    for (field, value) in [
+        ("status", json!("route_rejected")),
+        ("model_id", json!("external-checkpoint")),
+        ("model_sha256", json!("wrong-checksum")),
+        ("model_sha256", Value::Null),
+        ("seconds", json!(0)),
+    ] {
+        let mut invalid = good.clone();
+        invalid[field] = value;
+        accept_envelope(&state, &benchmark_measurement_event(invalid)).unwrap();
+    }
+    assert!(lock(&state.database)
+        .unwrap()
+        .speed_rows()
+        .unwrap()
+        .is_empty());
+    assert!(accept_envelope(&state, &event).unwrap());
+    let rows = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.key.model_sha256, SPAN_CHECKPOINT);
+    assert_eq!(
+        row.context.catalog_revision.as_deref(),
+        Some(MEASUREMENT_CATALOG)
+    );
+    assert_eq!(row.source, crate::speeds::MeasuredSource::Benchmark);
+    assert_eq!(
+        (row.seconds, row.measured_at, row.samples),
+        (0.028, 1234, 1)
+    );
+    assert_eq!(row.key.backend, "mps+coreml");
+    assert!(!stray_was_accepted);
+    assert!(should_emit_state_changed("benchmark_model_speed"));
+    assert!(lock(&state.latest_benchmark).unwrap().is_none());
+}
+
+#[test]
+fn benchmark_model_speed_keeps_finished_measurements_when_cancelled_without_saving_score() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(directory.path());
+    let state = Arc::new(AppState::from_paths(paths).unwrap());
+    begin_model_speed_benchmark(&state);
+    let mut gpu = benchmark_speed_measurement();
+    gpu["neural_engine"] = json!(false);
+    gpu["backend"] = json!("mps");
+    assert!(accept_envelope(&state, &benchmark_measurement_event(gpu)).unwrap());
+    assert!(accept_envelope(
+        &state,
+        &benchmark_measurement_event(benchmark_speed_measurement()),
+    )
+    .unwrap());
+    assert!(accept_envelope(
+        &state,
+        &envelope(
+            "benchmark_cancelled",
+            json!({"job_id": MODEL_SPEED_BENCHMARK}),
+        )
+    )
+    .unwrap());
+    let late = accept_envelope(
+        &state,
+        &benchmark_measurement_event(benchmark_speed_measurement()),
+    )
+    .unwrap();
+    assert_eq!(
+        lock(&state.database).unwrap().speed_rows().unwrap().len(),
+        2
+    );
+    assert!(!late);
+    assert!(lock(&state.latest_benchmark).unwrap().is_none());
+    assert!(settings::load_benchmark(&state.paths).is_none());
+    assert!(lock(&state.runtime).unwrap().active_job_id.is_empty());
+}
+
+#[test]
+fn benchmark_model_speed_does_not_record_streamed_rows_again_at_completion() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    begin_model_speed_benchmark(&state);
+    let mut streamed = benchmark_speed_measurement();
+    streamed["backend"] = json!("mps");
+    let event = benchmark_measurement_event(streamed.clone());
+    assert!(accept_envelope(&state, &event).unwrap());
+    assert!(accept_envelope(&state, &event).unwrap());
+    let live = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(live.iter().map(|row| row.samples).collect::<Vec<_>>(), [1]);
+    // The Neural Engine request fell back to the GPU. Both timings belong to the same
+    // database row, while only the earlier request was already recorded.
+    let mut gpu = streamed.clone();
+    gpu["neural_engine"] = json!(false);
+    let mut terminal_only = gpu.clone();
+    terminal_only["model_id"] = json!("fbcnn_color");
+    terminal_only["model_sha256"] = json!(FBCNN_CHECKPOINT);
+    let completion = benchmark_speed_completion(Some(json!([streamed, gpu, terminal_only])));
+    assert!(accept_envelope(&state, &completion).unwrap());
+    let rows = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(rows.len(), 2);
+    let saved = settings::load_benchmark(&state.paths).unwrap();
+    assert_eq!(saved.score, 1000.0);
+    assert_eq!(saved.model_speeds.len(), 3);
+    // A second benchmark is a new sample, even if it reports the same device and model.
+    begin_model_speed_benchmark(&state);
+    assert!(accept_envelope(&state, &completion).unwrap());
+    let after = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row.samples).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(
+        after.iter().map(|row| row.samples).collect::<Vec<_>>(),
+        [2, 4]
+    );
+}
+
+#[test]
+fn completed_benchmark_records_only_successful_catalog_model_speeds() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    let activate = || {
+        lock(&state.runtime)
+            .unwrap()
+            .begin_active_job(MODEL_SPEED_BENCHMARK.into());
+    };
+    activate();
+    assert!(accept_envelope(&state, &benchmark_speed_completion(None)).unwrap());
+    assert!(lock(&state.database)
+        .unwrap()
+        .speed_rows()
+        .unwrap()
+        .is_empty());
+    let good = benchmark_speed_measurement();
+    let mut rejected = good.clone();
+    rejected["status"] = json!("route_rejected");
+    rejected["device"] = json!("cuda:0");
+    let mut unknown = good.clone();
+    unknown["model_id"] = json!("external-checkpoint");
+    let mut unverified = good.clone();
+    unverified.as_object_mut().unwrap().remove("model_sha256");
+    activate();
+    assert!(accept_envelope(
+        &state,
+        &benchmark_speed_completion(Some(json!([good, rejected, unknown, unverified])))
+    )
+    .unwrap());
+    let rows = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.key.model_sha256, SPAN_CHECKPOINT);
+    assert_eq!(
+        row.context.catalog_revision.as_deref(),
+        Some(MEASUREMENT_CATALOG)
+    );
+    assert_eq!(row.samples, 1);
+    assert_eq!(row.source, crate::speeds::MeasuredSource::Benchmark);
+    assert_eq!(
+        (row.seconds, row.measured_at, row.load_seconds),
+        (0.028, 1234, Some(1.2))
+    );
+    assert_eq!(row.key.backend, "mps+coreml");
+    let saved = serde_json::to_value(settings::load_benchmark(&state.paths).unwrap()).unwrap();
+    assert_eq!(saved["model_speeds"][0]["seconds"], 0.028);
+    assert_eq!(saved["model_speeds"][0]["model_sha256"], SPAN_CHECKPOINT);
+    assert_eq!(
+        saved["model_speeds"][0]["catalog_revision"],
+        MEASUREMENT_CATALOG
+    );
+    assert!(saved["model_speeds"][3]["model_sha256"].is_null());
+}
+
+#[test]
+fn apxh_03_null_metadata_keeps_the_benchmark_result_readable() {
+    let result: crate::types::BenchmarkResult = serde_json::from_value(json!({
+        "workload_version":"localsr-benchmark-v3.1", "backend":"mps", "device":"mps",
+        "model_id":"span_photo_x4", "model_name":"SPAN", "scale":4,
+        "input_width":256, "input_height":256, "warmup_count":1, "measured_frame_count":3,
+        "median_inference_ms":10, "p95_inference_ms":11, "end_to_end_fps":10,
+        "processed_megapixels_per_second":5, "total_elapsed_seconds":8, "score":1000,
+        "model_speeds":[
+            {"model_id":"span_photo_x4","device":"mps","status":"route_rejected",
+                "unit":null,"backend":null,"precision":null,"tile":null,"halo":null,"samples":null,"reason":null},
+            {"model_id":"fbcnn_color","device":"mps","status":"ok","unit":"out_mp",
+                "backend":"mps","precision":"fp32","seconds":0.75,"samples":3,
+                "model_sha256":FBCNN_CHECKPOINT}
+        ]
+    })).unwrap();
+    assert_eq!(result.model_speeds.len(), 2);
+    assert_eq!(result.model_speeds[0].model_sha256, None);
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap();
+    crate::benchmark_speeds::save(&state, &result).unwrap();
+    let rows = lock(&state.database).unwrap().speed_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].key.model_id, "fbcnn_color");
+}
+
+#[test]
+fn linux_allocator_environment_sets_glibc_tunables_when_unconfigured() {
+    let expected = Some((
+        "GLIBC_TUNABLES",
+        "glibc.malloc.mmap_max=0:glibc.malloc.trim_threshold=68719476736:glibc.malloc.top_pad=268435456:glibc.malloc.arena_max=1",
+    ));
+    assert_eq!(
+        linux_allocator_environment([("PATH", "/usr/bin"), ("HOME", "/home/user")]),
+        expected
+    );
+    // Empty user overrides count as unset, matching portable-copy environment checks.
+    assert_eq!(
+        linux_allocator_environment([("GLIBC_TUNABLES", ""), ("MALLOC_ARENA_MAX", "")]),
+        expected
+    );
+}
+
+#[test]
+fn linux_allocator_environment_skips_when_user_set_malloc_or_glibc_tunables() {
+    for name in [
+        "GLIBC_TUNABLES",
+        "MALLOC_MMAP_MAX_",
+        "MALLOC_TRIM_THRESHOLD_",
+        "MALLOC_TOP_PAD_",
+        "MALLOC_ARENA_MAX",
+        "MALLOC_MMAP_THRESHOLD_",
+        "MALLOC_CHECK_",
+        "MALLOC_PERTURB_",
+    ] {
+        assert_eq!(
+            linux_allocator_environment([("PATH", "/usr/bin"), (name, "1")]),
+            None,
+            "expected {name} to suppress allocator defaults"
+        );
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn set_helper_overrides_leaves_linux_allocator_tunables_unset_on_other_oses() {
+    let mut command = Command::new("engine");
+    set_helper_overrides(&mut command).unwrap();
+    assert!(!command.get_envs().any(|(name, _)| {
+        name.to_str()
+            .is_some_and(|key| key == "GLIBC_TUNABLES" || key.starts_with("MALLOC_"))
+    }));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn set_helper_overrides_matches_linux_allocator_environment_decision() {
+    let mut command = Command::new("engine");
+    set_helper_overrides(&mut command).unwrap();
+    let expected = linux_allocator_environment(env::vars_os());
+    let found = command
+        .get_envs()
+        .find(|(name, _)| *name == "GLIBC_TUNABLES")
+        .and_then(|(_, value)| value.and_then(|raw| raw.to_str()));
+    assert_eq!(found, expected.map(|(_, value)| value));
+}
+
+#[test]
+fn bundled_engine_executable_is_isolated_from_current_exe_in_tests() {
+    let exe = env::current_exe().unwrap();
+    let exe_dir = exe.parent().unwrap();
+    let worker_name = if cfg!(windows) {
+        "localsr-worker.exe"
+    } else {
+        "localsr-worker"
+    };
+    let engine_dir = exe_dir.join("engine");
+    let fake_worker = engine_dir.join(worker_name);
+
+    struct CleanupGuard {
+        created_worker: Option<PathBuf>,
+        created_dir: Option<PathBuf>,
+    }
+    impl Drop for CleanupGuard {
+        fn drop(&mut self) {
+            if let Some(worker) = &self.created_worker {
+                let _ = std::fs::remove_file(worker);
+            }
+            if let Some(dir) = &self.created_dir {
+                let _ = std::fs::remove_dir(dir);
+            }
+        }
+    }
+
+    let created_dir = if !engine_dir.exists() {
+        std::fs::create_dir(&engine_dir).unwrap();
+        Some(engine_dir.clone())
+    } else {
+        None
+    };
+    let created_worker = if !fake_worker.exists() {
+        std::fs::write(&fake_worker, b"ambient-build-worker").unwrap();
+        Some(fake_worker.clone())
+    } else {
+        None
+    };
+    let _guard = CleanupGuard {
+        created_worker,
+        created_dir,
+    };
+
+    let app = tauri::test::mock_app();
+    assert_eq!(
+        bundled_engine_executable(app.handle()),
+        None,
+        "tests must not pick up an ambient engine next to current_exe"
+    );
+}
+
+#[test]
+fn bundled_engine_executable_in_prefers_resource_dir_then_current_exe_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let res_dir = dir.path().join("resources");
+    let exe_dir = dir.path().join("bin");
+    let worker_name = if cfg!(windows) {
+        "localsr-worker.exe"
+    } else {
+        "localsr-worker"
+    };
+    let exe_worker = exe_dir.join("engine").join(worker_name);
+    std::fs::create_dir_all(exe_worker.parent().unwrap()).unwrap();
+    std::fs::write(&exe_worker, b"exe-worker").unwrap();
+    let fake_exe = exe_dir.join("localsr-next");
+
+    assert_eq!(
+        bundled_engine_executable_in(Some(&res_dir), Some(&fake_exe)),
+        Some(exe_worker)
+    );
+
+    let res_worker = res_dir.join("engine").join(worker_name);
+    std::fs::create_dir_all(res_worker.parent().unwrap()).unwrap();
+    std::fs::write(&res_worker, b"res-worker").unwrap();
+    assert_eq!(
+        bundled_engine_executable_in(Some(&res_dir), Some(&fake_exe)),
+        Some(res_worker)
+    );
+}
+
+#[test]
+fn lifecycle_sigkill_and_gpu_deaths_have_plain_reasons() {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
+
+    #[cfg(unix)]
+    let (killed, fault, failed) = (9, 11, 1 << 8);
+    #[cfg(windows)]
+    let (killed, fault, failed) = (-9_i32 as u32, 0xC000_0005, 1);
+
+    let dir = tempfile::tempdir().unwrap();
+    let state = batch_state(dir.path());
+    lock(&state.settings).unwrap().crash_reports = true;
+    for (raw, stderr, expected) in [
+        (
+            killed,
+            "",
+            "ran out of memory, try Safe memory or a smaller tile",
+        ),
+        (fault, "", "GPU failed"),
+        (failed, "HIP error: invalid device", "GPU failed"),
+    ] {
+        record_engine_exit_report(
+            &state,
+            &Ok(std::process::ExitStatus::from_raw(raw)),
+            false,
+            stderr,
+        );
+        let reports = crate::crash_reports::list(&state.paths);
+        assert_eq!(reports[0].report.message, expected);
+        crate::crash_reports::delete_all(&state.paths).unwrap();
+    }
+}
+
+/// One stderr sample per GPU runtime: each failing exit with it is a GPU failure, so the
+/// window says "Try CPU or a smaller tile." and the next launch repeats it.
+#[test]
+fn lifecycle_gpu_errors_of_every_runtime_are_gpu_failures() {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
+
+    // An ordinary failing exit, and abort() (SIGABRT on Unix, exit code 3 on Windows).
+    #[cfg(unix)]
+    let (failed, aborted) = (1 << 8, 6);
+    #[cfg(windows)]
+    let (failed, aborted) = (1, 3);
+
+    let samples = [
+        // CUDA (Windows and Linux CUDA editions).
+        (failed, "torch.AcceleratorError: CUDA error: an illegal memory access was encountered"),
+        (failed, "RuntimeError: CUDA error: device-side assert triggered"),
+        (failed, "RuntimeError: cudaErrorLaunchFailure: unspecified launch failure"),
+        (failed, "RuntimeError: CUBLAS_STATUS_EXECUTION_FAILED when calling `cublasSgemm`"),
+        (failed, "RuntimeError: cuDNN error: CUDNN_STATUS_INTERNAL_ERROR"),
+        (failed, "RuntimeError: an illegal memory access was encountered"),
+        (failed, "RuntimeError: CUDA error: invalid device function"),
+        // DirectML: the device was removed (TDR) or hung.
+        (
+            failed,
+            "onnxruntime ... DmlCommittedResourceAllocator: DXGI_ERROR_DEVICE_REMOVED",
+        ),
+        (failed, "Status Message: ... failed with error code 887A0005"),
+        (failed, "HRESULT 0x887A0006: The GPU will not respond to more commands"),
+        // Intel XPU (Level Zero and the unified runtime).
+        (failed, "RuntimeError: level_zero backend failed with error: 20 (UR_RESULT_ERROR_DEVICE_LOST)"),
+        (failed, "ZE_RESULT_ERROR_DEVICE_LOST"),
+        // The ROCm engine's rocBLAS abort on a GPU it has no kernels for (gfx906).
+        (
+            aborted,
+            "rocBLAS error: Cannot read /tmp/.mount_x/torch/lib/rocblas/library/TensileLibrary.dat: Illegal seek for GPU arch : gfx906",
+        ),
+        (aborted, "rocBLAS error: Cannot find Tensile library for gfx906"),
+        // HIP, as before.
+        (failed, "HIP error: invalid device function"),
+    ];
+    for (raw, stderr) in samples {
+        let status = Ok(std::process::ExitStatus::from_raw(raw));
+        assert!(
+            classify_engine_exit(&status, stderr) == Some(EngineCrash::Gpu),
+            "not a GPU failure: {stderr}"
+        );
+        // A clean exit that printed the same line is not a crash.
+        assert!(classify_engine_exit(&Ok(std::process::ExitStatus::from_raw(0)), stderr).is_none());
+    }
+    // An ordinary failure stays unclassified.
+    let status = Ok(std::process::ExitStatus::from_raw(failed));
+    assert!(classify_engine_exit(&status, "ValueError: unsupported tile size").is_none());
+    assert!(classify_engine_exit(&status, "Traceback: torch.cuda is not available").is_none());
+
+    // The window's message and the crash report both carry the GPU reason.
+    let dir = tempfile::tempdir().unwrap();
+    let state = batch_state(dir.path());
+    lock(&state.settings).unwrap().crash_reports = true;
+    record_engine_exit_report(
+        &state,
+        &Ok(std::process::ExitStatus::from_raw(failed)),
+        false,
+        "DXGI_ERROR_DEVICE_REMOVED",
+    );
+    let reports = crate::crash_reports::list(&state.paths);
+    assert_eq!(reports[0].report.message, "GPU failed");
+}
+
+#[test]
+fn lifecycle_stopping_a_save_leaves_its_job_out_of_the_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = batch_state(dir.path());
+    let mut request = json!({"type": "benchmark_request", "data": {}});
+    lock(&state.worker.cancellation)
+        .unwrap()
+        .prepare("writing", &mut request)
+        .unwrap();
+    let (sender, _receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        runtime.active_job_id = "writing".into();
+        runtime.saving.push(SavingResult {
+            job_id: "writing".into(),
+            ..Default::default()
+        });
+    }
+    crate::commands::cancel_jobs_checked(&state, false).unwrap();
+    let cancellation = lock(&state.worker.cancellation).unwrap();
+    assert!(!cancellation.is_cancelling("writing"));
+    assert!(!cancellation.expired(Instant::now() + Duration::from_secs(60)));
+}
+
+#[test]
+fn lifecycle_timing_diagnostics_have_a_path_free_record_by_job_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = batch_state(dir.path());
+    Arc::get_mut(&mut state).unwrap().photo_timings = None;
+    let off = crate::commands::diagnostic_summary_checked(&state, true).unwrap();
+    assert!(!off.contains("timing_stamps"));
+    let mut timing = crate::run_report::PhotoTimings::default();
+    let base = Instant::now();
+    let at = |ms| base + Duration::from_millis(ms);
+    let job = uuid::Uuid::new_v4().to_string();
+    let media = uuid::Uuid::new_v4().to_string();
+    timing.select(&media, at(10));
+    timing.admit_photo(&job, &media, at(20));
+    timing.admit_photo("/home/alice/holiday.jpg", &media, at(20));
+    timing.begin_handshake(at(0));
+    timing.finish_handshake(
+        at(4),
+        &json!({
+            "timing_clock_received_ns": 1_001_000_000_u64,
+            "timing_clock_sent_ns": 1_003_000_000_u64,
+        }),
+    );
+    timing.call(std::slice::from_ref(&job), at(30));
+    for (kind, phase, time) in [
+        ("tile_update", "started", 40_u64),
+        ("tile_update", "completed", 50),
+        ("tile_update", "completed", 60),
+        ("result_picture_ready", "", 80),
+        ("job_completed", "", 70),
+    ] {
+        timing.worker_event(&envelope(
+            kind,
+            json!({
+                "job_id": job, "phase": phase, "timing_ns": 1_000_000_000_u64 + time * 1_000_000,
+                "output_path": "/home/alice/holiday.jpg", "name": "holiday.jpg",
+            }),
+        ));
+    }
+    Arc::get_mut(&mut state).unwrap().photo_timings = Some(std::sync::Mutex::new(timing));
+    let shareable = crate::commands::diagnostic_summary_checked(&state, false).unwrap();
+    assert!(!shareable.contains("timing_stamps"));
+    let summary = crate::commands::diagnostic_summary_checked(&state, true).unwrap();
+    let report: Value = serde_json::from_str(&summary).unwrap();
+    assert!(report["timing_stamps"].is_object(), "{summary}");
+    let record = report["timing_stamps"].as_object().unwrap();
+    assert_eq!(record.len(), 1);
+    let stamps = &record[&job];
+    assert_eq!(stamps.as_object().unwrap().len(), 7);
+    let select = stamps["select"].as_u64().unwrap();
+    for (field, elapsed_ms) in [
+        ("select", 0),
+        ("press", 10),
+        ("job_call", 20),
+        ("first_tile", 30),
+        ("last_tile", 50),
+        ("preview_ready", 70),
+        ("rename", 60),
+    ] {
+        assert_eq!(
+            stamps[field].as_u64().unwrap() - select,
+            elapsed_ms * 1_000_000
+        );
+    }
+    let serialized = serde_json::to_string(record).unwrap();
+    assert!(!serialized.contains('/'));
+    assert!(!serialized.contains("holiday.jpg"));
+    assert!(!serialized.contains(&media));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lifecycle_support_bundle_has_a_bounded_kernel_fault_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = batch_state(dir.path());
+    let summary = crate::commands::diagnostic_summary_checked(&state, true).unwrap();
+    let report: Value = serde_json::from_str(&summary).unwrap();
+    assert!(report["amdgpu_kernel_faults"].is_array(), "{summary}");
+}
+
+#[test]
+fn lifecycle_skipped_jobs_keep_a_sentence_after_the_engine_acknowledges_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = batch_state(dir.path());
+    let db = lock(&state.database).unwrap();
+    db.mark_batch_cancelling("a", crate::cancellation::SkipReason::User)
+        .unwrap();
+    db.finish_job("a", "cancelled", "", "Cancelled by the user.")
+        .unwrap();
+    db.stop_queued_jobs_except(crate::disk_room::NOT_STARTED, &["c".into()])
+        .unwrap();
+    drop(db);
+    let snapshot = state.snapshot().unwrap();
+    let reason = |id| {
+        snapshot
+            .media
+            .iter()
+            .find(|media| media.id == id)
+            .unwrap()
+            .skip_reason
+            .as_deref()
+    };
+    assert_eq!(
+        reason("a"),
+        Some("This job was cancelled before it started.")
+    );
+    assert_eq!(reason("b"), Some(crate::disk_room::NOT_STARTED));
+    assert_eq!(reason("c"), None);
+}
+
+#[test]
+fn lifecycle_gpu_crash_notice_is_kept_for_one_subsequent_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(dir.path());
+    let state = AppState::from_paths(paths.clone()).unwrap();
+    remember_gpu_crash(&paths).unwrap();
+    drop(state);
+
+    let next = AppState::from_paths(paths.clone()).unwrap();
+    take_previous_gpu_crash(&next);
+    assert_eq!(
+        next.take_startup_notices(),
+        ["GPU failed in the previous session. Try CPU or a smaller tile."]
+    );
+    take_previous_gpu_crash(&next);
+    assert!(next.take_startup_notices().is_empty());
+    assert!(!paths.next_root.join(GPU_CRASH_MARKER).exists());
+}
+
+#[test]
+fn bench_v4_worker_started_and_completed_status_follow_multi_stage_v3_style() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap());
+    lock(&state.runtime)
+        .unwrap()
+        .begin_active_job("bench-v4".into());
+    let started = envelope(
+        "benchmark_started",
+        json!({
+            "job_id": "bench-v4",
+            "workload_version": "localsr-benchmark-v4",
+            "warmup_count": 0,
+            "measured_frame_count": 15
+        }),
+    );
+    assert!(accept_envelope(&state, &started).unwrap());
+    {
+        let runtime = lock(&state.runtime).unwrap();
+        assert!(
+            runtime.status_detail.contains("15 stages"),
+            "got: {}",
+            runtime.status_detail
+        );
+    }
+    let completed = envelope(
+        "benchmark_completed",
+        json!({
+            "job_id": "bench-v4",
+            "result": {
+                "workload_version": "localsr-benchmark-v4",
+                "workload_check": "ok",
+                "scores": {"overall": 1003, "cpu": 153, "gpu": 779, "npu": null},
+                "backend": "mps",
+                "device": "mps",
+                "model_id": "bench_v4_pulse_64x8",
+                "model_name": "Light upscaler (PULSE)",
+                "scale": 4,
+                "input_width": 256,
+                "input_height": 256,
+                "warmup_count": 2,
+                "measured_frame_count": 15,
+                "median_inference_ms": 50.0,
+                "p95_inference_ms": 55.0,
+                "end_to_end_fps": 20.0,
+                "processed_megapixels_per_second": 1.3,
+                "total_elapsed_seconds": 120.0,
+                "peak_memory_bytes": null,
+                "score": 1003.0,
+                "recommended_device": "mps",
+                "recommended_device_name": "Apple M1 Pro GPU",
+                "recommended_device_seconds_per_input_mp": 2.1,
+                "thermal_state": "nominal"
+            }
+        }),
+    );
+    assert!(accept_envelope(&state, &completed).unwrap());
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(
+        runtime.status_detail,
+        "Recommended: Apple M1 Pro GPU (2.1 s / input MP)."
+    );
+    assert_eq!(runtime.throughput_unit, "s / input MP");
+    assert_eq!(runtime.throughput, 2.1);
+}
+
+#[test]
+fn engine_switch_stop_timeout_surfaces_error_and_recovers_worker_state() {
+    let state = Arc::new(idle_state());
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    state.worker.pid.store(4242, Ordering::SeqCst);
+    state.worker.generation.store(7, Ordering::SeqCst);
+    lock(&state.runtime).unwrap().worker = "ready".into();
+
+    let result = stop_for_engine_switch(&state);
+    let err = result.expect_err("stuck worker must fail with a stop-timeout error");
+    assert!(
+        err.to_string().contains("did not stop in time"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        receiver
+            .try_recv()
+            .is_ok_and(|msg| msg.contains("shutdown_request")),
+        "worker must have been asked to shut down"
+    );
+    assert!(
+        !state.worker.shutting_down.load(Ordering::SeqCst),
+        "switch-owned shutting_down must be cleared on timeout so the worker is not locked out"
+    );
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.worker, "failed");
+    assert!(runtime.engine_retry);
+    assert!(
+        runtime.status_detail.contains("did not stop in time"),
+        "visible runtime error expected, got: {}",
+        runtime.status_detail
+    );
+}
+
+#[test]
+fn restart_for_engine_switch_timeout_prevents_duplicate_and_recovers_after_exit() {
+    let state = Arc::new(idle_state());
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    state.worker.pid.store(4242, Ordering::SeqCst);
+    state.worker.generation.store(9, Ordering::SeqCst);
+    lock(&state.runtime).unwrap().worker = "ready".into();
+
+    let starts = std::cell::Cell::new(0usize);
+    let err = restart_for_engine_switch_with(&state, Duration::from_millis(80), || {
+        starts.set(starts.get() + 1);
+        Ok(())
+    })
+    .expect_err("stuck worker must time out");
+    assert!(err.to_string().contains("did not stop in time"));
+    assert_eq!(starts.get(), 0, "must not spawn a duplicate process");
+    assert!(receiver
+        .try_recv()
+        .is_ok_and(|msg| msg.contains("shutdown_request")));
+    assert!(!state.worker.shutting_down.load(Ordering::SeqCst));
+    assert!(!state.worker.switch_shutdown.load(Ordering::SeqCst));
+    assert!(
+        !supervisor_should_return(&state.worker, 9),
+        "supervisor must remain able to recover once the stuck worker exits"
+    );
+    {
+        let runtime = lock(&state.runtime).unwrap();
+        assert_eq!(runtime.worker, "failed");
+        assert!(runtime.engine_retry);
+        assert!(runtime.status_detail.contains("did not stop in time"));
+    }
+
+    // While the old process is still alive (pid != 0), launch preflight must refuse a duplicate.
+    let duplicate_err =
+        preflight_start_worker(&state).expect_err("must refuse duplicate launch while pid != 0");
+    assert!(duplicate_err.to_string().contains("still stopping"));
+
+    // Once the stuck worker finally exits, retry and engine-switch restart recover cleanly.
+    state.worker.pid.store(0, Ordering::SeqCst);
+    begin_engine_retry(&state).unwrap();
+    assert!(preflight_start_worker(&state).unwrap());
+    restart_for_engine_switch_with(&state, Duration::from_millis(80), || {
+        starts.set(starts.get() + 1);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(starts.get(), 1);
+    assert!(!state.worker.shutting_down.load(Ordering::SeqCst));
+}
+
+#[test]
+fn engine_switch_stop_preserves_real_application_shutdown() {
+    // 1. Real shutdown already active before switch starts.
+    let already_quitting = Arc::new(idle_state());
+    already_quitting.worker.pid.store(4242, Ordering::SeqCst);
+    shutdown(&already_quitting);
+    let starts = std::cell::Cell::new(0usize);
+    let err = restart_for_engine_switch_with(&already_quitting, Duration::from_millis(80), || {
+        starts.set(starts.get() + 1);
+        Ok(())
+    })
+    .expect_err("engine switch must not restart during real shutdown");
+    assert!(err.to_string().contains("shutting down"));
+    assert_eq!(starts.get(), 0);
+    assert!(already_quitting.worker.shutting_down.load(Ordering::SeqCst));
+    assert!(!preflight_start_worker(&already_quitting).unwrap());
+
+    // 2. Real shutdown arrives while stop_for_engine_switch is waiting on a stuck worker.
+    let state = Arc::new(idle_state());
+    state.worker.pid.store(4242, Ordering::SeqCst);
+    lock(&state.runtime).unwrap().worker = "ready".into();
+    let quitter = {
+        let state = state.clone();
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !state.worker.switch_shutdown.load(Ordering::SeqCst) {
+                if std::time::Instant::now() > deadline {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            shutdown(&state);
+        })
+    };
+    let err = stop_for_engine_switch_with_timeout(&state, Duration::from_millis(400))
+        .expect_err("concurrent real shutdown must abort engine switch");
+    quitter.join().unwrap();
+    assert!(err.to_string().contains("shutting down"));
+    assert!(
+        state.worker.shutting_down.load(Ordering::SeqCst),
+        "real application shutdown must remain set"
+    );
+    assert!(!state.worker.switch_shutdown.load(Ordering::SeqCst));
+    assert!(!preflight_start_worker(&state).unwrap());
+    let runtime = lock(&state.runtime).unwrap();
+    assert_eq!(runtime.worker, "ready");
+    assert!(!runtime.engine_retry);
+}
+
+#[test]
+fn engine_info_clears_stale_install_prepare_rows_from_runtime_downloads() {
+    let state = Arc::new(idle_state());
+    // Seed one real active download alongside an install-prepare row.
+    {
+        let mut runtime = lock(&state.runtime).unwrap();
+        runtime.downloads.push(crate::types::ModelDownloadStatus {
+            model_id: "other_dl".into(),
+            status: "downloading".into(),
+            progress: 25.0,
+            downloaded_bytes: 500,
+            total_bytes: 2000,
+            phase: "downloading".into(),
+            received_bytes: 500,
+        });
+    }
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "model_prepare_progress",
+            json!({
+                "model_id": "hat_s_x4",
+                "install_prepare": true,
+                "phase": "preparing",
+                "progress": 60.0,
+                "message": "Preparing for this Mac (once)",
+            }),
+        ),
+    )
+    .unwrap();
+    assert!(lock(&state.worker.preparing_models)
+        .unwrap()
+        .contains_key("hat_s_x4"));
+    assert_eq!(lock(&state.runtime).unwrap().downloads.len(), 2);
+
+    // Worker restarts and sends engine_info: preparing_models AND preparing rows are cleared,
+    // while the real download stays.
+    let info = EngineInfo {
+        protocol_version: PROTOCOL_VERSION,
+        minimum_protocol_version: PROTOCOL_VERSION,
+        engine_id: "test".into(),
+        engine_version: "0.8.0".into(),
+        features: Vec::new(),
+        model_formats: Vec::new(),
+        video_engines: Vec::new(),
+    };
+    let _ = apply_worker_envelope(&state, &envelope("engine_info", json!(info)));
+    assert!(lock(&state.worker.preparing_models).unwrap().is_empty());
+    {
+        let runtime = lock(&state.runtime).unwrap();
+        assert_eq!(runtime.downloads.len(), 1);
+        assert_eq!(runtime.downloads[0].model_id, "other_dl");
+        assert_eq!(runtime.download_model_id, "other_dl");
+    }
+
+    // When only a preparing row exists, engine_info clears downloads and primary download fields.
+    let only_prepare = Arc::new(idle_state());
+    apply_worker_envelope(
+        &only_prepare,
+        &envelope(
+            "model_prepare_progress",
+            json!({
+                "model_id": "hat_s_x4",
+                "install_prepare": true,
+                "phase": "preparing",
+                "progress": 60.0,
+                "message": "Preparing for this Mac (once)",
+            }),
+        ),
+    )
+    .unwrap();
+    let _ = apply_worker_envelope(&only_prepare, &envelope("engine_info", json!(info)));
+    let runtime = lock(&only_prepare.runtime).unwrap();
+    assert!(runtime.downloads.is_empty());
+    assert!(runtime.download_model_id.is_empty());
+    assert_eq!(runtime.download_progress, 0.0);
+}
+
+#[test]
+fn hardware_video_labs_environment_is_opt_in_and_respects_overrides() {
+    use crate::types::UiSettings;
+    let mut command = Command::new("worker");
+    let defaults = UiSettings::default();
+    assert!(!defaults.hardware_video_encode && !defaults.hardware_video_decode);
+    set_hardware_video_environment(&mut command, &defaults, |_| false);
+    assert_eq!(command.get_envs().count(), 0);
+    let settings = UiSettings {
+        hardware_video_encode: true,
+        hardware_video_decode: true,
+        ..defaults
+    };
+    set_hardware_video_environment(&mut command, &settings, |name| name == "LOCALSR_HW_DECODE");
+    let envs: Vec<_> = command.get_envs().collect();
+    assert_eq!(envs.len(), 1);
+    assert_eq!(envs[0].0, std::ffi::OsStr::new("LOCALSR_HW_AV1_ENCODE"));
+    assert_eq!(envs[0].1, Some(std::ffi::OsStr::new("auto")));
 }

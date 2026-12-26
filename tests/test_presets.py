@@ -312,14 +312,18 @@ class TestStandardCatalogRankings:
         )
         assert selected.model_id == "denoise_realplksr_1x"
 
-    def test_denoise_best_selects_nafnet(self):
+    def test_denoise_best_selects_scunet(self):
+        # Best noise picks SCUNet on every device: NAFNet SIDD blows up out of its
+        # smartphone-noise domain (GD-3 b1: -166..+156 on sigma-25; 13 Dec real-photo
+        # check: refused 3/8 photos, -5195..+4095 on night_01) and scores below SCUNet
+        # (+4.1-4.9 dB PSNR-Y on noise, +1.5-3.4 dB on JPEG; SCUNet won 6/7 real pairs).
         selected = select_model_for_preset(
             MODEL_CATALOG,
             PresetMode.BEST_DENOISE,
             purpose=ModelPurpose.DENOISE,
             output_scale=1,
         )
-        assert selected.model_id == "nafnet_sidd_width64"
+        assert selected.model_id == "scunet_color_real_psnr"
 
     def test_slow_specialists_never_become_a_preset(self):
         from dataclasses import replace
@@ -343,21 +347,19 @@ class TestStandardCatalogRankings:
         ranked = rank_models_for_preset([*MODEL_CATALOG, louder], Preset.QUALITY)
         assert louder not in ranked
 
-    def test_deblur_selects_nafnet_reds_deblur(self):
+    def test_deblur_selects_nafnet_gopro_deblur(self):
         for mode in (Preset.FAST, Preset.BALANCED, Preset.QUALITY, Preset.ULTRA):
             selected = select_model_for_preset(MODEL_CATALOG, mode, purpose=ModelPurpose.DEBLUR)
-            assert selected.model_id == "nafnet_reds_deblur"
+            assert selected.model_id == "nafnet_gopro_deblur"
 
         selected_restoration = select_model_for_preset(
             MODEL_CATALOG, Preset.QUALITY, purpose="restoration"
         )
-        assert selected_restoration.model_id == "nafnet_reds_deblur"
+        assert selected_restoration.model_id == "nafnet_gopro_deblur"
 
         ranked = rank_models_for_preset(MODEL_CATALOG, Preset.FAST, purpose=ModelPurpose.DEBLUR)
-        assert [model.model_id for model in ranked[:2]] == [
-            "nafnet_reds_deblur",
-            "nafnet_gopro_deblur",
-        ]
+        assert ranked[0].model_id == "nafnet_gopro_deblur"
+        assert "nafnet_reds_deblur" not in [model.model_id for model in ranked]
 
 
 class TestEdgeCases:
@@ -459,3 +461,45 @@ class TestEdgeCases:
                 )
                 assert all(m.native_scale >= scale for m in ranked)
                 assert all(_purpose_match(m, target_purpose) > 0 for m in ranked)
+
+
+class TestHardwareTierAlignment:
+    def test_npu_ranks_native_architectures_first_then_cpu_capped_fallback(self):
+        from localsr.core.presets import HardwareTier
+
+        quick_npu = select_model_for_preset(
+            MODEL_CATALOG,
+            PresetMode.QUICK_UPSCALE,
+            purpose=ModelPurpose.PHOTO,
+            hardware_tier=HardwareTier.NPU,
+        )
+        best_npu = select_model_for_preset(
+            MODEL_CATALOG,
+            PresetMode.BEST_UPSCALE,
+            purpose=ModelPurpose.PHOTO,
+            hardware_tier=HardwareTier.NPU,
+        )
+        noise_npu = select_model_for_preset(
+            MODEL_CATALOG,
+            PresetMode.BEST_DENOISE,
+            purpose=ModelPurpose.DENOISE,
+            output_scale=1,
+            hardware_tier=HardwareTier.NPU,
+        )
+        assert quick_npu.model_id == "localsr_quick_x4_v1"
+        assert best_npu.model_id == "localsr_best_x4_v1"
+        # NAFNet is native on the NPU (SPEC §9 / defaults table: A = NAFNet SIDD Width64).
+        assert noise_npu.model_id == "nafnet_sidd_width64"
+
+    def test_igpu_small_does_not_cap_best_photo_upscaler(self):
+        from localsr.core.presets import HardwareTier
+
+        # Desktop gives 8 GB Macs RealPLKSR (R) for Best, not Photo M (VERIFIED #7).
+        best_small_mac = select_model_for_preset(
+            MODEL_CATALOG,
+            PresetMode.BEST_UPSCALE,
+            purpose=ModelPurpose.PHOTO,
+            hardware_tier=HardwareTier.IGPU_SMALL,
+            device_memory_bytes=8 * 1024**3,
+        )
+        assert best_small_mac.model_id == "realplksr_nomoswebphoto_x4"

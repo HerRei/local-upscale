@@ -5,8 +5,10 @@
    * sharp; a tinted rectangle shows through a mask made of them. The brush ring stays in screen
    * space so it keeps its line width at every zoom.
    */
+  import { formatNumber, t, type Translator } from './lib/i18n';
   import { addPoint, roomFor, strokeMode, strokePath, type RepairStroke } from './lib/maskPaint';
   import { linePath } from './lib/textLines';
+  import type { FoundMark, StampRegion } from './lib/types';
   import type { Point, Size } from './lib/viewport';
 
   /** The photo's size in source pixels, as the host draws the mask. */
@@ -34,6 +36,12 @@
   export let found = '';
   /** Found lines of text (`[[x0, y0, ...], ...]`), drawn as closed outlines. */
   export let textLines: readonly number[][] = [];
+  /** Found date stamps and text regions for Remove objects, clickable to leave out. */
+  export let foundRegions: readonly StampRegion[] = [];
+  export let omittedRegions: ReadonlySet<number> = new Set();
+  export let onToggleRegion: (index: number) => void = () => {};
+  /** Current Dust & scratches mark highlighted by `N` / `Shift+N`. */
+  export let currentMark: FoundMark | null = null;
 
   // Under this width on screen the ring becomes a crosshair.
   const RING_MIN = 6;
@@ -56,6 +64,50 @@
   $: erased = shown.filter((stroke) => stroke.mode === 'erase');
   // The halo is drawn whenever the found layer is.
   $: outlined = found !== '';
+
+  $: markRingStyle = currentMark
+    ? (() => {
+        const sx = (stage.width / image.width) * zoom;
+        const sy = (stage.height / image.height) * zoom;
+        const left = pan.x + (currentMark[0] * sx - (stage.width * zoom) / 2) - 6;
+        const top = pan.y + (currentMark[1] * sy - (stage.height * zoom) / 2) - 6;
+        const width = Math.max(1, currentMark[2] - currentMark[0]) * sx + 12;
+        const height = Math.max(1, currentMark[3] - currentMark[1]) * sy + 12;
+        return `left:calc(50% + ${left}px);top:calc(50% + ${top}px);width:${width}px;height:${height}px`;
+      })()
+    : '';
+
+  function regionLabel(
+    region: StampRegion,
+    index: number,
+    omitted: boolean,
+    tr: Translator,
+  ): string {
+    const kind = region.kind === 'date' ? tr('paint.mask.dateStamp') : tr('paint.mask.textLine');
+    const formattedIndex = formatNumber(index + 1, { useGrouping: false });
+    return omitted
+      ? tr('paint.mask.regionLeftOut', { kind, index: formattedIndex })
+      : tr('paint.mask.regionIncluded', { kind, index: formattedIndex });
+  }
+
+  function regionKeyDown(event: KeyboardEvent, index: number): void {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      event.stopPropagation();
+      onToggleRegion(index);
+    } else if (event.key === ' ') {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }
+
+  function regionKeyUp(event: KeyboardEvent, index: number): void {
+    if (event.key === ' ') {
+      event.preventDefault();
+      event.stopPropagation();
+      onToggleRegion(index);
+    }
+  }
 
   /** A pointer position in source pixels: the stage's transform undone. */
   function toSource(event: PointerEvent): Point {
@@ -251,7 +303,42 @@
       {/each}
     </g>
   {/if}
-</svg>
+</svg>{#if foundRegions.length > 0}
+  <svg
+    class="mask-paint found-regions-layer"
+    class:hidden
+    style={stageStyle}
+    viewBox={`0 0 ${image.width} ${image.height}`}
+    preserveAspectRatio="none"
+    role="group"
+    aria-label={$t('paint.mask.foundRegionsAria')}
+  >
+    {#each foundRegions as region, index (index)}
+      {@const omitted = omittedRegions.has(index)}
+      <path
+        class="text-line-outline found-region-outline"
+        class:omitted
+        d={linePath(region.corners)}
+        vector-effect="non-scaling-stroke"
+        role="button"
+        tabindex={readonly ? -1 : 0}
+        aria-pressed={!omitted}
+        aria-label={regionLabel(region, index, omitted, $t)}
+        on:click|stopPropagation={() => {
+          if (!readonly) onToggleRegion(index);
+        }}
+        on:keydown={(event) => {
+          if (!readonly) regionKeyDown(event, index);
+        }}
+        on:keyup={(event) => {
+          if (!readonly) regionKeyUp(event, index);
+        }}
+      />
+    {/each}
+  </svg>
+{/if}{#if currentMark && !hidden}
+  <div class="current-mark-ring" aria-hidden="true" style={markRingStyle}></div>
+{/if}
 {#if ring && !readonly}
   {#if ringWidth < RING_MIN}
     <div

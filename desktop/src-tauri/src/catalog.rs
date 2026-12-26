@@ -29,7 +29,14 @@ pub fn load_catalog(paths: &AppPaths) -> AppResult<CatalogManifest> {
 
 /// The catalog shipped with this build, without install state.
 pub fn bundled_catalog() -> AppResult<CatalogManifest> {
-    Ok(serde_json::from_str(CATALOG_JSON)?)
+    static BUNDLED: std::sync::LazyLock<Result<CatalogManifest, String>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(CATALOG_JSON).map_err(|error| error.to_string())
+        });
+    BUNDLED
+        .as_ref()
+        .cloned()
+        .map_err(|message| AppError::Validation(format!("bundled catalog is invalid: {message}")))
 }
 
 pub struct RetiredCatalogModel {
@@ -81,7 +88,86 @@ pub fn bundles_mut(catalog: &mut CatalogManifest) -> impl Iterator<Item = &mut C
         .chain(catalog.photo_models.iter_mut())
 }
 
-/// The photo bundle (Kandinsky ImageSR) named `model_id`.
+pub const VOSR_MODEL_ID: &str = "vosr_2";
+/// Recover (Labs): SeedVR2-3B Q4 on single photos (`core/seedvr2_photo.py`).
+pub const RECOVER_MODEL_ID: &str = "seedvr2_recover_3b_q4";
+pub const RECOVER_ENGINE_KIND: &str = "seedvr2_photo";
+/// The engine runs Recover (it has the SeedVR2 engine).
+pub const RECOVER_FEATURE: &str = "image_seedvr2_recover";
+/// What the window sees instead while the Labs switch is off: the switch can be offered.
+pub const RECOVER_LABS_FEATURE: &str = "image_seedvr2_recover_labs";
+
+/// Kandinsky ImageSR 2.0 Flash (Labs): the 2B one-step photo model, its own family.
+pub const FLASH_FAMILY: &str = "kandinsky_imagesr_2_flash";
+/// The engine runs Flash (`core/kandinsky_sr.FLASH_FEATURE`).
+pub const FLASH_FEATURE: &str = "image_kandinsky_sr_flash";
+/// What the window sees instead while the Labs switch is off: the switch can be offered.
+pub const FLASH_LABS_FEATURE: &str = "image_kandinsky_sr_flash_labs";
+
+/// Whether `model` is a Kandinsky ImageSR 2.0 Flash photo bundle.
+pub fn is_flash(model: &CatalogVideoModel) -> bool {
+    model.family == FLASH_FAMILY
+}
+
+/// Live ×2 (Labs): the video engine kind that streams whole frames through the Neural Engine
+/// (`core/live_video.py`). The engine lists it on Apple silicon Macs with Core ML.
+pub const LIVE_ENGINE_KIND: &str = "live_ane";
+/// What the window sees while the engine runs Live ×2: its Labs switch can be offered.
+pub const LIVE_LABS_FEATURE: &str = "video_live_ane_labs";
+
+/// The catalog as the window sees it: Live ×2 (Labs) only while the user's switch is on, or
+/// once it is installed (so it can still be read about and removed).
+pub fn catalog_for_window(
+    mut catalog: CatalogManifest,
+    settings: &crate::types::UiSettings,
+) -> CatalogManifest {
+    if !settings.live_video {
+        catalog
+            .video_models
+            .retain(|model| model.engine_kind != LIVE_ENGINE_KIND || model.installed);
+    }
+    catalog
+}
+
+/// The engine as the window sees it: Recover's and Flash's features and Live ×2's engine only
+/// while the user's Labs switch for each is on, and a marker that the switch can be offered
+/// whenever the engine runs it.
+pub fn engine_for_window(
+    mut engine: crate::types::EngineInfo,
+    settings: &crate::types::UiSettings,
+) -> crate::types::EngineInfo {
+    if engine.features.iter().any(|f| f == RECOVER_FEATURE) {
+        if !settings.photo_recover {
+            engine.features.retain(|f| f != RECOVER_FEATURE);
+        }
+        if !engine.features.iter().any(|f| f == RECOVER_LABS_FEATURE) {
+            engine.features.push(RECOVER_LABS_FEATURE.into());
+        }
+    }
+    if engine.features.iter().any(|f| f == FLASH_FEATURE) {
+        if !settings.photo_flash {
+            engine.features.retain(|f| f != FLASH_FEATURE);
+        }
+        if !engine.features.iter().any(|f| f == FLASH_LABS_FEATURE) {
+            engine.features.push(FLASH_LABS_FEATURE.into());
+        }
+    }
+    if engine
+        .video_engines
+        .iter()
+        .any(|kind| kind == LIVE_ENGINE_KIND)
+    {
+        if !settings.live_video {
+            engine.video_engines.retain(|kind| kind != LIVE_ENGINE_KIND);
+        }
+        if !engine.features.iter().any(|f| f == LIVE_LABS_FEATURE) {
+            engine.features.push(LIVE_LABS_FEATURE.into());
+        }
+    }
+    engine
+}
+
+/// The photo bundle named `model_id`.
 pub fn photo_model<'a>(
     catalog: &'a CatalogManifest,
     model_id: &str,
@@ -130,6 +216,11 @@ fn refresh_single_file_models(
     root_present: bool,
 ) {
     for model in models {
+        if model.is_coming_soon() {
+            model.installed = false;
+            model.installed_path = None;
+            continue;
+        }
         let path = model_root.join(&model.filename);
         // Discovery must stay metadata-only. Download installation performs
         // the full SHA-256 check and the isolated worker re-verifies risky
@@ -141,18 +232,40 @@ fn refresh_single_file_models(
     }
 }
 
+fn bundle_missing_bytes(
+    bundle_dir: &Path,
+    files: &[crate::types::ModelFile],
+    root_present: bool,
+) -> u64 {
+    let mut seen = std::collections::HashSet::with_capacity(files.len());
+    let mut missing = 0u64;
+    for file in files {
+        if !seen.insert(file.filename.as_str()) {
+            continue;
+        }
+        if !root_present || !installed_file(&bundle_dir.join(&file.filename), file.size_bytes) {
+            missing = missing.saturating_add(file.size_bytes);
+        }
+    }
+    missing
+}
+
 pub fn refresh_install_state_in(catalog: &mut CatalogManifest, model_root: &Path) {
     let root_present = model_root.is_dir();
     refresh_single_file_models(&mut catalog.models, model_root, root_present);
     refresh_single_file_models(&mut catalog.step_downloads, model_root, root_present);
     for model in bundles_mut(catalog) {
         model.total_size_bytes = model.files.iter().map(|file| file.size_bytes).sum();
+        if model.is_coming_soon() || model.files.is_empty() {
+            model.missing_size_bytes = None;
+            model.installed = false;
+            model.installed_path = None;
+            continue;
+        }
         let bundle = model_root.join(&model.family);
-        model.installed = root_present
-            && model
-                .files
-                .iter()
-                .all(|file| installed_file(&bundle.join(&file.filename), file.size_bytes));
+        let missing = bundle_missing_bytes(&bundle, &model.files, root_present);
+        model.missing_size_bytes = Some(missing);
+        model.installed = root_present && missing == 0;
         model.installed_path = model
             .installed
             .then(|| bundle.to_string_lossy().into_owned());
@@ -165,15 +278,21 @@ pub fn reconcile_live_install_state_in(catalog: &mut CatalogManifest, model_root
     reconcile_single_file_models(&mut catalog.step_downloads, model_root, root_present);
     for model in bundles_mut(catalog) {
         model.total_size_bytes = model.files.iter().map(|file| file.size_bytes).sum();
+        if model.is_coming_soon() || model.files.is_empty() {
+            model.missing_size_bytes = None;
+            model.installed = false;
+            model.installed_path = None;
+            continue;
+        }
         let bundle = model_root.join(&model.family);
         let expected = bundle.to_string_lossy();
         if !model.installed || model.installed_path.as_deref() == Some(expected.as_ref()) {
-            model.installed = root_present
-                && model
-                    .files
-                    .iter()
-                    .all(|file| installed_file(&bundle.join(&file.filename), file.size_bytes));
+            let missing = bundle_missing_bytes(&bundle, &model.files, root_present);
+            model.missing_size_bytes = Some(missing);
+            model.installed = root_present && missing == 0;
             model.installed_path = model.installed.then(|| expected.into_owned());
+        } else {
+            model.missing_size_bytes = Some(0);
         }
     }
 }
@@ -184,6 +303,11 @@ fn reconcile_single_file_models(
     root_present: bool,
 ) {
     for model in models {
+        if model.is_coming_soon() {
+            model.installed = false;
+            model.installed_path = None;
+            continue;
+        }
         let path = model_root.join(&model.filename);
         let expected = path.to_string_lossy();
         if !model.installed || model.installed_path.as_deref() == Some(expected.as_ref()) {
@@ -316,6 +440,7 @@ pub fn safe_model_filename(filename: &str) -> AppResult<&str> {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_sparse::SparseLen;
     use std::io::Write;
 
     use super::*;
@@ -405,7 +530,7 @@ mod tests {
         assert!(!catalog.interpolation_models[0].installed);
         File::create(&checkpoint)
             .unwrap()
-            .set_len(rife.files[0].size_bytes)
+            .set_sparse_len(rife.files[0].size_bytes)
             .unwrap();
         refresh_install_state(&mut catalog, &paths);
         let refreshed = &catalog.interpolation_models[0];
@@ -482,16 +607,16 @@ mod tests {
         std::fs::create_dir_all(&rife_dir).unwrap();
         File::create(&quick_path)
             .unwrap()
-            .set_len(quick.size_bytes)
+            .set_sparse_len(quick.size_bytes)
             .unwrap();
         File::create(&detector_path)
             .unwrap()
-            .set_len(detector.size_bytes)
+            .set_sparse_len(detector.size_bytes)
             .unwrap();
         for file in &rife.files {
             File::create(rife_dir.join(&file.filename))
                 .unwrap()
-                .set_len(file.size_bytes)
+                .set_sparse_len(file.size_bytes)
                 .unwrap();
         }
         refresh_install_state_in(&mut catalog, &paths.model_root);
@@ -553,7 +678,7 @@ mod tests {
         // Restoring the exact-size file flips `installed` back to true.
         File::create(&quick_path)
             .unwrap()
-            .set_len(quick.size_bytes)
+            .set_sparse_len(quick.size_bytes)
             .unwrap();
         reconcile_live_install_state_in(&mut catalog, &paths.model_root);
         let quick_restored = catalog
@@ -640,5 +765,136 @@ mod tests {
         assert!(!paths.model_root.join("startup.tmp").exists());
         assert!(custom_dir.join("external.tmp").exists());
         assert!(custom_dir.join("external.part").exists());
+    }
+
+    #[test]
+    fn coming_soon_models_and_empty_file_video_bundles_are_never_installed() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        std::fs::create_dir_all(&paths.model_root).unwrap();
+
+        let mut catalog = bundled_catalog().unwrap();
+        // Even if the family directory exists on disk, a coming-soon video entry with empty
+        // `files` (where `[].iter().all(..)` is true in Rust) must stay uninstalled.
+        for video in catalog.video_models.iter().filter(|m| m.is_coming_soon()) {
+            assert!(video.files.is_empty(), "{}", video.model_id);
+            std::fs::create_dir_all(paths.model_root.join(&video.family)).unwrap();
+        }
+
+        refresh_install_state(&mut catalog, &paths);
+        for model in catalog.models.iter().filter(|m| m.is_coming_soon()) {
+            assert!(!model.installed, "{}", model.model_id);
+            assert_eq!(model.installed_path, None, "{}", model.model_id);
+        }
+        for video in bundles(&catalog).filter(|m| m.is_coming_soon()) {
+            assert!(!video.installed, "{}", video.model_id);
+            assert_eq!(video.installed_path, None, "{}", video.model_id);
+        }
+
+        reconcile_live_install_state_in(&mut catalog, &paths.model_root);
+        for model in catalog.models.iter().filter(|m| m.is_coming_soon()) {
+            assert!(!model.installed, "{}", model.model_id);
+            assert_eq!(model.installed_path, None, "{}", model.model_id);
+        }
+        for video in bundles(&catalog).filter(|m| m.is_coming_soon()) {
+            assert!(!video.installed, "{}", video.model_id);
+            assert_eq!(video.installed_path, None, "{}", video.model_id);
+        }
+    }
+
+    #[test]
+    fn bundle_missing_bytes_reflects_fresh_and_partial_shared_family_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        std::fs::create_dir_all(&paths.model_root).unwrap();
+
+        let mut catalog = bundled_catalog().unwrap();
+        refresh_install_state(&mut catalog, &paths);
+
+        let find = |cat: &CatalogManifest, id: &str| {
+            cat.video_models
+                .iter()
+                .find(|model| model.model_id == id)
+                .unwrap()
+                .clone()
+        };
+        let q4_3b = find(&catalog, "seedvr2_3b_q4");
+        let q4_7b = find(&catalog, "seedvr2_7b_q4");
+        let sharp_7b = find(&catalog, "seedvr2_7b_sharp_q4");
+
+        // Fresh install totals include the shared 501,324,814 B VAE.
+        assert_eq!(q4_3b.total_size_bytes, 1_995_344_224 + 501_324_814);
+        assert_eq!(q4_3b.missing_size_bytes, Some(1_995_344_224 + 501_324_814));
+        assert_eq!(q4_7b.total_size_bytes, 4_758_306_592 + 501_324_814);
+        assert_eq!(q4_7b.missing_size_bytes, Some(4_758_306_592 + 501_324_814));
+        assert_eq!(
+            sharp_7b.missing_size_bytes,
+            Some(4_758_306_592 + 501_324_814)
+        );
+
+        // Place a verified-size shared VAE in seedvr2_3b only (sparse file via set_len).
+        let dir_3b = paths.model_root.join("seedvr2_3b");
+        std::fs::create_dir_all(&dir_3b).unwrap();
+        std::fs::File::create(dir_3b.join("ema_vae_fp16.safetensors"))
+            .unwrap()
+            .set_sparse_len(501_324_814)
+            .unwrap();
+        refresh_install_state(&mut catalog, &paths);
+        // 3B Q4 now needs only its DiT; 7B keeps its separate family folder so still needs both.
+        assert_eq!(
+            find(&catalog, "seedvr2_3b_q4").missing_size_bytes,
+            Some(1_995_344_224)
+        );
+        assert!(!find(&catalog, "seedvr2_3b_q4").installed);
+        assert_eq!(
+            find(&catalog, "seedvr2_7b_q4").missing_size_bytes,
+            Some(4_758_306_592 + 501_324_814)
+        );
+
+        // Place the shared VAE inside seedvr2_7b: both 7B variants now need only their DiT.
+        let dir_7b = paths.model_root.join("seedvr2_7b");
+        std::fs::create_dir_all(&dir_7b).unwrap();
+        std::fs::File::create(dir_7b.join("ema_vae_fp16.safetensors"))
+            .unwrap()
+            .set_sparse_len(501_324_814)
+            .unwrap();
+        refresh_install_state(&mut catalog, &paths);
+        assert_eq!(
+            find(&catalog, "seedvr2_7b_q4").missing_size_bytes,
+            Some(4_758_306_592)
+        );
+        assert_eq!(
+            find(&catalog, "seedvr2_7b_sharp_q4").missing_size_bytes,
+            Some(4_758_306_592)
+        );
+
+        // Complete 3B Q4: missing drops to 0 and installed becomes true.
+        std::fs::File::create(dir_3b.join("seedvr2_ema_3b-Q4_K_M.gguf"))
+            .unwrap()
+            .set_sparse_len(1_995_344_224)
+            .unwrap();
+        refresh_install_state(&mut catalog, &paths);
+        assert_eq!(find(&catalog, "seedvr2_3b_q4").missing_size_bytes, Some(0));
+        assert!(find(&catalog, "seedvr2_3b_q4").installed);
+    }
+
+    #[test]
+    fn bench_v4_catalog_model_preserves_bench_profile_fields_and_defaults() {
+        let mut manifest: serde_json::Value = serde_json::from_str(CATALOG_JSON).unwrap();
+        let digest = "a".repeat(64);
+        let models = manifest["models"].as_array_mut().unwrap();
+        models[0]["bench_profile"] = serde_json::json!("span_48x6_x4");
+        models[0]["bench_profile_digest"] = serde_json::json!(digest);
+        models[1].as_object_mut().unwrap().remove("bench_profile");
+        models[1]
+            .as_object_mut()
+            .unwrap()
+            .remove("bench_profile_digest");
+        let parsed: CatalogManifest = serde_json::from_value(manifest).unwrap();
+        let roundtrip = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(roundtrip["models"][0]["bench_profile"], "span_48x6_x4");
+        assert_eq!(roundtrip["models"][0]["bench_profile_digest"], digest);
+        assert_eq!(roundtrip["models"][1]["bench_profile"], "");
+        assert_eq!(roundtrip["models"][1]["bench_profile_digest"], "");
     }
 }

@@ -4,13 +4,22 @@
 from __future__ import annotations
 
 import argparse
+import gzip
+import hashlib
+import importlib.metadata
+import importlib.util
 import json
 import os
 import platform
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import tarfile
+import tempfile
+import tomllib
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,13 +33,27 @@ LINUXDEPLOY_SYSTEM_LIB = Path("/usr/local/lib")
 LINUXDEPLOY_DRIVER_LIBRARIES = (
     "libcuda.so.1",
     "libnvidia-ml.so.1",
+    "libze_loader.so.1",
     "librdmacm.so.1",
     "libibverbs.so.1",
 )
 LINUX_APPIMAGE_PAYLOAD_COMPRESSOR = "gzip"
+APPIMAGE_HOMEPAGE = "https://localsr.com"
+APPIMAGE_NAME = "LocalSR"
+APPIMAGE_UPDATE_URL = "https://github.com/HerRei/local-upscale/releases"
+APPIMAGE_RUNTIME_PIN = ROOT / "packaging" / "linux" / "appimage-runtime.json"
+CPU_APPIMAGE_UPDATE_INFO = (
+    "gh-releases-zsync|HerRei|local-upscale|latest|*linux*cpu*.AppImage.zsync"
+)
 # WebKitGTK plays media through GStreamer. Only plugins for royalty-free or
 # patent-expired formats and generic plumbing are distributed; libav, x264,
 # openh264, AAC and similar plugins pulled in from the build host are removed.
+# Tauri 2.13.0's libgsttauriasset.so ("tauriasset") is also intentionally omitted
+# from both AppImage and .deb: on Linux, LocalSR serves every <video> and <audio>
+# stream over its loopback HTTP MediaServer (desktop/src-tauri/src/media_server.rs)
+# rather than asset://, still images use WebKitGTK's custom URI scheme handler
+# (not GStreamer), and libgsttauriasset.so opens asset:// paths directly via
+# File::open without checking assetProtocol.scope.
 # See packaging/ffmpeg/codec-policy.json.
 LINUX_GSTREAMER_PLUGIN_ALLOWLIST = frozenset(
     {
@@ -101,6 +124,21 @@ LINUX_FORBIDDEN_HOST_MEDIA_LIBRARIES = (
     "libdca",
     "libde265",
 )
+# gdk-pixbuf loaders the AppImage drops. The web view decodes its images with WebKit's own
+# decoders, and GTK itself only loads PNG and SVG icons; the TIFF loader is what pulls
+# libtiff5 and libjbig0 (GPL-2+) into the AppDir. The engine reads TIFF through its own
+# Python stack, which this does not touch.
+LINUX_DROPPED_PIXBUF_LOADERS = ("libpixbufloader-tiff.so",)
+# Where scripts/build_webkitgtk.sh install puts the pinned WebKitGTK's licence files (its
+# notice_dir); the AppDir gets a copy at the same path under usr/share/doc.
+WEBKITGTK_NOTICE_DIR = Path("/usr/share/doc/webkitgtk-localsr")
+# The licence page of the Windows installers, also installed and put in the portable zips: LocalSR
+# is AGPL-3.0-only, third-party parts keep their licences, and the end-user terms Microsoft's
+# Visual C++ runtime licence requires (THIRD_PARTY_NOTICES.md, Microsoft Visual C++ runtime).
+WINDOWS_LICENCE_TERMS = ROOT / "packaging" / "windows" / "LICENSE-WINDOWS.txt"
+# GPL-only host libraries that must never be in an AppImage, whatever pulls them in (the dpkg
+# gate refuses their packages too: scripts/verify_shipped_binaries.py FORBIDDEN_DPKG_PACKAGES).
+LINUX_FORBIDDEN_APPDIR_LIBRARY = re.compile(r"^lib(?:jbig|slang|caca|gpm|aa)\.so(?:\.|$)")
 # Mesa is supplied by the host. Bundling older Wayland libraries alongside it
 # makes WebKit abort on newer desktops with EGL_BAD_PARAMETER. These must come
 # from the same host graphics stack (reproduced on Fedora / RX 9060 XT).
@@ -155,6 +193,17 @@ HOST_PROVIDED_LIBRARIES = (
     *LINUXDEPLOY_HOST_GRAPHICS_LIBRARIES,
     *LINUXDEPLOY_HOST_TERMINAL_LIBRARIES,
 )
+
+
+def external_payload_backend() -> str:
+    """The backend an external engine payload declares: CI's edition, else CUDA."""
+    return (os.environ.get("LOCALSR_UPDATE_BACKEND") or "cuda").upper()
+
+
+def windows_host() -> bool:
+    """True when this build runs on Windows. Tests patch this, never the global ``os.name``:
+    with ``os.name`` changed, every ``Path()`` in the process (pytest's own included) raises."""
+    return os.name == "nt"
 
 
 def run(command: list[str], *, cwd: Path = ROOT, env: dict[str, str] | None = None) -> None:
@@ -494,17 +543,21 @@ def _copy_bytes(source: Path, destination: Path, *, limit: int | None = None) ->
 def prune_patent_encumbered_media(appdir: Path) -> list[Path]:
     """Remove GStreamer plugins and host codec libraries outside the codec policy.
 
-    Only the AppDir's host library directory and GStreamer plugin directories
-    are pruned. The frozen worker's own LGPL media runtime lives elsewhere and
-    is validated separately by ``verify_codec_allowlist.py``.
+    Applies to both Linux AppDirs (``usr/lib/gstreamer-1.0``) and unpacked
+    ``.deb`` package trees (``usr/lib/<productName>/gstreamer-1.0``) so both
+    formats enforce the same ``LINUX_GSTREAMER_PLUGIN_ALLOWLIST``. The frozen
+    worker's own LGPL media runtime lives elsewhere and is validated separately
+    by ``verify_codec_allowlist.py``.
     """
     removed: list[Path] = []
+    pruned_needs: set[str] = set()
     for plugin_dir in sorted(appdir.rglob("gstreamer-1.0")):
         if not plugin_dir.is_dir():
             continue
         for plugin in sorted(plugin_dir.glob("libgst*.so*")):
             name = plugin.name.removeprefix("libgst").split(".so", 1)[0]
             if name not in LINUX_GSTREAMER_PLUGIN_ALLOWLIST:
+                pruned_needs |= _safe_elf_needed(plugin)
                 plugin.unlink()
                 removed.append(plugin)
     for library_dir in (appdir / "usr" / "lib", appdir / "usr" / "lib" / "x86_64-linux-gnu"):
@@ -516,6 +569,338 @@ def prune_patent_encumbered_media(appdir: Path) -> list[Path]:
             ):
                 library.unlink()
                 removed.append(library)
+    removed.extend(remove_orphaned_plugin_libraries(appdir, pruned_needs))
+    return removed
+
+
+def _drop_pixbuf_cache_entries(text: str, names: set[str]) -> str:
+    """``loaders.cache`` without the blocks of the named loader modules."""
+    blocks = text.split("\n\n")
+    kept = []
+    for block in blocks:
+        first = next(
+            (line for line in block.splitlines() if line.strip() and not line.startswith("#")),
+            "",
+        )
+        module = first.strip().strip('"')
+        if module and Path(module).name in names:
+            continue
+        kept.append(block)
+    return "\n\n".join(kept)
+
+
+def prune_unused_pixbuf_loaders(appdir: Path) -> list[Path]:
+    """Remove the gdk-pixbuf loaders the app does not need, and the libraries only they used.
+
+    linuxdeploy's GTK plugin copies every host loader into the AppDir (flattened into usr/lib
+    and under the loader directory) and lists them in ``loaders.cache``. The dropped loaders
+    leave the cache too, so gdk-pixbuf never tries to open a missing module.
+    """
+    names = set(LINUX_DROPPED_PIXBUF_LOADERS)
+    loaders = sorted(
+        path
+        for path in appdir.rglob("libpixbufloader-*.so")
+        if path.name in names and (path.is_file() or path.is_symlink())
+    )
+    needs: set[str] = set()
+    for loader in loaders:
+        if loader.exists():
+            needs |= _safe_elf_needed(loader)
+    for loader in loaders:
+        loader.unlink(missing_ok=True)
+    for cache in sorted(appdir.rglob("loaders.cache")):
+        if not cache.is_file() or cache.is_symlink():
+            continue
+        text = cache.read_text(encoding="utf-8", errors="surrogateescape")
+        pruned = _drop_pixbuf_cache_entries(text, names)
+        if pruned != text:
+            cache.write_text(pruned, encoding="utf-8", errors="surrogateescape")
+    return loaders + remove_orphaned_plugin_libraries(appdir, needs)
+
+
+def _in_appdir_engine(rel: Path) -> bool:
+    parts = rel.parts
+    return len(parts) > 3 and parts[:2] == ("usr", "lib") and parts[3] == "engine"
+
+
+def _symlink_depends_on(candidate: Path, target: Path) -> bool:
+    """True when following symlink ``candidate`` traverses ``target``."""
+    try:
+        target_id = target.parent.resolve() / target.name
+    except OSError:
+        return False
+    current = candidate
+    seen: set[Path] = set()
+    while current.is_symlink():
+        try:
+            current_id = current.parent.resolve() / current.name
+        except OSError:
+            return False
+        if current_id in seen:
+            return False
+        seen.add(current_id)
+        try:
+            raw = os.readlink(current)
+        except OSError:
+            return False
+        nxt = Path(raw if os.name == "nt" else raw.replace("\\", "/"))
+        if not nxt.is_absolute():
+            nxt = current.parent / nxt
+        if nxt.name in {"", ".", ".."}:
+            return False
+        try:
+            next_id = nxt.parent.resolve() / nxt.name
+        except OSError:
+            return False
+        if next_id == target_id:
+            return True
+        current = nxt
+    return False
+
+
+def prune_appdir_dev_artifacts(appdir: Path) -> list[Path]:
+    """Remove static/libtool archives and redundant -dev linker .so files under usr/lib.
+
+    linuxdeploy's GTK plugin copies host loader directories (pulling libwmf-dev's io-wmf.a)
+    and pkg-config library globs (pulling unversioned lib*.so linker files from *-dev
+    packages alongside their versioned runtime .so.<N> files). Static archives have no
+    runtime role and are skipped by build_source_bundle.py's shared-library notice/source
+    scanner. Unversioned .so files under usr/lib outside the worker engine go only when
+    their versioned runtime sibling is already present and either dpkg assigns them to a
+    *-dev package or they are unowned symlinks/SONAME duplicates of that sibling, preserving
+    runtime plugins and unversioned-SONAME libraries such as libdb-5.3.so.
+    """
+    usr_lib = appdir / "usr" / "lib"
+    if not usr_lib.is_dir():
+        return []
+    app_root = appdir.resolve()
+    removed: list[Path] = []
+    so_candidates: list[Path] = []
+    usr_lib_paths = sorted(usr_lib.rglob("*"))
+    usr_lib_symlinks = [entry for entry in usr_lib_paths if entry.is_symlink()]
+    for path in usr_lib_paths:
+        rel = path.relative_to(appdir)
+        if _in_appdir_engine(rel):
+            continue
+        if not (path.is_file() or path.is_symlink()):
+            continue
+        if path.suffix.lower() in {".a", ".la"}:
+            path.unlink()
+            removed.append(path)
+            continue
+        if not path.name.endswith(".so"):
+            continue
+        if path.is_symlink():
+            try:
+                resolved = path.resolve()
+            except OSError:
+                continue
+            if not resolved.is_file() or not resolved.is_relative_to(app_root):
+                continue
+        if any(_symlink_depends_on(link, path) for link in usr_lib_symlinks if link != path):
+            continue
+        prefix = f"{path.name}."
+        has_versioned_sibling = any(
+            (sib.is_file() or sib.is_symlink())
+            and sib.exists()
+            and sib.name.startswith(prefix)
+            and sib.name[len(prefix) : len(prefix) + 1].isdigit()
+            and not _symlink_depends_on(sib, path)
+            for sib in path.parent.iterdir()
+        )
+        if has_versioned_sibling:
+            so_candidates.append(path)
+
+    if not so_candidates:
+        return removed
+
+    candidate_host_paths: dict[Path, list[str]] = {}
+    ordered_queries: list[str] = []
+    seen_queries: set[str] = set()
+    for path in so_candidates:
+        rel_posix = path.relative_to(appdir).as_posix()
+        host_paths = [f"/{rel_posix}"]
+        if rel_posix.startswith("usr/lib/") and not rel_posix.startswith(
+            "usr/lib/x86_64-linux-gnu/"
+        ):
+            host_paths.append(f"/usr/lib/x86_64-linux-gnu/{rel_posix[len('usr/lib/') :]}")
+        host_paths.extend(
+            [f"/usr/lib/x86_64-linux-gnu/{path.name}", f"/lib/x86_64-linux-gnu/{path.name}"]
+        )
+        candidate_host_paths[path] = host_paths
+        for hp in host_paths:
+            if hp not in seen_queries:
+                seen_queries.add(hp)
+                ordered_queries.append(hp)
+
+    host_owners: dict[str, str] = {}
+    if ordered_queries and shutil.which("dpkg") is not None:
+        proc = subprocess.run(
+            ["dpkg", "-S", *ordered_queries],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        for line in proc.stdout.splitlines():
+            if line.startswith("diversion by ") or ": " not in line:
+                continue
+            owner_part, found_path = line.split(": ", 1)
+            pkg = owner_part.split(",", 1)[0].split(":", 1)[0].strip()
+            if pkg:
+                host_owners.setdefault(found_path.strip(), pkg)
+
+    for path in so_candidates:
+        owner = next(
+            (host_owners[hp] for hp in candidate_host_paths[path] if hp in host_owners),
+            None,
+        )
+        should_remove = False
+        if owner is not None:
+            should_remove = owner.lower().endswith("-dev")
+        elif path.is_symlink():
+            resolved = path.resolve()
+            if _is_elf(resolved):
+                soname, _ = _elf_dynamic(resolved)
+                if soname == path.name:
+                    should_remove = False
+                elif soname:
+                    should_remove = (path.parent / soname).exists()
+                else:
+                    should_remove = True
+            else:
+                should_remove = True
+        elif _is_elf(path):
+            soname, _ = _elf_dynamic(path)
+            should_remove = bool(soname and soname != path.name and (path.parent / soname).exists())
+        if should_remove:
+            path.unlink()
+            removed.append(path)
+    return removed
+
+
+def verify_no_forbidden_appdir_libraries(appdir: Path) -> None:
+    """Fail when a GPL-only host library is still in the AppDir after pruning."""
+    found = sorted(
+        path.relative_to(appdir).as_posix()
+        for path in appdir.rglob("lib*.so*")
+        if LINUX_FORBIDDEN_APPDIR_LIBRARY.match(path.name)
+    )
+    if found:
+        raise SystemExit(
+            "The AppImage would ship GPL-only host libraries (find what still needs them): "
+            + ", ".join(found)
+        )
+
+
+def stage_host_package_notices(appdir: Path) -> list[str]:
+    """Put each bundled Ubuntu package's copyright file and the licences they cite in the AppDir.
+
+    The package list is the one the corresponding-source bundle uses
+    (``build_source_bundle.host_library_packages``), so every package whose source ships also
+    has its notice inside the AppImage; build_source_bundle.py --apt-sources checks it. The
+    pinned WebKitGTK, which no package owns, brings its licence files from
+    ``WEBKITGTK_NOTICE_DIR`` (build_webkitgtk.sh check-appdir checks them).
+    """
+    if WEBKITGTK_NOTICE_DIR.is_dir():
+        shutil.copytree(
+            WEBKITGTK_NOTICE_DIR,
+            appdir / "usr" / "share" / "doc" / WEBKITGTK_NOTICE_DIR.name,
+            dirs_exist_ok=True,
+        )
+    if shutil.which("dpkg") is None:
+        print(
+            "warning: no dpkg on this build host, so the AppImage gets no Ubuntu package "
+            "notices; build_source_bundle.py --apt-sources refuses such an AppImage.",
+            flush=True,
+        )
+        return []
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import build_source_bundle
+    finally:
+        sys.path.pop(0)
+    return build_source_bundle.stage_host_package_notices(appdir)
+
+
+def _safe_elf_needed(path: Path) -> set[str]:
+    """NEEDED entries of an ELF file; empty for non-ELF files or without readelf."""
+    try:
+        if not _is_elf(path):
+            return set()
+        return _elf_dynamic(path)[1]
+    except OSError:
+        return set()
+
+
+def remove_orphaned_plugin_libraries(appdir: Path, pruned_needs: set[str]) -> list[Path]:
+    """Remove shared libraries that only pruned GStreamer plugins needed.
+
+    linuxdeploy's GStreamer plugin deploys every host plugin with its dependencies
+    (libgstaasink.so -> libaa -> libgpm.so.2, GPL). Deleting the plugin leaves those
+    libraries behind in usr/lib. A library goes when the pruned plugins needed it,
+    directly or through another bundled library, and nothing that remains needs it.
+    The engine directory and the remaining plugins always count as remaining files.
+    """
+    if not pruned_needs:
+        return []
+    # One entry per real library file, with every name it answers to (symlinks, SONAME).
+    libraries: dict[Path, tuple[set[str], set[str]]] = {}
+    links: dict[Path, list[Path]] = {}
+    roots_needed: set[str] = set()
+    root_paths: list[Path] = []
+    app_root = appdir.resolve()
+    for path in sorted(appdir.rglob("*")):
+        if path.is_symlink():
+            target = path.resolve()
+            if target.is_file() and app_root in target.parents:
+                links.setdefault(target, []).append(path)
+            continue
+        if not path.is_file() or not _is_elf(path):
+            continue
+        relative_parents = {parent.name for parent in path.relative_to(appdir).parents}
+        if (
+            ".so" in path.name
+            and path.parent.name != "gstreamer-1.0"
+            and "engine" not in relative_parents
+        ):
+            soname, needed = None, set()
+            try:
+                soname, needed = _elf_dynamic(path)
+            except OSError:
+                pass
+            libraries[path.resolve()] = ({path.name} | ({soname} if soname else set()), needed)
+        else:
+            root_paths.append(path)
+    for target, aliases in links.items():
+        if target in libraries:
+            libraries[target][0].update(alias.name for alias in aliases)
+    for path in root_paths:
+        roots_needed |= _safe_elf_needed(path)
+
+    def closure(seed: set[str], allowed: set[Path]) -> set[Path]:
+        reached: set[Path] = set()
+        needed = set(seed)
+        while True:
+            more = {path for path in allowed if path not in reached and libraries[path][0] & needed}
+            if not more:
+                return reached
+            reached |= more
+            for path in more:
+                needed |= libraries[path][1]
+
+    candidates = closure(pruned_needs, set(libraries))
+    keep_seed = set(roots_needed)
+    for path in set(libraries) - candidates:
+        keep_seed |= libraries[path][1]
+    kept = closure(keep_seed, candidates)
+    removed: list[Path] = []
+    for path in sorted(candidates - kept):
+        for alias in links.get(path, []):
+            alias.unlink()
+            removed.append(alias)
+        path.unlink()
+        removed.append(path)
+        print(f"Removed orphaned library of pruned plugins: {path}", flush=True)
     return removed
 
 
@@ -537,6 +922,16 @@ LINUX_GSTREAMER_REQUIRED_PLUGINS = (
 )
 
 
+def remove_unused_gstreamer_helpers(appdir: Path) -> list[Path]:
+    """Remove unused GStreamer helper executables (such as the PTP network-clock helper)."""
+    removed: list[Path] = []
+    for helper in sorted(appdir.rglob("gst-ptp-helper")):
+        if helper.is_file() or helper.is_symlink():
+            helper.unlink()
+            removed.append(helper)
+    return removed
+
+
 def verify_linux_gstreamer_bundle(appdir: Path) -> None:
     """Fail unless the AppDir plays video with its own GStreamer plugins only."""
     plugin_dir = appdir / "usr" / "lib" / "gstreamer-1.0"
@@ -552,6 +947,8 @@ def verify_linux_gstreamer_bundle(appdir: Path) -> None:
         problems.append(f"GStreamer plugins missing from {plugin_dir}: {', '.join(missing)}")
     if not any(path.is_file() for path in appdir.rglob("gst-plugin-scanner")):
         problems.append("gst-plugin-scanner is missing")
+    if any(path.is_file() or path.is_symlink() for path in appdir.rglob("gst-ptp-helper")):
+        problems.append("gst-ptp-helper must be excluded from the AppDir")
     hooks = sorted((appdir / "apprun-hooks").glob("*gstreamer*"))
     apprun = appdir / "AppRun"
     apprun_text = apprun.read_text(errors="replace") if apprun.is_file() else ""
@@ -655,13 +1052,378 @@ def remove_engine_library_copies(appdir: Path) -> list[Path]:
     return removed
 
 
-def _repack_linux_appimages_with_system_mksquashfs(bundle_root: Path) -> list[Path]:
+def appimage_product_name(root: Path | None = None) -> str:
+    """Return the Tauri productName used under AppDir/usr/lib/<productName>."""
+    base = ROOT if root is None else root
+    tauri_conf = base / "desktop" / "src-tauri" / "tauri.conf.json"
+    if tauri_conf.is_file():
+        name = json.loads(tauri_conf.read_text(encoding="utf-8")).get("productName")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    return APPIMAGE_NAME
+
+
+def _requested_bundle_formats(bundles: str | None) -> list[str]:
+    if not bundles:
+        return []
+    return [part.strip().lower() for part in bundles.split(",") if part.strip()]
+
+
+def _is_linux_appimage_only_bundle(bundles: str | None) -> bool:
+    return sys.platform.startswith("linux") and _requested_bundle_formats(bundles) == ["appimage"]
+
+
+def _includes_linux_appimage_bundle(bundles: str | None, *, no_bundle: bool = False) -> bool:
+    if not sys.platform.startswith("linux") or no_bundle:
+        return False
+    requested = _requested_bundle_formats(bundles)
+    return not requested or "all" in requested or "appimage" in requested
+
+
+def _includes_linux_deb_bundle(bundles: str | None, *, no_bundle: bool = False) -> bool:
+    if not sys.platform.startswith("linux") or no_bundle:
+        return False
+    requested = _requested_bundle_formats(bundles)
+    return not requested or "all" in requested or "deb" in requested
+
+
+def stage_engine_into_appdir(
+    appdir: Path,
+    engine_dir: Path,
+    *,
+    product_name: str | None = None,
+) -> Path:
+    """Copy the frozen worker engine into an AppDir after linuxdeploy finishes.
+
+    linuxdeploy walks every ELF under usr/lib and rewrites RPATH with patchelf,
+    which overwrites wheel RPATHs (even injecting build-host paths) and mutates
+    Intel XPU runtime libraries so their SHA-256 no longer matches wheel RECORD
+    hashes. Staging the self-contained PyInstaller engine after linuxdeploy keeps
+    every engine binary byte-identical to its PyInstaller output.
+    """
+    source = engine_dir.resolve()
+    if not source.is_dir():
+        raise RuntimeError(f"missing worker engine directory: {engine_dir}")
+    resolved_product = appimage_product_name() if product_name is None else product_name
+    destination = appdir / "usr" / "lib" / resolved_product / "engine"
+    if destination.exists() or destination.is_symlink():
+        if destination.resolve() == source:
+            raise RuntimeError(f"refusing to overwrite source engine directory: {source}")
+        if destination.is_symlink() or destination.is_file():
+            destination.unlink()
+        else:
+            shutil.rmtree(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source, destination)
+    return destination
+
+
+def verify_staged_xpu_runtime(appdir: Path) -> dict[str, object] | None:
+    """Verify bundled Intel XPU runtime RECORD hashes in an AppDir before packing."""
+    library_root = appdir / "usr" / "lib"
+    manifests = sorted(library_root.glob("*/engine/_internal/localsr/xpu-runtime.json"))
+    if not manifests:
+        return None
+    if len(manifests) != 1:
+        raise RuntimeError(
+            f"expected one XPU runtime manifest in {library_root}, found {manifests}"
+        )
+    manifest_path = manifests[0]
+    internal_root = manifest_path.parent.parent
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Bundled XPU runtime manifest is invalid: {manifest_path}") from exc
+    torch_version = manifest.get("torch_version")
+    if not isinstance(torch_version, str) or not torch_version:
+        raise RuntimeError("Bundled XPU runtime manifest is missing torch_version")
+    if not isinstance(manifest.get("file_hashes"), dict) or not manifest["file_hashes"]:
+        raise RuntimeError("Bundled XPU runtime manifest is missing file_hashes")
+    try:
+        from localsr.core.xpu_runtime import verify_bundled_runtime
+    except ImportError:
+        src_root = str(Path(__file__).resolve().parents[1] / "src")
+        if src_root not in sys.path:
+            sys.path.insert(0, src_root)
+        from localsr.core.xpu_runtime import verify_bundled_runtime
+    return verify_bundled_runtime(internal_root, torch_version)
+
+
+def appimage_build_version(root: Path | None = None) -> str:
+    """Return the build version for AppImage desktop metadata."""
+    base = ROOT if root is None else root
+    tauri_conf = base / "desktop" / "src-tauri" / "tauri.conf.json"
+    if tauri_conf.is_file():
+        version = json.loads(tauri_conf.read_text(encoding="utf-8")).get("version")
+        if isinstance(version, str) and version.strip():
+            return version.strip()
+    pyproject = base / "pyproject.toml"
+    if pyproject.is_file():
+        with pyproject.open("rb") as stream:
+            version = tomllib.load(stream).get("project", {}).get("version")
+        if isinstance(version, str) and version.strip():
+            return version.strip()
+    raise SystemExit("could not determine LocalSR build version for AppImage metadata")
+
+
+def appimage_arch(target: str | None = None) -> str:
+    """Return the AppImage architecture label for the target triple or host."""
+    raw = target.split("-", 1)[0] if target else platform.machine()
+    normalized = raw.strip().lower()
+    if normalized in ("x86_64", "amd64"):
+        return "x86_64"
+    if normalized in ("aarch64", "arm64"):
+        return "aarch64"
+    return normalized
+
+
+def appimage_desktop_metadata(*, version: str, arch: str) -> dict[str, str]:
+    """Return the X-AppImage-* metadata entries for all Linux AppImages."""
+    return {
+        "X-AppImage-Homepage": APPIMAGE_HOMEPAGE,
+        "X-AppImage-Name": APPIMAGE_NAME,
+        "X-AppImage-Version": version,
+        "X-AppImage-Arch": arch,
+        "X-AppImage-UpdateURL": APPIMAGE_UPDATE_URL,
+    }
+
+
+def update_desktop_entry(text: str, metadata: dict[str, str]) -> str:
+    """Set X-AppImage-* keys inside the [Desktop Entry] section of a .desktop file."""
+    lines = text.splitlines()
+    try:
+        header_index = next(i for i, line in enumerate(lines) if line.strip() == "[Desktop Entry]")
+    except StopIteration as error:
+        raise RuntimeError(".desktop entry has no [Desktop Entry] section") from error
+
+    section_end = len(lines)
+    for index in range(header_index + 1, len(lines)):
+        stripped = lines[index].strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section_end = index
+            break
+
+    seen: set[str] = set()
+    updated_section: list[str] = []
+    for line in lines[header_index + 1 : section_end]:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in line:
+            key = line.split("=", 1)[0].strip()
+            if key in metadata:
+                if key not in seen:
+                    updated_section.append(f"{key}={metadata[key]}")
+                    seen.add(key)
+                continue
+        updated_section.append(line)
+
+    insert_at = len(updated_section)
+    while insert_at > 0 and not updated_section[insert_at - 1].strip():
+        insert_at -= 1
+    missing_lines = [f"{key}={value}" for key, value in metadata.items() if key not in seen]
+    updated_section[insert_at:insert_at] = missing_lines
+
+    result = [*lines[: header_index + 1], *updated_section, *lines[section_end:]]
+    return "\n".join(result) + "\n"
+
+
+def inject_appimage_desktop_metadata(appdir: Path, *, version: str, arch: str) -> list[Path]:
+    """Inject X-AppImage-* keys into all .desktop entries bundled in an AppDir."""
+    appdir_root = appdir.resolve()
+    candidates = [
+        *sorted(appdir.glob("*.desktop")),
+        *sorted((appdir / "usr" / "share" / "applications").glob("*.desktop")),
+    ]
+    targets: list[Path] = []
+    seen_targets: set[Path] = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if not resolved.is_file() or not resolved.is_relative_to(appdir_root):
+            continue
+        if resolved not in seen_targets:
+            seen_targets.add(resolved)
+            targets.append(resolved)
+
+    metadata = appimage_desktop_metadata(version=version, arch=arch)
+    for target in targets:
+        target.write_text(
+            update_desktop_entry(target.read_text(encoding="utf-8"), metadata),
+            encoding="utf-8",
+        )
+    return targets
+
+
+def appimage_update_information(
+    backend: str | None = None,
+    kind: str | None = None,
+) -> str | None:
+    """Return gh-releases-zsync update info for the single-file CPU AppImage only."""
+    resolved_backend = os.environ.get("LOCALSR_UPDATE_BACKEND", "") if backend is None else backend
+    resolved_kind = os.environ.get("LOCALSR_UPDATE_KIND", "native") if kind is None else kind
+    if resolved_backend.strip().lower() == "cpu" and resolved_kind.strip().lower() in (
+        "",
+        "native",
+    ):
+        return CPU_APPIMAGE_UPDATE_INFO
+    return None
+
+
+def _elf_section_table_info(
+    header: bytes | bytearray,
+) -> tuple[str, int, int, int, int, str]:
+    """Parse ELF32/ELF64 section header table geometry from a 64-byte ELF header."""
+    if len(header) < 64 or header[:4] != b"\x7fELF":
+        raise RuntimeError("AppImage runtime is not a valid ELF binary")
+    ei_class = header[4]
+    ei_data = header[5]
+    endian = "<" if ei_data == 1 else ">" if ei_data == 2 else None
+    if endian is None or ei_class not in (1, 2):
+        raise RuntimeError("AppImage runtime has unsupported ELF class or endianness")
+
+    if ei_class == 2:
+        e_shoff, _, _, _, _, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from(
+            endian + "QIHHHHHH", header, 40
+        )
+        shdr_fmt = endian + "IIQQQQIIQQ"
+        min_shdr_size = 64
+    else:
+        e_shoff, _, _, _, _, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from(
+            endian + "IIHHHHHH", header, 32
+        )
+        shdr_fmt = endian + "IIIIIIIIII"
+        min_shdr_size = 40
+
+    if e_shoff == 0 or e_shentsize < min_shdr_size or e_shnum == 0 or e_shstrndx >= e_shnum:
+        raise RuntimeError("AppImage runtime has an invalid ELF section header table")
+    return shdr_fmt, e_shoff, e_shentsize, e_shnum, e_shstrndx, endian
+
+
+def _elf_section_span(data: bytes | bytearray, section_name: str) -> tuple[int, int] | None:
+    """Locate a non-NOBITS ELF section's (sh_offset, sh_size) inside an ELF image."""
+    shdr_fmt, e_shoff, e_shentsize, e_shnum, e_shstrndx, _ = _elf_section_table_info(data[:64])
+    if e_shoff + e_shentsize * e_shnum > len(data):
+        raise RuntimeError("AppImage runtime has an invalid ELF section header table")
+
+    strtab_hdr = struct.unpack_from(shdr_fmt, data, e_shoff + e_shstrndx * e_shentsize)
+    strtab_off, strtab_size = strtab_hdr[4], strtab_hdr[5]
+    if strtab_off + strtab_size > len(data):
+        raise RuntimeError("AppImage runtime has a truncated ELF section string table")
+    strtab = bytes(data[strtab_off : strtab_off + strtab_size])
+    wanted = section_name.encode("utf-8")
+
+    for index in range(e_shnum):
+        hdr = struct.unpack_from(shdr_fmt, data, e_shoff + index * e_shentsize)
+        sh_name, sh_type, sh_offset, sh_size = hdr[0], hdr[1], hdr[4], hdr[5]
+        if sh_type == 8 or sh_name >= len(strtab):
+            continue
+        end = strtab.find(b"\x00", sh_name)
+        name = strtab[sh_name:] if end == -1 else strtab[sh_name:end]
+        if name == wanted:
+            if sh_offset + sh_size > len(data):
+                raise RuntimeError(f"ELF section {section_name} extends past runtime boundary")
+            return sh_offset, sh_size
+    return None
+
+
+def _write_elf_upd_info(runtime: bytearray, update_info: str) -> None:
+    span = _elf_section_span(runtime, ".upd_info")
+    if span is None:
+        raise RuntimeError("AppImage runtime has no .upd_info ELF section")
+    offset, size = span
+    encoded = update_info.encode("utf-8")
+    if len(encoded) + 1 > size:
+        raise RuntimeError(
+            f"AppImage update information ({len(encoded)} bytes) exceeds .upd_info ({size} bytes)"
+        )
+    runtime[offset : offset + size] = encoded + b"\x00" * (size - len(encoded))
+
+
+def read_appimage_update_information(image: Path) -> str:
+    """Read the NUL-terminated .upd_info ELF section from an AppImage binary."""
+    with image.open("rb") as stream:
+        header = stream.read(64)
+        _, e_shoff, e_shentsize, e_shnum, _, _ = _elf_section_table_info(header)
+        stream.seek(0)
+        runtime = stream.read(e_shoff + e_shentsize * e_shnum)
+    span = _elf_section_span(runtime, ".upd_info")
+    if span is None:
+        return ""
+    offset, size = span
+    raw = runtime[offset : offset + size]
+    return raw.split(b"\x00", 1)[0].decode("utf-8")
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def ensure_pinned_appimage_runtime(
+    arch: str,
+    *,
+    cache_dir: Path | None = None,
+    pin_path: Path | None = None,
+) -> Path:
+    """Return a SHA-256-verified copy of the pinned AppImage type2-runtime binary."""
+    resolved_pin = APPIMAGE_RUNTIME_PIN if pin_path is None else pin_path
+    pin = json.loads(resolved_pin.read_text(encoding="utf-8"))
+    binaries = pin.get("binaries") or {}
+    entry = binaries.get(arch)
+    if not isinstance(entry, dict):
+        raise SystemExit(f"no pinned AppImage runtime for architecture {arch!r} in {resolved_pin}")
+    expected_sha = str(entry["sha256"]).lower()
+    release_tag = str(pin["release_tag"])
+    override = os.environ.get("LOCALSR_APPIMAGE_RUNTIME_PATH", "").strip()
+    if override:
+        local = Path(override)
+        if not local.is_file():
+            raise SystemExit(f"LOCALSR_APPIMAGE_RUNTIME_PATH does not exist: {local}")
+        actual_sha = _sha256_file(local)
+        if actual_sha != expected_sha:
+            raise SystemExit(
+                f"LOCALSR_APPIMAGE_RUNTIME_PATH SHA-256 mismatch: {actual_sha} != {expected_sha}"
+            )
+        return local
+
+    dest_dir = (ROOT / ".cache" / "appimage-runtime") if cache_dir is None else cache_dir
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    target = dest_dir / f"runtime-{arch}-{release_tag}"
+    if target.is_file() and _sha256_file(target) == expected_sha:
+        return target
+
+    partial = target.with_name(target.name + ".partial")
+    request = urllib.request.Request(entry["url"], headers={"User-Agent": "LocalSR-build/1"})
+    with urllib.request.urlopen(request, timeout=120) as response, partial.open("wb") as out:
+        shutil.copyfileobj(response, out)
+    actual_sha = _sha256_file(partial)
+    if actual_sha != expected_sha:
+        partial.unlink(missing_ok=True)
+        raise SystemExit(
+            f"pinned AppImage runtime {entry['url']} SHA-256 mismatch: "
+            f"{actual_sha} != {expected_sha}"
+        )
+    partial.chmod(0o755)
+    partial.replace(target)
+    return target
+
+
+def _repack_linux_appimages_with_system_mksquashfs(
+    bundle_root: Path,
+    *,
+    target: str | None = None,
+    runtime_path: Path | None = None,
+    engine_dir: Path | None = None,
+) -> list[Path]:
     """Rebuild Linux AppImage payloads with system gzip-capable mksquashfs.
 
     Current appimagetool builds bundle a zstd-only mksquashfs.  Large ROCm
     payloads have hit zstd squashfs corruption during extraction, so let Tauri
     create the AppDir/runtime and replace only the SquashFS image with the
-    distro-provided mksquashfs from the release runner.
+    distro-provided mksquashfs from the release runner.  When ``engine_dir`` is
+    provided, stage the self-contained worker engine here after linuxdeploy has
+    finished so linuxdeploy never rewrites engine ELF RPATHs.
     """
     if not sys.platform.startswith("linux"):
         return []
@@ -684,10 +1446,23 @@ def _repack_linux_appimages_with_system_mksquashfs(bundle_root: Path) -> list[Pa
         return []
 
     appdir = appdirs[0]
+    if engine_dir is not None:
+        staged_engine = stage_engine_into_appdir(appdir, engine_dir)
+        print(
+            f"Staged untouched engine into {staged_engine.relative_to(appdir)} after linuxdeploy.",
+            flush=True,
+        )
     removed = prune_patent_encumbered_media(appdir)
     if removed:
         print(
             f"Removed {len(removed)} patent-encumbered media plugin/library files from the AppDir.",
+            flush=True,
+        )
+    for path in prune_unused_pixbuf_loaders(appdir):
+        print(f"Removed unused image loader file {path.relative_to(appdir)}.", flush=True)
+    for helper in remove_unused_gstreamer_helpers(appdir):
+        print(
+            f"Removed unused GStreamer helper {helper.relative_to(appdir)} from the AppDir.",
             flush=True,
         )
     verify_linux_gstreamer_bundle(appdir)
@@ -712,6 +1487,18 @@ def _repack_linux_appimages_with_system_mksquashfs(bundle_root: Path) -> list[Pa
         + ", ".join(path.name for path in copies),
         flush=True,
     )
+    for dev_file in prune_appdir_dev_artifacts(appdir):
+        print(
+            f"Removed -dev build artifact {dev_file.relative_to(appdir)} from the AppDir.",
+            flush=True,
+        )
+    xpu_check = verify_staged_xpu_runtime(appdir)
+    if xpu_check is not None:
+        print(
+            f"Verified {xpu_check['xpu_runtime_library_count']} bundled Intel XPU runtime "
+            "libraries against wheel RECORD SHA-256 hashes.",
+            flush=True,
+        )
     verify = subprocess.run(
         [
             sys.executable,
@@ -728,9 +1515,29 @@ def _repack_linux_appimages_with_system_mksquashfs(bundle_root: Path) -> list[Pa
             + verify.stdout
             + verify.stderr
         )
+    verify_no_forbidden_appdir_libraries(appdir)
+    notices = stage_host_package_notices(appdir)
+    if notices:
+        print(
+            f"Staged the Debian copyright files of {len(notices)} bundled Ubuntu packages "
+            "in usr/share/doc.",
+            flush=True,
+        )
+    updated_desktops = inject_appimage_desktop_metadata(
+        appdir,
+        version=appimage_build_version(),
+        arch=appimage_arch(target),
+    )
+    if updated_desktops:
+        print(
+            "Updated AppImage desktop metadata in: "
+            + ", ".join(str(path.relative_to(appdir)) for path in updated_desktops),
+            flush=True,
+        )
+    update_info = appimage_update_information()
+    pinned_runtime_bytes = runtime_path.read_bytes() if runtime_path is not None else None
     repacked: list[Path] = []
     for image in images:
-        offset = _find_appimage_squashfs_offset(image)
         squashfs = image.with_name(f"{image.name}.localsr-repacked.squashfs")
         replacement = image.with_name(f"{image.name}.localsr-repacked")
         squashfs.unlink(missing_ok=True)
@@ -746,11 +1553,28 @@ def _repack_linux_appimages_with_system_mksquashfs(bundle_root: Path) -> list[Pa
                 "-no-duplicates",
             ]
         )
-        _copy_bytes(image, replacement, limit=offset)
+        if pinned_runtime_bytes is not None:
+            runtime = bytearray(pinned_runtime_bytes)
+            if update_info is not None:
+                _write_elf_upd_info(runtime, update_info)
+            replacement.write_bytes(runtime)
+        elif update_info is not None:
+            offset = _find_appimage_squashfs_offset(image)
+            with image.open("rb") as stream:
+                runtime = bytearray(stream.read(offset))
+            if len(runtime) != offset:
+                raise RuntimeError(f"truncated AppImage runtime in {image.name}")
+            _write_elf_upd_info(runtime, update_info)
+            replacement.write_bytes(runtime)
+        else:
+            offset = _find_appimage_squashfs_offset(image)
+            _copy_bytes(image, replacement, limit=offset)
         _copy_bytes(squashfs, replacement)
         replacement.chmod(image.stat().st_mode | 0o111)
         replacement.replace(image)
         squashfs.unlink(missing_ok=True)
+        if update_info is not None and read_appimage_update_information(image) != update_info:
+            raise RuntimeError(f"failed to verify .upd_info in {image.name}")
         repacked.append(image)
         print(
             f"Repacked {image.name} AppImage payload with "
@@ -758,6 +1582,73 @@ def _repack_linux_appimages_with_system_mksquashfs(bundle_root: Path) -> list[Pa
             flush=True,
         )
     return repacked
+
+
+def _prune_linux_deb_packages(bundle_root: Path) -> list[Path]:
+    """Apply ``prune_patent_encumbered_media`` to Linux ``.deb`` bundles.
+
+    Tauri 2.13.0's Debian bundler unconditionally downloads and bundles
+    ``usr/lib/<productName>/gstreamer-1.0/libgsttauriasset.so``. LocalSR's
+    Linux GUI plays every ``<video>`` and ``<audio>`` stream through the
+    loopback HTTP ``MediaServer`` rather than ``asset://``, and the AppImage
+    path already strips ``libgsttauriasset.so`` via
+    ``LINUX_GSTREAMER_PLUGIN_ALLOWLIST``. Pruning ``.deb`` payloads through
+    the same allowlist keeps both Linux formats consistent and avoids shipping
+    an unused plugin that opens ``asset://`` paths outside
+    ``assetProtocol.scope``.
+    """
+    if not sys.platform.startswith("linux"):
+        return []
+
+    deb_dir = bundle_root / "deb"
+    if not deb_dir.is_dir():
+        return []
+
+    packages = sorted(path for path in deb_dir.glob("*.deb") if path.is_file())
+    if not packages:
+        return []
+
+    dpkg_deb = shutil.which("dpkg-deb")
+    if dpkg_deb is None:
+        raise SystemExit("dpkg-deb is required to prune Linux .deb packages")
+
+    pruned: list[Path] = []
+    for package in packages:
+        with tempfile.TemporaryDirectory(prefix=f".{package.name}.prune-", dir=deb_dir) as tmp:
+            repack_dir = Path(tmp) / "tree"
+            run([dpkg_deb, "-R", str(package), str(repack_dir)])
+            removed = prune_patent_encumbered_media(repack_dir)
+            if not removed:
+                continue
+            removed_rel = {path.relative_to(repack_dir).as_posix() for path in removed}
+            for plugin_dir in sorted(
+                {path.parent for path in removed if path.parent.name == "gstreamer-1.0"}
+            ):
+                if plugin_dir.is_dir() and not any(plugin_dir.iterdir()):
+                    plugin_dir.rmdir()
+            md5sums = repack_dir / "DEBIAN" / "md5sums"
+            if md5sums.is_file():
+                kept_lines = [
+                    line
+                    for line in md5sums.read_text(encoding="utf-8").splitlines(keepends=True)
+                    if len(line.split("  ", 1)) != 2
+                    or line.split("  ", 1)[1].strip().removeprefix("./") not in removed_rel
+                ]
+                md5sums.write_text("".join(kept_lines), encoding="utf-8")
+            replacement = package.with_name(f"{package.name}.localsr-pruned")
+            replacement.unlink(missing_ok=True)
+            try:
+                run([dpkg_deb, "--root-owner-group", "-b", str(repack_dir), str(replacement)])
+                replacement.replace(package)
+            finally:
+                replacement.unlink(missing_ok=True)
+            pruned.append(package)
+            print(
+                f"Removed {len(removed)} disallowed media plugin/library file(s) from "
+                f"{package.name}.",
+                flush=True,
+            )
+    return pruned
 
 
 def npm_executable() -> str:
@@ -770,7 +1661,7 @@ def npm_executable() -> str:
 
 
 def worker_executable() -> Path:
-    name = "localsr-worker.exe" if os.name == "nt" else "localsr-worker"
+    name = "localsr-worker.exe" if windows_host() else "localsr-worker"
     return ENGINE_DIR / name
 
 
@@ -784,7 +1675,315 @@ def worker_target_arch(target: str | None) -> str | None:
     return None
 
 
-def build_worker(target: str | None = None, private_preview_media: bool = False) -> None:
+def effective_target_arch(target: str | None = None) -> str:
+    """Return the normalized target architecture (`arm64` or `x86_64`)."""
+    if explicit := worker_target_arch(target):
+        return explicit
+    machine = platform.machine().strip().lower()
+    if machine in ("aarch64", "arm64"):
+        return "arm64"
+    if machine in ("x86_64", "amd64"):
+        return "x86_64"
+    return machine
+
+
+def supports_edit_runtime(platform_name: str | None = None, arch: str | None = None) -> bool:
+    """Whether a native sd-cli editing runtime is bundled for this platform and architecture.
+
+    Windows on ARM64 has no prebuilt sd-cli binary, and the Intel Mac legacy edition omits
+    the editing runtime; keep editing features absent the way any missing engine feature is
+    gated (docs/design/080-ui.md W-32).
+    """
+    resolved_platform = sys.platform if platform_name is None else platform_name
+    resolved_arch = effective_target_arch() if arch is None else arch
+    if resolved_platform == "win32" and resolved_arch == "arm64":
+        return False
+    if resolved_platform == "darwin" and resolved_arch == "x86_64":
+        return False
+    return True
+
+
+def edit_runtime_backend(platform_name: str, hip: str | None, cuda: str | None) -> str:
+    """The editing runtime a worker build bundles, from the platform and its PyTorch: Metal on
+    a Mac, the edition's GPU runtime with CUDA or ROCm (Vulkan on Linux, build_edit_runtime),
+    and the CPU runtime for every other edition (CPU, DirectML, Intel XPU). On those FLUX.2
+    klein 4B edits on the CPU (edit_memory.on_device)."""
+    if platform_name == "darwin":
+        return "MPS"
+    return "ROCM" if hip else "CUDA" if cuda else "CPU"
+
+
+MLX_COMPONENT_SCHEMA = 1
+MLX_EXCLUDED_PREFIXES = ("include/", "lib/cmake/", "share/")
+_MACHO_MAGICS = {
+    bytes.fromhex(value)
+    for value in ("cffaedfe", "cefaedfe", "feedfacf", "feedface", "cafebabe", "cafebabf")
+}
+
+
+def _is_macho_file(path: Path) -> bool:
+    if path.is_symlink() or not path.is_file():
+        return False
+    with path.open("rb") as stream:
+        return stream.read(4) in _MACHO_MAGICS
+
+
+def _ensure_mlx_rpaths(stage_root: Path) -> None:
+    """Ensure libmlx.dylib resolves sibling libraries (e.g. libjaccl.dylib) via @loader_path."""
+    if sys.platform != "darwin":
+        return
+    libmlx = stage_root / "mlx" / "lib" / "libmlx.dylib"
+    if not _is_macho_file(libmlx):
+        return
+    deps = subprocess.run(
+        ["otool", "-L", str(libmlx)], capture_output=True, text=True, check=True
+    ).stdout
+    if "@rpath/" not in deps:
+        return
+    load_cmds = subprocess.run(
+        ["otool", "-l", str(libmlx)], capture_output=True, text=True, check=True
+    ).stdout
+    if "path @loader_path " in load_cmds:
+        return
+    subprocess.run(
+        ["install_name_tool", "-add_rpath", "@loader_path", str(libmlx)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _sign_mlx_stage(stage_root: Path, signing_identity: str | None) -> int:
+    """Code-sign every Mach-O binary inside the staged MLX runtime tree."""
+    if sys.platform != "darwin":
+        return 0
+    macho_files = sorted(path for path in stage_root.rglob("*") if _is_macho_file(path))
+    if not macho_files:
+        return 0
+    identity = signing_identity.strip() if signing_identity else "-"
+    if identity != "-":
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from sign_macos_keychain import sign as sign_developer_id
+
+        for path in macho_files:
+            sign_developer_id(path, identity)
+    else:
+        for path in macho_files:
+            subprocess.run(
+                ["codesign", "--force", "--sign", "-", str(path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+    return len(macho_files)
+
+
+def _discover_mlx_sources() -> tuple[Path, list[Path], str]:
+    spec = importlib.util.find_spec("mlx")
+    locations = spec.submodule_search_locations if spec is not None else None
+    if not locations:
+        raise RuntimeError("MLX is not installed in the build Python environment")
+    mlx_dir = Path(locations[0]).resolve(strict=True)
+    mlx_version = importlib.metadata.version("mlx")
+    dist_infos: list[Path] = []
+    for dist_name in ("mlx", "mlx-metal"):
+        try:
+            dist = importlib.metadata.distribution(dist_name)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        dist_path = getattr(dist, "_path", None)
+        if dist_path is not None and Path(dist_path).is_dir():
+            dist_infos.append(Path(dist_path).resolve())
+    return mlx_dir, dist_infos, mlx_version
+
+
+def _stage_mlx_tree(stage_root: Path, mlx_package_dir: Path, dist_info_dirs: list[Path]) -> None:
+    mlx_root = mlx_package_dir.resolve(strict=True)
+    for src in sorted(mlx_root.rglob("*")):
+        if src.is_dir():
+            continue
+        rel = src.relative_to(mlx_root).as_posix()
+        if rel.startswith(MLX_EXCLUDED_PREFIXES):
+            continue
+        parts = rel.split("/")
+        if "__pycache__" in parts or src.suffix in (".pyc", ".pyo") or src.name == ".DS_Store":
+            continue
+        if src.is_symlink():
+            target = src.resolve(strict=True)
+            if not target.is_relative_to(mlx_root) or not target.is_file():
+                raise ValueError(f"unsafe symlink in mlx package: {rel}")
+            src = target
+        elif not src.is_file():
+            continue
+        dst = stage_root / "mlx" / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+    for dist_dir in dist_info_dirs:
+        dist_root = dist_dir.resolve(strict=True)
+        for src in sorted(dist_root.rglob("*")):
+            if src.is_dir() or src.is_symlink() or not src.is_file():
+                continue
+            rel = src.relative_to(dist_root).as_posix()
+            if "/licenses/third_party" in rel or rel.startswith("licenses/third_party"):
+                continue
+            if src.name == ".DS_Store":
+                continue
+            dst = stage_root / dist_root.name / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+    required = (
+        stage_root / "mlx" / "lib" / "libmlx.dylib",
+        stage_root / "mlx" / "lib" / "mlx.metallib",
+    )
+    missing = [str(p.relative_to(stage_root)) for p in required if not p.is_file()]
+    if missing:
+        raise RuntimeError(f"MLX component is missing required runtime files: {missing}")
+
+
+def build_mlx_component_archive(
+    output_dir: Path,
+    *,
+    prefix: str | None = None,
+    mlx_package_dir: Path | None = None,
+    dist_info_dirs: list[Path] | None = None,
+    version: str | None = None,
+    mlx_version: str | None = None,
+    python_abi: str | None = None,
+    protocol_version: int | None = None,
+    target_arch: str | None = None,
+    signing_identity: str | None = None,
+    verify_deployment: bool = True,
+) -> Path:
+    """Package the macOS MLX runtime into a separate verifiable tar.gz archive + manifest."""
+    if mlx_package_dir is None or dist_info_dirs is None or mlx_version is None:
+        discovered_dir, discovered_dists, discovered_ver = _discover_mlx_sources()
+        mlx_package_dir = mlx_package_dir or discovered_dir
+        dist_info_dirs = discovered_dists if dist_info_dirs is None else dist_info_dirs
+        mlx_version = mlx_version or discovered_ver
+
+    resolved_version = version or appimage_build_version()
+    resolved_abi = python_abi or f"cp{sys.version_info.major}{sys.version_info.minor}"
+    if protocol_version is None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from release_targets import protocol_version as current_protocol_version
+
+        resolved_protocol = current_protocol_version()
+    else:
+        resolved_protocol = protocol_version
+
+    resolved_prefix = prefix or f"LocalSR-v{resolved_version}-macOS-arm64-mlx"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", resolved_prefix):
+        raise ValueError(f"invalid MLX component prefix: {resolved_prefix!r}")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    archive_name = f"{resolved_prefix}.tar.gz"
+    manifest_name = f"{resolved_prefix}.mlx-component.json"
+    archive_path = output_dir / archive_name
+    manifest_path = output_dir / manifest_name
+
+    with tempfile.TemporaryDirectory(prefix="localsr-mlx-stage-") as temp_name:
+        stage_root = Path(temp_name)
+        _stage_mlx_tree(stage_root, mlx_package_dir, dist_info_dirs)
+        if target_arch and sys.platform == "darwin":
+            run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts" / "thin_macho_binaries.py"),
+                    str(stage_root),
+                    target_arch,
+                ]
+            )
+        _ensure_mlx_rpaths(stage_root)
+        if verify_deployment and sys.platform == "darwin":
+            run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts" / "verify_macos_deployment.py"),
+                    "--minimum",
+                    "14.0",
+                    "--tree",
+                    str(stage_root),
+                ]
+            )
+        signed_count = _sign_mlx_stage(stage_root, signing_identity)
+        if signed_count:
+            print(
+                f"Signed {signed_count} MLX Mach-O binary file(s) with "
+                f"{signing_identity or 'ad-hoc identity'}.",
+                flush=True,
+            )
+
+        staged_files = sorted(
+            (path for path in stage_root.rglob("*") if path.is_file() and not path.is_symlink()),
+            key=lambda p: p.relative_to(stage_root).as_posix().encode("utf-8"),
+        )
+        listed_files: list[dict[str, object]] = []
+        unpacked_bytes = 0
+        with (
+            archive_path.open("wb") as raw_out,
+            gzip.GzipFile(fileobj=raw_out, mode="wb", compresslevel=6, mtime=0) as gz_out,
+            tarfile.open(fileobj=gz_out, mode="w|", format=tarfile.PAX_FORMAT) as archive,
+        ):
+            for path in staged_files:
+                rel = path.relative_to(stage_root).as_posix()
+                data = path.read_bytes()
+                digest = hashlib.sha256(data).hexdigest()
+                info = archive.gettarinfo(str(path), arcname=rel)
+                info.uid = info.gid = info.mtime = 0
+                info.uname = info.gname = ""
+                with path.open("rb") as src_stream:
+                    archive.addfile(info, src_stream)
+                unpacked_bytes += len(data)
+                listed_files.append({"path": rel, "size": len(data), "sha256": digest})
+
+    archive_digest = hashlib.sha256()
+    with archive_path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+            archive_digest.update(chunk)
+    archive_sha256 = archive_digest.hexdigest()
+    archive_size = archive_path.stat().st_size
+
+    safe_mlx_ver = re.sub(r"[^A-Za-z0-9_-]", "", mlx_version) or "0"
+    component_id = f"mlx-{safe_mlx_ver}-{resolved_abi}-macos-aarch64-{archive_sha256[:12]}"
+    manifest = {
+        "schema_version": MLX_COMPONENT_SCHEMA,
+        "component": "mlx",
+        "format": "tar.gz",
+        "version": resolved_version,
+        "mlx_version": mlx_version,
+        "python_abi": resolved_abi,
+        "os": "macos",
+        "arch": "aarch64",
+        "protocol_version": resolved_protocol,
+        "component_id": component_id,
+        "archive": {
+            "filename": archive_name,
+            "size": archive_size,
+            "sha256": archive_sha256,
+        },
+        "file_count": len(listed_files),
+        "unpacked_bytes": unpacked_bytes,
+        "files": listed_files,
+    }
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    print(
+        f"Built separate MLX component archive {archive_name} "
+        f"({archive_size / 1e6:.1f} MB compressed, {unpacked_bytes / 1e6:.1f} MB unpacked).",
+        flush=True,
+    )
+    return manifest_path
+
+
+def build_worker(
+    target: str | None = None,
+    private_preview_media: bool = False,
+    *,
+    separate_mlx: bool = False,
+) -> None:
     if shutil.which("pyinstaller") is None:
         try:
             import PyInstaller  # noqa: F401
@@ -816,21 +2015,27 @@ def build_worker(target: str | None = None, private_preview_media: bool = False)
     environment = os.environ.copy()
     if private_preview_media:
         environment["LOCALSR_PRIVATE_PREVIEW_MEDIA"] = "1"
-    if target_arch := worker_target_arch(target):
+    if separate_mlx and sys.platform == "darwin":
+        environment["LOCALSR_SEPARATE_MLX"] = "1"
+    target_arch = worker_target_arch(target)
+    resolved_arch = effective_target_arch(target)
+    if target_arch:
         environment["LOCALSR_TARGET_ARCH"] = target_arch
-    import torch
-    from build_edit_runtime import build as build_edit_runtime
+    elif sys.platform == "win32" and resolved_arch == "arm64":
+        environment["LOCALSR_TARGET_ARCH"] = "arm64"
+    if supports_edit_runtime(sys.platform, resolved_arch):
+        import torch
+        from build_edit_runtime import build as build_edit_runtime
 
-    editing_backend = (
-        "MPS"
-        if sys.platform == "darwin"
-        else "ROCM"
-        if torch.version.hip
-        else "CUDA"
-        if torch.version.cuda
-        else "CPU"
-    )
-    build_edit_runtime(editing_backend, ROOT / ".cache/edit-runtime", arch=target_arch)
+        editing_backend = edit_runtime_backend(sys.platform, torch.version.hip, torch.version.cuda)
+        build_edit_runtime(editing_backend, ROOT / ".cache/edit-runtime", arch=target_arch)
+    else:
+        environment["LOCALSR_OMIT_EDIT_RUNTIME"] = "1"
+        print(
+            f"Omitting the native editing runtime on {sys.platform}/{resolved_arch} "
+            "(editing features stay gated by missing runtime).",
+            flush=True,
+        )
     run(
         [
             sys.executable,
@@ -863,6 +2068,10 @@ def build_worker(target: str | None = None, private_preview_media: bool = False)
         raise SystemExit(f"worker build did not create {executable}")
     if sys.platform == "darwin":
         build_media_helper(target_arch)
+    elif sys.platform == "win32":
+        from build_windows_media_helper import build
+
+        build(ENGINE_DIR / "localsr-media.exe", arch=resolved_arch, force=True)
     if sys.platform.startswith("linux"):
         use_distribution_libraries()
 
@@ -945,14 +2154,29 @@ def build_media_helper(target_arch: str | None) -> None:
     build(ENGINE_DIR / "localsr-media", arch=target_arch, force=True)
 
 
-def write_windows_installer_hooks() -> Path:
-    """The NSIS hooks of a Windows edition whose engine is inside the installer: its own
-    (packaging/windows/installer.nsh) and the files earlier releases placed in the engine
-    folder that this engine no longer ships. An update writes the new engine over the old one
-    and leaves those, so the uninstaller removes them too (Section Uninstall,
-    un.RemovePreviousEngineEntries); a file no release placed is never named.
+PREVIOUS_APP_FILES = ("engine-chunks.exe",)
+
+
+def write_windows_installer_hooks(
+    *, base_hook: Path | None = None, include_shipped: bool = False
+) -> Path:
+    """The NSIS hooks of a Windows edition: its own hook file (`installer.nsh` or
+    `engine-payload.nsh`) plus the release-list engine entries (`LOCALSR_PREVIOUS_ENGINE_ENTRIES`).
+
+    For CPU/DirectML (`include_shipped=False`), Tauri removes this release's bundled engine
+    files via `{{#each resources}}` and `LOCALSR_PREVIOUS_ENGINE_ENTRIES` covers only files
+    earlier releases placed that this release no longer ships. For CUDA (`include_shipped=True`),
+    the external engine is not in `{{#each resources}}`, so `LOCALSR_PREVIOUS_ENGINE_ENTRIES`
+    removes this release's engine files, `localsr-engine-id.txt`, earlier releases' engine files,
+    their empty folders, and an empty `engine` folder itself — never following links and never
+    removing files that no release placed (such as user exports).
     """
-    from previous_engine_files import grouped_by_old_folder, previous_engine_entries, read_list
+    from previous_engine_files import (
+        INSTALLER_WRITTEN,
+        grouped_by_old_folder,
+        previous_engine_entries,
+        read_list,
+    )
 
     history = ROOT / "packaging" / "windows" / "previous-engine-files.txt"
     if not history.is_file():
@@ -960,15 +2184,21 @@ def write_windows_installer_hooks() -> Path:
     shipped = [
         path.relative_to(ENGINE_DIR).as_posix() for path in ENGINE_DIR.rglob("*") if path.is_file()
     ]
-    files, folders = previous_engine_entries(read_list(history), shipped)
+    if include_shipped:
+        files, folders = previous_engine_entries(
+            read_list(history) | set(shipped) | INSTALLER_WRITTEN, ()
+        )
+    else:
+        files, folders = previous_engine_entries(read_list(history), shipped)
 
     def nsis(path: str) -> str:
         # NSIS reads "$" as the start of a variable; "$$" is the character itself.
         return "engine\\" + path.replace("/", "\\").replace("$", "$$")
 
+    hook_file = base_hook or (ROOT / "packaging" / "windows" / "installer.nsh")
     lines = [
         "; Generated by scripts/build_tauri_preview.py for this build.",
-        f'!include "{ROOT / "packaging" / "windows" / "installer.nsh"}"',
+        f'!include "{hook_file}"',
         "; Files and then folders earlier releases placed in the engine folder that this",
         "; release does not ship (packaging/windows/previous-engine-files.txt). The entries of",
         "; a folder this release does not have are looked at only when that folder exists.",
@@ -985,6 +2215,17 @@ def write_windows_installer_hooks() -> Path:
             ]
         if group is not None:
             lines.append("  ${EndIf}")
+    # Program files earlier releases placed next to LocalSR.exe that this one does not ship.
+    # 0.7.x bundled the engine-chunks release tool as a second binary (Tauri ships every
+    # [[bin]]); it needs the release-tools feature since 0.8.0, so an update left it behind.
+    for name in PREVIOUS_APP_FILES:
+        lines += [f'  Push "{name}"', '  Push "0"', "  Call un.DeletePreviousEngineEntry"]
+    if include_shipped:
+        lines += [
+            '  Push "engine"',
+            '  Push "1"',
+            "  Call un.DeletePreviousEngineEntry",
+        ]
     lines.append("!macroend")
     hooks = CONFIG_PATH.parent / "windows-installer-hooks.nsh"
     hooks.parent.mkdir(parents=True, exist_ok=True)
@@ -992,39 +2233,63 @@ def write_windows_installer_hooks() -> Path:
     hooks.write_text("\n".join(lines) + "\n", encoding="utf-8-sig", newline="\n")
     print(
         f"Uninstaller also removes {len(files)} files and {len(folders)} folders "
-        "that earlier releases left in the engine folder",
+        "from the engine release list",
         flush=True,
     )
     return hooks
 
 
-def write_bundle_overlay(*, require_signing: bool = False, payload: Path | None = None) -> None:
+def write_bundle_overlay(
+    *,
+    require_signing: bool = False,
+    payload: Path | None = None,
+    include_engine: bool = True,
+    target: str | None = None,
+) -> None:
     if not ENGINE_DIR.is_dir():
         raise SystemExit(f"missing worker engine directory: {ENGINE_DIR}")
+    rust_notices = ROOT / "packaging" / "third-party" / "RUST_CRATES_NOTICES.md"
+    if not rust_notices.is_file():
+        raise SystemExit(f"missing Rust crate notices file: {rust_notices}")
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    bundle: dict[str, object] = {
-        "resources": {
-            f"{ENGINE_DIR.as_posix()}/": "engine/",
-            (ROOT / "LICENSE").as_posix(): "LICENSE",
-            (ROOT / "LICENSE-EXCEPTIONS").as_posix(): "LICENSE-EXCEPTIONS",
-            (ROOT / "THIRD_PARTY_NOTICES.md").as_posix(): "THIRD_PARTY_NOTICES.md",
-        },
+    resources: dict[str, str] = {
+        (ROOT / "LICENSE").as_posix(): "LICENSE",
+        (ROOT / "LICENSE-EXCEPTIONS").as_posix(): "LICENSE-EXCEPTIONS",
+        (ROOT / "THIRD_PARTY_NOTICES.md").as_posix(): "THIRD_PARTY_NOTICES.md",
+        rust_notices.as_posix(): "RUST_CRATES_NOTICES.md",
     }
+    if windows_host():
+        # The Windows engine carries Microsoft's Visual C++ runtime, whose licence asks that end
+        # users agree to terms protecting it: the installer shows this file as its licence page
+        # (Tauri's bundle > licenseFile; only NSIS is built on Windows), and it is installed too.
+        resources[WINDOWS_LICENCE_TERMS.as_posix()] = WINDOWS_LICENCE_TERMS.name
+    if include_engine and payload is None:
+        resources = {f"{ENGINE_DIR.as_posix()}/": "engine/", **resources}
+    bundle: dict[str, object] = {"resources": resources}
+    if windows_host():
+        bundle["licenseFile"] = WINDOWS_LICENCE_TERMS.as_posix()
     if payload is not None:
-        resources = bundle["resources"]
-        del resources[f"{ENGINE_DIR.as_posix()}/"]
         resources[payload.as_posix()] = "engine-payload.json"
         bundle["windows"] = {
-            "nsis": {"installerHooks": str(ROOT / "packaging/windows/engine-payload.nsh")}
+            "nsis": {
+                "installerHooks": str(
+                    write_windows_installer_hooks(
+                        base_hook=ROOT / "packaging/windows/engine-payload.nsh",
+                        include_shipped=True,
+                    )
+                )
+            }
         }
     elif sys.platform == "win32":
         bundle["windows"] = {"nsis": {"installerHooks": str(write_windows_installer_hooks())}}
     if sys.platform == "darwin":
         from importlib.metadata import version
 
-        # Torch 2.13 and later ARM wheels have a macOS 14 deployment floor.
+        # Torch 2.13 and later ARM wheels have a macOS 14 deployment floor; the Intel Mac
+        # legacy edition (torch 2.2.2) keeps the same macOS 14 minimumSystemVersion.
+        resolved_arch = effective_target_arch(target)
         release = tuple(int(part) for part in re.findall(r"\d+", version("torch"))[:2])
-        if release >= (2, 13):
+        if release >= (2, 13) or resolved_arch == "x86_64":
             bundle["macOS"] = {"minimumSystemVersion": "14.0"}
         apple_signing = os.environ.get("APPLE_SIGNING_IDENTITY") or os.environ.get(
             "APPLE_CERTIFICATE"
@@ -1038,11 +2303,11 @@ def write_bundle_overlay(*, require_signing: bool = False, payload: Path | None 
         )
         if require_signing and not (apple_signing and (apple_id_notary or api_notary)):
             raise SystemExit("production macOS signing and notarization credentials are required")
-        if not apple_signing:
+        if not apple_signing and resolved_arch != "x86_64":
             # Tauri recommends a final ad-hoc seal for credential-free Apple
-            # Silicon previews. A real identity supplied by CI overrides this.
+            # Silicon previews. On x86_64 the ad-hoc seal fails; real signing replaces it.
             bundle.setdefault("macOS", {}).update({"signingIdentity": "-"})
-    if os.name == "nt":
+    if windows_host():
         thumbprint = os.environ.get("WINDOWS_CERTIFICATE_THUMBPRINT", "").strip()
         timestamp_url = os.environ.get("WINDOWS_TIMESTAMP_URL", "").strip()
         if require_signing and (not thumbprint or not timestamp_url):
@@ -1086,7 +2351,18 @@ def main() -> int:
     )
     parser.add_argument("--target", help="Native Rust target triple")
     parser.add_argument(
-        "--external-engine-prefix", help="Create adjacent CUDA engine payloads for NSIS"
+        "--external-engine-prefix",
+        help="Create adjacent engine payloads for NSIS (the CUDA and ROCm editions)",
+    )
+    parser.add_argument(
+        "--separate-mlx",
+        action="store_true",
+        help="Omit MLX from the macOS worker and package it as a separate verifiable on-demand component archive",
+    )
+    parser.add_argument(
+        "--mlx-output",
+        type=Path,
+        help="Output directory for the separate MLX component archive and manifest",
     )
     bundle_mode = parser.add_mutually_exclusive_group()
     bundle_mode.add_argument(
@@ -1100,13 +2376,31 @@ def main() -> int:
     if args.private_preview_media and args.require_signing:
         parser.error("--private-preview-media can never be combined with a signed release build")
 
+    separate_mlx = args.separate_mlx or os.environ.get("LOCALSR_SEPARATE_MLX") == "1"
+    if separate_mlx and sys.platform != "darwin":
+        parser.error("--separate-mlx is only supported on macOS")
+
     run([sys.executable, str(ROOT / "scripts" / "export_desktop_catalog.py")])
     run([sys.executable, str(ROOT / "scripts" / "export_desktop_steps.py")])
     if not args.skip_worker:
-        build_worker(args.target, args.private_preview_media)
+        build_worker(args.target, args.private_preview_media, separate_mlx=separate_mlx)
+    if separate_mlx:
+        signing_identity = os.environ.get("APPLE_SIGNING_IDENTITY", "").strip() or None
+        if args.require_signing and not (
+            signing_identity and signing_identity.startswith("Developer ID Application:")
+        ):
+            raise SystemExit(
+                "APPLE_SIGNING_IDENTITY (Developer ID Application) is required to sign the separate MLX component"
+            )
+        mlx_out = args.mlx_output or (BUILD_ROOT / "mlx-component")
+        build_mlx_component_archive(
+            mlx_out,
+            target_arch=worker_target_arch(args.target),
+            signing_identity=signing_identity,
+        )
     payload = None
     if args.external_engine_prefix:
-        if os.name != "nt" or args.bundles != "nsis":
+        if not windows_host() or args.bundles != "nsis":
             parser.error("external engine payloads require a Windows NSIS build")
         from prepare_engine_payload import prepare
         from release_targets import (
@@ -1125,6 +2419,8 @@ def main() -> int:
         output = BUILD_ROOT / "engine-payload"
         if output.exists():
             shutil.rmtree(output)
+        # CI names the edition's engine (release_targets.py --update-env, for CUDA and ROCm);
+        # a local build without it is the CUDA edition.
         eid = os.environ.get("LOCALSR_ENGINE_ID") or compute_engine_id(
             release_target("windows-x86_64-cuda"),
             os.environ.get("GITHUB_SHA")
@@ -1137,10 +2433,19 @@ def main() -> int:
             version=release_version(),
             os_name="windows",
             arch="x86_64",
+            backend=external_payload_backend(),
             protocol_version=protocol_version(),
             engine_id=eid,
         )
-    write_bundle_overlay(require_signing=args.require_signing, payload=payload)
+    defer_engine_for_appimage = _is_linux_appimage_only_bundle(args.bundles)
+    includes_appimage = _includes_linux_appimage_bundle(args.bundles, no_bundle=args.no_bundle)
+    includes_deb = _includes_linux_deb_bundle(args.bundles, no_bundle=args.no_bundle)
+    write_bundle_overlay(
+        require_signing=args.require_signing,
+        payload=payload,
+        include_engine=not defer_engine_for_appimage,
+        target=args.target,
+    )
 
     if not (DESKTOP / "node_modules").is_dir():
         run([npm_executable(), "ci"], cwd=DESKTOP)
@@ -1168,6 +2473,14 @@ def main() -> int:
     if args.no_bundle:
         command.append("--no-bundle")
     environment = tauri_build_environment()
+    if defer_engine_for_appimage:
+        # linuxdeploy runs only on the desktop host when engine/ is staged afterward;
+        # keep ENGINE_DIR out of LD_LIBRARY_PATH so host libs resolve from the distro.
+        existing_ld = os.environ.get("LD_LIBRARY_PATH")
+        if existing_ld:
+            environment["LD_LIBRARY_PATH"] = existing_ld
+        else:
+            environment.pop("LD_LIBRARY_PATH", None)
     cargo_target = Path(environment.get("CARGO_TARGET_DIR", DESKTOP / "src-tauri/target"))
     if args.target:
         cargo_target = cargo_target / args.target
@@ -1180,12 +2493,21 @@ def main() -> int:
     linuxdeploy_backup = None
     try:
         # Inside the try: a failed wrapper setup must still remove the links already made.
-        linuxdeploy_symlinks = _symlink_engine_libs_for_linuxdeploy()
-        if args.bundles == "appimage":
+        if includes_appimage and not defer_engine_for_appimage:
+            linuxdeploy_symlinks = _symlink_engine_libs_for_linuxdeploy()
+        if includes_appimage:
             linuxdeploy_backup = _wrap_linuxdeploy_for_appimage()
         run(command, cwd=DESKTOP, env=environment)
-        if args.bundles == "appimage":
-            _repack_linux_appimages_with_system_mksquashfs(bundles)
+        if includes_appimage:
+            pinned_runtime = ensure_pinned_appimage_runtime(appimage_arch(args.target))
+            _repack_linux_appimages_with_system_mksquashfs(
+                bundles,
+                target=args.target,
+                runtime_path=pinned_runtime,
+                engine_dir=ENGINE_DIR,
+            )
+        if includes_deb:
+            _prune_linux_deb_packages(bundles)
     finally:
         _restore_linuxdeploy_wrapper(linuxdeploy_backup)
         removed_linuxdeploy_symlinks = False
@@ -1200,6 +2522,28 @@ def main() -> int:
                 )
         if removed_linuxdeploy_symlinks:
             subprocess.run(["sudo", "ldconfig"], capture_output=True)
+    # A release must not carry the developer diagnostics: scan the window build, the
+    # engine and the host binary every build produces, locally and in CI alike.
+    scanner = [sys.executable, str(ROOT / "scripts" / "check_release_has_no_devdiag.py")]
+    host_name = "localsr-next.exe" if windows_host() else "localsr-next"
+    run([*scanner, "window", str(DESKTOP / "dist")])
+    run([*scanner, "engine", str(ENGINE_DIR)])
+    run([*scanner, "host", str(cargo_target / ("debug" if args.debug else "release") / host_name)])
+    if sys.platform == "darwin" and not args.private_preview_media:
+        mac_app = bundles / "macos" / "LocalSR.app"
+        if mac_app.is_dir():
+            run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts" / "verify_shipped_binaries.py"),
+                    str(mac_app),
+                    "--platform",
+                    "macos",
+                    "--check-notices",
+                    "--output",
+                    str(BUILD_ROOT / "shipped-binaries.json"),
+                ]
+            )
     print(
         f"LocalSR built for {platform.system()} {platform.machine()}. "
         "This build uses the Tauri desktop and the separate Python inference worker.",

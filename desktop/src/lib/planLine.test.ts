@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PlanStage } from './plan';
-import { multiFramePhotoNote, planLine, unpaintedStepsNote } from './planLine';
+import { multiFramePhotoNote, planLine, unpaintedStepsNote, withAutoDeinterlace } from './planLine';
 import type { MediaItem, UiSettings } from './types';
 
 function stage(overrides: Partial<PlanStage>): PlanStage {
@@ -116,7 +116,7 @@ describe('planLine', () => {
         baseSettings,
         video,
       ),
-    ).toEqual(['Clean audio', 'Edit', 'De-flicker', 'Future step']);
+    ).toEqual(['Audio noise', 'Edit', 'De-flicker', 'Future step']);
 
     for (const [target, expected] of [
       ['x2', '2× frames'],
@@ -183,6 +183,31 @@ describe('planLine', () => {
     expect(scan(['field', 'auto'], 29.97)).toEqual(['Deinterlace to 59.94 fps']);
     expect(scan(['field', 'auto'], 0)).toEqual(['Deinterlace 2×']);
     expect(scan(['frame', 'tff'], 25)).toEqual(['Deinterlace']);
+  });
+
+  it('adds Deinterlace to the display plan for Automatic · interlaced right after audio cleanup', () => {
+    const audio = stage({ kind: 'audio_denoise', role: 'audio_denoise', label: 'Clean up audio' });
+    const upscale = stage({ kind: 'upscale', role: 'primary', label: 'Upscale ×2' });
+    const videoSettings = { ...baseSettings, task: 'video' as const, output_scale: 2 };
+    const tff = { kind: 'video' as const, field_order: 'tff' as const };
+    const prog = { kind: 'video' as const, field_order: 'progressive' as const };
+
+    expect(
+      planLine(withAutoDeinterlace([upscale], videoSettings, tff, false), videoSettings, tff),
+    ).toEqual(['Deinterlace', 'Upscale 2×']);
+    expect(
+      planLine(
+        withAutoDeinterlace([audio, upscale], videoSettings, tff, false),
+        videoSettings,
+        tff,
+      ),
+    ).toEqual(['Audio noise', 'Deinterlace', 'Upscale 2×']);
+    expect(
+      planLine(withAutoDeinterlace([upscale], videoSettings, prog, false), videoSettings, prog),
+    ).toEqual(['Upscale 2×']);
+    expect(
+      planLine(withAutoDeinterlace([upscale], videoSettings, tff, true), videoSettings, tff),
+    ).toEqual(['Upscale 2×']);
   });
 });
 
@@ -409,5 +434,37 @@ describe('multiFramePhotoNote', () => {
         probe_status: 'ready',
       }),
     ).toBe('');
+  });
+});
+
+describe('W-22: plan line video smalls', () => {
+  it('an interlaced clip under Automatic lists Deinterlace', () => {
+    const upscale = stage({ kind: 'upscale', role: 'primary', label: 'Upscale ×2' });
+    const videoSettings = { ...baseSettings, task: 'video' as const, output_scale: 2 };
+    const interlaced = { kind: 'video' as const, field_order: 'tff' as const };
+    expect(
+      planLine(
+        withAutoDeinterlace([upscale], videoSettings, interlaced, false),
+        videoSettings,
+        interlaced,
+      ),
+    ).toEqual(['Deinterlace', 'Upscale 2×']);
+  });
+
+  it('Audio noise is named when it is on, and is off for a new video', async () => {
+    const { demoSnapshot } = await import('./demo');
+    const { resolvePlan } = await import('./plan');
+    const snap = demoSnapshot();
+    expect(snap.settings.video_clean_audio).toBe(false);
+    const defaultVideoSettings = { ...snap.settings, task: 'video' as const, output_scale: 2 };
+    const offPlan = resolvePlan(snap, defaultVideoSettings, {
+      usingTemporalVideo: false,
+      hasAudio: true,
+    });
+    expect(planLine(offPlan, defaultVideoSettings, video)).not.toContain('Audio noise');
+
+    const onSettings = { ...defaultVideoSettings, video_clean_audio: true };
+    const onPlan = resolvePlan(snap, onSettings, { usingTemporalVideo: false, hasAudio: true });
+    expect(planLine(onPlan, onSettings, video)).toContain('Audio noise');
   });
 });

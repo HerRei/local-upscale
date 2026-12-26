@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createThemeController } from './theme';
+import type { UiSettings } from './types';
 
 function mockQuery(matches = false) {
   let listener: (() => void) | undefined;
@@ -32,18 +35,25 @@ describe('appearance', () => {
     theme.apply({ appearance: 'light', colour_blind_palette: true });
     expect(document.documentElement.dataset).toMatchObject({
       theme: 'light',
+      polarity: 'light',
       palette: 'colour-blind',
     });
     expect(document.documentElement.style.colorScheme).toBe('light');
     expect(native).toHaveBeenLastCalledWith('light');
     theme.apply({ appearance: 'dark', colour_blind_palette: false });
-    expect(document.documentElement.dataset).toMatchObject({ theme: 'dark', palette: 'default' });
+    expect(document.documentElement.dataset).toMatchObject({
+      theme: 'dark',
+      polarity: 'dark',
+      palette: 'default',
+    });
     theme.apply({ appearance: 'system', colour_blind_palette: false });
     expect(native).toHaveBeenLastCalledWith(null);
     expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(document.documentElement.dataset.polarity).toBe('dark');
     media.matches = true;
     change?.();
     expect(document.documentElement.dataset.theme).toBe('light');
+    expect(document.documentElement.dataset.polarity).toBe('light');
     theme.dispose();
     expect(media.removeEventListener).toHaveBeenCalledWith('change', change);
   });
@@ -96,5 +106,110 @@ describe('appearance', () => {
       expect.any(Function),
     );
     expect(forcedColors.removeEventListener).toHaveBeenCalledWith('change', expect.any(Function));
+  });
+
+  it('legible sets data-font on the root, plex removes it', () => {
+    const media = mockQuery(false);
+    const theme = createThemeController(media);
+    theme.apply({
+      appearance: 'dark',
+      colour_blind_palette: false,
+      interface_font: 'legible',
+    });
+    expect(document.documentElement.dataset.font).toBe('legible');
+
+    theme.apply({
+      appearance: 'dark',
+      colour_blind_palette: false,
+      interface_font: 'plex',
+    });
+    expect(document.documentElement.dataset.font).toBeUndefined();
+    expect(document.documentElement.hasAttribute('data-font')).toBe(false);
+    theme.dispose();
+  });
+
+  it('applies black appearance with dark polarity and 150% interface scale', () => {
+    const media = mockQuery(false);
+    const native = vi.fn();
+    const theme = createThemeController(media, native);
+    theme.apply({
+      appearance: 'black',
+      colour_blind_palette: false,
+      interface_scale: 150,
+    });
+    expect(document.documentElement.dataset).toMatchObject({
+      theme: 'black',
+      polarity: 'dark',
+      palette: 'default',
+    });
+    expect(document.documentElement.style.colorScheme).toBe('dark');
+    expect(document.documentElement.style.getPropertyValue('--ui-scale')).toBe('1.5');
+    expect(native).toHaveBeenLastCalledWith('dark');
+
+    theme.apply({
+      appearance: 'dark',
+      colour_blind_palette: false,
+      interface_scale: 100,
+    });
+    expect(document.documentElement.style.getPropertyValue('--ui-scale')).toBe('1');
+    theme.dispose();
+  });
+
+  it('lexend sets data-font, unknown font falls back to plex, and every UI font stack includes CJK fallbacks in order', () => {
+    const media = mockQuery(false);
+    const theme = createThemeController(media);
+    const css = readFileSync(resolve(__dirname, '../styles.css'), 'utf8');
+    const styleEl = document.createElement('style');
+    styleEl.textContent = css;
+    document.head.appendChild(styleEl);
+
+    try {
+      const cjkOrder = [
+        'PingFang SC',
+        'Hiragino Sans GB',
+        'Microsoft YaHei',
+        'Noto Sans CJK SC',
+        'Source Han Sans SC',
+        'sans-serif',
+      ];
+      const checkStack = (expectedPrimary: string) => {
+        const computed = getComputedStyle(document.documentElement);
+        const stack = computed.getPropertyValue('--font-ui').trim() || computed.fontFamily;
+        expect(stack).toContain(expectedPrimary);
+        let cursor = -1;
+        for (const family of cjkOrder) {
+          const idx = stack.indexOf(family);
+          expect(idx, `${expectedPrimary} missing ${family} in ${stack}`).toBeGreaterThan(cursor);
+          cursor = idx;
+        }
+      };
+
+      theme.apply({ appearance: 'dark', colour_blind_palette: false, interface_font: 'plex' });
+      expect(document.documentElement.dataset.font).toBeUndefined();
+      checkStack('IBM Plex Sans Var');
+
+      theme.apply({ appearance: 'dark', colour_blind_palette: false, interface_font: 'legible' });
+      expect(document.documentElement.dataset.font).toBe('legible');
+      checkStack('Atkinson Hyperlegible Next Var');
+
+      theme.apply({
+        appearance: 'dark',
+        colour_blind_palette: false,
+        interface_font: 'lexend',
+      });
+      expect(document.documentElement.dataset.font).toBe('lexend');
+      checkStack('Lexend Var');
+
+      theme.apply({
+        appearance: 'dark',
+        colour_blind_palette: false,
+        interface_font: 'unknown-font' as NonNullable<UiSettings['interface_font']>,
+      });
+      expect(document.documentElement.dataset.font).toBeUndefined();
+      checkStack('IBM Plex Sans Var');
+    } finally {
+      styleEl.remove();
+      theme.dispose();
+    }
   });
 });

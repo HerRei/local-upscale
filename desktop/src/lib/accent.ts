@@ -1,9 +1,37 @@
 import { systemAccent, type SystemAccent } from './api';
+import type { MessageKey } from './i18n';
 import type { UiSettings } from './types';
 
 export type ThemeMode = 'dark' | 'light';
+export type AccentTheme = 'dark' | 'black' | 'light';
 
-type AccentSettings = Partial<Pick<UiSettings, 'accent' | 'colour_blind_palette' | 'contrast'>>;
+type AccentSettings = Partial<
+  Pick<UiSettings, 'accent' | 'accent_custom' | 'colour_blind_palette' | 'contrast'>
+>;
+
+export const DEFAULT_ACCENT_HEX = '#2968de';
+
+/** Preset custom accent swatches drawn from existing stylesheet palette tokens. */
+export const ACCENT_SWATCHES: readonly {
+  id: string;
+  hex: string;
+  labelKey: MessageKey;
+}[] = [
+  { id: 'blue', hex: '#2968de', labelKey: 'settings.appearance.accent.swatch.blue' },
+  { id: 'teal', hex: '#3ed0c8', labelKey: 'settings.appearance.accent.swatch.teal' },
+  { id: 'forest', hex: '#17502a', labelKey: 'settings.appearance.accent.swatch.forest' },
+  { id: 'yellow', hex: '#eded6c', labelKey: 'settings.appearance.accent.swatch.yellow' },
+  { id: 'orange', hex: '#f37513', labelKey: 'settings.appearance.accent.swatch.orange' },
+  { id: 'plum', hex: '#780374', labelKey: 'settings.appearance.accent.swatch.plum' },
+  { id: 'graphite', hex: '#8c8c8c', labelKey: 'settings.appearance.accent.swatch.graphite' },
+];
+
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+
+export function normalizeAccentHex(value: unknown): string | null {
+  if (typeof value !== 'string' || !HEX_COLOR_RE.test(value)) return null;
+  return value.toLowerCase();
+}
 
 const TOKENS = [
   '--accent',
@@ -14,8 +42,18 @@ const TOKENS = [
   '--accent-edge',
 ] as const;
 
-const PANEL: Record<ThemeMode, string> = { dark: '#1b1b1b', light: '#fafafa' };
-const LINK_SURFACE: Record<ThemeMode, string> = { dark: '#2a2a2a', light: '#e8e8e8' };
+const PREVIEW_TOKENS = ['--accent-preview-dark', '--accent-preview-light'] as const;
+
+const PANEL: Record<AccentTheme, string> = {
+  dark: '#1b1b1b',
+  black: '#0c0c0c',
+  light: '#fafafa',
+};
+const LINK_SURFACE: Record<AccentTheme, string> = {
+  dark: '#313131',
+  black: '#222222',
+  light: '#e8e8e8',
+};
 
 function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.startsWith('#') ? hex.slice(1) : hex;
@@ -102,6 +140,23 @@ export function accentText(accent: string, surface: string, theme: ThemeMode): s
   return target;
 }
 
+export function deriveAccentTokens(
+  accent: string,
+  theme: AccentTheme,
+): Record<(typeof TOKENS)[number], string> {
+  const mode: ThemeMode = theme === 'light' ? 'light' : 'dark';
+  const normalized = accent.toLowerCase();
+  const on = onAccent(normalized);
+  return {
+    '--accent': normalized,
+    '--accent-hi': shade(normalized, on, 0.08),
+    '--accent-press': shade(normalized, on, 0.16),
+    '--on-accent': on,
+    '--accent-text': accentText(normalized, LINK_SURFACE[theme], mode),
+    '--accent-edge': edge(normalized, PANEL[theme], mode),
+  };
+}
+
 export function createAccentController(read: () => Promise<SystemAccent | null> = systemAccent): {
   apply: (settings: AccentSettings) => void;
   dispose: () => void;
@@ -114,33 +169,55 @@ export function createAccentController(read: () => Promise<SystemAccent | null> 
 
   const render = () => {
     const root = document.documentElement;
-    const theme: ThemeMode = root.dataset.theme === 'light' ? 'light' : 'dark';
+    const rawTheme = root.dataset.theme;
+    const accentTheme: AccentTheme =
+      rawTheme === 'light' ? 'light' : rawTheme === 'black' ? 'black' : 'dark';
     const palette =
       root.dataset.palette ?? (lastSettings.colour_blind_palette ? 'colour-blind' : 'default');
     const contrast =
       root.dataset.contrast ?? (lastSettings.contrast === 'high' ? 'high' : 'standard');
     const accentPref = lastSettings.accent ?? 'system';
 
-    if (
-      !hasApplied ||
-      !pair ||
-      root.dataset.theme === 'christmas' ||
-      accentPref !== 'system' ||
-      palette !== 'default' ||
-      contrast !== 'standard'
-    ) {
+    const clearTokens = () => {
       for (const name of TOKENS) root.style.removeProperty(name);
+    };
+    const clearPreview = () => {
+      for (const name of PREVIEW_TOKENS) root.style.removeProperty(name);
+    };
+
+    if (!hasApplied || palette !== 'default' || contrast !== 'standard') {
+      clearTokens();
+      clearPreview();
       return;
     }
 
-    const accent = theme === 'light' ? pair.light : pair.dark;
-    const on = onAccent(accent);
-    root.style.setProperty('--accent', accent);
-    root.style.setProperty('--accent-hi', shade(accent, on, 0.08));
-    root.style.setProperty('--accent-press', shade(accent, on, 0.16));
-    root.style.setProperty('--on-accent', on);
-    root.style.setProperty('--accent-text', accentText(accent, LINK_SURFACE[theme], theme));
-    root.style.setProperty('--accent-edge', edge(accent, PANEL[theme], theme));
+    let resolved: SystemAccent | null = null;
+    if (accentPref === 'system') {
+      resolved = pair;
+    } else if (accentPref === 'custom') {
+      const custom = normalizeAccentHex(lastSettings.accent_custom);
+      resolved = custom ? { light: custom, dark: custom } : null;
+    }
+
+    if (!resolved) {
+      clearTokens();
+      clearPreview();
+      return;
+    }
+
+    root.style.setProperty('--accent-preview-dark', resolved.dark.toLowerCase());
+    root.style.setProperty('--accent-preview-light', resolved.light.toLowerCase());
+
+    if (rawTheme === 'christmas') {
+      clearTokens();
+      return;
+    }
+
+    const accent = accentTheme === 'light' ? resolved.light : resolved.dark;
+    const derived = deriveAccentTokens(accent, accentTheme);
+    for (const name of TOKENS) {
+      root.style.setProperty(name, derived[name]);
+    }
   };
 
   const refresh = async () => {

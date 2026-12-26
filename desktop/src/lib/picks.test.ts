@@ -31,7 +31,9 @@ function settingsWith(patch: Partial<UiSettings>): UiSettings {
 // The models Quick and Best use for Noise and for the Photo upscaler, and others to pick.
 const quickNoise = chooseFixModel(snapshot, 'noise', 'quick')!.model_id;
 const bestNoise = chooseFixModel(snapshot, 'noise', 'best')!.model_id;
-const otherNoise = 'scunet_color_real_psnr';
+// Best noise defaults to SCUNet on every device (GD-3 b1 + 13 Dec real-photo check),
+// so NAFNet SIDD is the third, hand-picked noise model.
+const otherNoise = 'nafnet_sidd_width64';
 const quickPhoto = choosePresetModel(snapshot, 'upscale', 'quick', 'photo')!.model_id;
 const otherPhoto = snapshot.catalog.models.find(
   (model) =>

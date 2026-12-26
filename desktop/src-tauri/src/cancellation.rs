@@ -14,6 +14,32 @@ use crate::{database::ScratchRecord, error::AppResult};
 pub const CANCEL_GRACE: Duration = Duration::from_secs(8);
 const PARTIAL_FINALIZE_GRACE: Duration = Duration::from_secs(600);
 
+#[derive(Clone, Copy)]
+pub(crate) enum SkipReason {
+    User,
+    Disk,
+    EditFailed,
+}
+
+impl SkipReason {
+    pub(crate) fn sentence(self) -> &'static str {
+        match self {
+            Self::User => "This job was cancelled before it started.",
+            Self::Disk => crate::disk_room::NOT_STARTED,
+            Self::EditFailed => crate::database::EDIT_FAILED,
+        }
+    }
+
+    pub(crate) fn from_sentence(sentence: &str) -> Option<Self> {
+        if sentence == "Cancelled before starting." {
+            return Some(Self::User);
+        }
+        [Self::User, Self::Disk, Self::EditFailed]
+            .into_iter()
+            .find(|reason| reason.sentence() == sentence)
+    }
+}
+
 pub(crate) fn output_dir_error(
     folder: &std::path::Path,
     error: std::io::Error,
@@ -155,7 +181,7 @@ pub struct Cancellation {
     /// When the first cancellation still pending was asked for; the engine is stopped
     /// when it does not answer within `CANCEL_GRACE`.
     pub requested_at: Option<Instant>,
-    partial_finalizing_at: Option<Instant>,
+    partial_finalizing: Option<String>,
     /// The jobs a cancellation was asked for and that have not ended.
     requested: Vec<String>,
     pub resetting: bool,
@@ -172,7 +198,7 @@ impl Cancellation {
         }
         self.job_id = id.into();
         self.requested_at = None;
-        self.partial_finalizing_at = None;
+        self.partial_finalizing = None;
         self.requested.clear();
         self.resetting = false;
         if message["type"] == "image_batch_request" {
@@ -230,7 +256,7 @@ impl Cancellation {
                                 )
                             })?;
                         // Walk `parent` without following symlinks/junctions, verify its live
-                        // filesystem identity matches the approved launch folder, and create
+                        // filesystem identity matches the folder authorized for this job, and create
                         // the scratch child directly inside that verified handle. Keep
                         // `parent_handle` open for handle-relative cleanup when the job ends.
                         let parent_handle = crate::verified_dir::VerifiedDirHandle::open_existing(
@@ -244,11 +270,13 @@ impl Cancellation {
                         })?;
                         if parent_handle.identity() != expected_id {
                             return Err(crate::error::AppError::Validation(format!(
-                                    "The output folder {} changed after this plugin launch was accepted.",
-                                    parent.display()
-                                )));
+                                "The output folder {} changed after this job was queued.",
+                                parent.display()
+                            )));
                         }
-                        let created = parent_handle.create_subdir(&scratch_name, 0o700)?;
+                        let created = parent_handle
+                            .create_subdir(&scratch_name, 0o700)
+                            .map_err(|error| output_dir_error(parent, error))?;
                         let id_val = created.identity();
                         let created_path = created.path().to_path_buf();
                         (created_path, Some(parent_handle), Some(id_val))
@@ -278,6 +306,11 @@ impl Cancellation {
                     data["expected_scratch_dir_identity"] = serde_json::to_value(id_val)?;
                 }
                 if video {
+                    // The queued video record can pin a Beside folder for scratch
+                    // creation. The video worker's wire request needs only the scratch path.
+                    if let Some(fields) = data.as_object_mut() {
+                        fields.remove("expected_output_dir_identity");
+                    }
                     data["temporary_directory"] = scratch.to_string_lossy().into_owned().into();
                 } else {
                     data["scratch_directory"] = scratch.to_string_lossy().into_owned().into();
@@ -322,6 +355,9 @@ impl Cancellation {
         // A cancellation ends with the job it was asked for: the photos after it are
         // not being cancelled and must not be stopped by its deadline.
         self.requested.retain(|member| member != id);
+        if self.partial_finalizing.as_deref() == Some(id) {
+            self.partial_finalizing = None;
+        }
         if self.requested.is_empty() {
             self.requested_at = None;
         }
@@ -356,20 +392,24 @@ impl Cancellation {
         self.requested.clone()
     }
 
-    pub fn partial_finalizing(&mut self, id: &str, now: Instant) {
+    pub fn partial_finalizing(&mut self, id: &str) {
         if self.is_cancelling(id) {
-            self.partial_finalizing_at.get_or_insert(now);
+            self.partial_finalizing.get_or_insert_with(|| id.to_owned());
         }
     }
 
+    pub fn is_finishing_partial(&self, id: &str) -> bool {
+        self.partial_finalizing.as_deref() == Some(id)
+    }
+
     pub fn expired(&self, now: Instant) -> bool {
-        if let Some(at) = self.partial_finalizing_at {
-            return now.duration_since(at) >= PARTIAL_FINALIZE_GRACE;
-        }
-        !self.job_id.is_empty()
-            && self
-                .requested_at
-                .is_some_and(|at| now.duration_since(at) >= CANCEL_GRACE)
+        let grace = if self.partial_finalizing.is_some() {
+            PARTIAL_FINALIZE_GRACE
+        } else {
+            CANCEL_GRACE
+        };
+        self.requested_at
+            .is_some_and(|at| now.saturating_duration_since(at) >= grace)
     }
 
     /// Remove every scratch folder. One that cannot be removed does not stop the rest;
@@ -420,7 +460,7 @@ mod tests {
             ..Cancellation::default()
         };
         control.request("photo", now);
-        control.partial_finalizing("photo", now);
+        control.partial_finalizing("photo");
         assert!(!control.expired(now + CANCEL_GRACE * 4));
         assert!(control.expired(now + PARTIAL_FINALIZE_GRACE));
     }
@@ -434,10 +474,10 @@ mod tests {
             ..Cancellation::default()
         };
         control.request("video", now);
-        control.partial_finalizing("video", now + Duration::from_secs(7));
-        control.partial_finalizing("video", now + Duration::from_secs(100));
+        control.partial_finalizing("video");
+        control.partial_finalizing("video");
         assert!(!control.expired(now + CANCEL_GRACE));
-        assert!(control.expired(now + Duration::from_secs(607)));
+        assert!(control.expired(now + PARTIAL_FINALIZE_GRACE));
     }
 
     #[test]

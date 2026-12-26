@@ -12,6 +12,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unicodedata
 from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
@@ -42,6 +43,15 @@ class DiscardOnStop:
             return False
         keep = self._keep() if callable(self._keep) else bool(self._keep)
         return not keep
+
+    def wait(self, timeout: float = 0.1) -> bool:
+        if self.is_set():
+            return True
+        if self._cancel.is_set():
+            if timeout > 0:
+                time.sleep(timeout)
+            return self.is_set()
+        return self._cancel.wait(timeout) and self.is_set()
 
 
 def _normalize_macos_root_alias(path: Path) -> Path:
@@ -391,6 +401,22 @@ def _open_verified_windows_dir(
         raise
 
 
+def is_valid_child_name(name: str, *, windows: bool | None = None) -> bool:
+    """True when `name` is one plain entry name inside its folder on this OS.
+
+    A path separator, an empty name, "." and ".." are refused everywhere. A backslash is a
+    separator only on Windows; on Linux and macOS it is an ordinary character a file name may
+    contain (A2-03), so it is refused only there. The Windows-reserved characters stay a
+    Windows-only rule: the OS refuses them itself, and elsewhere they are legal."""
+    if windows is None:
+        windows = sys.platform == "win32"
+    if not name or name in (".", "..") or "/" in name or "\x00" in name:
+        return False
+    if windows and ("\\" in name or any(ch in name for ch in ':*?"<>|')):
+        return False
+    return True
+
+
 @contextmanager
 def open_verified_source_file(path: str | os.PathLike, expected_identity: dict[str, int]):
     """Context manager yielding a live read-only binary stream over `path` without following
@@ -398,7 +424,7 @@ def open_verified_source_file(path: str | os.PathLike, expected_identity: dict[s
     `expected_identity` and is a plain single-link regular file."""
     source = Path(path)
     name = source.name
-    if not name or "/" in name or "\\" in name or name in (".", ".."):
+    if not is_valid_child_name(name):
         raise PermissionError("Invalid source photo filename.")
     if os.name == "posix":
         parent_fd = _open_verified_posix_dir(source.parent)
@@ -525,6 +551,10 @@ def delete_open_verified_file(
             file_obj.close()
         return
     try:
+        try:
+            expected_file_identity = file_identity_of_open_file(file_obj) or expected_file_identity
+        except (OSError, ValueError):
+            pass
         unlink_verified_child(
             directory,
             name,
@@ -546,7 +576,7 @@ def unlink_verified_child(
     `expected_dir_identity` and `name` is still a plain single-link regular file matching
     `expected_file_identity`."""
     folder = Path(directory)
-    if not name or "/" in name or "\\" in name or name in (".", ".."):
+    if not is_valid_child_name(name):
         return
     if expected_dir_identity is None:
         try:
@@ -747,6 +777,16 @@ def _posix_unlink_if_identity(dir_fd: int, name: str, expected_dev: int, expecte
         pass
 
 
+def _posix_unlink_if_open_file(dir_fd: int, name: str, fd: int) -> None:
+    """Remove `name` only while it is still the file open as `fd`. The number is read now:
+    FAT32 and exFAT give a file a new number when it first gets data."""
+    try:
+        st = os.fstat(fd)
+    except OSError:
+        return
+    _posix_unlink_if_identity(dir_fd, name, st.st_dev, st.st_ino)
+
+
 def _posix_hash_fd(fd: int) -> str:
     hasher = hashlib.sha256()
     os.lseek(fd, 0, os.SEEK_SET)
@@ -907,7 +947,6 @@ def _publish_posix_anchored(
                 | getattr(os, "O_CLOEXEC", 0)
             )
             stage_fd = os.open(stage_name, stage_flags, 0o600, dir_fd=dst_dir_fd)
-            stage_st = os.fstat(stage_fd)
             staged_published = False
             try:
                 os.lseek(src_fd, 0, os.SEEK_SET)
@@ -918,6 +957,8 @@ def _publish_posix_anchored(
                         view = view[written:]
                 os.fsync(stage_fd)
                 _fchmod_new_file_mode(stage_fd)
+                # Read once the data is in: FAT32 and exFAT number a file by its first cluster.
+                stage_st = os.fstat(stage_fd)
                 if _posix_try_link_open_fd(stage_fd, dst_dir_fd, dst_name, destination):
                     staged_published = True
                 else:
@@ -936,8 +977,10 @@ def _publish_posix_anchored(
                         dst_dir_fd, dst_name, stage_st.st_dev, stage_st.st_ino
                     )
             finally:
-                _posix_unlink_if_identity(dst_dir_fd, stage_name, stage_st.st_dev, stage_st.st_ino)
-                os.close(stage_fd)
+                try:
+                    _posix_unlink_if_open_file(dst_dir_fd, stage_name, stage_fd)
+                finally:
+                    os.close(stage_fd)
             if staged_published:
                 _posix_unlink_if_identity(src_dir_fd, src_name, src_st.st_dev, src_st.st_ino)
                 return digest
@@ -956,7 +999,6 @@ def _publish_posix_anchored(
                 claim_fd = os.open(dst_name, claim_flags, 0o666, dir_fd=dst_dir_fd)
             except FileExistsError:
                 raise OutputExistsError(destination) from None
-            claim_st = os.fstat(claim_fd)
             try:
                 os.lseek(src_fd, 0, os.SEEK_SET)
                 while chunk := os.read(src_fd, 1 << 20):
@@ -965,11 +1007,12 @@ def _publish_posix_anchored(
                         written = os.write(claim_fd, view)
                         view = view[written:]
                 os.fsync(claim_fd)
+                claim_st = os.fstat(claim_fd)
                 _posix_verify_published_entry(
                     dst_dir_fd, dst_name, claim_st.st_dev, claim_st.st_ino
                 )
             except BaseException:
-                _posix_unlink_if_identity(dst_dir_fd, dst_name, claim_st.st_dev, claim_st.st_ino)
+                _posix_unlink_if_open_file(dst_dir_fd, dst_name, claim_fd)
                 os.close(claim_fd)
                 raise
             os.close(claim_fd)
@@ -1431,3 +1474,14 @@ def require_output_name(path: str | os.PathLike) -> None:
                 f'The output file name "{shown}" is too long for this folder '
                 f"(at most {limit} characters). Shorten the name and try again."
             ) from None
+
+
+def save_status_message(width: int, height: int, output_format: str) -> str:
+    """The status line shown while a finished picture is written, for every kind of job."""
+    megapixels = width * height / 1_000_000
+    # A large result takes long to write; the old model message would read as still running.
+    size = f"{megapixels:.1f}" if megapixels < 10 else f"{megapixels:.0f}"
+    return (
+        f"Writing a {width:,} \N{MULTIPLICATION SIGN} {height:,} "
+        f"{str(output_format).upper()} ({size} MP)."
+    )

@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicU64},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         Arc, Mutex, MutexGuard, Weak,
     },
 };
@@ -28,6 +28,8 @@ use crate::{
 pub(crate) const HOST_STEP_AREAS_FEATURE: &str = "step_areas";
 /// The host feature the window reads from `engine.features`: Text mask strokes and edit mask.
 pub(crate) const HOST_TEXT_MASK_FEATURE: &str = "text_mask";
+/// The host feature the window reads from `engine.features`: Remove objects' Find date stamps / text (C13).
+pub(crate) const HOST_REMOVE_FIND_FEATURE: &str = "remove_find";
 
 pub struct WorkerControl {
     /// Serializes worker launch and publication or rollback of an engine.
@@ -45,12 +47,19 @@ pub struct WorkerControl {
     /// engine works, so its stopping later is not a failing start.
     pub finished_job: AtomicBool,
     pub shutting_down: AtomicBool,
+    /// True when application exit or an app update (not an engine switch) initiated shutdown.
+    pub(crate) app_shutting_down: AtomicBool,
+    /// True while an engine switch owns `shutting_down`.
+    pub(crate) switch_shutdown: AtomicBool,
+    pub save_failures: AtomicU64,
     /// The engine run (its `generation`) LocalSR asked to exit: to quit, to switch
     /// engines, for a new model folder. 0 for none.
     pub exit_requested: AtomicU64,
     /// The process ID of an engine that ended on its own with a failure, for its
     /// replacement: the engine then knows which GPU step crashed it.
     pub crashed_engine: AtomicU32,
+    /// The process ID of an engine the host terminated after it hung in a GPU driver call.
+    pub hung_engine: AtomicU32,
     /// The queue was stopped because the disk is full; it ends when the next job is sent.
     /// One stop covers every failure that follows it.
     pub disk_stop: AtomicBool,
@@ -64,6 +73,16 @@ pub struct WorkerControl {
     pub queue_paused: AtomicBool,
     /// Job IDs that belong to the current queue/batch run, used to summarize failures when the run ends.
     pub run_job_ids: Mutex<Vec<String>>,
+    /// Model IDs from stage_started, paired with stage_completed by job and index.
+    pub timed_stages: Mutex<HashMap<String, HashMap<u64, String>>>,
+    /// The settings the last prepare_request was made for and when, so adding many photos
+    /// asks once (`commands::prepare_next_photo_job`).
+    pub last_prepare: Mutex<Option<(serde_json::Value, std::time::Instant)>>,
+    /// Models currently loaded/prepared in the running worker `(model_id, device, precision,
+    /// neural_engine)` so `estimate::for_jobs` omits cold-load overhead when already warm.
+    pub warm_models: Mutex<HashSet<(String, String, String, bool)>>,
+    /// Models currently running post-download one-time preparation (`model_id -> (progress, message)`).
+    pub preparing_models: Mutex<HashMap<String, (f64, String)>>,
 }
 
 impl Default for WorkerControl {
@@ -78,8 +97,12 @@ impl Default for WorkerControl {
             restart_count: AtomicU32::new(0),
             finished_job: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
+            app_shutting_down: AtomicBool::new(false),
+            switch_shutdown: AtomicBool::new(false),
+            save_failures: AtomicU64::new(0),
             exit_requested: AtomicU64::new(0),
             crashed_engine: AtomicU32::new(0),
+            hung_engine: AtomicU32::new(0),
             disk_stop: AtomicBool::new(false),
             using_installed_engine: AtomicBool::new(false),
             failed_engines: Mutex::new(HashSet::new()),
@@ -88,7 +111,20 @@ impl Default for WorkerControl {
             engine_ready_seen: AtomicBool::new(false),
             queue_paused: AtomicBool::new(false),
             run_job_ids: Mutex::new(Vec::new()),
+            timed_stages: Mutex::new(HashMap::new()),
+            last_prepare: Mutex::new(None),
+            warm_models: Mutex::new(HashSet::new()),
+            preparing_models: Mutex::new(HashMap::new()),
         }
+    }
+}
+
+/// RAII guard that releases `AppState::file_dialog_open` when the native file picker closes.
+pub(crate) struct FileDialogGuard<'a>(&'a AtomicBool);
+
+impl Drop for FileDialogGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -112,9 +148,12 @@ pub struct AppState {
     pub edit_runtime: Mutex<String>,
     /// Session-only reference images attached to the Edit composer.
     pub edit_references: Mutex<Vec<crate::editing::StoredEditReference>>,
+    pub reference_copies: crate::reference_copies::ReferenceCopies,
     pub bundled_engine_path: Mutex<Option<PathBuf>>,
     pub worker: WorkerControl,
     pub scheduler: Mutex<()>,
+    pub(crate) quit: Mutex<crate::QuitProgress>,
+    pub(crate) photo_timings: Option<Mutex<crate::run_report::PhotoTimings>>,
     // One writer of the settings file at a time, from taking the copy to writing it, so an
     // older copy can never land after a newer one.
     pub settings_io: Mutex<()>,
@@ -130,6 +169,7 @@ pub struct AppState {
     /// Candidate photo lists from unsigned `.localsr-run` files waiting for explicit user approval
     /// before any filesystem metadata check, grant, or media probe occurs.
     pub pending_untrusted_requests: Mutex<HashMap<String, (Vec<String>, std::time::Instant)>>,
+    pub edit_previews: Mutex<HashMap<String, tokio::sync::oneshot::Sender<serde_json::Value>>>,
     /// Filesystem identities pinned when launch/unsigned-request photos were verified at admission,
     /// forwarded to media probing and jobs so an in-place swap before probing or starting is refused.
     pub verified_media_identities: Mutex<HashMap<String, crate::verified_dir::FileIdentity>>,
@@ -152,6 +192,9 @@ pub struct AppState {
     /// Low priority chosen in Advanced for the work of this session; the saved setting
     /// is only the default. None follows the default.
     pub run_low_priority: Mutex<Option<bool>>,
+    /// Why Start left a file out, by media id; in memory, replaced by the next Start that
+    /// names the file (`MediaItem::skip_reason`).
+    pub skip_reasons: Mutex<HashMap<String, String>>,
     pub stay_awake: crate::stay_awake::StayAwake,
     /// What happened to the preview's full-resolution crops, for a problem report.
     pub crop_trace: crate::crop_trace::CropTrace,
@@ -161,23 +204,34 @@ pub struct AppState {
     pub autopilot: Mutex<crate::autopilot::AutopilotBook>,
     /// The library's requests for the engine's measured speeds that wait for an answer.
     pub model_speeds: crate::model_speeds::SpeedsBook,
+    /// Weight-free photo bundle memory plan previews waiting for the worker.
+    pub photo_plan: crate::photo_plan::PhotoPlanBook,
     pub scan_checks: crate::scan_check::ScanBook,
     /// The searches for dust and scratches waiting for the engine (found_marks.rs).
     pub found_marks: crate::found_marks::FoundBook,
     /// The text line searches waiting for the engine (text_detect.rs).
     pub text_detect: crate::found_marks::FoundBook,
+    /// The date-stamp and text searches waiting for the engine (stamps_find.rs, C13).
+    pub stamps_find: crate::found_marks::FoundBook,
+    /// Low-resolution playback proxy state for image sequences (sequence_proxy.rs, C16).
+    pub sequence_proxies: Mutex<crate::sequence_proxy::SequenceProxyBook>,
+    /// Guards native file/folder pickers against concurrent duplicate GTK dialogs (080-list.md:79).
+    pub file_dialog_open: AtomicBool,
     /// A portable copy's Save to folder that is not on this computer: the default folder
     /// stands in for it until LocalSR quits, and the settings file keeps it.
     output_fallback: Option<crate::portable_copy::OutputFallback>,
     /// The last copy saved through Save as, for `reveal_saved_copy` during this session.
     pub last_saved_copy: Mutex<Option<PathBuf>>,
+    /// The recent revisions of the window's state (`get_snapshot_changes`).
+    pub snapshot_ledger: Mutex<crate::snapshot_changes::SnapshotLedger>,
+    /// Localized labels pushed by the frontend for native menus, tray, dialogs, and notifications.
+    pub native_strings: Mutex<crate::native_strings::NativeStrings>,
+    /// Whether the View menu currently labels the comparison sides as Reference / Showing Result.
+    pub compare_reference_is_result: AtomicBool,
+    pub compare_mode_active: AtomicBool,
 }
 
 impl AppState {
-    pub fn new() -> AppResult<Self> {
-        Self::from_paths(AppPaths::discover()?)
-    }
-
     pub(crate) fn from_paths(paths: AppPaths) -> AppResult<Self> {
         let mut notices = Vec::new();
         let version = crate::distribution::profile_version();
@@ -201,11 +255,6 @@ impl AppState {
         // Step pictures belong to the run that made them; a crash may have left some.
         crate::step_results::empty_at_start(&paths.work_root);
         let (mut database, set_aside) = Database::open_or_set_aside(&paths.database)?;
-        if let Err(error) =
-            crate::preview_cache::sweep_unreferenced(&paths.preview_root, &database, None)
-        {
-            eprintln!("LocalSR could not clean unreferenced preview files: {error}");
-        }
         let worker = WorkerControl::default();
         for id in crate::cancellation::sweep_scratch(&database.take_interrupted_scratch(), &worker)
         {
@@ -234,6 +283,13 @@ impl AppState {
             &paths.default_output,
         );
         notices.extend(output_fallback.as_ref().map(|fallback| fallback.notice()));
+        if let Err(error) = crate::preview_cache::sweep_unreferenced_at_start(
+            &paths.preview_root,
+            &database,
+            &settings,
+        ) {
+            eprintln!("LocalSR could not clean unreferenced preview files: {error}");
+        }
         crate::checkpoint_approvals::prepare_at_start(&paths, &settings.trusted_checkpoint_sha256);
         let output_overlaps_managed_models = !settings.output_directory.trim().is_empty()
             && Path::new(&settings.output_directory).starts_with(&paths.model_root);
@@ -246,11 +302,38 @@ impl AppState {
         let model_root = effective_model_root(&paths, &settings);
         let catalog = load_catalog_in(&model_root)?;
         let latest_benchmark = settings::load_benchmark(&paths);
+        if let Err(error) = database.seed_speeds(&catalog, latest_benchmark.as_ref()) {
+            eprintln!("LocalSR could not copy earlier speed measurements: {error}");
+        }
         let programs = crate::programs::GrantedPrograms::default();
         programs.grant(&settings.external_ffmpeg_path);
         let media = database.list_media()?;
         let resumed_queued_jobs = u32::try_from(database.queued_job_count()?).unwrap_or(u32::MAX);
         let grants = crate::grants::GrantRegistry::new(&paths, &media, &settings, &recipes);
+        // Older queues did not record whether a sequence was opened as a folder or a frame.
+        // Resolve those records once while restoring their grants, never while making snapshots.
+        let folders: Vec<_> = media
+            .iter()
+            .filter(|item| item.beside_folder.is_none())
+            .filter_map(|item| {
+                let source = Path::new(&item.path);
+                let folder = if item.image_sequence {
+                    let metadata = std::fs::metadata(source).ok()?;
+                    if !metadata.is_file() && !metadata.is_dir() {
+                        return None;
+                    }
+                    grants.beside_output_parent(source, true).ok()
+                } else {
+                    crate::grants::beside_parent(source, false).map(Path::to_path_buf)
+                }?;
+                Some((item.id.clone(), folder.to_str()?.to_owned()))
+            })
+            .collect();
+        if let Err(error) = database.backfill_beside_folders(&folders) {
+            eprintln!("LocalSR could not recover previous save folders: {error}");
+        }
+        let timing_stamps_enabled =
+            std::env::var_os("LOCALSR_TIMING_STAMPS").as_deref() == Some(std::ffi::OsStr::new("1"));
         Ok(Self {
             video_preview: crate::video_preview::VideoPreviewControl::default(),
             updates: crate::updates::UpdateControl::default(),
@@ -267,14 +350,18 @@ impl AppState {
             engine: Mutex::new(None),
             runtime: Mutex::new(RuntimeStatus {
                 resumed_queued_jobs,
+                timing_stamps_enabled,
                 ..RuntimeStatus::default()
             }),
             latest_benchmark: Mutex::new(latest_benchmark),
             edit_runtime: Mutex::new(String::new()),
             edit_references: Mutex::new(Vec::new()),
+            reference_copies: Default::default(),
             bundled_engine_path: Mutex::new(None),
             worker,
             scheduler: Mutex::new(()),
+            quit: Mutex::default(),
+            photo_timings: timing_stamps_enabled.then(Mutex::default),
             settings_io: Mutex::new(()),
             downloads: Mutex::new(HashMap::new()),
             download_semaphore: Arc::new(tokio::sync::Semaphore::new(
@@ -286,6 +373,7 @@ impl AppState {
             run_outputs: crate::run_report::RunOutputs::default(),
             run_jobs: crate::run_report::RunJobs::default(),
             pending_untrusted_requests: Mutex::new(HashMap::new()),
+            edit_previews: Mutex::default(),
             verified_media_identities: Mutex::new(HashMap::new()),
             choose_device: AtomicBool::new(first_run),
             startup_notices: Mutex::new(notices),
@@ -296,16 +384,25 @@ impl AppState {
             gpu_download_notice_cache: Mutex::new(None),
             tray_state: Mutex::new(None),
             run_low_priority: Mutex::new(None),
+            skip_reasons: Mutex::new(HashMap::new()),
             stay_awake: crate::stay_awake::StayAwake::default(),
             crop_trace: crate::crop_trace::CropTrace::default(),
             patch: Mutex::new(crate::patch_preview::PatchBook::default()),
             autopilot: Mutex::new(crate::autopilot::AutopilotBook::default()),
             model_speeds: crate::model_speeds::SpeedsBook::default(),
+            photo_plan: crate::photo_plan::PhotoPlanBook::default(),
             scan_checks: crate::scan_check::ScanBook::default(),
             found_marks: crate::found_marks::FoundBook::default(),
             text_detect: crate::found_marks::FoundBook::default(),
+            stamps_find: crate::found_marks::FoundBook::default(),
+            sequence_proxies: Mutex::new(crate::sequence_proxy::SequenceProxyBook::default()),
+            file_dialog_open: AtomicBool::new(false),
             output_fallback,
             last_saved_copy: Mutex::new(None),
+            snapshot_ledger: Mutex::new(crate::snapshot_changes::SnapshotLedger::default()),
+            native_strings: Mutex::new(crate::native_strings::NativeStrings::default()),
+            compare_reference_is_result: AtomicBool::new(false),
+            compare_mode_active: AtomicBool::new(false),
         })
     }
 
@@ -322,6 +419,22 @@ impl AppState {
             .lock()
             .map(|mut notices| std::mem::take(&mut *notices))
             .unwrap_or_default()
+    }
+
+    pub fn native_strings_snapshot(&self) -> crate::native_strings::NativeStrings {
+        self.native_strings
+            .lock()
+            .map(|strings| strings.clone())
+            .unwrap_or_default()
+    }
+
+    /// Acquires the single-dialog guard for native file/folder pickers so rapid clicks on Linux
+    /// (GTK) cannot stack duplicate modal dialogs (080-list.md:79).
+    pub(crate) fn try_acquire_file_dialog(&self) -> Option<FileDialogGuard<'_>> {
+        self.file_dialog_open
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| FileDialogGuard(&self.file_dialog_open))
     }
 
     pub(crate) fn edit_reference_preview_urls(&self) -> Vec<String> {
@@ -343,17 +456,50 @@ impl AppState {
         // mutex would deadlock the first frontend bootstrap.
         self.reconcile_catalog_on_disk()?;
         let catalog = lock(&self.catalog)?.clone();
-        let (media, mut jobs, runtime) = {
+        let (mut media, mut jobs, runtime, queue_summary, queued_models) = {
             let database = lock(&self.database)?;
             let mut runtime = lock(&self.runtime)?;
             crate::compare::refresh(&database, &mut runtime.compare)?;
+            let mut snapshot_runtime = runtime.clone();
+            snapshot_runtime.active_ask_output_directory = database
+                .active_run_destination()?
+                .1
+                .map(|directory| directory.to_string_lossy().into_owned());
+            snapshot_runtime.output_fallbacks = database.output_fallback_notes();
             (
                 database.list_media()?,
                 database.list_jobs()?,
-                runtime.clone(),
+                snapshot_runtime,
+                database.queue_summary()?,
+                database.queued_model_ids()?,
             )
         };
         let mut runtime = runtime;
+        runtime.queue_summary = queue_summary;
+        // The library keeps a model a running or waiting job names (C32).
+        runtime.models_in_queue = queued_models
+            .into_iter()
+            .filter(|id| crate::results::catalog_label(&catalog, id).is_some())
+            .collect();
+        {
+            let reasons = lock(&self.skip_reasons)?;
+            let proxies = lock(&self.sequence_proxies)?;
+            let mut latest = HashMap::new();
+            for job in &jobs {
+                latest.entry(&job.media_id).or_insert(job);
+            }
+            for item in &mut media {
+                item.proxy = proxies.status_for(&item.id);
+                item.skip_reason = reasons.get(&item.id).cloned().or_else(|| {
+                    let job = latest.get(&item.id)?;
+                    if !matches!(job.status.as_str(), "cancelled" | "failed") {
+                        return None;
+                    }
+                    crate::cancellation::SkipReason::from_sentence(&job.error)
+                        .map(|reason| reason.sentence().to_owned())
+                });
+            }
+        }
         let patching = lock(&self.engine)?
             .as_ref()
             .is_some_and(|engine| engine.features.iter().any(|f| f == "patch_preview"));
@@ -364,23 +510,45 @@ impl AppState {
         // The queue row says which model runs ("Running SwinIR · 2 queued").
         for job in &mut jobs {
             if let Some(label) = crate::results::catalog_label(&catalog, &job.model_id) {
+                job.model_name = Some(label.clone());
                 job.model_label = label;
             }
         }
         let settings = lock(&self.settings)?.clone();
+        // Live ×2 (Labs) is offered only while its switch is on, or once it is installed.
+        let catalog = crate::catalog::catalog_for_window(catalog, &settings);
         let recipes = lock(&self.recipes)?.clone();
         let capabilities = lock(&self.capabilities)?.clone();
         let engine = lock(&self.engine)?.clone();
+        crate::estimate::attach_queue_estimates(
+            self,
+            &catalog,
+            &capabilities,
+            engine.as_ref(),
+            &mut jobs,
+            &media,
+        )?;
         let latest_benchmark = lock(&self.latest_benchmark)?.clone();
         let model_root = effective_model_root(&self.paths, &settings);
         let model_directory_missing =
             !settings.model_directory.trim().is_empty() && !model_root.is_dir();
+        let shared_model_files = crate::shared_files::linked_files(
+            &model_root,
+            &crate::shared_files::known_files_in(&catalog),
+        );
         let (edit_models, edit_addons, edit_step_models) =
             crate::editing::setup_entries_in(&model_root)?;
         let edit = crate::editing::EditSetup {
-            models: edit_models,
+            models: crate::editing::on_this_computer(
+                edit_models,
+                &capabilities,
+                engine
+                    .as_ref()
+                    .map_or(&[][..], |engine| &engine.features[..]),
+            ),
             addons: edit_addons,
             step_models: edit_step_models,
+            edit_kinds: crate::editing::bundled_edit_kinds()?.to_vec(),
             runtime_path: lock(&self.edit_runtime)?.clone(),
             custom_model: crate::editing::custom_edit_model(&settings.custom_edit_model),
             references: lock(&self.edit_references)?
@@ -440,7 +608,17 @@ impl AppState {
             {
                 engine.features.push(HOST_TEXT_MASK_FEATURE.into());
             }
-            engine
+            if engine.features.iter().any(|feature| {
+                feature == crate::text_detect::FEATURE || feature == HOST_REMOVE_FIND_FEATURE
+            }) && !engine
+                .features
+                .iter()
+                .any(|feature| feature == HOST_REMOVE_FIND_FEATURE)
+            {
+                engine.features.push(HOST_REMOVE_FIND_FEATURE.into());
+            }
+            // Recover (Labs) is listed only while the user's switch in Settings › Labs is on.
+            crate::catalog::engine_for_window(engine, &settings)
         });
         Ok(AppSnapshot {
             app_version: APP_VERSION.into(),
@@ -457,12 +635,22 @@ impl AppState {
             edit,
             default_model_directory: self.paths.model_root.to_string_lossy().into_owned(),
             model_directory_missing,
+            shared_model_files,
             gpu_download_notice,
             linux_menu_offer,
             linux_menu_installed,
             linux_menu_available,
             engines,
             portable: self.paths.portable_copy.as_ref().map(|copy| copy.info()),
+            about: Some(crate::types::AboutInfo {
+                version: APP_VERSION.into(),
+                licence_line: crate::native_menu::ABOUT_LICENCE_LINE.into(),
+                portable_line: self
+                    .paths
+                    .is_portable_copy()
+                    .then(crate::portable_copy::about_line),
+            }),
+            build: Some(crate::types::BuildInfo::current()),
         })
     }
 
@@ -515,6 +703,28 @@ impl AppState {
         detected
     }
 
+    pub(crate) fn resolve_portable_output_mode(
+        &self,
+        previous: &UiSettings,
+        next: &mut UiSettings,
+    ) {
+        use crate::types::OutputLocation;
+        let Some(fallback) = &self.output_fallback else {
+            return;
+        };
+        let was_folder = previous.output_location.unwrap_or_default() == OutputLocation::Folder;
+        let will_be_folder = next.output_location.unwrap_or_default() == OutputLocation::Folder;
+        if was_folder && !will_be_folder && previous.output_directory == next.output_directory {
+            fallback.restore(next);
+        } else if !was_folder
+            && will_be_folder
+            && next.output_directory == fallback.stored
+            && crate::portable_copy::output_folder_missing(&next.output_directory)
+        {
+            next.output_directory.clone_from(&fallback.session);
+        }
+    }
+
     pub fn persist_settings(&self) -> AppResult<()> {
         let _io = lock(&self.settings_io)?;
         self.write_settings()
@@ -523,8 +733,10 @@ impl AppState {
     /// Write the settings as they are now. The caller holds `settings_io`.
     pub fn write_settings(&self) -> AppResult<()> {
         let mut ui = lock(&self.settings)?.clone();
-        if let Some(fallback) = &self.output_fallback {
-            fallback.restore(&mut ui);
+        if ui.output_location.unwrap_or_default() == crate::types::OutputLocation::Folder {
+            if let Some(fallback) = &self.output_fallback {
+                fallback.restore(&mut ui);
+            }
         }
         let recipes = lock(&self.recipes)?.clone();
         settings::save(&self.paths, &ui, &recipes)
@@ -808,6 +1020,64 @@ mod tests {
         let notices = state.take_startup_notices();
         assert_eq!(notices.len(), 1);
         assert!(notices[0].contains("safety copy"));
+    }
+
+    #[test]
+    fn old_sequence_destinations_are_recovered_once_and_unknown_sources_stay_unknown() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let paths = AppPaths::under(&root);
+        let sequence = root.join("sequence.png");
+        std::fs::create_dir(&sequence).unwrap();
+        let frame = sequence.join("frame.png");
+        std::fs::write(&frame, b"frame").unwrap();
+        let missing = sequence.join("missing.png");
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        {
+            let database = state.database.lock().unwrap();
+            for (id, path) in [
+                ("folder", &sequence),
+                ("frame", &frame),
+                ("missing", &missing),
+            ] {
+                database
+                    .insert_image_sequence(id, path.to_str().unwrap(), id, None, None)
+                    .unwrap();
+            }
+        }
+        drop(state);
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        let items = state.snapshot().unwrap().media;
+        for id in ["folder", "frame"] {
+            assert_eq!(
+                items
+                    .iter()
+                    .find(|item| item.id == id)
+                    .unwrap()
+                    .beside_folder
+                    .as_deref(),
+                root.to_str()
+            );
+        }
+        assert!(items
+            .iter()
+            .find(|item| item.id == "missing")
+            .unwrap()
+            .beside_folder
+            .is_none());
+        drop(state);
+        std::fs::remove_dir_all(&sequence).unwrap();
+        let state = AppState::from_paths(paths).unwrap();
+        let items = state.snapshot().unwrap().media;
+        assert_eq!(
+            items
+                .iter()
+                .find(|item| item.id == "frame")
+                .unwrap()
+                .beside_folder
+                .as_deref(),
+            root.to_str()
+        );
     }
 
     #[test]
@@ -1284,8 +1554,12 @@ mod tests {
 
         let legacy_3x = |root: &Path| {
             let one = || -> Vec<crate::editing::EditModel> {
-                let mut models: Vec<crate::editing::EditModel> =
-                    serde_json::from_str(raw_catalog).unwrap();
+                let raw_val: serde_json::Value = serde_json::from_str(raw_catalog).unwrap();
+                let mut models: Vec<crate::editing::EditModel> = if raw_val.is_array() {
+                    serde_json::from_value(raw_val).unwrap()
+                } else {
+                    serde_json::from_value(raw_val["models"].clone()).unwrap()
+                };
                 let root_present = root.is_dir();
                 for model in &mut models {
                     model.total_size_bytes = model.files.iter().map(|f| f.size_bytes).sum();

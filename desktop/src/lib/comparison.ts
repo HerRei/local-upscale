@@ -6,12 +6,13 @@ export function comparisonFromPointer(clientX: number, left: number, width: numb
   return clampComparison(((clientX - left) / Math.max(1, width)) * 100);
 }
 
-export function comparisonFromKey(current: number, key: string): number | null {
+export function comparisonFromKey(current: number, key: string, shift = false): number | null {
+  const arrowStep = shift ? 10 : 1;
   const steps: Record<string, number> = {
-    ArrowLeft: -1,
-    ArrowDown: -1,
-    ArrowRight: 1,
-    ArrowUp: 1,
+    ArrowLeft: -arrowStep,
+    ArrowDown: -arrowStep,
+    ArrowRight: arrowStep,
+    ArrowUp: arrowStep,
     PageDown: -10,
     PageUp: 10,
   };

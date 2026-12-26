@@ -21,6 +21,25 @@ from torch import nn
 
 from ...common.cache import Cache
 
+# Modified for LocalSR: cache fp32 (cos, sin) per window layout and apply RoPE
+# directly in [L, H, D] layout without repeated L<->H transposes or einops overhead.
+FAST_ROPE_CACHE = True
+
+
+def _apply_cached_rope_lhd(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    orig_dtype = x.dtype
+    rot_dim = cos.shape[-1]
+    if rot_dim < x.shape[-1]:
+        xf = x[..., :rot_dim].float()
+        x_pairs = xf.unflatten(-1, (-1, 2))
+        x_rot = torch.stack((-x_pairs[..., 1], x_pairs[..., 0]), dim=-1).flatten(-2)
+        out = (xf * cos + x_rot * sin).to(orig_dtype)
+        return torch.cat((out, x[..., rot_dim:]), dim=-1)
+    xf = x.float()
+    x_pairs = xf.unflatten(-1, (-1, 2))
+    x_rot = torch.stack((-x_pairs[..., 1], x_pairs[..., 0]), dim=-1).flatten(-2)
+    return (xf * cos + x_rot * sin).to(orig_dtype)
+
 
 class RotaryEmbeddingBase(nn.Module):
     def __init__(self, dim: int, rope_dim: int):
@@ -109,6 +128,24 @@ class NaMMRotaryEmbedding3d(MMRotaryEmbeddingBase):
             lambda: self.get_freqs(vid_shape, txt_shape),
         )
         target_device = vid_q.device
+        if FAST_ROPE_CACHE:
+            def _make_cos_sin():
+                vf = vid_freqs if vid_freqs.device == target_device else vid_freqs.to(target_device)
+                tf = txt_freqs if txt_freqs.device == target_device else txt_freqs.to(target_device)
+                return (
+                    vf.cos().float().unsqueeze(1),
+                    vf.sin().float().unsqueeze(1),
+                    tf.cos().float().unsqueeze(1),
+                    tf.sin().float().unsqueeze(1),
+                )
+
+            v_cos, v_sin, t_cos, t_sin = cache(f"mmrope_cs_{target_device}", _make_cos_sin)
+            return (
+                _apply_cached_rope_lhd(vid_q, v_cos, v_sin),
+                _apply_cached_rope_lhd(vid_k, v_cos, v_sin),
+                _apply_cached_rope_lhd(txt_q, t_cos, t_sin),
+                _apply_cached_rope_lhd(txt_k, t_cos, t_sin),
+            )
         if vid_freqs.device != target_device:
             vid_freqs = vid_freqs.to(target_device)
         if txt_freqs.device != target_device:

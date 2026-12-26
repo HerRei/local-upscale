@@ -6,6 +6,15 @@ use crate::{
     types::{DeviceInfo, EngineInfo, PatchRegion, StepStageSelection},
 };
 
+#[path = "tests/look.rs"]
+mod look_tests;
+#[path = "tests/rules.rs"]
+mod rules_tests;
+
+pub(super) fn look_table_json() -> Option<String> {
+    look_tests::LOOK_TABLE.with(|table| table.borrow().clone())
+}
+
 const NAFNET: &str = "nafnet_sidd_width64";
 const SCUNET: &str = "scunet_color_real_psnr";
 const FBCNN: &str = "fbcnn_color";
@@ -18,6 +27,61 @@ const FEATURES: [&str; 5] = [
     "image_multi_fix",
     "patch_preview",
 ];
+
+fn shipped_preset_upscaler(content: &str) -> Option<String> {
+    let catalog = crate::catalog::bundled_catalog().unwrap();
+    let harness = Harness::new();
+    let media = lock(&harness.state.database).unwrap().list_media().unwrap();
+    let inputs = Inputs {
+        table: table(),
+        catalog: &catalog,
+        settings: &UiSettings::default(),
+        capabilities: &CapabilityInfo::default(),
+        features: &[],
+        selected: vec![&media[0]],
+        busy: false,
+    };
+    choose_preset_upscaler(&inputs, "best", content)
+        .0
+        .map(|model| model.model_id.clone())
+}
+
+#[test]
+fn shipped_catalog_recognizes_upscalers_by_stage() {
+    let catalog = crate::catalog::bundled_catalog().unwrap();
+    let missed: Vec<_> = catalog
+        .models
+        .iter()
+        .filter(|model| {
+            !model.is_coming_soon() && model.stage == "upscale" && model.native_scale > 1
+        })
+        .filter(|model| !upscale_model(model))
+        .map(|model| model.model_id.as_str())
+        .collect();
+    let text = catalog
+        .models
+        .iter()
+        .find(|model| model.model_id == "localsr_text_v3")
+        .unwrap();
+    assert!(!upscale_model(text));
+    assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[test]
+fn shipped_catalog_picks_best_photo_upscaler() {
+    assert_eq!(
+        shipped_preset_upscaler("photo").as_deref(),
+        Some(BEST_UPSCALER)
+    );
+}
+
+#[test]
+fn shipped_catalog_picks_best_illustration_upscaler() {
+    assert_eq!(
+        shipped_preset_upscaler("illustration").as_deref(),
+        Some("esrgan_hfa2k_x4")
+    );
+}
 
 struct Harness {
     directory: tempfile::TempDir,
@@ -124,7 +188,7 @@ impl Harness {
     }
 
     fn plan(&self) -> AutopilotPlan {
-        current_plan(&self.state).unwrap().0.unwrap()
+        current_plan(&self.state).unwrap().plan.unwrap()
     }
 
     /// Asks for a check and returns the request the engine received.
@@ -176,6 +240,550 @@ fn jpeg(level: &str) -> Value {
 
 fn args(plan: &AutopilotPlan, key: &str) -> Value {
     plan.reason.args.get(key).cloned().unwrap_or(Value::Null)
+}
+
+fn explainer(plan: &Value, element: &str) -> Value {
+    plan["explain"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["element"] == element))
+        .unwrap_or_else(|| panic!("no explanation for {element}: {plan}"))
+        .clone()
+}
+
+#[test]
+fn apx_contract_c36_table_reports_the_winning_cell_pin_places_and_h2_time() {
+    let harness = Harness::new();
+    harness.install(NAFNET);
+    harness.settings(|s| {
+        s.preset_pins.insert("fix/noise/best".into(), NAFNET.into());
+    });
+    harness.checked(json!({
+        "noise": {"severity": 0.9, "level": "strong", "sure": true, "evidence": {"crops_over": 1}},
+        "jpeg": found("clear", true)
+    }));
+    let plan = serde_json::to_value(harness.plan()).unwrap();
+    let fix = explainer(&plan, "fix:noise");
+    assert_eq!(fix["action"], "set");
+    assert_eq!(fix["chosen"], NAFNET);
+    let because = fix["because"].as_array().unwrap();
+    let args = |code: &str| &because.iter().find(|why| why["code"] == code).unwrap()["args"];
+    assert_eq!(args("pinned")["slot"], "fix/noise/best");
+    assert_eq!(args("found")["places"], 1);
+    assert_eq!(args("found")["of"], 1);
+    let cell = table()
+        .cell("best", 4, "noise/nafnet_sidd_width64/1", "strong", "clear")
+        .unwrap();
+    assert_eq!(args("helped")["count"], cell.count);
+    assert_eq!(
+        args("helped")["helped_count"],
+        (cell.chance_helps * f64::from(cell.count)).round() as u32
+    );
+    assert_eq!(args("net")["gain"], cell.gain);
+    assert!(fix["estimate"]["seconds"]
+        .as_f64()
+        .is_some_and(|value| value > 0.0));
+    assert_eq!(explainer(&plan, "fix:jpeg")["action"], "skip");
+}
+
+#[test]
+fn apx_contract_c36_recipe_reports_selected_and_refused_models_and_skipped_steps() {
+    let harness = Harness::new();
+    lock(&harness.state.capabilities).unwrap().devices = vec![DeviceInfo {
+        id: "cpu".into(),
+        device_type: "cpu".into(),
+        total_memory: 4 << 30,
+        ..DeviceInfo::default()
+    }];
+    harness.settings(|s| {
+        s.preset_pins
+            .insert("upscale/photo/best".into(), "hat_s_x4".into());
+    });
+    harness.checked(json!({
+        "content": {"level": "strong", "sure": true, "severity": 0.9, "evidence": {"kind": "photo", "film_grain": true}},
+        "noise": found("clear", true),
+        "upscale": {"level": "clear", "sure": true, "severity": 0.7, "evidence": {"recommended_scale": 2, "reason": "medium", "megapixels": 12.0, "long_side": 4000}},
+        "faces": {"level": "slight", "sure": true, "severity": 0.28, "evidence": {"count": 1, "min_face_px": 500, "needs_restore": false}},
+        "lowlight": found("strong", true)
+    }));
+    let plan = serde_json::to_value(harness.plan()).unwrap();
+    let upscale = explainer(&plan, "upscaler");
+    assert_eq!(upscale["chosen"], "hat_s_x4");
+    let pin = upscale["because"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|why| why["code"] == "pinned")
+        .unwrap();
+    assert_eq!(pin["args"]["slot"], "upscale/photo/best");
+    let heavy = upscale["rejected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "hat_l_x4_imagenet")
+        .unwrap();
+    assert_eq!(
+        heavy["reason"],
+        json!({"code":"too_heavy","args":{"needs_mb":6000,"has_mb":4096,"shared_memory":true}})
+    );
+    assert_eq!(
+        explainer(&plan, "size")["because"][0]["args"]["long_side"],
+        4000
+    );
+    assert_eq!(
+        explainer(&plan, "fix:noise")["because"][0]["code"],
+        "film_grain_kept"
+    );
+    assert_eq!(
+        explainer(&plan, "step:faces")["because"][0]["code"],
+        "faces_sharp"
+    );
+    assert_eq!(
+        explainer(&plan, "step:lowlight")["because"][0]["code"],
+        "engine_lacks"
+    );
+}
+
+#[test]
+fn apx_contract_c36_keeps_the_legacy_hash_and_hashes_the_new_upscaler_choice() {
+    let harness = Harness::new();
+    let catalog = lock(&harness.state.catalog).unwrap().clone();
+    let settings = lock(&harness.state.settings).unwrap().clone();
+    let media = lock(&harness.state.database).unwrap().list_media().unwrap();
+    let features = FEATURES.map(str::to_owned);
+    let inputs = Inputs {
+        table: table(),
+        catalog: &catalog,
+        settings: &settings,
+        capabilities: &CapabilityInfo::default(),
+        features: &features,
+        selected: vec![&media[0]],
+        busy: false,
+    };
+    let mut key = key(123);
+    key.model_sha256 = diagnosis_model(&catalog).unwrap().sha256.clone();
+    let mut book = AutopilotBook::default();
+    for (defects, expected) in [
+        (noise("strong"), "361ccf34877b417fdde324cf56c7de96"),
+        (
+            json!({"upscale": {"severity": 0.9,"sure": true,"level": "strong","evidence": {"recommended_scale": 2, "reason": "medium"}}}),
+            "537ee2a7e51da044d48cdf6f2e7ed458",
+        ),
+    ] {
+        let defects = serde_json::from_value::<BTreeMap<String, Defect>>(defects).unwrap();
+        book.remember(
+            key.clone(),
+            Findings {
+                findings: findings_of(defects),
+                regions: vec![],
+            },
+        );
+        let plan =
+            plan_for_with_model(&inputs, &mut book, Some(&key.identity), None, false).unwrap();
+        assert_eq!(plan.plan_id, expected);
+    }
+}
+
+fn apx_best_quicker_fixture() -> Harness {
+    let harness = Harness::with_features(&[
+        FEATURE,
+        "fix_strength",
+        "stage_params_and_masks",
+        "patch_preview",
+        "image_16bit",
+        crate::target_size::FEATURE,
+    ]);
+    harness.settings(|s| {
+        s.preset_pins
+            .insert("upscale/photo/best".into(), "hat_s_x4".into());
+        s.preset_pins
+            .insert("upscale/photo/quick".into(), QUICK_UPSCALER.into());
+        s.target_size = Some(crate::target_size::TargetSizeSetting {
+            kind: "long_edge".into(),
+            pixels: 12_000,
+            ..Default::default()
+        });
+        s.output_scale = 3;
+        s.output_format = "tif".into();
+        s.output_bit_depth = 16;
+        s.tile_size = 256;
+        s.precision = "fp32".into();
+    });
+    for (id, seconds) in [("hat_s_x4", 2.0), (QUICK_UPSCALER, 0.03)] {
+        harness.install(id);
+        let model = lock(&harness.state.catalog)
+            .unwrap()
+            .models
+            .iter()
+            .find(|m| m.model_id == id)
+            .unwrap()
+            .clone();
+        lock(&harness.state.database)
+            .unwrap()
+            .record_speed(&crate::speeds::Sample {
+                key: crate::speeds::SpeedKey {
+                    model_id: model.model_id,
+                    model_sha256: model.sha256,
+                    device: "cpu".into(),
+                    backend: "cpu".into(),
+                    precision: "fp32".into(),
+                    tile: 256,
+                    halo: model.recommended_halo,
+                    unit: "out_mp".into(),
+                },
+                point: crate::speeds::SpeedPoint {
+                    seconds,
+                    measured_at: crate::speeds::now(),
+                    ..Default::default()
+                },
+                source: crate::speeds::MeasuredSource::Probe,
+            })
+            .unwrap();
+    }
+    harness.checked(json!({"content": {"level": "strong", "sure": true, "severity": 0.9, "evidence": {"kind":"photo"}}}));
+    harness
+}
+
+#[test]
+fn apx_contract_c37_best_offer_is_timed_and_uses_previews_and_undoes_as_one_change() {
+    let harness = apx_best_quicker_fixture();
+    let before = lock(&harness.state.settings).unwrap().clone();
+    let plan = serde_json::to_value(harness.plan()).unwrap();
+    let alternative = &plan["alternatives"][0];
+    assert_eq!(alternative["kind"], "quicker", "{plan}");
+    assert_eq!(alternative["sets_preset"], "quick");
+    assert_eq!(alternative["change"]["upscaler_model_id"], QUICK_UPSCALER);
+    assert_eq!(alternative["main_estimate"]["source"], "probe");
+    assert_eq!(alternative["estimate"]["source"], "probe");
+    let comparison = alternative["saved_seconds"].as_f64().unwrap();
+    assert!(comparison >= 30.0);
+    let id = alternative["plan_id"].as_str().unwrap();
+    assert_ne!(plan["plan_id"], id);
+    let (photo_id, timed_input) = estimate_plan_input(&harness.state, id).unwrap();
+    assert_eq!(photo_id, "photo");
+    assert_eq!(timed_input.model_id, QUICK_UPSCALER);
+    assert_eq!(timed_input.output_scale, before.output_scale);
+    assert_eq!(timed_input.target_size, before.target_size);
+    assert_eq!(timed_input.output_format, before.output_format);
+    assert_eq!(timed_input.output_bit_depth, before.output_bit_depth);
+    assert_eq!(timed_input.device, before.device_id);
+    assert_eq!(timed_input.tile_size, before.tile_size);
+    assert_eq!(timed_input.precision, before.precision);
+    let photo = lock(&harness.state.database)
+        .unwrap()
+        .get_media("photo")
+        .unwrap()
+        .unwrap();
+    let mut preview_input =
+        crate::commands::preview_batch_input(&harness.state, &before, Some(&photo), &before.task)
+            .unwrap();
+    preview_input.media_ids = vec![photo.id.clone()];
+    let ask = || {
+        let mut ask = patch_ask("b", Some(id.into()));
+        ask.input = preview_input.clone();
+        ask
+    };
+    crate::patch_preview::request_checked(&harness.state, ask()).unwrap();
+    let sent = harness.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["data"]["stages"][0]["model_id"], QUICK_UPSCALER);
+    assert_eq!(lock(&harness.state.settings).unwrap().quality, "best");
+    harness.settings(|s| s.tile_size = 128);
+    assert_eq!(json!(harness.plan().plan_id), plan["plan_id"]);
+    assert!(use_checked(&harness.state, id)
+        .unwrap_err()
+        .to_string()
+        .contains(CHANGED));
+    assert!(crate::patch_preview::request_checked(&harness.state, ask())
+        .unwrap_err()
+        .to_string()
+        .contains(CHANGED));
+    harness.settings(|s| s.tile_size = 256);
+    use_checked(&harness.state, id).unwrap();
+    let after = lock(&harness.state.settings).unwrap().clone();
+    assert_eq!(after.quality, "quick");
+    assert_eq!(after.selected_model_id, QUICK_UPSCALER);
+    let mut expected = before.clone();
+    expected.quality = "quick".into();
+    expected.selected_model_id = QUICK_UPSCALER.into();
+    assert_eq!(
+        serde_json::to_value(after).unwrap(),
+        serde_json::to_value(expected).unwrap()
+    );
+    let in_use = serde_json::to_value(harness.plan()).unwrap();
+    assert_eq!(in_use["applied"]["plan_id"], id);
+    assert_eq!(in_use["applied"]["kind"], "quicker");
+    assert!(in_use.get("alternatives").is_none());
+    assert!(use_checked(&harness.state, id)
+        .unwrap_err()
+        .to_string()
+        .contains(CHANGED));
+    undo_checked(&harness.state).unwrap();
+    assert_eq!(
+        serde_json::to_value(&*lock(&harness.state.settings).unwrap()).unwrap(),
+        serde_json::to_value(before).unwrap()
+    );
+}
+
+#[test]
+fn apx_contract_c37_requires_three_inclusive_time_bounds_and_comparable_estimates() {
+    let seconds = |value| crate::estimate::Estimate::rough("upscale", value);
+    let saved = |main, quick| quicker::savings(Some(&seconds(main)), Some(&seconds(quick)));
+    assert_eq!(saved(60.0, 30.0), Some(30.0));
+    assert_eq!(saved(80.0, 40.0), Some(40.0));
+    assert_eq!(saved(80.0, 40.001), None);
+    assert_eq!(saved(59.999, 10.0), None);
+    assert_eq!(saved(60.0, 30.001), None);
+    assert_eq!(saved(80.0, 0.0), None);
+    assert_eq!(saved(80.0, -1.0), None);
+    assert_eq!(saved(80.0, f64::NAN), None);
+    assert_eq!(saved(f64::INFINITY, 30.0), None);
+    assert_eq!(quicker::savings(None, Some(&seconds(30.0))), None);
+    assert_eq!(quicker::savings(Some(&seconds(60.0)), None), None);
+    let mut malformed = seconds(30.0);
+    malformed.high = 29.0;
+    assert_eq!(
+        quicker::savings(Some(&seconds(60.0)), Some(&malformed)),
+        None
+    );
+}
+
+#[test]
+fn apx_contract_c37_withholds_equal_plans_quality_drops_missing_times_and_video() {
+    let harness = apx_best_quicker_fixture();
+    let first = harness.plan();
+    assert_eq!(first.alternatives.len(), 1);
+    harness.settings(|s| {
+        s.preset_pins
+            .insert("upscale/photo/quick".into(), "hat_s_x4".into());
+    });
+    assert!(harness.plan().alternatives.is_empty());
+    harness.settings(|s| {
+        s.preset_pins
+            .insert("upscale/photo/quick".into(), QUICK_UPSCALER.into());
+    });
+    {
+        let mut catalog = lock(&harness.state.catalog).unwrap();
+        let best = catalog
+            .models
+            .iter_mut()
+            .find(|m| m.model_id == "hat_s_x4")
+            .unwrap();
+        best.quality_tier = 4;
+    }
+    let guarded = harness.plan();
+    assert_eq!(guarded.plan_id, first.plan_id);
+    assert!(guarded.alternatives.is_empty());
+    {
+        let mut catalog = lock(&harness.state.catalog).unwrap();
+        let best = catalog
+            .models
+            .iter_mut()
+            .find(|m| m.model_id == "hat_s_x4")
+            .unwrap();
+        best.quality_tier = 3;
+    }
+    assert_eq!(
+        harness.plan().alternatives[0].plan_id,
+        first.alternatives[0].plan_id
+    );
+    {
+        let mut engine = lock(&harness.state.engine).unwrap();
+        engine
+            .as_mut()
+            .unwrap()
+            .features
+            .retain(|feature| feature != crate::target_size::FEATURE);
+    }
+    assert!(harness.plan().alternatives.is_empty());
+    lock(&harness.state.database)
+        .unwrap()
+        .update_media_probe(
+            harness.photo.to_str().unwrap(),
+            "video",
+            4000,
+            3000,
+            24,
+            24.0,
+            1.0,
+            "",
+            "",
+            "",
+            true,
+            "",
+        )
+        .unwrap();
+    harness.settings(|s| {
+        s.task = "video".into();
+        s.video_task = "upscale".into();
+        s.target_size = None;
+        s.output_scale = 4;
+        s.selected_video_model_id = "frame_by_frame".into();
+    });
+    let plan = harness.plan();
+    assert_eq!(plan.check, "checked");
+    assert!(plan.alternatives.is_empty());
+}
+
+#[test]
+fn apx_contract_c37_quick_omits_only_one_measured_optional_fix() {
+    let harness = Harness::new();
+    harness.settings(|s| {
+        s.quality = "quick".into();
+        s.selected_model_id = QUICK_UPSCALER.into();
+    });
+    harness.install(QUICK_UPSCALER);
+    harness.install(FBCNN);
+    harness.install(SCUNET);
+    lock(&harness.state.database)
+        .unwrap()
+        .update_media_probe(
+            harness.photo.to_str().unwrap(),
+            "image",
+            320,
+            240,
+            1,
+            0.0,
+            0.0,
+            "",
+            "",
+            "",
+            true,
+            "",
+        )
+        .unwrap();
+    harness.checked(json!({
+        "content": {"level":"strong", "sure":true, "severity":0.9, "evidence":{"kind":"photo"}},
+        "noise": found("strong", true),
+        "jpeg": found("strong", true)
+    }));
+    let mut local_table = Table::parse(TABLE_JSON).unwrap();
+    local_table.measured = true;
+    for cell in &mut local_table.cells {
+        if cell.quality == "quick"
+            && cell.size == 4
+            && cell.noise == "strong"
+            && cell.jpeg == "strong"
+        {
+            (cell.gain, cell.chance_helps) = if matches!(
+                cell.plan.as_str(),
+                "jpeg/fbcnn_color/0.7" | "noise/scunet_color_real_psnr/0.7"
+            ) {
+                (0.1, local_table.tau)
+            } else {
+                (0.0, 0.0)
+            };
+        }
+    }
+    let catalog = lock(&harness.state.catalog).unwrap().clone();
+    for (id, rate) in [(FBCNN, 960.0), (SCUNET, 240.0), (QUICK_UPSCALER, 0.15)] {
+        let model = catalog
+            .models
+            .iter()
+            .find(|model| model.model_id == id)
+            .unwrap();
+        lock(&harness.state.database)
+            .unwrap()
+            .record_speed(&crate::speeds::Sample {
+                key: crate::speeds::SpeedKey {
+                    model_id: id.into(),
+                    model_sha256: model.sha256.clone(),
+                    device: "cpu".into(),
+                    backend: "cpu".into(),
+                    precision: "fp32".into(),
+                    tile: 256,
+                    halo: model.recommended_halo,
+                    unit: "out_mp".into(),
+                },
+                point: crate::speeds::SpeedPoint {
+                    seconds: rate,
+                    measured_at: crate::speeds::now(),
+                    ..Default::default()
+                },
+                source: crate::speeds::MeasuredSource::Probe,
+            })
+            .unwrap();
+    }
+    let mut settings = lock(&harness.state.settings).unwrap().clone();
+    let media = lock(&harness.state.database).unwrap().list_media().unwrap();
+    let photo = &media[0];
+    assert_eq!((photo.width, photo.height), (320, 240));
+    let features = FEATURES.map(str::to_owned);
+    let identity = identity_on_disk(&harness.photo).unwrap();
+    let capabilities = lock(&harness.state.capabilities).unwrap().clone();
+    let alternative = |table: &Table, settings: &UiSettings| {
+        let inputs = Inputs {
+            table,
+            catalog: &catalog,
+            settings,
+            capabilities: &capabilities,
+            features: &features,
+            selected: vec![photo],
+            busy: false,
+        };
+        let plan = plan_for(
+            &inputs,
+            &mut lock(&harness.state.autopilot).unwrap(),
+            Some(&identity),
+        )
+        .unwrap();
+        let mut proposed = settings.clone();
+        let change = plan.change.as_ref().unwrap_or_else(|| panic!("{plan:?}"));
+        assert_eq!(change.fixes.len(), 2);
+        write_change(&mut proposed, change, &plan.media_id, &plan.plan_id);
+        let estimate = |settings: &UiSettings| {
+            let input = crate::commands::preview_batch_input(
+                &harness.state,
+                settings,
+                Some(photo),
+                &settings.task,
+            )
+            .unwrap();
+            crate::commands::estimate_start_answer(&harness.state, vec![photo.id.clone()], input)
+                .unwrap()
+        };
+        let main = estimate(&proposed).unwrap();
+        quicker::offer(&inputs, &plan, &proposed, &main, estimate)
+    };
+    let quicker = alternative(&local_table, &settings).unwrap();
+    assert_eq!(quicker.sets_preset, None);
+    assert_eq!(quicker.change.fixes.len(), 1);
+    assert_eq!(quicker.change.fixes[0].fix, "noise");
+    assert_eq!(quicker.notes[0].code, "removed_fix");
+    assert_eq!(quicker.notes[0].args["fix"], "jpeg");
+    settings
+        .preset_pins
+        .insert("fix/jpeg/quick".into(), FBCNN.into());
+    assert!(alternative(&local_table, &settings).is_none());
+    settings.preset_pins.clear();
+    let cell = local_table
+        .cells
+        .iter_mut()
+        .find(|cell| {
+            cell.quality == "quick"
+                && cell.size == 4
+                && cell.noise == "strong"
+                && cell.jpeg == "strong"
+                && cell.plan == "jpeg/fbcnn_color/0.7"
+        })
+        .unwrap();
+    cell.gain = 0.1001;
+    assert!(alternative(&local_table, &settings).is_none());
+}
+
+#[test]
+fn apx_contract_older_snapshots_round_trip_without_optional_explanations_or_offers() {
+    let harness = Harness::new();
+    harness.checked(noise("strong"));
+    let plan = harness.plan();
+    use_checked(&harness.state, &plan.plan_id).unwrap();
+    let mut old = serde_json::to_value(harness.plan()).unwrap();
+    old.as_object_mut().unwrap().remove("explain");
+    assert!(old.get("alternatives").is_none());
+    assert!(old["applied"].get("kind").is_none());
+    let decoded: AutopilotPlan = serde_json::from_value(old.clone()).unwrap();
+    assert!(decoded.explain.is_none());
+    assert!(decoded.alternatives.is_empty());
+    assert_eq!(serde_json::to_value(decoded).unwrap(), old);
 }
 
 // --- the table ---------------------------------------------------------------------------
@@ -239,7 +847,7 @@ fn with_suggestions_off_nothing_is_checked_or_shown() {
     let refused = request_checked(&harness.state, "photo").unwrap_err();
     assert!(refused.to_string().contains("Suggestions are off"));
     assert!(harness.sent().is_empty());
-    assert!(current_plan(&harness.state).unwrap().0.is_none());
+    assert!(current_plan(&harness.state).unwrap().plan.is_none());
     assert!(harness
         .state
         .snapshot()
@@ -650,6 +1258,16 @@ fn quick_on_a_large_photo_suggests_no_extra_fix_and_says_what_best_would() {
     assert_eq!(args(&plan, "why"), "time");
     assert_eq!(args(&plan, "best_would"), "noise");
     assert!(plan.change.is_none());
+    let explanation = explainer(&serde_json::to_value(plan).unwrap(), "fix:noise");
+    assert_eq!(explanation["action"], "skip");
+    assert_eq!(explanation["because"][0]["code"], "time");
+    assert_eq!(
+        explanation["because"][0]["args"]["seconds"],
+        explanation["estimate"]["seconds"]
+    );
+    assert!(explanation["estimate"]["seconds"]
+        .as_f64()
+        .is_some_and(|seconds| seconds > 0.0));
 }
 
 #[test]
@@ -756,7 +1374,10 @@ fn settings_that_were_not_measured_get_no_suggestion() {
             }]
         }),
         ("not_photo", |s| s.content = "illustration".into()),
-        ("quality", |s| s.quality = "custom".into()),
+        ("quality", |s| {
+            s.quality = "custom".into();
+            s.selected_model_id.clear();
+        }),
         ("size", |s| s.output_scale = 3),
         ("main_model", |s| {
             s.selected_model_id = "kandinsky_imagesr_2_q8".into()
@@ -787,6 +1408,66 @@ fn a_remembered_checkpoint_file_is_the_main_model_only_while_it_is_picked() {
         ("none", "main_model")
     );
     assert_eq!(plan.reason.args["model_id"], "custom");
+}
+
+#[test]
+fn w10_custom_catalog_upscaler_stays_selected_through_use_and_undo() {
+    let harness = Harness::new();
+    harness.settings(|s| {
+        s.quality = "custom".into();
+        s.selected_model_id = "hat_s_x4".into();
+        s.output_scale = 3;
+        s.target_size = Some(crate::target_size::TargetSizeSetting {
+            kind: "long_edge".into(),
+            pixels: 12_000,
+            ..Default::default()
+        });
+    });
+    harness.checked(json!({
+        "content": {"level": "strong", "severity": 0.9, "sure": true, "evidence": {"kind": "photo"}},
+        "upscale": {"level": "clear", "severity": 0.7, "sure": true, "evidence": {"recommended_scale": 1}},
+        "noise": found("strong", true)
+    }));
+    let plan = harness.plan();
+    assert_eq!(plan.check, "checked");
+    assert_eq!(plan.state, "suggest");
+    let change = plan.change.unwrap();
+    assert_eq!(change.upscaler_model_id, None);
+    assert_eq!(change.output_scale, None);
+    assert!(change.fixes.iter().any(|fix| fix.fix == "noise"));
+    use_checked(&harness.state, &plan.plan_id).unwrap();
+    assert_eq!(harness.plan().state, "matches");
+    for undo in [false, true] {
+        if undo {
+            undo_checked(&harness.state).unwrap();
+        }
+        let settings = lock(&harness.state.settings).unwrap();
+        assert_eq!(settings.quality, "custom");
+        assert_eq!(settings.selected_model_id, "hat_s_x4");
+        assert_eq!(settings.output_scale, 3);
+        assert_eq!(settings.target_size.as_ref().unwrap().pixels, 12_000);
+        assert_eq!(settings.fix_stages.is_empty(), undo);
+    }
+}
+
+#[test]
+fn w10_plain_table_checks_a_catalog_model_and_still_requires_its_measured_baseline() {
+    let harness = Harness::new();
+    harness.settings(|s| s.quality = "custom".into());
+    harness.checked(noise("strong"));
+    let plan = harness.plan();
+    assert_eq!(plan.check, "checked");
+    assert_eq!(plan.state, "suggest");
+    assert_eq!(plan.change.unwrap().upscaler_model_id, None);
+    harness.settings(|s| s.selected_model_id = "hat_s_x4".into());
+    let plan = harness.plan();
+    assert_eq!(plan.check, "checked");
+    assert_eq!(plan.reason.code, "upscaler_not_measured");
+    harness.settings(|s| s.selected_model_id = "__custom__".into());
+    let plan = harness.plan();
+    assert_eq!(plan.check, "not_offered");
+    assert_eq!(plan.reason.code, "main_model");
+    assert_eq!(args(&plan, "model_id"), "custom");
 }
 
 #[test]
@@ -969,7 +1650,7 @@ fn use_refuses_when_the_settings_moved_after_the_plan_was_computed() {
     let harness = Harness::new();
     harness.checked(noise("strong"));
     let plan = harness.plan();
-    let (_, revision) = current_plan(&harness.state).unwrap();
+    let CurrentPlan { revision, .. } = current_plan(&harness.state).unwrap();
     harness.settings(|settings| settings.output_scale = 2);
     assert_ne!(
         settings_revision(&lock(&harness.state.settings).unwrap()),
@@ -1105,20 +1786,18 @@ fn use_ticks_the_fix_at_its_place_in_the_default_order() {
         },
     );
     let order: Vec<&str> = stages.iter().map(|stage| stage.fix.as_str()).collect();
-    assert_eq!(order, ["blur", "jpeg", "colour"]);
+    assert_eq!(order, ["jpeg", "blur", "colour"]);
 }
 
+/// EQ H-5: settings change while a job runs; the job keeps the request it was queued with.
 #[test]
-fn undo_is_refused_while_a_job_runs() {
+fn undo_works_while_a_job_runs() {
     let harness = Harness::new();
     harness.checked(noise("strong"));
     use_checked(&harness.state, &harness.plan().plan_id).unwrap();
     running_job(&harness, "mps");
-    assert!(undo_checked(&harness.state)
-        .unwrap_err()
-        .to_string()
-        .contains("Finish or cancel"));
-    assert_eq!(lock(&harness.state.settings).unwrap().fix_stages.len(), 1);
+    undo_checked(&harness.state).unwrap();
+    assert!(lock(&harness.state.settings).unwrap().fix_stages.is_empty());
 }
 
 // --- the preview's slot b ------------------------------------------------------------------
@@ -1152,6 +1831,7 @@ fn patch_ask(slot: &str, alternative: Option<String>) -> crate::patch_preview::P
         input: patch_input(),
         replace: None,
         alternative,
+        alternative_offers: None,
         stage_limit: None,
         force: true,
     }
@@ -1248,7 +1928,7 @@ fn full_recipe_picks_content_upscale_scale_faces_and_protects_film_grain_with_un
     // 1. Small film scan with moderate film grain + blur + 2 small faces:
     //    - switches Content -> `film`
     //    - switches Size -> `2x` (from default 4x)
-    //    - ticks `blur` and `faces` (0.7 strength)
+    //    - ticks `faces` and leaves blur alone in the presence of noise
     //    - protects `film_grain` (does NOT tick digital `noise` removal for `clear` grain!)
     harness.checked(json!({
         "noise": {"severity": 0.55, "level": "clear", "sure": true, "evidence": {"iso": null, "crops_over": 7}},
@@ -1267,9 +1947,7 @@ fn full_recipe_picks_content_upscale_scale_faces_and_protects_film_grain_with_un
     let change = plan.change.clone().unwrap();
     assert_eq!(change.content.as_deref(), Some("film"));
     assert_eq!(change.output_scale, Some(2));
-    assert_eq!(change.fixes.len(), 1);
-    assert_eq!(change.fixes[0].fix, "blur");
-    assert!(!change.fixes.iter().any(|f| f.fix == "noise"));
+    assert!(change.fixes.is_empty());
     assert!(plan.notes.iter().any(|n| n.code == "film_grain_kept"));
     assert!(change.steps.iter().any(|s| s.step == "faces"));
 
@@ -1279,8 +1957,7 @@ fn full_recipe_picks_content_upscale_scale_faces_and_protects_film_grain_with_un
         assert_eq!(settings.content, "film");
         assert_eq!(settings.output_scale, 2);
         assert_eq!(settings.task, "upscale");
-        assert_eq!(settings.fix_stages.len(), 1);
-        assert_eq!(settings.fix_stages[0].fix, "blur");
+        assert!(settings.fix_stages.is_empty());
         assert!(settings.step_stages.iter().any(|s| s.step == "faces"));
     }
     assert_eq!(harness.plan().state, "matches");
@@ -1312,6 +1989,13 @@ fn high_res_photo_recommends_same_size_and_switches_task_to_denoise_with_undo() 
 
     let plan = harness.plan();
     assert_eq!(plan.state, "suggest");
+    let view = serde_json::to_value(&plan).unwrap();
+    assert_eq!(explainer(&view, "upscaler")["action"], "remove");
+    assert_eq!(
+        explainer(&view, "size")["because"][0]["args"]["reason"],
+        "high_res"
+    );
+    assert!(plan.alternatives.is_empty());
     let change = plan.change.clone().unwrap();
     assert_eq!(change.output_scale, Some(1));
     assert_eq!(change.fixes.len(), 1);
@@ -1529,6 +2213,7 @@ fn applying_suggestion_preserves_custom_step_parameters_and_undoes_cleanly() {
         "stage_params_and_masks",
         "image_multi_fix",
         "image_lowlight",
+        "image_sharpen",
         "image_text",
     ]);
     let mut ll_params = serde_json::Map::new();
@@ -1682,4 +2367,85 @@ fn autopilot_never_suggests_models_requiring_terms_acceptance() {
             "{change:?}"
         );
     }
+}
+
+#[test]
+fn autopilot_never_suggests_coming_soon_models() {
+    let harness = Harness::with_features(&[
+        FEATURE,
+        "fix_strength",
+        "stage_params_and_masks",
+        "image_multi_fix",
+        "image_faces",
+        "image_lowlight",
+    ]);
+    {
+        let mut catalog = lock(&harness.state.catalog).unwrap();
+        // Keep only coming-soon models (plus give them fake automated_download_allowed /
+        // preset_eligible / installed flags to verify availability == "coming_soon" alone blocks them).
+        catalog.models.retain(|m| m.is_coming_soon());
+        for model in &mut catalog.models {
+            model.installed = true;
+            model.automated_download_allowed = true;
+            model.preset_eligible = true;
+        }
+    }
+    harness.settings(|s| {
+        s.task = "upscale".into();
+        s.output_scale = 4;
+    });
+    harness.checked(json!({
+        "noise": {"severity": 0.80, "level": "strong", "sure": true, "evidence": {"iso": 3200, "crops_over": 8}},
+        "jpeg": {"severity": 0.75, "level": "strong", "sure": true, "evidence": {"blockiness": 2.4}},
+        "blur": {"severity": 0.75, "level": "strong", "sure": true, "evidence": {"kind": "defocus", "sharp_crops": 0, "blurred_crops": 8}},
+        "halos": {"severity": 0.0, "level": "none", "sure": true, "evidence": {}},
+        "lowlight": {"severity": 0.85, "level": "strong", "sure": true, "evidence": {"median_luma": 25.0, "dark_share": 0.7}},
+        "text": {"severity": 0.0, "level": "none", "sure": true, "evidence": {}},
+        "faces": {"severity": 0.85, "level": "strong", "sure": true, "evidence": {"count": 2, "needs_restore": true}},
+        "upscale": {"severity": 0.80, "level": "strong", "sure": true, "evidence": {"recommended_scale": 4, "reason": "small", "already_upscaled": false}},
+        "content": {"severity": 0.80, "level": "strong", "sure": true, "evidence": {"kind": "photo", "subkind": "photo", "monochrome": false, "tone": "colour", "film_grain": false, "media": "image"}}
+    }));
+
+    let plan = harness.plan();
+    if let Some(change) = plan.change {
+        assert_eq!(change.upscaler_model_id, None, "{change:?}");
+        assert!(change.fixes.is_empty(), "{change:?}");
+        assert!(
+            !change
+                .steps
+                .iter()
+                .any(|s| s.step == "faces" || s.step == "lowlight"),
+            "{change:?}"
+        );
+    }
+}
+
+#[test]
+fn quicker_use_updates_settings_while_a_job_runs() {
+    let harness = apx_best_quicker_fixture();
+    let plan = harness.plan();
+    let id = plan.alternatives[0].plan_id.clone();
+    lock(&harness.state.runtime).unwrap().active_job_id = "job-running".into();
+    let busy = current_plan(&harness.state).unwrap().plan.unwrap();
+    assert_eq!(busy.reason.code, "busy");
+    use_checked(&harness.state, &id).unwrap();
+    assert_eq!(lock(&harness.state.settings).unwrap().quality, "quick");
+}
+
+#[test]
+fn vosr_keeps_the_upscaler_and_pairs_it_with_a_noise_fix() {
+    let harness = Harness::new();
+    harness.settings(|s| {
+        s.quality = "custom".into();
+        s.selected_model_id = crate::catalog::VOSR_MODEL_ID.into();
+        s.output_scale = 4;
+    });
+    harness.checked(noise("strong"));
+    let plan = harness.plan();
+    assert_eq!(plan.check, "checked");
+    assert_eq!(plan.state, "suggest");
+    let change = plan.change.unwrap();
+    assert!(change.fixes.iter().any(|fix| fix.fix == "noise"));
+    assert_eq!(change.upscaler_model_id, None);
+    assert_eq!(change.output_scale, None);
 }

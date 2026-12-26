@@ -141,7 +141,7 @@ test.describe('downloads', () => {
       'title',
       /28 MB download/,
     );
-    await page.getByRole('button', { name: 'Download 28 MB, then upscale' }).click();
+    await page.getByRole('button', { name: 'Download 28 MB, then upscale all 2' }).click();
     await expect(page.locator('.status-copy strong')).toContainText('Downloading MI-GAN');
     expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
     await progressDownload(page, 'migan', 60);
@@ -243,7 +243,7 @@ test.describe('downloads', () => {
     await expect(page.locator('.status-copy strong')).toContainText('Downloading 3 models');
     await expect(page.getByRole('progressbar')).toHaveCount(1);
 
-    await progressDownload(page, 'nafnet_reds_deblur', 80);
+    await progressDownload(page, 'nafnet_gopro_deblur', 80);
     await progressDownload(page, 'denoise_realplksr_1x', 12);
     await progressDownload(page, 'localsr_quick_x4_v1', 33);
 
@@ -251,7 +251,7 @@ test.describe('downloads', () => {
     const before = Number(await bar.getAttribute('aria-valuenow'));
     expect(before).toBeGreaterThan(0);
 
-    await finishDownload(page, 'nafnet_reds_deblur');
+    await finishDownload(page, 'nafnet_gopro_deblur');
     const after = Number(await bar.getAttribute('aria-valuenow'));
     expect(after).toBeGreaterThanOrEqual(before);
     await expect(page.locator('.status-copy strong')).toContainText('Downloading 3 models');
@@ -274,6 +274,26 @@ test.describe('downloads', () => {
     await expect(retry).toBeVisible();
     await expect(retry).toBeEnabled();
     await expect(page.locator('.foot-cost')).toHaveCount(0);
+  });
+
+  test('a failed library download reads as one plain inline message with Copy details', async ({
+    page,
+  }) => {
+    await openApp(page, { ...ready, installed: [], concurrentDownloads: true });
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Upscale photos/ }).click();
+    await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+    await library.getByRole('button', { name: /^Download / }).click();
+    await failDownload(page, 'hat_s_x4', 'Error: checksum mismatch');
+
+    const message = library
+      .getByRole('alert')
+      .filter({ has: page.getByRole('button', { name: 'Copy details' }) });
+    await expect(message).toHaveCount(1);
+    await expect(message).toContainText('checksum mismatch');
+    await expect(message).not.toContainText('Error:');
+    await expect(library.locator('.download-error')).toHaveCount(0);
   });
 
   test('the upscaler can be changed while Start waits for a download, and the job uses it', async ({
@@ -376,11 +396,11 @@ test.describe('downloads', () => {
     await library.getByRole('button', { name: 'Close model library' }).click();
 
     const bar = page.locator('.status-bar');
-    const buttons = bar.locator('.status-actions button');
+    const buttons = bar.locator('.status-actions > button, .status-actions > .more-menu > button');
     await expect(bar.getByRole('button', { name: 'Cancel download' })).toBeVisible();
-    await expect(buttons.getByText('Only this one')).toBeVisible();
-    await expect(bar.getByRole('button', { name: 'Reveal' })).toBeVisible();
-    await expect(bar.getByRole('button', { name: 'Use as input' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: 'Upscale this one' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: /^Show in / })).toBeVisible();
+    await expect(bar.getByRole('button', { name: 'More actions' })).toBeVisible();
 
     const barBox = await box(bar);
     const text = await box(bar.locator('.status-copy'));
@@ -426,4 +446,44 @@ test.describe('downloads', () => {
       ).toBeGreaterThanOrEqual(4.5);
     });
   }
+
+  test('engine download with both hosts down', async ({ page }) => {
+    const portableUrl = 'https://localsr.com/download/#portable';
+    await openApp(page, {
+      ...ready,
+      unreachableHosts: {
+        hosts: ['localsr.com', 'github.com'],
+        portableUrl,
+      },
+    });
+
+    const card = page.locator('.engine-recommendation-card');
+    await expect(card).toBeVisible();
+    await card.getByRole('button', { name: 'Download' }).click();
+
+    await expect(card).toContainText('Could not reach localsr.com or github.com.');
+    await expect(card).toContainText(
+      'Check your connection, or a firewall or antivirus that blocks them.',
+    );
+    const tryAgain = card.getByRole('button', { name: 'Try again' });
+    const portable = card.getByRole('button', { name: 'Portable download' });
+    const notNow = card.getByRole('button', { name: 'Not now' });
+    await expect(tryAgain).toBeVisible();
+    await expect(portable).toBeVisible();
+    await expect(portable).toHaveAttribute(
+      'title',
+      'Opens the download page for the portable copy, which has its engine inside.',
+    );
+    await expect(notNow).toBeVisible();
+
+    await tryAgain.click();
+    await expect.poll(async () => (await hostCalls(page, 'install_engine')).length).toBe(2);
+
+    await portable.click();
+    await expect.poll(async () => (await hostCalls(page, 'open_download_page')).length).toBe(1);
+    expect((await hostCalls(page, 'open_download_page'))[0].args).toEqual({ url: portableUrl });
+
+    await notNow.click();
+    await expect(card).toHaveCount(0);
+  });
 });

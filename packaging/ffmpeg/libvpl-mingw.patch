@@ -1,0 +1,38 @@
+From 412c5cffe3022d5ebb8a955c3b30afe7bd2e3929 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Martin=20Storsj=C3=B6?= <martin@martin.st>
+Date: Tue, 1 Sep 2026 10:33:56 +0300
+Subject: [PATCH] Restrict wcscpy_s and wcscat_s defines to MSVC
+
+These wcscpy_s and wcscat_s fallback defines seem to be inteded for
+older versions of MSVC. When building in mingw mode, _MSC_VER isn't
+defined at all.
+
+Previously this led to these defines being used, which was harmless
+at time time.
+
+After mingw-w64 commit 9dff64a5101937c377575a5de7b446ef32f6b206
+in mingw-w64, these fallback defines break using mingw-w64 headers;
+the expansion of wcscpy_s into two separate statements breaks use of
+wcscpy_s function in an expression context.
+
+Avoid this issue by simply limiting the fallback wcscpy_s and
+wcscat_s defines to older MSVC versions, which seems to be the
+original intent, avoiding defining them on mingw targets, that don't
+need them.
+---
+ libvpl/src/windows/mfx_dispatcher_defs.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/libvpl/src/windows/mfx_dispatcher_defs.h b/libvpl/src/windows/mfx_dispatcher_defs.h
+index 38fd2217..a23f1cee 100644
+--- a/libvpl/src/windows/mfx_dispatcher_defs.h
++++ b/libvpl/src/windows/mfx_dispatcher_defs.h
+@@ -17,7 +17,7 @@
+ #define MAX_PLUGIN_PATH 4096
+ #define MAX_PLUGIN_NAME 4096
+ 
+-#if _MSC_VER < 1400
++#if defined(_MSC_VER) && _MSC_VER < 1400
+     #define wcscpy_s(to, to_size, from) \
+         (void)(to_size);                \
+         wcscpy(to, from)

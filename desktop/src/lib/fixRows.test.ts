@@ -79,9 +79,9 @@ describe('Remove objects rows', () => {
     expect(found.map((row) => row.id)).toEqual([
       'remove',
       'repair',
-      'blur',
       'jpeg',
       'noise',
+      'blur',
       'colour',
     ]);
     const remove = found[0];
@@ -112,9 +112,9 @@ describe('Remove objects rows', () => {
   it('the value title says what a click does, and counts the queue', () => {
     const facts = { marks: 0, marked: 0, photos: 1, open: true };
     expect(areasTitle(facts)).toBe('Paint over what should go');
-    expect(areasTitle({ ...facts, marks: 3 })).toBe('3 areas on this photo. Click to change them.');
+    expect(areasTitle({ ...facts, marks: 3 })).toBe('3 areas on this photo. Click to change.');
     expect(areasTitle({ ...facts, marks: 3, marked: 2, photos: 4 })).toBe(
-      '3 areas on this photo. Click to change them. 2 of 4 photos have areas.',
+      '3 areas on this photo. Click to change. 2 of 4 photos have areas.',
     );
     expect(areasTitle({ ...facts, marked: 1, photos: 4 })).toBe(
       'Paint over what should go. 1 of 4 photos has areas.',
@@ -160,19 +160,20 @@ describe('Remove objects rows', () => {
 describe('fixRows', () => {
   it('returns photo rows in engine order with expected labels and no hidden link', () => {
     const rows = fixRows('image', []);
-    expect(rows.map((row) => row.id)).toEqual(['blur', 'jpeg', 'noise', 'colour']);
-    expect(rows.map((row) => row.label)).toEqual(['Blur', 'JPEG artifacts', 'Noise', 'Colour']);
+    expect(rows.map((row) => row.id)).toEqual(['jpeg', 'noise', 'blur', 'colour']);
+    expect(rows.map((row) => row.label)).toEqual(['JPEG artifacts', 'Noise', 'Blur', 'Colour']);
     expect(rows.every((row) => row.tag === '')).toBe(true);
     expect(fixRowOrder()).toEqual([
       'stabilise',
+      'raw_denoise',
       'remove',
       'repair',
       'dereflect',
       'lowlight',
       'temporal_denoise',
-      'blur',
       'jpeg',
       'noise',
+      'blur',
       'colour',
       'deflicker',
       'audio_denoise',
@@ -233,17 +234,17 @@ describe('fixRows', () => {
   it('returns video rows with Compression, De-flicker (Labs) and Audio noise last', () => {
     const rows = fixRows('video', []);
     expect(rows.map((row) => row.id)).toEqual([
-      'blur',
       'jpeg',
       'noise',
+      'blur',
       'colour',
       'deflicker',
       'audio_denoise',
     ]);
     expect(rows.map((row) => row.label)).toEqual([
-      'Blur',
       'Compression',
       'Noise',
+      'Blur',
       'Colour',
       'De-flicker',
       'Audio noise',
@@ -279,16 +280,16 @@ describe('fixRows', () => {
     );
     const collapsed = splitFixRows(twoAdded, () => false, false);
     expect(collapsed.hiddenCount).toBe(2);
-    expect(collapsed.shown.map((row) => row.id)).toEqual(['blur', 'jpeg', 'noise']);
+    expect(collapsed.shown.map((row) => row.id)).toEqual(['jpeg', 'noise', 'blur']);
 
     const oneTicked = splitFixRows(twoAdded, (row) => row.id === 'dust', false);
     expect(oneTicked.hiddenCount).toBe(0);
     expect(oneTicked.shown.map((row) => row.id)).toEqual([
       'dust',
       'scratches',
-      'blur',
       'jpeg',
       'noise',
+      'blur',
     ]);
 
     const expanded = splitFixRows(twoAdded, () => false, true);
@@ -296,9 +297,9 @@ describe('fixRows', () => {
     expect(expanded.shown.map((row) => row.id)).toEqual([
       'dust',
       'scratches',
-      'blur',
       'jpeg',
       'noise',
+      'blur',
     ]);
   });
 
@@ -372,7 +373,7 @@ describe('fixRows', () => {
         [model],
         emptyDownloads,
       ),
-    ).toBe('Needs your file');
+    ).toBe('Needs your model file');
 
     expect(
       fixRowValue(
@@ -507,7 +508,7 @@ describe('fixRows', () => {
             none,
             true,
           ),
-        ).toBe('Needs your file');
+        ).toBe('Needs your model file');
         expect(
           fixRowValue(
             row,
@@ -539,13 +540,13 @@ describe('fixRows', () => {
 describe('fixRows, stabilise', () => {
   const features = ['video_stabilise'];
 
-  it('is the first video row, a common Labs step_stage row with the Smoothing choice', () => {
+  it('is the first video row, a common step_stage row with the Smoothing choice and no Labs tag', () => {
     const rows = fixRows('video', features);
     expect(rows.map((row) => row.id)).toEqual([
       'stabilise',
-      'blur',
       'jpeg',
       'noise',
+      'blur',
       'colour',
       'deflicker',
       'audio_denoise',
@@ -554,7 +555,7 @@ describe('fixRows, stabilise', () => {
     expect(row).toMatchObject({
       label: 'Stabilise',
       source: 'step_stage',
-      tag: 'Labs',
+      tag: '',
       common: true,
     });
     expect(row.choice).toMatchObject({
@@ -602,7 +603,7 @@ describe('fixRows, Dust & scratches', () => {
 
   it('is the first photo row, a common step_stage row that paints', () => {
     const rows = fixRows('image', features);
-    expect(rows.map((row) => row.id)).toEqual(['repair', 'blur', 'jpeg', 'noise', 'colour']);
+    expect(rows.map((row) => row.id)).toEqual(['repair', 'jpeg', 'noise', 'blur', 'colour']);
     expect(rows[0]).toMatchObject({
       id: 'repair',
       label: 'Dust & scratches',
@@ -638,14 +639,18 @@ describe('fixRows, Dust & scratches', () => {
   });
 
   it('values and titles count the marks of the open photo and of the queue', () => {
-    expect([marksValue(0), marksValue(1), marksValue(3)]).toEqual(['Paint…', '1 mark', '3 marks']);
+    expect([marksValue(0), marksValue(1), marksValue(3)]).toEqual([
+      'Nothing to fix',
+      '1 mark',
+      '3 marks',
+    ]);
     const facts = { marks: 0, marked: 0, photos: 1, open: true };
     expect(marksTitle(facts)).toBe('Paint over the marks on this photo');
     expect(marksTitle({ ...facts, marks: 3, marked: 1 })).toBe(
-      '3 marks on this photo. Click to change them.',
+      '3 marks on this photo. Click to change.',
     );
     expect(marksTitle({ ...facts, marks: 3, marked: 5, photos: 30 })).toBe(
-      '3 marks on this photo. Click to change them. 5 of 30 photos have marks.',
+      '3 marks on this photo. Click to change. 5 of 30 photos have marks.',
     );
     expect(marksTitle({ ...facts, marked: 1, photos: 3 })).toBe(
       'Paint over the marks on this photo. 1 of 3 photos has marks.',
@@ -663,9 +668,9 @@ describe('fixRows, low light', () => {
     expect(rows.map((row) => row.id)).toEqual([
       'repair',
       'lowlight',
-      'blur',
       'jpeg',
       'noise',
+      'blur',
       'colour',
     ]);
     expect(rows[1]).toMatchObject({
@@ -779,20 +784,52 @@ describe('fixRows, low light', () => {
     expect(lowLightDevice(undefined, [cpu])).toBeUndefined();
   });
 
-  it('a CPU route needs about 10 GB of system memory; a GPU the catalog need', () => {
-    expect(LOWLIGHT_CPU_MEMORY / 1e9).toBeCloseTo(9.78, 2);
-    // A 6 GiB DirectML card on a PC with 16 GiB runs it on the CPU; an 8 GiB PC cannot.
+  it('a CPU route needs about 8 GB of system memory; CUDA/ROCm 6 GB runs lighter; 8 GB Mac stays too heavy', () => {
+    expect(LOWLIGHT_CPU_MEMORY).toBe(8 * 1024 ** 3);
+    // A 6 GiB DirectML card on a PC with 16 GiB runs it on the CPU; an 8 GiB PC can run lighter analysis.
     const directml = unit('directml:1', 'directml', 6);
     expect(lowLightFits(model, lowLightDevice(directml, [directml, unit('cpu', 'cpu', 16)]))).toBe(
       true,
     );
     expect(lowLightFits(model, lowLightDevice(directml, [directml, unit('cpu', 'cpu', 8)]))).toBe(
-      false,
+      true,
     );
-    expect(lowLightFits(model, unit('cpu', 'cpu', 8))).toBe(false);
+    expect(lowLightFits(model, unit('cpu', 'cpu', 8))).toBe(true);
     expect(lowLightFits(model, unit('cpu', 'cpu', 10))).toBe(true);
-    // A GPU of 6 GiB, the same card through CUDA, cannot.
-    expect(lowLightFits(model, unit('cuda:0', 'cuda', 6))).toBe(false);
+    // Busy 16 GiB CPU host with only 3 GiB free cannot run Low light right now.
+    expect(lowLightFit(model, { ...unit('cpu', 'cpu', 16), free_memory: 3 * 1024 ** 3 })).toBe(
+      'too_heavy',
+    );
+    // Discrete CUDA and ROCm 6 GiB cards run Low light (lighter analysis); 4 GiB does not.
+    expect(lowLightFit(model, unit('cuda:0', 'cuda', 6))).toBe('runs');
+    expect(lowLightFit(model, unit('cuda:0', 'rocm', 6))).toBe('runs');
+    expect(lowLightFit(model, unit('cuda:0', 'cuda', 4))).toBe('too_heavy');
+    // Exact boundary on discrete CUDA: 5 GiB (4.5 GiB / 0.90) runs; 1 byte below is too heavy.
+    const exactFloor = 5 * 1024 ** 3;
+    expect(
+      lowLightFit(model, {
+        ...unit('cuda:0', 'cuda', 5),
+        total_memory: exactFloor,
+        free_memory: exactFloor,
+      }),
+    ).toBe('runs');
+    expect(
+      lowLightFit(model, {
+        ...unit('cuda:0', 'cuda', 5),
+        total_memory: exactFloor - 1,
+        free_memory: exactFloor - 1,
+      }),
+    ).toBe('too_heavy');
+    // Busy 6 GiB CUDA card with only 3 GiB free is blocked.
+    expect(lowLightFit(model, { ...unit('cuda:0', 'cuda', 6), free_memory: 3 * 1024 ** 3 })).toBe(
+      'too_heavy',
+    );
+    // 8 GB Mac (~5.33 GiB Metal working set) stays too heavy (vram_estimate_mb = 7450 preserved).
+    expect(lowLightFit(model, unit('mps', 'mps', 5.33))).toBe('too_heavy');
+    expect(lowLightFit(model, unit('mps', 'mps', 11.84))).toBe('runs');
+    // XPU stays on its own tested GPU rule (7450 MiB).
+    expect(lowLightFit(model, unit('xpu:0', 'xpu', 6))).toBe('too_heavy');
+    expect(lowLightFit(model, unit('xpu:0', 'xpu', 8))).toBe('runs');
     // Never heavy: 7.8 GB of 10 GiB is more than two thirds, and it runs.
     expect(lowLightFit(model, unit('cuda:0', 'cuda', 10))).toBe('runs');
     expect(lowLightFit(model, unit('cpu', 'cpu', 0))).toBe('unknown');
@@ -810,22 +847,112 @@ describe('fixRows, low light', () => {
     // On a DirectML card it is the CPU's fit.
     const directml = unit('directml:1', 'directml', 6);
     expect(shownFit(model, directml, [directml, cpu])).toBe('runs');
-    expect(shownFit(model, directml, [directml, unit('cpu', 'cpu', 8)])).toBe('too_heavy');
+    expect(shownFit(model, directml, [directml, unit('cpu', 'cpu', 8)])).toBe('runs');
   });
 
-  it('says what it needs: 16 GB on a Mac, graphics memory on a GPU, memory on the CPU', () => {
+  it('says what it needs: 16 GB on a Mac, 6 GB on CUDA/ROCm, catalog need on XPU, memory on CPU', () => {
     expect(lowLightNeed(model, unit('mps', 'mps', 5.3))).toEqual({
       where: 'this Mac',
       need: '16 GB of memory',
     });
     expect(lowLightNeed(model, unit('cuda:0', 'cuda', 4))).toEqual({
       where: 'this device',
+      need: '6 GB of graphics memory',
+    });
+    expect(lowLightNeed(model, unit('cuda:0', 'rocm', 4))).toEqual({
+      where: 'this device',
+      need: '6 GB of graphics memory',
+    });
+    expect(lowLightNeed(model, unit('xpu:0', 'xpu', 6))).toEqual({
+      where: 'this device',
       need: 'about 7.8 GB of graphics memory',
     });
     expect(lowLightNeed(model, unit('cpu', 'cpu', 8))).toEqual({
       where: 'this device',
-      need: 'about 10 GB of memory',
+      need: 'about 8 GB of memory',
     });
+  });
+
+  it('names free memory when the memory is installed but not free', () => {
+    const busy = (id: string, type: string, gib: number, freeGib: number): DeviceInfo => ({
+      ...unit(id, type, gib),
+      free_memory: freeGib * 1024 ** 3,
+    });
+    expect(lowLightFit(model, busy('mps', 'mps', 32, 3))).toBe('too_heavy');
+    expect(lowLightNeed(model, busy('mps', 'mps', 32, 3))).toEqual({
+      where: 'this Mac',
+      need: 'about 4.5 GB of free memory',
+    });
+    expect(lowLightNeed(model, busy('cuda:0', 'cuda', 12, 3))).toEqual({
+      where: 'this device',
+      need: 'about 5 GB of free graphics memory',
+    });
+    expect(lowLightNeed(model, busy('cpu', 'cpu', 16, 2))).toEqual({
+      where: 'this device',
+      need: 'about 4 GB of free memory',
+    });
+  });
+
+  it('agrees with core/lowlight.py on thresholds, lighter analysis, blocked copy, and Fix row gating', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const {
+      LOWLIGHT_CPU_PEAK_BYTES,
+      LOWLIGHT_DISCRETE_GPU_MEMORY,
+      LOWLIGHT_FULL_ANALYSIS_BUDGET,
+      LOWLIGHT_LIGHT_GPU_BYTES,
+      LOWLIGHT_LIGHTER_DETAIL,
+      LOWLIGHT_LIGHTER_LABEL,
+      fixRowBlockedReason,
+      fixRowFits,
+      lowLightBlockedReason,
+      lowLightUsesLighterAnalysis,
+    } = await import('./fixRows');
+
+    const py = fs.readFileSync(
+      path.resolve(__dirname, '../../../src/localsr/core/lowlight.py'),
+      'utf-8',
+    );
+    expect(py).toContain('FULL_ANALYSIS_BUDGET = 7 * 10**9');
+    expect(py).toContain('LIGHT_ANALYSIS_GPU_BYTES = int(4.5 * 1024**3)');
+    expect(py).toContain('CPU_LIGHT_PEAK_BYTES = 4 * 1024**3');
+    expect(LOWLIGHT_FULL_ANALYSIS_BUDGET).toBe(7e9);
+    expect(LOWLIGHT_LIGHT_GPU_BYTES).toBe(4.5 * 1024 ** 3);
+    expect(LOWLIGHT_DISCRETE_GPU_MEMORY).toBe(5 * 1024 ** 3);
+    expect(LOWLIGHT_CPU_PEAK_BYTES).toBe(4 * 1024 ** 3);
+
+    // Lighter analysis applies on 6 GB CUDA/ROCm and 12 GB CPU, full analysis on 8 GB CUDA and 16 GB Mac/CPU.
+    expect(lowLightUsesLighterAnalysis(unit('cuda:0', 'cuda', 6))).toBe(true);
+    expect(lowLightUsesLighterAnalysis(unit('cuda:0', 'rocm', 6))).toBe(true);
+    expect(lowLightUsesLighterAnalysis(unit('cuda:0', 'cuda', 8))).toBe(false);
+    expect(lowLightUsesLighterAnalysis(unit('mps', 'mps', 11.84))).toBe(false);
+    expect(lowLightUsesLighterAnalysis(unit('cpu', 'cpu', 12))).toBe(true);
+    expect(lowLightUsesLighterAnalysis(unit('cpu', 'cpu', 16))).toBe(false);
+    expect(LOWLIGHT_LIGHTER_LABEL).toBe('Low light · lighter analysis');
+    expect(LOWLIGHT_LIGHTER_DETAIL).toBe(
+      'Checks a smaller copy and applies the result at full size.',
+    );
+
+    // Exact refusal copy from SPEC §10.
+    expect(lowLightBlockedReason(unit('cpu', 'cpu', 8))).toBe(
+      'Low light needs more RAM. Continue without Low light.',
+    );
+    expect(lowLightBlockedReason(unit('mps', 'mps', 5.33))).toBe(
+      'Low light needs 16 GB of memory on this Mac. Continue without Low light.',
+    );
+    expect(lowLightBlockedReason(unit('cuda:0', 'cuda', 4))).toBe(
+      'Low light needs more GPU memory. Continue without Low light.',
+    );
+
+    // FBCNN now has a measured 1500 MiB allowance, so both 2 and 3 GB cards fit.
+    const catalog = demoSnapshot().catalog.models;
+    expect(fixRowFits('jpeg', catalog, unit('cuda:0', 'cuda', 1))).toBe(false);
+    expect(fixRowFits('jpeg', catalog, unit('cuda:0', 'cuda', 2))).toBe(true);
+    expect(fixRowFits('jpeg', catalog, unit('cuda:0', 'cuda', 3))).toBe(true);
+    expect(fixRowFits('noise', catalog, unit('cuda:0', 'cuda', 2))).toBe(true);
+    expect(fixRowBlockedReason('jpeg', unit('cuda:0', 'cuda', 1))).toBe(
+      'JPEG artifacts need more GPU memory. Continue without JPEG artifacts.',
+    );
   });
 });
 
@@ -839,9 +966,9 @@ describe('fixRows, reflections', () => {
       'repair',
       'dereflect',
       'lowlight',
-      'blur',
       'jpeg',
       'noise',
+      'blur',
       'colour',
     ]);
     expect(rows[1]).toMatchObject({
@@ -868,5 +995,113 @@ describe('fixRows, reflections', () => {
     // Stored: the row stays whatever the engine and the catalog list, on a photo only.
     expect(has(fixRows('image', [], STEPS, undefined, ['dereflect']))).toBe(true);
     expect(has(fixRows('video', [], STEPS, undefined, ['dereflect']))).toBe(false);
+  });
+
+  it('lowLightModel skips a coming-soon low-light model entry', () => {
+    const models = demoSnapshot().catalog.models;
+    expect(lowLightModel(models)).toBeDefined();
+    const masked = models.map((model) =>
+      model.purposes.includes('lowlight')
+        ? { ...model, availability: 'coming_soon' as const }
+        : model,
+    );
+    expect(lowLightModel(masked)).toBeUndefined();
+  });
+});
+
+describe('W-04 Astro and W-06 VHS clean-up rows', () => {
+  it('with Astro content Blur and Noise take the astro models', async () => {
+    const { chooseFixModel } = await import('./fixStages');
+    const snapshot = demoSnapshot();
+    const base = snapshot.catalog.models[0];
+    const astroBlur = {
+      ...structuredClone(base),
+      model_id: 'localsr_astro_deconv_x1',
+      name: 'AstroDeconv',
+      display_name: 'AstroDeconv',
+      native_scale: 1,
+      purposes: ['deblur'],
+      fixes: ['blur' as const],
+      content: ['astro' as const],
+      parameters: ['amount'],
+      preset_eligible: false,
+      commercial_use_allowed: true,
+      availability: 'available' as const,
+      installed: true,
+    };
+    const astroNoise = {
+      ...structuredClone(base),
+      model_id: 'localsr_astro_denoise_x1',
+      name: 'AstroDenoise',
+      display_name: 'AstroDenoise',
+      native_scale: 1,
+      purposes: ['denoise'],
+      fixes: ['noise' as const],
+      content: ['astro' as const],
+      preset_eligible: false,
+      commercial_use_allowed: true,
+      availability: 'available' as const,
+      installed: true,
+    };
+    snapshot.catalog.models.push(astroBlur, astroNoise);
+
+    expect(chooseFixModel(snapshot, 'blur', 'best', {}, undefined, 'astro')?.model_id).toBe(
+      'localsr_astro_deconv_x1',
+    );
+    expect(chooseFixModel(snapshot, 'noise', 'best', {}, undefined, 'astro')?.model_id).toBe(
+      'localsr_astro_denoise_x1',
+    );
+    // Non-astro content never defaults to astro-only models.
+    expect(chooseFixModel(snapshot, 'blur', 'best', {}, undefined, 'photo')?.model_id).not.toBe(
+      'localsr_astro_deconv_x1',
+    );
+    expect(chooseFixModel(snapshot, 'noise', 'best', {}, undefined, 'photo')?.model_id).not.toBe(
+      'localsr_astro_denoise_x1',
+    );
+
+    const astroRows = fixRows('image', [], STEPS, undefined, [], [], 'astro');
+    const blur = astroRows.find((row) => row.id === 'blur')!;
+    const noise = astroRows.find((row) => row.id === 'noise')!;
+    expect(blur.title).toBe('Sharpens stars and fine detail blurred by the air and by tracking.');
+    expect(blur.tip).toBe(
+      'Takes out the blur of the atmosphere and of tracking errors, so stars get smaller and rounder. High amounts can ring around bright stars.',
+    );
+    expect(noise.title).toBe('Removes the grain of a stacked picture and keeps faint stars.');
+  });
+
+  it('VHS clean-up is a row only with an available model', () => {
+    const without = fixRows('video', ['video_temporal_denoise'], STEPS, undefined, [], []);
+    expect(without.some((row) => row.id === 'analog_cleanup')).toBe(false);
+
+    const withModel = fixRows(
+      'video',
+      ['video_temporal_denoise'],
+      STEPS,
+      undefined,
+      [],
+      ['analog_cleanup'],
+    );
+    const ids = withModel.map((row) => row.id);
+    const vhsIndex = ids.indexOf('analog_cleanup');
+    const temporalIndex = ids.indexOf('temporal_denoise');
+    expect(vhsIndex).toBeGreaterThan(temporalIndex);
+    const vhs = withModel[vhsIndex];
+    expect(vhs).toMatchObject({
+      id: 'analog_cleanup',
+      source: 'step_stage',
+      label: 'VHS clean-up',
+      title:
+        'Cleans up video from tape and DVD: colour bleeding, drop-out lines, ringing and tape noise.',
+      tip: 'For captures from VHS, Video8 and old DVDs. Reads several frames at once, before the upscaler. Clean digital video needs none of it.',
+    });
+    expect(vhs.choice?.options.map((o) => [o.label, o.value])).toEqual([
+      ['Light', 0.4],
+      ['Medium', 0.7],
+      ['Full', 1],
+    ]);
+
+    // Never offered for photos.
+    const photo = fixRows('image', [], STEPS, undefined, [], ['analog_cleanup']);
+    expect(photo.some((row) => row.id === 'analog_cleanup')).toBe(false);
   });
 });

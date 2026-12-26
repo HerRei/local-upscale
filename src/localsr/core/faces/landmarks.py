@@ -36,7 +36,14 @@ _EYE_B = (263, 249, 390, 373, 374, 380, 381, 382, 362, 466, 388, 387, 386, 385, 
 _IRIS_A, _IRIS_B, _NOSE_TIP, _MOUTH_A, _MOUTH_B = 468, 473, 1, 61, 291
 _MESH_POINTS = 478
 
-_DETECT_THRESHOLD = 0.5
+# BlazeFace score floor. Measured on 1,503 WIDER FACE val images, 2,307 no-person COCO val2017
+# images and 399 FUNSD/CORD documents: raising the cluster peak floor from 0.5 to 0.7 drops false
+# positives at eye >= 20 px from 105 to 37 (zero non-portrait document hits) while keeping 98.6 %
+# of matched WIDER faces (1,724 of 1,748) and 99.9 % of unobstructed ones. Weighted NMS still
+# averages supporting anchors down to _NMS_SUPPORT_THRESHOLD (0.5) around each kept peak so box
+# and eye-keypoint placement do not coarsen when [0.5, 0.7) neighbours are present.
+_DETECT_THRESHOLD = 0.7
+_NMS_SUPPORT_THRESHOLD = 0.5
 _NMS_IOU = 0.3
 # The mesh's own "a face is in this crop" score (a logit) below which a detection is dropped.
 # The detector alone accepts ornaments, cloth and stamps; on 47 public-domain photos (307 candidate
@@ -111,15 +118,22 @@ def _sigmoid(values: np.ndarray) -> np.ndarray:
 
 
 def _weighted_nms(
-    boxes: np.ndarray, keypoints: np.ndarray, scores: np.ndarray
+    boxes: np.ndarray,
+    keypoints: np.ndarray,
+    scores: np.ndarray,
+    *,
+    min_peak: float = 0.0,
 ) -> list[tuple[np.ndarray, np.ndarray, float]]:
     """Weighted non-maximum suppression: the strongest box of a cluster, averaged with the
-    overlapping ones by score. ``boxes`` are x0, y0, x1, y1."""
+    overlapping ones by score. ``boxes`` are x0, y0, x1, y1. Stops once the highest remaining
+    anchor is below ``min_peak``."""
     order = np.argsort(-scores)
     kept: list[tuple[np.ndarray, np.ndarray, float]] = []
     remaining = list(order)
     while remaining:
         best = remaining[0]
+        if float(scores[best]) < min_peak:
+            break
         x0 = np.maximum(boxes[best, 0], boxes[remaining, 0])
         y0 = np.maximum(boxes[best, 1], boxes[remaining, 1])
         x1 = np.minimum(boxes[best, 2], boxes[remaining, 2])
@@ -212,16 +226,16 @@ class FaceLandmarker:
         )
         raw = np.asarray(outputs["regressors"], dtype=np.float32).reshape(-1, 16)
         scores = _sigmoid(np.asarray(outputs["classificators"], dtype=np.float32).reshape(-1))
-        keep = scores >= threshold
-        if not keep.any():
+        if not (scores >= threshold).any():
             return []
+        keep = scores >= min(threshold, _NMS_SUPPORT_THRESHOLD)
         raw, scores, anchors = raw[keep], scores[keep], _ANCHORS[keep]
         centre = raw[:, 0:2] / _DETECTOR_SIZE + anchors
         half = raw[:, 2:4] / _DETECTOR_SIZE / 2.0
         boxes = np.concatenate([centre - half, centre + half], axis=1)
         points = raw[:, 4:16].reshape(-1, 6, 2) / _DETECTOR_SIZE + anchors[:, None, :]
         found = []
-        for box, keypoints, score in _weighted_nms(boxes, points, scores):
+        for box, keypoints, score in _weighted_nms(boxes, points, scores, min_peak=threshold):
             x0, y0, x1, y1 = box * _DETECTOR_SIZE
             keypoints = keypoints * _DETECTOR_SIZE
             origin = np.array([off_x, off_y], dtype=np.float32)
@@ -269,9 +283,27 @@ class FaceLandmarker:
         """The 478 mesh points (x, y, z in photo pixels) of the face in the crop the matrix
         describes, and the network's presence logit; None for a crop that is not a face."""
         cv2 = self._cv2
+        height, width = rgb.shape[:2]
+        corners = np.array(
+            [[0, 0, 1], [_MESH_SIZE, 0, 1], [_MESH_SIZE, _MESH_SIZE, 1], [0, _MESH_SIZE, 1]],
+            dtype=np.float64,
+        )
+        pts = corners @ crop_to_photo.T
+        x0 = max(0, int(math.floor(pts[:, 0].min())) - 2)
+        y0 = max(0, int(math.floor(pts[:, 1].min())) - 2)
+        x1 = min(width, int(math.ceil(pts[:, 0].max())) + 2)
+        y1 = min(height, int(math.ceil(pts[:, 1].max())) + 2)
+        if x1 > x0 and y1 > y0 and (x0 > 0 or y0 > 0 or x1 < width or y1 < height):
+            local_matrix = crop_to_photo.copy()
+            local_matrix[0, 2] -= x0
+            local_matrix[1, 2] -= y0
+            source = np.ascontiguousarray(rgb[y0:y1, x0:x1])
+        else:
+            local_matrix = crop_to_photo
+            source = rgb
         crop = cv2.warpAffine(
-            rgb,
-            crop_to_photo,
+            source,
+            local_matrix,
             (_MESH_SIZE, _MESH_SIZE),
             flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
             borderMode=cv2.BORDER_CONSTANT,

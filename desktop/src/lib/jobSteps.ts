@@ -1,4 +1,7 @@
-import { INTERPOLATION_BY_TARGET, PLAN_FIX_NAMES, slowMotionName } from './planLine';
+import { backendDetail, backendStageName } from './backendText';
+import { formatNumber, translate, type Translator } from './i18n';
+import { stepLabel as catalogStepLabel } from './modelCopy';
+import { INTERPOLATION_BY_TARGET, slowMotionName } from './planLine';
 import { STEPS } from './steps';
 import type { JobStep, LastSteps, UiSettings } from './types';
 
@@ -38,69 +41,94 @@ export function stepName(
   step: Pick<JobStep, 'kind' | 'fix'> & { label?: string },
   settings: StepNameSettings,
   isVideo = settings.task === 'video',
+  tr: Translator = translate,
 ): string {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   if (step.fix) {
-    if (step.fix === 'jpeg') return isVideo ? 'Compression' : 'JPEG';
-    if (step.fix in PLAN_FIX_NAMES) {
-      return PLAN_FIX_NAMES[step.fix as keyof typeof PLAN_FIX_NAMES];
-    }
-    return step.label ?? step.fix;
+    if (step.fix === 'jpeg') return isVideo ? tr('modelCatalog.step.compression') : 'JPEG';
+    if (step.fix === 'blur') return tr('benchmark.role.blur');
+    if (step.fix === 'noise') return tr('benchmark.role.noise');
+    if (step.fix === 'colour') return tr('benchmark.role.colour');
+    return step.label ? backendStageName(step.label, tr) : tr('statusBar.processing');
   }
-  if (step.kind === 'deblock') return isVideo ? 'Compression' : 'JPEG';
+  if (step.kind === 'deblock') return isVideo ? tr('modelCatalog.step.compression') : 'JPEG';
   if (step.kind === 'upscale' || step.kind === 'video') {
     if (step.kind === 'video' && settings.video_target_resolution) {
-      return `Upscale to ${settings.video_target_resolution} px`;
+      return tr('recipes.plan.upscaleToPx', { px: fmtInt(settings.video_target_resolution) });
     }
     // A photo's target size names itself (the label the plan row got).
-    if (settings.task === 'upscale' && settings.target_size && step.label) return step.label;
-    if (settings.enhance && settings.output_scale === 1) return 'Enhance';
-    return settings.output_scale > 0 ? `Upscale ${settings.output_scale}×` : 'Upscale';
+    if (settings.task === 'upscale' && settings.target_size && step.label)
+      return backendStageName(step.label, tr);
+    if (settings.enhance && settings.output_scale === 1) return tr('shell.enhance.heading');
+    return settings.output_scale > 0
+      ? tr('recipes.plan.upscaleScale', { scale: fmtInt(settings.output_scale) })
+      : tr('statusBar.action.upscale');
   }
-  if (step.kind === 'restore') return 'Fix';
-  if (step.kind === 'edit') return 'Edit';
-  if (step.kind === 'deflicker') return 'De-flicker';
+  if (step.kind === 'restore') return tr('recipes.plan.fix');
+  if (step.kind === 'edit') return tr('statusBar.action.edit');
+  if (step.kind === 'deflicker') return tr('modelCatalog.step.deflicker');
   if (step.kind === 'interpolate') {
-    const slow = slowMotionName(settings);
+    const slow = slowMotionName(settings, tr);
     if (slow) return slow;
     const target = settings.video_interpolation;
+    if (target === 'x2') return tr('recipes.plan.framesScale', { scale: fmtInt(2) });
+    if (target === 'x4') return tr('recipes.plan.framesScale', { scale: fmtInt(4) });
     if (target && target !== 'off' && target in INTERPOLATION_BY_TARGET) {
       return INTERPOLATION_BY_TARGET[target as keyof typeof INTERPOLATION_BY_TARGET];
     }
-    return step.label ?? 'Interpolate';
+    return step.label ?? tr('enhance.jobSteps.interpolateFallback');
   }
-  if (step.kind === 'audio_denoise') return 'Clean audio';
-  if (step.kind === 'remove_background') return 'Background';
-  if (step.kind === 'deinterlace') return 'Deinterlace';
-  if (step.kind === 'stabilise') return 'Stabilise';
-  if (step.kind === 'repair') return 'Dust & scratches';
-  if (step.kind === 'dereflect') return 'Reflections';
-  if (step.kind === 'lowlight') return 'Low light';
+  if (step.kind === 'audio_denoise') return tr('modelCatalog.step.audioNoise');
+  if (step.kind === 'remove_background') return tr('modelCatalog.step.background');
+  if (step.kind === 'deinterlace') return tr('modelCatalog.step.deinterlace');
+  if (step.kind === 'stabilise') return tr('modelCatalog.step.stabilise');
+  if (step.kind === 'repair') return tr('modelCatalog.step.repair');
+  if (step.kind === 'dereflect') return tr('modelCatalog.step.dereflect');
+  if (step.kind === 'lowlight') return tr('modelCatalog.step.lowlight');
   return (
-    step.label ??
-    STEPS.find((entry) => entry.id === step.kind)?.label ??
-    (step.kind || 'Processing')
+    (step.label ? backendStageName(step.label, tr) : '') ||
+    catalogStepLabel(step.kind, tr) ||
+    backendStageName(STEPS.find((entry) => entry.id === step.kind)?.label ?? '', tr) ||
+    tr('statusBar.processing')
   );
 }
 
-/** Viewer and status-bar label for a job of two or more steps. */
+/** Viewer and status-bar label for a job of two or more steps (excluding `skipped_before_start`). */
 export function stepLabel(
   steps: readonly JobStep[],
   settings: StepNameSettings = { output_scale: 0 },
   isVideo = settings.task === 'video',
+  tr: Translator = translate,
 ): string {
-  if (steps.length < 2) return '';
-  const runningIndex = steps.findIndex((step) => step.state === 'running');
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
+  const active = steps.filter((step) => !step.skipped_before_start);
+  const hadSkippedBeforeStart = active.length < steps.length;
+  if (active.length === 0) return '';
+  if (active.length < 2 && !hadSkippedBeforeStart) return '';
+  const runningIndex = active.findIndex((step) => step.state === 'running');
   if (runningIndex >= 0) {
-    const name = stepName(steps[runningIndex], settings, isVideo);
-    return `Step ${runningIndex + 1} of ${steps.length} · ${name}`;
+    const name = stepName(active[runningIndex], settings, isVideo, tr);
+    return tr('enhance.jobSteps.stepOf', {
+      current: fmtInt(runningIndex + 1),
+      total: fmtInt(active.length),
+      name,
+    });
   }
-  for (let index = steps.length - 1; index >= 0; index -= 1) {
-    const step = steps[index];
+  for (let index = active.length - 1; index >= 0; index -= 1) {
+    const step = active[index];
     if (step.state === 'skipped' || step.state === 'done') {
-      const name = stepName(step, settings, isVideo);
+      const name = stepName(step, settings, isVideo, tr);
       return step.state === 'skipped'
-        ? `Step ${index + 1} of ${steps.length} · ${name} skipped`
-        : `Step ${index + 1} of ${steps.length} · ${name}`;
+        ? tr('enhance.jobSteps.stepOfSkipped', {
+            current: fmtInt(index + 1),
+            total: fmtInt(active.length),
+            name,
+          })
+        : tr('enhance.jobSteps.stepOf', {
+            current: fmtInt(index + 1),
+            total: fmtInt(active.length),
+            name,
+          });
     }
   }
   return '';
@@ -108,10 +136,11 @@ export function stepLabel(
 
 /** Pair plan-line names with their live step states when they match the running job. */
 export function planMarks(steps: readonly JobStep[], names: readonly string[]): PlanMark[] {
-  if (steps.length < 2 || steps.length !== names.length) return [];
+  const active = steps.filter((step) => !step.skipped_before_start);
+  if (active.length < 2 || active.length !== names.length) return [];
   return names.map((name, index) => ({
     name,
-    state: steps[index].state,
+    state: active[index].state,
   }));
 }
 
@@ -144,13 +173,14 @@ export function stepShowingLabel(
   target: string,
   lastSteps: LastSteps | null | undefined,
   settings: StepNameSettings,
+  tr: Translator = translate,
 ): string {
   const parsed = parseStepTarget(target);
   if (!parsed || !lastSteps || parsed.jobId !== lastSteps.job_id) return '';
   if (parsed.index < 0 || parsed.index >= lastSteps.steps.length - 1) return '';
   const step = lastSteps.steps[parsed.index];
   if (!step) return '';
-  return `After ${stepName(step, settings, false)}`;
+  return tr('enhance.jobSteps.afterStep', { step: stepName(step, settings, false, tr) });
 }
 
 /** Step result chips for the viewer head when the last photo job had two or more steps. */
@@ -159,40 +189,44 @@ export function resultStepChips(
   showingTarget: string,
   settings: StepNameSettings,
   jobScale?: number,
+  tr: Translator = translate,
 ): StepChip[] {
   const { steps, job_id: jobId } = lastSteps;
-  if (steps.length < 2) return [];
-  if (steps.some((step) => step.kind === 'edit' || step.kind === 'video')) return [];
-  const lastIndex = steps.length - 1;
-  return steps.map((step, index) => {
+  const active = steps
+    .map((step, index) => ({ step, index }))
+    .filter(({ step }) => !step.skipped_before_start);
+  if (active.length < 2) return [];
+  if (active.some(({ step }) => step.kind === 'edit' || step.kind === 'video')) return [];
+  const lastIndex = active[active.length - 1].index;
+  return active.map(({ step, index }) => {
     const isLast = index === lastIndex;
     const id = isLast ? jobId : `${jobId}#${index}`;
-    const name = stepName(step, settings, false);
+    const name = stepName(step, settings, false, tr);
     const scale = jobScale && jobScale > 0 ? jobScale : settings.output_scale;
     const enhanced = Boolean(settings.enhance) && step.kind === 'upscale' && scale === 1;
     const label = enhanced
-      ? 'Enhance'
+      ? tr('shell.enhance.heading')
       : isLast && step.kind === 'upscale'
         ? scale > 0
-          ? `${scale}×`
-          : 'Upscale'
+          ? `${formatNumber(scale, { useGrouping: false })}×`
+          : tr('statusBar.action.upscale')
         : name;
     const skipped = step.state === 'skipped';
     const disabled = skipped || (!isLast && !step.kept);
-    let title: string | undefined = step.note;
+    let title: string | undefined = step.note ? backendDetail(step.note, tr) : undefined;
     if (!skipped) {
-      if (enhanced && isLast) title = 'The picture after it was redrawn at its own size';
-      else if (isLast) title = 'The finished result';
-      else if (!step.kept) title = "This step's picture could not be kept.";
+      if (enhanced && isLast) title = tr('enhance.jobSteps.chipTitleEnhance');
+      else if (isLast) title = tr('enhance.jobSteps.chipTitleFinished');
+      else if (!step.kept) title = tr('enhance.jobSteps.chipTitleNotKept');
       else if (step.kind === 'remove_background') {
-        title = 'The picture with the background removed';
+        title = tr('enhance.jobSteps.chipTitleBackground');
       } else if (step.kind === 'repair') {
-        title = 'The picture after the marks were repaired';
+        title = tr('enhance.jobSteps.chipTitleRepair');
       } else if (step.kind === 'dereflect') {
-        title = 'The picture with the reflections removed';
+        title = tr('enhance.jobSteps.chipTitleReflections');
       } else if (step.kind === 'lowlight') {
-        title = 'The picture after it was brightened';
-      } else title = `The picture after the ${name} fix`;
+        title = tr('enhance.jobSteps.chipTitleLowlight');
+      } else title = tr('enhance.jobSteps.chipTitleFix', { step: name });
     }
     return {
       id,

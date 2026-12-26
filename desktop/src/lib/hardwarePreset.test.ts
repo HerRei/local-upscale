@@ -7,9 +7,12 @@ import {
   classifyHardware,
   planHardwareDetails,
   planHardwareTag,
+  rankFixesForHardware,
+  rankUpscalersForHardware,
 } from './hardwarePreset';
 import { choosePresetModel, type PlanStage } from './plan';
 import type { CapabilityInfo, CatalogModel, CatalogVideoModel, DeviceInfo } from './types';
+import { videoModelUnavailable } from './videoEngines';
 
 const GIB = 1024 ** 3;
 
@@ -114,12 +117,57 @@ describe('classifyHardware and planHardwareTag', () => {
     expect(classifyHardware(DGPU_16GB)).toBe('dgpu');
   });
 
+  it('a Snapdragon NPU is tier npu', () => {
+    const snapshot = demoSnapshot();
+    const snapdragonNpu: DeviceInfo = {
+      id: 'qnn:0',
+      type: 'npu',
+      name: 'Snapdragon X Elite NPU (QNN)',
+      total_memory: 16 * GIB,
+      free_memory: 12 * GIB,
+      supports_fp16: true,
+      is_integrated: true,
+      recommended_tile_sizes: [128, 256],
+    };
+    expect(classifyHardware(snapdragonNpu)).toBe('npu');
+
+    const span = snapshot.catalog.models.find((entry) => entry.architecture === 'SPAN')!;
+    const hat = snapshot.catalog.models.find((entry) => entry.architecture === 'HAT')!;
+    const stage = (model: CatalogModel): PlanStage => ({
+      kind: 'upscale',
+      role: 'primary',
+      label: 'Upscale ×4',
+      model,
+      installed: true,
+      canDownload: false,
+      needsFile: false,
+      sizeBytes: 0,
+    });
+    const snapCaps: CapabilityInfo = {
+      ...snapshot.capabilities,
+      devices: [snapdragonNpu, CPU],
+      npu_architectures: ['SPAN', 'ESRGAN', 'NAFNet'],
+    };
+    expect(
+      planHardwareDetails([stage(span)], { device_id: 'qnn:0' }, snapCaps, snapdragonNpu).tag,
+    ).toBe('NPU');
+    expect(
+      planHardwareDetails([stage(hat)], { device_id: 'qnn:0' }, snapCaps, snapdragonNpu),
+    ).toEqual({
+      tag: 'CPU',
+      title: 'Runs on the CPU: the NPU does not take this model.',
+    });
+  });
+
   it('computes the hardware tag from planned model stages and never includes ·, Apple, or (Metal)', () => {
     const snapshot = demoSnapshot();
     const model = (id: string) => snapshot.catalog.models.find((entry) => entry.model_id === id)!;
     const pulseM = model('localsr_best_x4_v1');
     const nafnet = snapshot.catalog.models.find((entry) => entry.architecture === 'NAFNet')!;
-    const plksr = snapshot.catalog.models.find((entry) => entry.architecture === 'RealPLKSR')!;
+    // The 1x RealPLKSR denoiser shares the photo's statistics across tiles, so it stays on
+    // PyTorch; the x4 RealPLKSR upscalers (Best) run on the Neural Engine.
+    const plksrDenoise = model('denoise_realplksr_1x');
+    const plksrBest = model('realplksr_nomoswebphoto_x4');
     const hat = snapshot.catalog.models.find((entry) => entry.architecture === 'HAT')!;
     const ddcolor = snapshot.catalog.models.find((entry) => entry.architecture === 'DDColor')!;
     const stage = (
@@ -159,12 +207,23 @@ describe('classifyHardware and planHardwareTag', () => {
     expect(planHardwareTag(pulseOnly, macOff, macCaps, macDevice)).toBe('GPU');
     expect(
       planHardwareTag(
-        [stage('upscale', 'primary', 'Upscale ×4', plksr)],
+        [stage('upscale', 'primary', 'Upscale ×4', plksrDenoise)],
         macOn,
         macCaps,
         macDevice,
       ),
     ).toBe('GPU');
+    const bestOnly = [stage('upscale', 'primary', 'Upscale ×4', plksrBest)];
+    expect(planHardwareTag(bestOnly, macOn, macCaps, macDevice)).toBe('Neural Engine');
+    expect(
+      planHardwareTag(
+        [stage('restore', 'fix', 'Noise', plksrDenoise), ...bestOnly],
+        macOn,
+        macCaps,
+        macDevice,
+      ),
+    ).toBe('Neural Engine + GPU');
+    expect(planHardwareTag(bestOnly, macOff, macCaps, macDevice)).toBe('GPU');
     expect(
       planHardwareTag(
         [
@@ -343,7 +402,7 @@ describe('hardware-aware Quick and Best presets', () => {
     ).toBe('localsr_best_x4_v1');
     expect(
       choosePresetModel(snapshot, 'upscale', 'best', 'photo', {}, 'upscale', NPU)?.model_id,
-    ).toBe('realplksr_nomoswebphoto_x4');
+    ).toBe('localsr_best_x4_v1');
     expect(
       choosePresetModel(snapshot, 'upscale', 'best', 'photo', {}, 'upscale', MAC_8GB)?.model_id,
     ).toBe('realplksr_nomoswebphoto_x4');
@@ -375,7 +434,11 @@ describe('hardware-aware Quick and Best presets', () => {
     ).toBe('realplksr_nomoswebphoto_x4');
   });
 
-  it('keeps CPU Best noise fix responsive instead of picking heavy NAFNet-SIDD', () => {
+  it('picks SCUNet for Best noise on every device and keeps RealPLKSR for Quick', () => {
+    // GD-3 b1 + 13 Dec real-photo check: NAFNet SIDD blows up out of its smartphone-noise
+    // domain (-166..+156 on sigma-25; -5195..+4095 on night_01, refused 3/8 real photos)
+    // and scores below SCUNet where it completes (+4.1-4.9 dB PSNR-Y on noise, +1.5-3.4 dB
+    // on JPEG; SCUNet won 6/7 real pairs). Best noise therefore picks SCUNet on all devices.
     const snapshot = demoSnapshot();
     expect(chooseFixModel(snapshot, 'noise', 'quick', {}, CPU)?.model_id).toBe(
       'denoise_realplksr_1x',
@@ -384,10 +447,10 @@ describe('hardware-aware Quick and Best presets', () => {
       'scunet_color_real_psnr',
     );
     expect(chooseFixModel(snapshot, 'noise', 'best', {}, MAC_16GB)?.model_id).toBe(
-      'nafnet_sidd_width64',
+      'scunet_color_real_psnr',
     );
     expect(chooseFixModel(snapshot, 'noise', 'best', {}, DGPU_16GB)?.model_id).toBe(
-      'nafnet_sidd_width64',
+      'scunet_color_real_psnr',
     );
   });
 
@@ -405,8 +468,22 @@ describe('hardware-aware Quick and Best presets', () => {
     expect(choosePhotoBundleForPreset(photoBundles, 'best', DGPU_24GB)?.model_id).toBe(
       'kandinsky_imagesr_2_bf16',
     );
-    expect(choosePhotoBundleForPreset(photoBundles, 'best', MAC_36GB)?.model_id).toBe(
+    expect(choosePhotoBundleForPreset(photoBundles, 'best', MAC_36GB, 36 * GIB)?.model_id).toBe(
+      'kandinsky_imagesr_2_q8',
+    );
+    const mac48: DeviceInfo = { ...MAC_36GB, total_memory: 36 * GIB };
+    expect(choosePhotoBundleForPreset(photoBundles, 'best', mac48, 48 * GIB)?.model_id).toBe(
       'kandinsky_imagesr_2_bf16',
+    );
+    // Flash (Labs) is chosen by hand only, even where it is the one Q8 left or installed.
+    const flash = {
+      model_id: 'kandinsky_imagesr_2_flash_q8',
+      family: 'kandinsky_imagesr_2_flash',
+      installed: true,
+    } as CatalogVideoModel;
+    expect(choosePhotoBundleForPreset([flash], 'quick', DGPU_24GB)).toBeUndefined();
+    expect(choosePhotoBundleForPreset([flash, ...photoBundles], 'quick', DGPU_24GB)?.model_id).toBe(
+      'kandinsky_imagesr_2_q8',
     );
 
     const videoBundles = [
@@ -427,5 +504,295 @@ describe('hardware-aware Quick and Best presets', () => {
     expect(chooseVideoBundleForPreset(videoBundles, 'best', MAC_8GB)?.model_id).toBe(
       'seedvr2_3b_q4',
     );
+    // Live ×2 (Labs) is a manual choice: no preset picks it, even when it is all there is.
+    const live = {
+      model_id: 'localsr_live_x2_v1',
+      engine_kind: 'live_ane',
+      installed: true,
+    } as CatalogVideoModel;
+    expect(chooseVideoBundleForPreset([live], 'quick', MAC_8GB)).toBeUndefined();
+    expect(chooseVideoBundleForPreset([live], 'best', MAC_8GB)).toBeUndefined();
+    expect(chooseVideoBundleForPreset([live, ...videoBundles], 'quick', MAC_8GB)?.model_id).toBe(
+      'flashvsr_v11',
+    );
+  });
+
+  it('never picks FP8 on a 32 GB Mac Best preset and returns undefined when all video models are filtered out', () => {
+    const snapshot = demoSnapshot();
+    const mac32Reported: DeviceInfo = {
+      id: 'mps',
+      type: 'mps',
+      name: 'Apple M2 Max',
+      // Metal working set on a 32 GB Mac (~0.74 * 32 GiB = 23.7 GiB -> igpu_large, >= 16 and < 30).
+      total_memory: 24 * GIB,
+      free_memory: 20 * GIB,
+      supports_fp16: true,
+      is_integrated: true,
+      neural_engine: true,
+      recommended_tile_sizes: [512],
+    };
+    const macEngine = { video_engines: ['spandrel_image', 'seedvr2', 'flashvsr', 'kandinsky_vsr'] };
+    const mac32Caps = { devices: [mac32Reported, CPU], system_ram_total: 32 * GIB };
+    const mac32Bundles = snapshot.catalog.video_models.filter(
+      (model) => !videoModelUnavailable(model, macEngine, mac32Caps, 'mps'),
+    );
+    const mac32Best = chooseVideoBundleForPreset(mac32Bundles, 'best', mac32Reported);
+    expect(mac32Best).toBeDefined();
+    expect(mac32Best?.model_id).not.toBe('seedvr2_3b_fp8');
+    // Even if passed unfiltered catalog video models directly, Best on a 32 GB Mac must not pick FP8.
+    const mac32DirectBest = chooseVideoBundleForPreset(
+      snapshot.catalog.video_models,
+      'best',
+      mac32Reported,
+    );
+    expect(mac32DirectBest?.model_id).not.toBe('seedvr2_3b_fp8');
+
+    const cuda4Caps = { devices: [DGPU_4GB, CPU], system_ram_total: 16 * GIB };
+    const cuda4Bundles = snapshot.catalog.video_models.filter(
+      (model) => !videoModelUnavailable(model, macEngine, cuda4Caps, 'cuda:0'),
+    );
+    expect(cuda4Bundles).toEqual([]);
+    expect(chooseVideoBundleForPreset(cuda4Bundles, 'quick', DGPU_4GB)).toBeUndefined();
+    expect(chooseVideoBundleForPreset(cuda4Bundles, 'best', DGPU_4GB)).toBeUndefined();
+  });
+
+  it('skips coming-soon upscalers, fixes, photo bundles, and video bundles', () => {
+    const snapshot = demoSnapshot();
+    const standInModel = snapshot.catalog.models.find(
+      (model) => model.availability === 'coming_soon',
+    )!;
+    const standInVideo = snapshot.catalog.video_models.find(
+      (model) => model.availability === 'coming_soon',
+    )!;
+    expect(standInModel).toBeDefined();
+    expect(standInVideo).toBeDefined();
+
+    expect(
+      rankUpscalersForHardware(snapshot.catalog.models, 'best', DGPU_24GB).every(
+        (model) => model.availability !== 'coming_soon',
+      ),
+    ).toBe(true);
+    expect(
+      rankFixesForHardware(snapshot.catalog.models, 'best', DGPU_24GB).every(
+        (model) => model.availability !== 'coming_soon',
+      ),
+    ).toBe(true);
+
+    const photoBundles = [
+      {
+        model_id: 'kandinsky_soon',
+        availability: 'coming_soon',
+        min_unified_memory_gb: 0,
+      } as CatalogVideoModel,
+      {
+        model_id: 'kandinsky_imagesr_2_q8',
+        availability: 'available',
+        min_unified_memory_gb: 16,
+      } as CatalogVideoModel,
+    ];
+    expect(choosePhotoBundleForPreset(photoBundles, 'quick', DGPU_24GB)?.model_id).toBe(
+      'kandinsky_imagesr_2_q8',
+    );
+    expect(choosePhotoBundleForPreset([photoBundles[0]], 'best', DGPU_24GB)).toBeUndefined();
+
+    expect(chooseVideoBundleForPreset([standInVideo], 'best', DGPU_24GB)).toBeUndefined();
+    expect(
+      chooseVideoBundleForPreset(snapshot.catalog.video_models, 'best', DGPU_24GB)?.availability,
+    ).not.toBe('coming_soon');
+  });
+
+  it('a preset never picks a coming-soon model', () => {
+    const snapshot = demoSnapshot();
+    const bestPhoto = choosePresetModel(
+      snapshot,
+      'upscale',
+      'best',
+      'photo',
+      {},
+      'upscale',
+      DGPU_24GB,
+    )!;
+    const bestNoise = chooseFixModel(snapshot, 'noise', 'best', {}, DGPU_24GB)!;
+    const superUpscaler: CatalogModel = {
+      ...structuredClone(bestPhoto),
+      model_id: 'soon_top_upscaler',
+      name: 'LocalSR Future Ultra',
+      display_name: 'LocalSR Future Ultra',
+      availability: 'coming_soon',
+      preset_eligible: true,
+      commercial_use_allowed: true,
+      quality_tier: 99,
+      speed_tier: 99,
+      speed_factor: 99,
+      size_bytes: 0,
+      installed: false,
+    };
+    const superFix: CatalogModel = {
+      ...structuredClone(bestNoise),
+      model_id: 'soon_top_noise',
+      name: 'LocalSR Future Denoise',
+      display_name: 'LocalSR Future Denoise',
+      availability: 'coming_soon',
+      preset_eligible: true,
+      commercial_use_allowed: true,
+      quality_tier: 99,
+      speed_tier: 99,
+      speed_factor: 99,
+      size_bytes: 0,
+      installed: false,
+    };
+    const withStandIns = {
+      ...snapshot,
+      catalog: {
+        ...snapshot.catalog,
+        models: [superUpscaler, superFix, ...snapshot.catalog.models],
+      },
+    };
+    for (const quality of ['quick', 'best'] as const) {
+      const pickedUpscaler = choosePresetModel(
+        withStandIns,
+        'upscale',
+        quality,
+        'photo',
+        { [`upscale/photo/${quality}`]: superUpscaler.model_id },
+        'upscale',
+        DGPU_24GB,
+      );
+      expect(pickedUpscaler?.model_id).not.toBe(superUpscaler.model_id);
+      expect(pickedUpscaler?.availability).not.toBe('coming_soon');
+
+      const pickedFix = chooseFixModel(
+        withStandIns,
+        'noise',
+        quality,
+        { [`fix/noise/${quality}`]: superFix.model_id },
+        DGPU_24GB,
+      );
+      expect(pickedFix?.model_id).not.toBe(superFix.model_id);
+      expect(pickedFix?.availability).not.toBe('coming_soon');
+    }
+  });
+
+  it('SPEC §1/§7/§9/§11 & Coordinator Note: NPU native-first, Mac installed RAM tiers, no 7B default, and blocked pin skip', () => {
+    const snapshot = demoSnapshot();
+
+    // 1. NPU Best picks native PULSE-M (not CPU-only RealPLKSR) and native NAFNet for Fix noise.
+    expect(
+      choosePresetModel(snapshot, 'upscale', 'best', 'photo', {}, 'upscale', NPU)?.model_id,
+    ).toBe('localsr_best_x4_v1');
+    expect(chooseFixModel(snapshot, 'noise', 'best', {}, NPU)?.model_id).toBe(
+      'nafnet_sidd_width64',
+    );
+
+    // 2. 16 GB Mac reporting Metal working set (~11.84 GiB) classifies as igpu_large on installed RAM.
+    const mac16Metal: DeviceInfo = {
+      ...MAC_16GB,
+      name: 'Apple GPU (Metal)',
+      total_memory: Math.round(11.84 * GIB),
+    };
+    expect(
+      (classifyHardware as (d?: DeviceInfo, ram?: number) => unknown)(mac16Metal, 16 * GIB),
+    ).toBe('igpu_large');
+
+    // 3. Mac 32/36 GB Best Photo stays on Q8; 48 GB upgrades to BF16 (SPEC §7).
+    const photoBundles = snapshot.catalog.photo_models ?? [];
+    const mac32Metal: DeviceInfo = { ...MAC_36GB, total_memory: 24 * GIB };
+    const mac48Metal: DeviceInfo = { ...MAC_36GB, total_memory: 36 * GIB };
+    expect(
+      (
+        choosePhotoBundleForPreset as (
+          b: CatalogVideoModel[],
+          q: 'quick' | 'best',
+          d?: DeviceInfo,
+          ram?: number,
+        ) => CatalogVideoModel | undefined
+      )(photoBundles, 'best', mac32Metal, 32 * GIB)?.model_id,
+    ).toBe('kandinsky_imagesr_2_q8');
+    expect(
+      (
+        choosePhotoBundleForPreset as (
+          b: CatalogVideoModel[],
+          q: 'quick' | 'best',
+          d?: DeviceInfo,
+          ram?: number,
+        ) => CatalogVideoModel | undefined
+      )(photoBundles, 'best', MAC_36GB, 36 * GIB)?.model_id,
+    ).toBe('kandinsky_imagesr_2_q8');
+    expect(
+      (
+        choosePhotoBundleForPreset as (
+          b: CatalogVideoModel[],
+          q: 'quick' | 'best',
+          d?: DeviceInfo,
+          ram?: number,
+        ) => CatalogVideoModel | undefined
+      )(photoBundles, 'best', mac48Metal, 48 * GIB)?.model_id,
+    ).toBe('kandinsky_imagesr_2_bf16');
+
+    // 4. Video Best NEVER picks 7B on 8-12 GB CUDA or 16-36 GB Mac (Coordinator Note + SPEC defaults table).
+    const fullEngine = {
+      video_engines: ['spandrel_image', 'seedvr2', 'flashvsr', 'kandinsky_vsr'],
+    };
+    const cuda8: DeviceInfo = { ...DGPU_4GB, total_memory: 8 * GIB, free_memory: 7.2 * GIB };
+    const cuda12: DeviceInfo = { ...DGPU_4GB, total_memory: 12 * GIB, free_memory: 10.8 * GIB };
+    const cuda8Bundles = snapshot.catalog.video_models.filter(
+      (m) =>
+        !videoModelUnavailable(
+          m,
+          fullEngine,
+          { devices: [cuda8, CPU], system_ram_total: 16 * GIB },
+          'cuda:0',
+        ),
+    );
+    expect(chooseVideoBundleForPreset(cuda8Bundles, 'best', cuda8)?.model_id).toBe('seedvr2_3b_q4');
+    const cuda12Bundles = snapshot.catalog.video_models.filter(
+      (m) =>
+        !videoModelUnavailable(
+          m,
+          fullEngine,
+          { devices: [cuda12, CPU], system_ram_total: 16 * GIB },
+          'cuda:0',
+        ),
+    );
+    expect(chooseVideoBundleForPreset(cuda12Bundles, 'quick', cuda12)?.model_id).toBe(
+      'flashvsr_v11',
+    );
+    expect(chooseVideoBundleForPreset(cuda12Bundles, 'best', cuda12)?.model_id).toBe(
+      'seedvr2_3b_q4',
+    );
+    const mac32Bundles = snapshot.catalog.video_models.filter(
+      (m) =>
+        !videoModelUnavailable(
+          m,
+          fullEngine,
+          { devices: [mac32Metal, CPU], system_ram_total: 32 * GIB },
+          'mps',
+        ),
+    );
+    expect(
+      (
+        chooseVideoBundleForPreset as (
+          b: CatalogVideoModel[],
+          q: 'quick' | 'best',
+          d?: DeviceInfo,
+          ram?: number,
+        ) => CatalogVideoModel | undefined
+      )(mac32Bundles, 'best', mac32Metal, 32 * GIB)?.model_id,
+    ).toBe('seedvr2_3b_q4');
+
+    // 5. Disabled/too-heavy saved pin is skipped for this job while preserved in pins (SPEC §11).
+    const gpu2: DeviceInfo = { ...DGPU_4GB, total_memory: 2 * GIB, free_memory: 1.5 * GIB };
+    const pins = { 'upscale/photo/best': 'hat_l_x4_imagenet' };
+    const pickedWithHeavyPin = choosePresetModel(
+      snapshot,
+      'upscale',
+      'best',
+      'photo',
+      pins,
+      'upscale',
+      gpu2,
+    );
+    expect(pickedWithHeavyPin?.model_id).not.toBe('hat_l_x4_imagenet');
+    expect(pins['upscale/photo/best']).toBe('hat_l_x4_imagenet');
   });
 });

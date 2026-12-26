@@ -7,8 +7,11 @@
    * pill as the single square (the owner's pick 2026-12-07: one look for every preview).
    */
   import { afterUpdate, onDestroy } from 'svelte';
-  import { claimHoldMHint } from './lib/holdMHint';
+  import { claimPatchKeysHint } from './lib/holdMHint';
   import { cropStyle } from './lib/compareRegions';
+  import { activeLocale, formatNumber, t, translateTemplate } from './lib/i18n';
+  import { radioGroupKeydown } from './lib/keyboard';
+  import { plainError } from './lib/plainError';
   import {
     matchedSteps,
     frameOnScreen,
@@ -21,6 +24,7 @@
     type PatchArrow,
     type PatchPlanEntry,
   } from './lib/previewPatch';
+  import Progress from './Progress.svelte';
   import type { PatchRegion, PatchState } from './lib/types';
 
   export let media: { id?: string; width: number; height: number };
@@ -64,24 +68,45 @@
   export let picked: string | null = null;
   /** `M` is held: the patch shows the original. */
   export let holdingOriginal = false;
+  /** Pointer is over the viewer canvas or patch frame: M-hint only shows on pointer-over. */
+  export let pointerOver = false;
   /** Space is held for canvas panning: let pointer events pass through the square. */
   export let spacePanning = false;
-  /** Size shown on the download button, such as `30 MB`; empty when not known. */
-  export let downloadSize = '';
+  /** The photo is being painted on: Space pans there, so it does not toggle the square. */
+  export let painting = false;
+  /**
+   * Whether a key press belongs to the viewer (`PreviewPane`'s focus rule). Space toggles the
+   * square only then; by default, with focus on nothing or inside the viewer.
+   */
+  export let keyInViewer: (event: KeyboardEvent) => boolean = (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    return (
+      !target ||
+      target === document.body ||
+      target === document.documentElement ||
+      target.closest('.patch-layer, .preview-pane') !== null
+    );
+  };
+  /** Aggregate download progress for this square's missing models; null when not downloading. */
+  export let downloadProgress: {
+    phase: 'downloading' | 'verifying' | 'preparing';
+    percent: number;
+  } | null = null;
   /** Expected patch duration in seconds from device speed estimates, for 8s+ ETA display. */
   export let expectedSeconds = 0;
   /** The panel's line for a plan with nothing in it. */
-  export let emptyReason = 'Nothing to run. Pick what to fix, or choose a larger size.';
+  export let emptyReason = '';
   /** The row that opened the preview on a page of its own (1024 px): the bar names it. */
   export let backTo = '';
   export let onBack: () => void = () => {};
+  /** Set when a comparison ends because settings changed; shown in the status pill for 4 s. */
+  export let compareEnded = '';
   /** The Enhance panel is a page of its own: a step that needs a file can lead there. */
   export let openEnhance = false;
   export let onOpenEnhance: () => void = () => {};
   export let onMove: (region: PatchRegion) => void = () => {};
   /** `Update preview`: ask again and run even when the host would wait. */
   export let onUpdate: () => void = () => {};
-  export let onDownload: () => void = () => {};
   export let onRetry: () => void = () => {};
   export let onClose: () => void = () => {};
 
@@ -99,6 +124,16 @@
     moved: boolean;
   } | null = null;
   let handleEl: HTMLButtonElement | undefined;
+  let viewSwitchEl: HTMLDivElement | undefined;
+  let originalViewBtn: HTMLButtonElement | undefined;
+  let resultViewBtn: HTMLButtonElement | undefined;
+  let sideGroupEl: HTMLDivElement | undefined;
+  let sideABtn: HTMLButtonElement | undefined;
+  let sideBBtn: HTMLButtonElement | undefined;
+  let windowWidth = typeof window !== 'undefined' ? window.innerWidth : 1440;
+  let compareEndedNotice = '';
+  let compareEndedTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastCompareEnded = '';
   let now = Date.now();
   let runningSince = 0;
   let runningKey = '';
@@ -112,7 +147,8 @@
   let lastShownPct = 0;
   let holdMHintVisible = false;
   let holdMHintTimer: ReturnType<typeof setTimeout> | undefined;
-  let wasEndResultReady = false;
+  let holdMHintClaimedHere = false;
+  let localPointerOver = false;
   let clock: ReturnType<typeof setInterval> | undefined;
   /** The pill's width, so it stays inside the canvas when the square is near an edge. */
   let pillWidth = 184;
@@ -188,22 +224,26 @@
     return -1;
   })();
   $: endResultReady =
+    !downloadProgress &&
     !slotPending &&
     current?.state === 'ready' &&
     pictureHere &&
     missingIndex < 0 &&
     finalDoneIndex >= 0;
-  $: if (endResultReady && !wasEndResultReady) {
-    wasEndResultReady = true;
-    if (claimHoldMHint()) {
+  $: patchPointerOver = pointerOver || localPointerOver;
+  $: if (endResultReady && patchPointerOver && !holdingOriginal) {
+    if (!holdMHintClaimedHere && claimPatchKeysHint()) {
+      holdMHintClaimedHere = true;
       holdMHintVisible = true;
       clearTimeout(holdMHintTimer);
       holdMHintTimer = setTimeout(() => {
         holdMHintVisible = false;
       }, 4000);
     }
-  } else if (!endResultReady && wasEndResultReady) {
-    wasEndResultReady = false;
+  } else if (!endResultReady) {
+    holdMHintClaimedHere = false;
+    dismissHint();
+  } else if (!patchPointerOver || holdingOriginal) {
     dismissHint();
   }
   $: pickedOriginal = picked === 'original';
@@ -217,6 +257,7 @@
   $: peekResultIndex = compare ? shownStep(steps, null) : endResultReady ? finalDoneIndex : -1;
   $: showOriginal =
     moving !== null ||
+    Boolean(downloadProgress) ||
     !pictureHere ||
     (holdingOriginal ? !pickedOriginal || peekResultIndex < 0 : shownIndex < 0);
   $: picture = showOriginal
@@ -228,16 +269,35 @@
     canvas.width > 0 && stage.width > 0
       ? frameOnScreen(shown, image, stage, zoom, pan, canvas)
       : null;
+  $: if (compare) {
+    compareEndedNotice = '';
+    clearTimeout(compareEndedTimer);
+    compareEndedTimer = undefined;
+  }
+  $: if (compareEnded !== lastCompareEnded) {
+    lastCompareEnded = compareEnded;
+    clearTimeout(compareEndedTimer);
+    compareEndedTimer = undefined;
+    compareEndedNotice = compareEnded;
+    if (compareEnded) {
+      compareEndedTimer = setTimeout(() => {
+        compareEndedNotice = '';
+        compareEndedTimer = undefined;
+      }, 4000);
+    }
+  }
+  $: compactBack = windowWidth > 0 && windowWidth < 1100;
+
   $: handlePos = (() => {
     if (!screenRect || canvas.width <= 0 || canvas.height <= 0) return null;
     const centerX = (screenRect.left + screenRect.right) / 2;
-    const half = Math.min(canvas.width / 2, pillWidth / 2 + 8);
+    const half = Math.min(canvas.width / 2, pillWidth / 2 + 12);
     const clampedX = Math.max(half, Math.min(canvas.width - half, centerX));
     const preferredTop = screenRect.top - 32;
     const top =
-      preferredTop >= 10
-        ? Math.min(canvas.height - 40, preferredTop)
-        : Math.max(10, Math.min(canvas.height - 40, screenRect.top + 8));
+      preferredTop >= 12
+        ? Math.max(12, Math.min(canvas.height - 40, preferredTop))
+        : Math.max(12, Math.min(canvas.height - 40, screenRect.top + 8));
     return { x: clampedX, y: top };
   })();
   $: statusPos = (() => {
@@ -281,7 +341,7 @@
   );
   $: runningText =
     current?.state === 'running' && nextIndex >= 0 && slotPlan[nextIndex]
-      ? formatRunningText(steps[nextIndex], slotPlan[nextIndex].name, elapsed)
+      ? formatRunningText(steps[nextIndex], slotPlan[nextIndex].name, elapsed, $t)
       : '';
   $: staleSeconds = current?.estimate_seconds
     ? Math.max(1, Math.round(current.estimate_seconds))
@@ -336,6 +396,7 @@
   $: completedUnits = Math.min(totalSteps, doneSteps + stepFraction);
   $: patchComputing = Boolean(
     !loadingPhoto &&
+    !downloadProgress &&
     !failed &&
     slotPlan.length > 0 &&
     (missingIndex < 0 || current?.state === 'running') &&
@@ -460,73 +521,67 @@
       (etaRemaining !== null && patchElapsed + etaRemaining >= 8)),
   );
   $: approxPercent = (() => {
-    if (!patchComputing) {
+    if (!patchComputing || !progressDeterminate) {
       lastShownPct = 0;
       return null;
     }
-    let frac: number | null = null;
-    if (stepHasGranularProgress && runningStep && (runningStep.total ?? 0) > 0) {
-      const stepTotal = Math.max(1, runningStep.total ?? 1);
-      const nextCeiling =
-        (doneSteps + Math.min(1, ((runningStep.done ?? 0) + 0.9) / stepTotal)) / totalSteps;
-      if (etaRemaining !== null && (patchElapsed > 0 || rawFraction > 0 || priorEstimate >= 8)) {
-        const timeFrac = patchElapsed / Math.max(1, patchElapsed + etaRemaining);
-        frac = Math.max(
-          rawFraction,
-          Math.min(Math.min(0.98, nextCeiling), 0.65 * rawFraction + 0.35 * timeFrac),
-        );
-      } else {
-        frac = Math.min(0.98, rawFraction);
-      }
-    } else if (
-      etaRemaining !== null &&
-      (patchElapsed > 0 || rawFraction > 0 || priorEstimate >= 8)
-    ) {
-      const timeFrac = patchElapsed / Math.max(1, patchElapsed + etaRemaining);
-      if (totalSteps > 1) {
-        const stepSpan = 1 / totalSteps;
-        const inStepFrac = Math.min(0.5, timeFrac) * stepSpan;
-        const stepCeiling = Math.min(0.88, (doneSteps + 0.5) / totalSteps);
-        frac = Math.min(stepCeiling, rawFraction + inStepFrac);
-      } else {
-        frac = Math.min(0.85, timeFrac * 0.85);
-      }
-    } else if (etaOverran) {
-      frac =
-        totalSteps > 1
-          ? Math.min(0.88, Math.max(rawFraction, lastShownPct / 100))
-          : Math.min(0.85, Math.max(rawFraction, lastShownPct / 100));
-    } else if (rawFraction > 0) {
-      frac = rawFraction;
-    }
-    if (frac === null) return lastShownPct > 0 ? lastShownPct : null;
-    const cap = stepHasGranularProgress ? 98 : totalSteps > 1 ? 88 : 85;
-    const pct = Math.min(cap, Math.max(lastShownPct, Math.round(frac * 100)));
+    const cap = stepHasGranularProgress ? 98 : 88;
+    const pct = Math.min(cap, Math.max(lastShownPct, Math.round(rawFraction * 100)));
     lastShownPct = pct;
     return pct;
   })();
   $: activeStepOrdinal = Math.min(totalSteps, doneSteps + 1);
+  $: fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   $: pctHeadline =
     totalSteps > 1
-      ? `Step ${activeStepOrdinal}/${totalSteps}${approxPercent !== null ? ` · ~${approxPercent}%` : ''}`
+      ? approxPercent !== null
+        ? $t('viewer.patch.stepHeadlinePercent', {
+            step: fmtInt(activeStepOrdinal),
+            total: fmtInt(totalSteps),
+            percent: fmtInt(approxPercent),
+          })
+        : $t('viewer.patch.stepHeadline', {
+            step: fmtInt(activeStepOrdinal),
+            total: fmtInt(totalSteps),
+          })
       : approxPercent !== null
-        ? `~${approxPercent}%`
-        : 'Working…';
+        ? `~${fmtInt(approxPercent)}%`
+        : $t('viewer.patch.working');
   $: timerText = formatClock(patchElapsed);
   // The estimate has run out: only the last step of the plan is the end of the work.
   $: etaText =
     etaRemaining !== null
-      ? `ETA ~${formatClock(etaRemaining)}`
+      ? $t('viewer.patch.etaRemaining', { time: formatClock(etaRemaining) })
       : etaOverran
         ? activeStepOrdinal >= totalSteps
-          ? 'Finishing…'
-          : 'Still working…'
+          ? $t('viewer.patch.finishing')
+          : $t('viewer.patch.stillWorking')
         : '';
-  $: barDeterminate =
-    (showLongRunHud && approxPercent !== null && approxPercent > 0) || progressDeterminate;
-  $: barMax = showLongRunHud && approxPercent !== null && approxPercent > 0 ? 100 : progressMax;
-  $: barVal =
-    showLongRunHud && approxPercent !== null && approxPercent > 0 ? approxPercent : progressVal;
+  type HintSegment = { kind: 'text'; text: string } | { kind: 'kbd'; text: string };
+  $: holdMHintSegments = ((): HintSegment[] => {
+    const template = translateTemplate(
+      painting
+        ? pickedOriginal
+          ? 'viewer.holdM.forResult'
+          : 'viewer.holdM.forOriginal'
+        : pickedOriginal
+          ? 'viewer.patch.keysHint.forResult'
+          : 'viewer.patch.keysHint.forOriginal',
+      undefined,
+      $activeLocale,
+    );
+    const spaceLabel = $t('viewer.patch.spaceKey');
+    const segments: HintSegment[] = [];
+    for (const part of template.split(/(\{\{space\}\}|\{\{key\}\})/)) {
+      if (part === '{{space}}') segments.push({ kind: 'kbd', text: spaceLabel });
+      else if (part === '{{key}}') segments.push({ kind: 'kbd', text: 'M' });
+      else if (part) segments.push({ kind: 'text', text: part });
+    }
+    return segments;
+  })();
+  $: barDeterminate = progressDeterminate;
+  $: barMax = progressMax;
+  $: barVal = progressVal;
 
   $: canDragHandle = !spacePanning;
 
@@ -534,6 +589,12 @@
     if (loadingPhoto || failed || slotPlan.length === 0 || (!compare && !endResultReady)) return;
     dismissHint();
     picked = pickedOriginal ? null : 'original';
+  }
+
+  function selectPreviewOriginal(showOriginal: boolean): void {
+    if (loadingPhoto || failed || slotPlan.length === 0 || (!compare && !endResultReady)) return;
+    dismissHint();
+    picked = showOriginal ? 'original' : null;
   }
 
   function handlePointerDown(event: PointerEvent): void {
@@ -608,20 +669,38 @@
   /** What the status pill under the square says. */
   type SquareState =
     | { kind: 'idle' }
+    | { kind: 'downloading'; phase: 'downloading' | 'verifying' | 'preparing'; percent: number }
     | { kind: 'running'; text: string }
     | { kind: 'waiting'; seconds: number }
-    | { kind: 'missing'; size: string }
+    | { kind: 'missing'; name: string }
     | { kind: 'needsFile'; name: string; openEnhance: boolean }
     | { kind: 'failed'; error: string }
     | { kind: 'empty'; reason: string };
   $: barState = ((): SquareState => {
     if (loadingPhoto) return { kind: 'idle' };
-    if (failed) return { kind: 'failed', error: current?.error ?? '' };
-    if (slotPlan.length === 0) return { kind: 'empty', reason: emptyReason };
+    if (downloadProgress) {
+      return {
+        kind: 'downloading',
+        phase: downloadProgress.phase,
+        percent: Math.max(0, Math.min(100, Math.round(downloadProgress.percent))),
+      };
+    }
+    if (failed) {
+      return {
+        kind: 'failed',
+        error: current?.error ? plainError(current.error, '', $t).message : '',
+      };
+    }
+    if (slotPlan.length === 0)
+      return { kind: 'empty', reason: emptyReason || $t('viewer.patch.emptyReasonDefault') };
     if (missingIndex >= 0 && current?.state !== 'running') {
       return missingEntry?.needsPanel
         ? { kind: 'needsFile', name: missingEntry.name, openEnhance }
-        : { kind: 'missing', size: downloadSize };
+        : {
+            kind: 'missing',
+            name:
+              missingEntry?.modelName || missingEntry?.name || $t('viewer.patch.sideModelFallback'),
+          };
     }
     if (current?.state === 'stale') return { kind: 'waiting', seconds: staleSeconds };
     if (runningText) return { kind: 'running', text: runningText };
@@ -631,8 +710,8 @@
   const nameIn = (entries: readonly PatchPlanEntry[]) => (id: string) =>
     entries.find((entry) => entry.modelId === id)?.modelName ?? id;
 
-  $: aMark = compare && plan.length > 0 ? sideMark(patch, pending.a, nameIn(plan)) : '';
-  $: bMark = compare ? sideMark(patchB, pending.b, nameIn(bEntries)) : '';
+  $: aMark = compare && plan.length > 0 ? sideMark(patch, pending.a, nameIn(plan), $t) : '';
+  $: bMark = compare ? sideMark(patchB, pending.b, nameIn(bEntries), $t) : '';
   $: aComplete =
     !compare ||
     plan.length === 0 ||
@@ -644,6 +723,37 @@
   // The switch shows what the square shows: holding M flips it for as long as M is down.
   $: originalNow = holdingOriginal ? !pickedOriginal : pickedOriginal;
   $: switchOn = endResultReady && !originalNow;
+
+  /**
+   * Space shows the original or the result, as the switch does (GUI check 18 Dec, item 5): once
+   * per press, only with focus in the viewer, never while painting (Space pans there). A focused
+   * control answers Space itself, so the switch is not toggled twice.
+   */
+  function spaceKey(event: KeyboardEvent, target: Element | null): void {
+    if (painting || spacePanning || event.defaultPrevented) return;
+    if (!showFrame || loadingPhoto || !endResultReady) return;
+    if (!keyInViewer(event)) return;
+    if (
+      target?.closest(
+        'button, a[href], [role="button"], [role="switch"], [role="slider"], [role="checkbox"], [role="radio"], [role="tab"]',
+      ) &&
+      !target.closest('.patch-move-handle, .patch-view-btn')
+    )
+      return;
+    event.preventDefault();
+    if (event.repeat) return;
+    dismissHint();
+    const active = document.activeElement;
+    const focusInsideSwitch = Boolean(
+      (viewSwitchEl && active instanceof Node && viewSwitchEl.contains(active)) ||
+      target?.closest('.patch-view-btn'),
+    );
+    const nextOriginal = !pickedOriginal;
+    togglePreviewResult();
+    if (focusInsideSwitch) {
+      (nextOriginal ? originalViewBtn : resultViewBtn)?.focus();
+    }
+  }
 
   function flipKey(event: KeyboardEvent): void {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -658,37 +768,52 @@
       dismissHint();
       return;
     }
+    if (event.key === ' ') {
+      spaceKey(event, target);
+      return;
+    }
     if (event.repeat || event.defaultPrevented) return;
-    if (compare && event.key.toLowerCase() === 'x') {
+    if (compare && compare.kind !== 'plan' && event.key.toLowerCase() === 'x') {
       event.preventDefault();
-      side = side === 'a' ? 'b' : 'a';
+      const nextSide = side === 'a' ? 'b' : 'a';
+      const active = document.activeElement;
+      const focusInside = Boolean(
+        sideGroupEl && active instanceof Node && sideGroupEl.contains(active),
+      );
+      side = nextSide;
+      if (focusInside) (nextSide === 'a' ? sideABtn : sideBBtn)?.focus();
     }
   }
 
   onDestroy(() => {
     clearTimeout(moveTimer);
     clearTimeout(holdMHintTimer);
+    clearTimeout(compareEndedTimer);
     clearInterval(clock);
   });
 </script>
 
-<svelte:window on:keydown={flipKey} />
+<svelte:window bind:innerWidth={windowWidth} on:keydown={flipKey} />
 
 {#if showFrame && !loadingPhoto}
   <div class="patch-layer">
     <div class="patch-stage" style={stageStyle}>
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="patch-frame"
         class:dashed={dashed || (pickedOriginal && !holdingOriginal) || Boolean(frameDrag?.active)}
         class:computing={patchComputing}
         class:dragging={Boolean(frameDrag?.active)}
         class:unmeasured={!screenRect}
-        aria-label="Preview square"
+        role="group"
+        aria-label={$t('viewer.patch.squareAria')}
         style={cropStyle(
           { ...shown, target_width: shown.width, target_height: shown.height },
           image,
         )}
         data-testid="patch-frame"
+        on:pointerenter={() => (localPointerOver = true)}
+        on:pointerleave={() => (localPointerOver = false)}
       >
         {#if picture?.url}<img src={picture.url} alt="" decoding="async" draggable="false" />{/if}
       </div>
@@ -702,23 +827,47 @@
         style={`left:${screenRect.left}px;top:${screenRect.top}px;width:${Math.max(0, screenRect.right - screenRect.left)}px;height:${Math.max(0, screenRect.bottom - screenRect.top)}px`}
       ></div>
     {/if}
-    <!-- One pill for every preview: Move, On/Off, A/B while comparing, Close. -->
+    <!-- One pill for every preview: Move, On/Off, A/B only for two models, Close. -->
     {#if handlePos}
       <div
         class="patch-handle-bar"
         class:dragging={Boolean(frameDrag?.active)}
         role="group"
-        aria-label="Preview square controls"
+        aria-label={$t('viewer.patch.controlsAria')}
         style={`left:${handlePos.x}px;top:${handlePos.y}px`}
         bind:this={pillEl}
         on:pointerdown|stopPropagation
       >
+        {#if backTo && compactBack}
+          <button
+            type="button"
+            class="patch-status-btn patch-back-btn patch-back-icon"
+            aria-label={$t('viewer.patch.backTo', { target: backTo })}
+            title={$t('viewer.patch.backTo', { target: backTo })}
+            on:click={onBack}
+          >
+            <svg
+              aria-hidden="true"
+              width="12"
+              height="12"
+              viewBox="0 0 12 12"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M9.5 6H2.5M5.5 3 2.5 6l3 3" />
+            </svg>
+          </button>
+          <span class="patch-handle-sep" aria-hidden="true"></span>
+        {/if}
         <button
           bind:this={handleEl}
           type="button"
           class="patch-move-handle"
-          aria-label="Drag handle to move preview square"
-          title="Drag handle to reposition preview square (or use arrow keys)"
+          aria-label={$t('viewer.patch.moveAria')}
+          title={$t('viewer.patch.moveTitle')}
           on:pointerdown={handlePointerDown}
           on:pointermove={handlePointerMove}
           on:pointerup={handlePointerUp}
@@ -733,83 +882,125 @@
             <circle cx="3" cy="9.5" r="1.15" />
             <circle cx="9" cy="9.5" r="1.15" />
           </svg>
-          <span>{frameDrag?.active ? 'Drop to place' : 'Move'}</span>
+          <span>
+            {frameDrag?.active ? $t('viewer.patch.dropToPlace') : $t('viewer.patch.move')}
+          </span>
         </button>
         <span class="patch-handle-sep" aria-hidden="true"></span>
-        <button
-          type="button"
-          role="switch"
-          class="patch-toggle-btn"
-          class:on={switchOn}
-          aria-checked={switchOn}
-          disabled={!endResultReady}
-          aria-label="Toggle enhanced preview"
-          title={!endResultReady
-            ? patchComputing
-              ? 'Generating preview…'
-              : 'Preview not ready yet'
-            : pickedOriginal
-              ? 'Show the result · hold M to peek'
-              : 'Show the original · hold M to peek'}
-          on:click={togglePreviewResult}
+        <div
+          bind:this={viewSwitchEl}
+          class="patch-view-switch"
+          role="radiogroup"
+          aria-label={$t('viewer.patch.toggleAria')}
         >
-          <span class="patch-switch-track" aria-hidden="true"
-            ><span class="patch-switch-thumb"></span></span
+          <button
+            bind:this={originalViewBtn}
+            type="button"
+            role="radio"
+            class="patch-view-btn"
+            class:active={endResultReady ? originalNow : true}
+            aria-checked={endResultReady ? originalNow : true}
+            tabindex={originalNow || !endResultReady ? 0 : -1}
+            disabled={!endResultReady}
+            aria-keyshortcuts={painting ? undefined : 'Space'}
+            title={!endResultReady
+              ? patchComputing
+                ? $t('viewer.patch.generatingTitle')
+                : $t('viewer.patch.notReadyTitle')
+              : $t('viewer.patch.showOriginalPeekTitle')}
+            on:keydown={radioGroupKeydown}
+            on:click={() => selectPreviewOriginal(true)}
           >
-          <span class="patch-switch-label">{originalNow ? 'Off' : 'On'}</span>
-        </button>
-        {#if compare}
+            {$t('modelExample.original')}
+          </button>
+          <button
+            bind:this={resultViewBtn}
+            type="button"
+            role="radio"
+            class="patch-view-btn"
+            class:active={switchOn}
+            aria-checked={switchOn}
+            tabindex={switchOn ? 0 : -1}
+            disabled={!endResultReady}
+            aria-keyshortcuts={painting ? undefined : 'Space'}
+            title={!endResultReady
+              ? patchComputing
+                ? $t('viewer.patch.generatingTitle')
+                : $t('viewer.patch.notReadyTitle')
+              : $t('viewer.patch.showResultPeekTitle')}
+            on:keydown={radioGroupKeydown}
+            on:click={() => selectPreviewOriginal(false)}
+          >
+            {$t('modelExample.resultFallback')}
+          </button>
+        </div>
+        {#if compare && compare.kind !== 'plan'}
+          <!-- A suggestion's Preview shows the suggestion; On/Off compares it with the original.
+               Two models cannot be said with On/Off, so a model comparison keeps A/B and Use B. -->
           <span class="patch-handle-sep" aria-hidden="true"></span>
           <div
+            bind:this={sideGroupEl}
             class="patch-side-group"
             role="group"
-            aria-label={compare.groupLabel ?? 'Compare models'}
-            title="Press X to flip"
+            aria-label={compare.groupLabel ?? $t('viewer.patch.compareModelsAria')}
+            title={$t('viewer.patch.flipTitle')}
           >
             <button
+              bind:this={sideABtn}
               type="button"
               class="patch-side-btn"
               class:incomplete={Boolean(aMark)}
               aria-pressed={side === 'a'}
               title={aMark || `A: ${compare.aName}`}
-              on:click={() => (side = 'a')}><b>A</b> {compare.aName}</button
+              on:click={() => (side = 'a')}
             >
+              <b>A</b>
+              {compare.aName}
+            </button>
             <button
+              bind:this={sideBBtn}
               type="button"
               class="patch-side-btn"
               class:incomplete={Boolean(bMark)}
               aria-pressed={side === 'b'}
               title={bMark || `B: ${compare.bName}`}
-              on:click={() => (side = 'b')}><b>B</b> {compare.bName}</button
+              on:click={() => (side = 'b')}
             >
+              <b>B</b>
+              {compare.bName}
+            </button>
           </div>
-          {#if compare.kind !== 'plan'}
-            <!-- A plan is used or dismissed on its card; a model tried from the library has no
-                   card, so its pill says Use B. Close keeps A. -->
-            <span class="patch-handle-sep" aria-hidden="true"></span>
-            <button
-              type="button"
-              class="patch-status-btn patch-back-btn"
-              disabled={!bReady}
-              title={bReady
-                ? `Uses ${compare.bName} for the job`
-                : 'Available when both sides show their last step.'}
-              on:click={onUseB}>Use B</button
-            >
-          {/if}
-        {/if}
-        {#if backTo}
+          <!-- A model tried from the library has no card, so its pill says Use B. Close keeps A. -->
           <span class="patch-handle-sep" aria-hidden="true"></span>
-          <button type="button" class="patch-status-btn patch-back-btn" on:click={onBack}
-            >Back to {backTo}</button
+          <button
+            type="button"
+            class="patch-status-btn patch-back-btn"
+            disabled={!bReady}
+            title={bReady
+              ? $t('viewer.patch.useBTitle', { name: compare.bName })
+              : $t('viewer.patch.useBDisabledTitle')}
+            on:click={onUseB}
           >
+            {$t('viewer.patch.useB')}
+          </button>
+        {/if}
+        {#if backTo && !compactBack}
+          <span class="patch-handle-sep" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="patch-status-btn patch-back-btn"
+            title={$t('viewer.patch.backTo', { target: backTo })}
+            on:click={onBack}
+          >
+            {$t('viewer.patch.backTo', { target: backTo })}
+          </button>
         {/if}
         <span class="patch-handle-sep" aria-hidden="true"></span>
         <button
           type="button"
           class="patch-close-btn"
-          aria-label="Close preview"
-          title="Close preview (P or Esc)"
+          aria-label={$t('viewer.section.closeAria')}
+          title={$t('viewer.patch.closeTitle')}
           on:click={onClose}
         >
           <svg
@@ -832,22 +1023,21 @@
         <div
           class="patch-status-pill loading"
           class:with-eta={showLongRunHud}
+          class:with-notice={Boolean(compareEndedNotice)}
           role="status"
           aria-live="off"
-          aria-label="Previewing"
+          aria-label={$t('viewer.patch.previewingAria')}
           style={`left:${statusPos.x}px;top:${statusPos.y}px`}
           on:pointerdown|stopPropagation
         >
-          {#if barDeterminate}
-            <progress
-              class="patch-progress"
-              aria-label="Preview progress"
-              max={barMax}
-              value={barVal}
-            ></progress>
-          {:else}
-            <progress class="patch-progress" aria-label="Preview progress"></progress>
+          {#if compareEndedNotice}
+            <span class="patch-status-text">{compareEndedNotice}</span>
           {/if}
+          <Progress
+            class="patch-progress"
+            label={$t('viewer.patch.progressAria')}
+            value={barDeterminate && barMax > 0 ? barVal / barMax : null}
+          />
           {#if showLongRunHud}
             <div class="patch-progress-meta">
               <span class="patch-pct-text">{pctHeadline}</span>
@@ -855,11 +1045,31 @@
             </div>
           {/if}
         </div>
+      {:else if barState.kind === 'downloading'}
+        <div
+          class="patch-status-pill"
+          role="status"
+          aria-live="off"
+          style={`left:${statusPos.x}px;top:${statusPos.y}px`}
+          on:pointerdown|stopPropagation
+        >
+          <span class="patch-status-text">
+            {barState.phase === 'verifying'
+              ? $t('download.phase.verifying')
+              : barState.phase === 'preparing'
+                ? $t('modelLibrary.download.preparingMacPercent', {
+                    percent: fmtInt(barState.percent),
+                  })
+                : $t('viewer.patch.downloadingPercent', {
+                    percent: fmtInt(barState.percent),
+                  })}
+          </span>
+        </div>
       {:else if barState.kind === 'waiting'}
         <div
           class="patch-status-pill"
           role="group"
-          aria-label="Preview update"
+          aria-label={$t('viewer.patch.updateAria')}
           style={`left:${statusPos.x}px;top:${statusPos.y}px`}
           on:pointerdown|stopPropagation
         >
@@ -871,20 +1081,21 @@
               onUpdate();
             }}
           >
-            Update preview{staleSeconds ? ` (~${staleSeconds}s)` : ''}
+            {staleSeconds
+              ? $t('viewer.patch.updateButtonEta', { seconds: fmtInt(staleSeconds) })
+              : $t('viewer.patch.updateButton')}
           </button>
         </div>
       {:else if barState.kind === 'missing'}
         <div
           class="patch-status-pill"
-          role="group"
-          aria-label="Model download"
+          role="status"
           style={`left:${statusPos.x}px;top:${statusPos.y}px`}
           on:pointerdown|stopPropagation
         >
-          <button type="button" class="patch-status-btn" on:click={onDownload}>
-            {downloadSize ? `Download ${downloadSize}` : 'Download model'}
-          </button>
+          <span class="patch-status-text">
+            {$t('viewer.patch.sideNotDownloaded', { name: barState.name })}
+          </span>
         </div>
       {:else if barState.kind === 'needsFile'}
         <div
@@ -893,11 +1104,13 @@
           style={`left:${statusPos.x}px;top:${statusPos.y}px`}
           on:pointerdown|stopPropagation
         >
-          <span class="patch-status-text">{barState.name} needs your file</span>
+          <span class="patch-status-text">
+            {$t('viewer.patch.needsYourFile', { name: barState.name })}
+          </span>
           {#if barState.openEnhance}
-            <button type="button" class="patch-status-btn" on:click={onOpenEnhance}
-              >Open Enhance</button
-            >
+            <button type="button" class="patch-status-btn" on:click={onOpenEnhance}>
+              {$t('viewer.patch.openEnhance')}
+            </button>
           {/if}
         </div>
       {:else if barState.kind === 'empty'}
@@ -916,15 +1129,26 @@
           style={`left:${statusPos.x}px;top:${statusPos.y}px`}
           on:pointerdown|stopPropagation
         >
-          <span class="patch-status-text">{barState.error || 'Preview failed'}</span>
+          <span class="patch-status-text">{barState.error || $t('viewer.patch.failed')}</span>
           <button
             type="button"
             class="patch-status-btn"
             on:click={() => {
               flushMove();
               onRetry();
-            }}>Retry</button
+            }}
           >
+            {$t('common.retry')}
+          </button>
+        </div>
+      {:else if compareEndedNotice}
+        <div
+          class="patch-status-pill notice"
+          role="status"
+          style={`left:${statusPos.x}px;top:${statusPos.y}px`}
+          on:pointerdown|stopPropagation
+        >
+          <span class="patch-status-text">{compareEndedNotice}</span>
         </div>
       {:else if holdMHintVisible && endResultReady}
         <div
@@ -932,7 +1156,9 @@
           aria-hidden="true"
           style={`left:${statusPos.x}px;top:${statusPos.y}px;bottom:auto`}
         >
-          Hold <kbd>M</kbd> for the {pickedOriginal ? 'result' : 'original'}
+          {#each holdMHintSegments as seg}{#if seg.kind === 'kbd'}<kbd>
+                {seg.text}
+              </kbd>{:else}{seg.text}{/if}{/each}
         </div>
       {/if}
     {/if}

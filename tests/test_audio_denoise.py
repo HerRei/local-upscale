@@ -5,7 +5,9 @@ from __future__ import annotations
 import shutil
 import threading
 from fractions import Fraction
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import av
 import numpy as np
@@ -17,6 +19,7 @@ from localsr.core.audio_denoise import (
     AUDIO_DENOISER_FACTORIES,
     DeepFilterNet3Denoiser,
     DPDFNetDenoiser,
+    _denoise_one_stream,
     denoise_video_audio,
     load_denoiser,
 )
@@ -573,3 +576,445 @@ def test_denoise_video_audio_cleans_all_audio_tracks_without_crashing(tmp_path: 
             assert decoded, f"track {idx} had no audio frames"
             total_samples = sum(arr.shape[-1] for arr in decoded)
             assert total_samples > 15_000
+
+
+def _rms_db(samples: np.ndarray) -> float:
+    return float(20.0 * np.log10(np.sqrt(np.mean(samples.astype(np.float64) ** 2) + 1e-12)))
+
+
+def test_dpdfnet_stateful_onset_matches_midfile_after_silence_and_is_sample_exact() -> None:
+    """A streaming DPDFNet session with causal attack lag after silence must warm up before onsets."""
+    from localsr.core.audio_denoise import _vorbis_window
+
+    class _AttackLagSession:
+        """Simulates DPDFNet's causal state lag: cold start (~-9 dB) and post-silence (~-15 dB)."""
+
+        def run(self, _outputs, feed):
+            spec = next(v for k, v in feed.items() if k == "spec")
+            state = next(v for k, v in feed.items() if k == "state").copy()
+            energy = float(np.sqrt(np.mean(spec**2)))
+            # state[0] tracks smoothed activity (like erb_norm / RNN speech gate).
+            # state[1:] hold the 4-frame causal lookahead buffer of spectra.
+            activity = float(state[0])
+            if energy > 1.0:
+                activity = 0.85 * activity + 0.15 * 1.0
+            else:
+                activity = 0.90 * activity - 0.10 * 0.5
+            state[0] = np.float32(np.clip(activity, -0.5, 1.0))
+            gain = float(
+                np.clip(0.25 + 0.75 * max(0.0, activity) if activity >= 0.0 else 0.15, 0.15, 1.0)
+            )
+            # 4-frame lookahead delay stored in state[1:]
+            bins = spec.shape[-2] * 2
+            buf = state[1 : 1 + 4 * bins].reshape(4, spec.shape[-2], 2)
+            delayed = buf[0].copy()
+            buf[:-1] = buf[1:]
+            buf[-1] = spec[0, 0]
+            state[1 : 1 + 4 * bins] = buf.reshape(-1)
+            out_spec = (delayed * gain)[None, None, :, :].astype(np.float32)
+            return out_spec, state
+
+    denoiser = object.__new__(DPDFNetDenoiser)
+    denoiser.sample_rate = 48_000
+    denoiser._session = _AttackLagSession()
+    denoiser._in_spec_name = "spec"
+    denoiser._in_state_name = "state"
+    denoiser._out_spec_name = "out_spec"
+    denoiser._out_state_name = "out_state"
+    denoiser._freq_bins = 481
+    denoiser._win_len = 960
+    denoiser._hop_size = 480
+    denoiser._window = _vorbis_window(960)
+    denoiser._window_sq = denoiser._window * denoiser._window
+    denoiser._init_state = np.zeros(1 + 4 * 481 * 2, dtype=np.float32)
+
+    sr = 48_000
+    t = np.arange(2 * sr, dtype=np.float32) / sr
+    sentence = (0.25 * np.sin(2 * np.pi * 300.0 * t) + 0.15 * np.sin(2 * np.pi * 700.0 * t)).astype(
+        np.float32
+    )
+    mid_in = np.concatenate([sentence, sentence])
+    at0_in = sentence.copy()
+    at2_in = np.concatenate([np.zeros(2 * sr, dtype=np.float32), sentence])
+
+    mid_out = denoiser.denoise_mono(mid_in)[2 * sr :]
+    at0_out = denoiser.denoise_mono(at0_in)
+    at2_full = denoiser.denoise_mono(at2_in)
+    at2_out = at2_full[2 * sr :]
+
+    assert len(at0_out) == len(at0_in)
+    assert len(at2_full) == len(at2_in)
+    onset = int(0.2 * sr)
+    assert abs(_rms_db(at0_out[:onset]) - _rms_db(mid_out[:onset])) <= 1.0
+    assert abs(_rms_db(at2_out[:onset]) - _rms_db(mid_out[:onset])) <= 1.0
+    assert _rms_db(at2_full[int(1.85 * sr) : int(1.98 * sr)]) < -60.0
+
+
+@pytest.mark.skipif(not DPDFNET_MODEL.is_file(), reason="DPDFNet ONNX model not cached locally")
+def test_real_dpdfnet_onnx_preserves_speech_onset_at_0s_and_after_2s_silence(
+    tmp_path: Path,
+) -> None:
+    import subprocess
+
+    say = shutil.which("say")
+    espeak = shutil.which("espeak-ng") or shutil.which("espeak")
+    wav_path = tmp_path / "sentence.wav"
+    if say:
+        subprocess.run(
+            [
+                say,
+                "-o",
+                str(wav_path),
+                "--file-format=WAVE",
+                "--data-format=LEF32@48000",
+                "She heard a faint whisper right after digital silence.",
+            ],
+            check=True,
+            timeout=15,
+        )
+    elif espeak:
+        subprocess.run(
+            [espeak, "-w", str(wav_path), "She heard a faint whisper right after digital silence."],
+            check=True,
+            timeout=15,
+        )
+    else:
+        pytest.skip("no local TTS command available to synthesize clean test sentence")
+
+    with av.open(str(wav_path)) as container:
+        stream = container.streams.audio[0]
+        resampler = av.AudioResampler(format="fltp", layout="mono", rate=48_000)
+        parts = [
+            rf.to_ndarray()[0]
+            for frame in container.decode(stream)
+            for rf in resampler.resample(frame)
+        ]
+        parts.extend(rf.to_ndarray()[0] for rf in resampler.resample(None))
+    raw = np.concatenate(parts).astype(np.float32)
+    # Normalize to typical quiet speech RMS (-30 dBFS) and trim right to the onset.
+    raw = raw / (np.sqrt(np.mean(raw**2)) + 1e-12) * 0.032
+    sr = 48_000
+    win = sr // 50
+    start = next(
+        (i for i in range(0, len(raw) - win, win // 2) if _rms_db(raw[i : i + win]) > -45.0),
+        0,
+    )
+    sentence = raw[start : start + 2 * sr]
+    assert len(sentence) == 2 * sr
+
+    mid_in = np.concatenate([sentence, sentence])
+    at0_in = sentence.copy()
+    at2_in = np.concatenate([np.zeros(2 * sr, dtype=np.float32), sentence])
+
+    denoiser = load_denoiser("dpdfnet", DPDFNET_MODEL.parent, filenames=[DPDFNET_MODEL.name])
+    mid_out = denoiser.denoise_mono(mid_in)[2 * sr :]
+    at0_out = denoiser.denoise_mono(at0_in)
+    at2_full = denoiser.denoise_mono(at2_in)
+    at2_out = at2_full[2 * sr :]
+
+    assert len(at0_out) == len(at0_in)
+    assert len(at2_full) == len(at2_in)
+    for seconds in (0.1, 0.2):
+        onset = int(seconds * sr)
+        assert abs(_rms_db(at0_out[:onset]) - _rms_db(mid_out[:onset])) <= 1.0
+        assert abs(_rms_db(at2_out[:onset]) - _rms_db(mid_out[:onset])) <= 1.0
+
+
+class _IdentityDenoiser:
+    """Test double returning 48 kHz audio unchanged while honoring cancellation."""
+
+    sample_rate = 48_000
+
+    def __init__(self, *, cancel_after_calls: int | None = None) -> None:
+        self.calls = 0
+        self.cancel_after_calls = cancel_after_calls
+
+    def denoise_channels(
+        self,
+        channels: np.ndarray,
+        *,
+        cancel_event: threading.Event | None = None,
+        progress_cb=None,
+    ) -> np.ndarray:
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("video job cancelled")
+        self.calls += 1
+        if (
+            self.cancel_after_calls is not None
+            and self.calls >= self.cancel_after_calls
+            and cancel_event is not None
+        ):
+            cancel_event.set()
+        if progress_cb is not None:
+            progress_cb(channels.shape[1], max(1, channels.shape[1]))
+        return channels.astype(np.float32, copy=True)
+
+
+@pytest.mark.parametrize(
+    ("middle_rate", "middle_format"),
+    [(44_100, "s16"), (48_000, "fltp"), (44_100, "fltp")],
+)
+def test_denoise_stream_handles_decoded_format_changes(middle_rate, middle_format):
+    rate = 48_000
+    initial_offset = Fraction(1, 4)
+    segment_duration = Fraction(1, 5)
+    frames = []
+    expected_tones = []
+    for idx, (frame_rate, sample_format) in enumerate(
+        [(rate, "s16"), (middle_rate, middle_format), (rate, "s16")]
+    ):
+        frequency = 400 * (idx + 1)
+        t = np.arange(int(segment_duration * frame_rate)) / frame_rate
+        tone = (0.5 * np.sin(2 * np.pi * frequency * t)).astype(np.float32)
+        pcm = (tone * 32768).astype(np.int16) if sample_format == "s16" else tone
+        frame = av.AudioFrame.from_ndarray(pcm[None, :], format=sample_format, layout="mono")
+        frame.sample_rate = frame_rate
+        frame.time_base = Fraction(1, frame_rate)
+        frame.pts = int((initial_offset + idx * segment_duration) * frame_rate)
+        frames.append(frame)
+        expected_tones.append(
+            0.5 * np.sin(2 * np.pi * frequency * np.arange(int(segment_duration * rate)) / rate)
+        )
+
+    stream = SimpleNamespace(
+        rate=rate,
+        codec_context=SimpleNamespace(channels=1, layout=av.AudioLayout("mono")),
+        metadata={},
+    )
+    src = SimpleNamespace(decode=lambda stream: iter(frames))
+    buffer = BytesIO()
+    with av.open(buffer, mode="w", format="matroska") as out:
+        _denoise_one_stream(
+            src,
+            stream,
+            out,
+            _IdentityDenoiser(),
+            stream_idx=0,
+            est_samples_per_stream=int(3 * segment_duration * rate),
+            total_est_work=int(3 * segment_duration * rate),
+            cancel_event=None,
+            progress_cb=None,
+        )
+
+    buffer.seek(0)
+    with av.open(buffer) as result:
+        output_stream = result.streams.audio[0]
+        assert output_stream.rate == rate
+        decoded = list(result.decode(output_stream))
+    assert decoded[0].pts * decoded[0].time_base == initial_offset
+    actual = np.concatenate([frame.to_ndarray()[0] for frame in decoded]) / 32768.0
+    expected = np.concatenate(expected_tones)
+    assert len(actual) == len(expected)
+    # Keep away from resampler filter skirts at the transitions.
+    segment_samples = int(segment_duration * rate)
+    for idx in range(3):
+        interior = slice(idx * segment_samples + 480, (idx + 1) * segment_samples - 480)
+        np.testing.assert_allclose(actual[interior], expected[interior], atol=0.005)
+
+
+def _write_timestamped_audio_mkv(
+    path: Path,
+    segments: list[tuple[float, np.ndarray]],
+    *,
+    sample_rate: int = 48_000,
+    codec: str = "flac",
+) -> None:
+    """Write mono int16 audio segments with explicit per-segment start timestamps."""
+    with av.open(str(path), mode="w", format="matroska") as container:
+        stream = container.add_stream(codec, rate=sample_rate)
+        stream.codec_context.layout = "mono"
+        for start_s, samples in segments:
+            pcm = np.ascontiguousarray(samples, dtype=np.int16)
+            if pcm.ndim == 1:
+                pcm = pcm[None, :]
+            frame = av.AudioFrame.from_ndarray(pcm, format="s16", layout="mono")
+            frame.sample_rate = sample_rate
+            frame.time_base = Fraction(1, sample_rate)
+            frame.pts = round(start_s * sample_rate)
+            for pkt in stream.encode(frame):
+                container.mux(pkt)
+        for pkt in stream.encode(None):
+            container.mux(pkt)
+
+
+def _decode_audio_with_start(path: Path) -> tuple[int, float, np.ndarray]:
+    """Decode first audio track and return (sample_rate, first_pts_seconds, float32_pcm)."""
+    with av.open(str(path), mode="r") as container:
+        stream = container.streams.audio[0]
+        sample_rate = int(stream.rate or stream.codec_context.sample_rate)
+        channels = int(stream.codec_context.channels)
+        layout = "stereo" if channels == 2 else "mono"
+        resampler = av.AudioResampler(format="fltp", layout=layout, rate=sample_rate)
+        first_pts_s: float | None = None
+        chunks: list[np.ndarray] = []
+        for frame in container.decode(stream):
+            if first_pts_s is None and frame.pts is not None and frame.time_base is not None:
+                first_pts_s = float(frame.pts * frame.time_base)
+            for converted in resampler.resample(frame):
+                if converted.samples > 0:
+                    chunks.append(converted.to_ndarray().astype(np.float32))
+        for converted in resampler.resample(None):
+            if converted.samples > 0:
+                chunks.append(converted.to_ndarray().astype(np.float32))
+        return sample_rate, first_pts_s or 0.0, np.concatenate(chunks, axis=1)
+
+
+@pytest.mark.parametrize(
+    ("sample_rate", "initial_offset_s"),
+    [(48_000, 0.0), (44_100, 0.25)],
+)
+def test_denoise_video_audio_preserves_timestamp_gaps_and_initial_offset(
+    tmp_path: Path, sample_rate: int, initial_offset_s: float
+) -> None:
+    src = tmp_path / f"gap_{sample_rate}.mkv"
+    cleaned = tmp_path / f"gap_{sample_rate}_clean.mkv"
+    # 4608 samples matches FLAC's default frame size (~96 ms @ 48 kHz, ~104.5 ms @ 44.1 kHz).
+    pulse = np.full(4608, 16_000, dtype=np.int16)
+    second_start_s = initial_offset_s + 1.0
+    _write_timestamped_audio_mkv(
+        src,
+        [(initial_offset_s, pulse), (second_start_s, pulse)],
+        sample_rate=sample_rate,
+        codec="flac",
+    )
+
+    assert denoise_video_audio(src, cleaned, _IdentityDenoiser()) is True
+
+    out_rate, first_pts_s, pcm = _decode_audio_with_start(cleaned)
+    assert out_rate == sample_rate
+    assert first_pts_s == pytest.approx(initial_offset_s, abs=0.002)
+
+    mono = pcm[0]
+    expected_total_samples = sample_rate + len(pulse)
+    assert abs(len(mono) - expected_total_samples) <= 64
+    duration_s = len(mono) / float(sample_rate)
+    assert duration_s == pytest.approx(1.0 + len(pulse) / float(sample_rate), abs=0.005)
+
+    # Gap interior must be silent; second pulse must start at initial_offset_s + 1.0 s.
+    gap_slice = mono[int(0.15 * sample_rate) : int(0.95 * sample_rate)]
+    assert float(np.max(np.abs(gap_slice))) < 1e-3
+
+    loud_after_gap = np.where(np.abs(mono[int(0.5 * sample_rate) :]) > 0.2)[0]
+    assert len(loud_after_gap) > len(pulse) // 2
+    second_pulse_start_s = first_pts_s + (int(0.5 * sample_rate) + int(loud_after_gap[0])) / float(
+        sample_rate
+    )
+    assert second_pulse_start_s == pytest.approx(second_start_s, abs=0.005)
+
+
+def test_denoise_video_audio_contiguous_44100_has_no_cumulative_drift(tmp_path: Path) -> None:
+    src = tmp_path / "contiguous_44100.mkv"
+    cleaned = tmp_path / "contiguous_44100_clean.mkv"
+    sample_rate = 44_100
+    n_frames = 30
+    frame_len = 4608
+    total_samples = n_frames * frame_len
+    signal = np.zeros(total_samples, dtype=np.int16)
+    early_start = 4410  # 0.100 s
+    late_start = total_samples - 8820  # ~2.935 s
+    signal[early_start : early_start + 2205] = 18_000
+    signal[late_start : late_start + 2205] = 18_000
+
+    with av.open(str(src), mode="w", format="matroska") as container:
+        stream = container.add_stream("flac", rate=sample_rate)
+        stream.codec_context.layout = "mono"
+        for idx in range(n_frames):
+            pos = idx * frame_len
+            frame = av.AudioFrame.from_ndarray(
+                signal[pos : pos + frame_len][None, :], format="s16", layout="mono"
+            )
+            frame.sample_rate = sample_rate
+            frame.time_base = Fraction(1, sample_rate)
+            frame.pts = pos
+            for pkt in stream.encode(frame):
+                container.mux(pkt)
+        for pkt in stream.encode(None):
+            container.mux(pkt)
+
+    assert denoise_video_audio(src, cleaned, _IdentityDenoiser()) is True
+
+    out_rate, first_pts_s, pcm = _decode_audio_with_start(cleaned)
+    assert out_rate == sample_rate
+    assert first_pts_s == pytest.approx(0.0, abs=0.002)
+    mono = pcm[0]
+    assert abs(len(mono) - total_samples) <= 32
+    assert len(mono) / float(sample_rate) == pytest.approx(
+        total_samples / float(sample_rate), abs=0.002
+    )
+
+    early_idx = int(np.where(np.abs(mono[: sample_rate // 2]) > 0.25)[0][0])
+    late_offset = total_samples - sample_rate
+    late_idx = late_offset + int(np.where(np.abs(mono[late_offset:]) > 0.25)[0][0])
+    assert abs(early_idx - early_start) <= 32
+    assert abs(late_idx - late_start) <= 32
+
+
+@pytest.mark.parametrize("sample_rate", [48_000, 44_100])
+def test_denoise_video_audio_trims_overlapping_timestamps(tmp_path: Path, sample_rate: int) -> None:
+    src = tmp_path / f"overlap_{sample_rate}.mkv"
+    cleaned = tmp_path / f"overlap_{sample_rate}_clean.mkv"
+    n_100ms = sample_rate // 10
+    n_50ms = n_100ms // 2
+    # [0.000, 0.100): +0.25
+    seg0 = np.full(n_100ms, 8_192, dtype=np.int16)
+    # [0.010, 0.060): fully overlapped by seg0 -> must be dropped entirely
+    seg_dup = np.full(n_50ms, -24_000, dtype=np.int16)
+    # [0.050, 0.150): first half overlaps seg0 (-0.75), second half is new (+0.50)
+    seg_partial = np.concatenate(
+        [
+            np.full(n_50ms, -24_576, dtype=np.int16),
+            np.full(n_100ms - n_50ms, 16_384, dtype=np.int16),
+        ]
+    )
+    # [0.150, 0.250): contiguous after seg_partial (-0.25)
+    seg_next = np.full(n_100ms, -8_192, dtype=np.int16)
+
+    _write_timestamped_audio_mkv(
+        src,
+        [(0.0, seg0), (0.01, seg_dup), (0.05, seg_partial), (0.15, seg_next)],
+        sample_rate=sample_rate,
+        codec="pcm_s16le",
+    )
+
+    assert denoise_video_audio(src, cleaned, _IdentityDenoiser()) is True
+
+    out_rate, first_pts_s, pcm = _decode_audio_with_start(cleaned)
+    assert out_rate == sample_rate
+    assert first_pts_s == pytest.approx(0.0, abs=0.002)
+    mono = pcm[0]
+    expected_samples = int(round(0.25 * sample_rate))
+    assert abs(len(mono) - expected_samples) <= 32
+
+    pad = sample_rate // 100  # 10 ms margin away from step edges for resampler filter skirts
+    assert float(np.mean(mono[pad : n_100ms - pad])) == pytest.approx(0.25, abs=0.02)
+    assert float(np.mean(mono[n_100ms + pad : n_100ms + n_50ms - pad])) == pytest.approx(
+        0.50, abs=0.02
+    )
+    assert float(np.mean(mono[n_100ms + n_50ms + pad : expected_samples - pad])) == pytest.approx(
+        -0.25, abs=0.02
+    )
+
+
+@pytest.mark.parametrize("sample_rate", [48_000, 44_100])
+def test_denoise_video_audio_cancels_cleanly_during_long_gap(
+    tmp_path: Path, sample_rate: int
+) -> None:
+    src = tmp_path / f"long_gap_{sample_rate}.mkv"
+    cleaned = tmp_path / f"long_gap_{sample_rate}_clean.mkv"
+    pulse = np.full(4608, 12_000, dtype=np.int16)
+    # 10-hour timestamp jump (~1.73B samples at 48 kHz) must not allocate a giant buffer
+    # and must honor cancellation while streaming bounded silence chunks.
+    _write_timestamped_audio_mkv(
+        src,
+        [(0.0, pulse), (36_000.0, pulse)],
+        sample_rate=sample_rate,
+        codec="flac",
+    )
+
+    cancel_event = threading.Event()
+    denoiser = _IdentityDenoiser(cancel_after_calls=1)
+    with pytest.raises(InterruptedError, match="cancelled"):
+        denoise_video_audio(src, cleaned, denoiser, cancel_event=cancel_event)
+
+    assert denoiser.calls == 1
+    assert not cleaned.exists()

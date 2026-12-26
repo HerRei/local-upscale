@@ -216,7 +216,7 @@ it('opens two videos in the image slider with one shared transport, then boxes f
     expect(screen.getByRole('group', { name: 'Slot 1 details' }).textContent).toContain('one');
     expect(screen.getByRole('group', { name: 'Slot 2 details' }).textContent).toContain('two');
     await vi.waitFor(() => expect(prepareVideo).toHaveBeenCalledTimes(1));
-    expect(prepareVideo).toHaveBeenCalledWith(1, expect.any(String), false, false);
+    expect(prepareVideo).toHaveBeenCalledWith(1, expect.any(String), false, false, 0);
     const video = view.container.querySelector('video')!;
     slotCount = 3;
     await view.rerender({ items: entries, generation: 2 });
@@ -485,7 +485,7 @@ it('opens the full details of a slot whose lines are cut, from More and with the
         { ...item('two', 'a'), details: ['Models: Second'] },
       ],
     });
-    const more = await screen.findByRole('button', { name: 'All details of slot 1' });
+    const more = await screen.findByRole('button', { name: 'More details of slot 1' });
     expect(more.getAttribute('aria-expanded')).toBe('false');
     expect(document.querySelector('.details-full')).toBeNull();
     await fireEvent.click(more);
@@ -742,7 +742,7 @@ it('closes an open list of details on Escape wherever the focus is, then Compare
     close.mockClear();
     const full = () => document.querySelector('.details-full');
     // Opened by a click that leaves the focus where it was, as in WebKit.
-    await fireEvent.click(screen.getByRole('button', { name: 'All details of slot 1' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'More details of slot 1' }));
     expect(full()).toBeTruthy();
     await fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(full()).toBeNull();
@@ -755,7 +755,7 @@ it('closes an open list of details on Escape wherever the focus is, then Compare
     expect(full()).toBeNull();
     expect(close).not.toHaveBeenCalled();
     // A click elsewhere closes a list that More keeps open.
-    await fireEvent.click(screen.getByRole('button', { name: 'All details of slot 1' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'More details of slot 1' }));
     expect(full()).toBeTruthy();
     await fireEvent.pointerDown(screen.getByRole('region', { name: 'Compare canvas' }));
     expect(full()).toBeNull();
@@ -1005,11 +1005,13 @@ it('does not step video frames with arrows when a button or radio in the pane ha
     const { view, video } = await loadedVideos([clip('one'), clip('two')], [4, 4]);
     const sliderRadio = screen.getByRole('radio', { name: 'Slider' });
     const playBtn = screen.getByRole('button', { name: 'Play comparison' });
-    for (const control of [sliderRadio, playBtn]) {
-      control.focus();
-      expect(await fireEvent.keyDown(control, { key: 'ArrowRight' })).toBe(true);
-      expect(video.currentTime).toBe(0);
-    }
+    sliderRadio.focus();
+    // Roving radiogroup consumes ArrowRight to switch layout, without stepping video frames.
+    expect(await fireEvent.keyDown(sliderRadio, { key: 'ArrowRight' })).toBe(false);
+    expect(video.currentTime).toBe(0);
+    playBtn.focus();
+    expect(await fireEvent.keyDown(playBtn, { key: 'ArrowRight' })).toBe(true);
+    expect(video.currentTime).toBe(0);
     view.unmount();
   } finally {
     restore();
@@ -1204,5 +1206,285 @@ it('allows hiding the original in video Boxes, keeping M inactive', async () => 
     view.unmount();
   } finally {
     restore();
+  }
+});
+
+it('Details folds the strip to one line and D toggles it', async () => {
+  const originalHeight = window.innerHeight;
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+  try {
+    const entries = [
+      originalItem('orig', 'a'),
+      {
+        ...item('span', 'a'),
+        label: 'SPAN ×4',
+        details: ['Model: SPAN ×4', 'Scale: 4×', 'Time: 9 s'],
+      },
+      {
+        ...item('hat', 'a'),
+        label: 'HAT-S ×4',
+        details: ['Model: HAT-S ×4', 'Scale: 4×', 'Time: 1:04'],
+      },
+    ];
+    const view = render(ComparePane, { ...props, layout: 'boxes', items: entries });
+    const toggle = screen.getByRole('button', { name: 'Details' });
+    expect(toggle.getAttribute('title')).toBe('Show or hide the details under the pictures (D)');
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(view.container.querySelector('.compare-details')?.classList.contains('folded')).toBe(
+      false,
+    );
+
+    // Click folds to one line listing visible slots with their times.
+    await fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    const strip = view.container.querySelector('.compare-details') as HTMLElement;
+    expect(strip.classList.contains('folded')).toBe(true);
+    expect(strip.textContent).toContain('2 SPAN ×4 · 9 s');
+    expect(strip.textContent).toContain('3 HAT-S ×4 · 1:04');
+    expect(screen.queryByRole('group', { name: 'Slot 2 details' })).toBeNull();
+
+    // Key D toggles it back open, but ignores text fields.
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.focus();
+    await fireEvent.keyDown(input, { key: 'd' });
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    input.remove();
+
+    await fireEvent.keyDown(document.body, { key: 'd' });
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(strip.classList.contains('folded')).toBe(false);
+    expect(screen.getByRole('group', { name: 'Slot 2 details' })).toBeTruthy();
+
+    // Help tip includes the W-19 sentence.
+    expect(view.container.querySelector('.compare-header .help-tip-text')?.textContent).toContain(
+      'The eye hides a slot, D folds the details;',
+    );
+    view.unmount();
+
+    // Below 720 px window height, Details starts folded.
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 640 });
+    const shortView = render(ComparePane, { ...props, layout: 'boxes', items: entries });
+    expect(screen.getByRole('button', { name: 'Details' }).getAttribute('aria-pressed')).toBe(
+      'false',
+    );
+    expect(
+      shortView.container.querySelector('.compare-details')?.classList.contains('folded'),
+    ).toBe(true);
+    shortView.unmount();
+  } finally {
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
+  }
+});
+
+it('any slot can be hidden, the last one cannot', async () => {
+  const entries = [
+    originalItem('orig', 'a'),
+    { ...item('span', 'a'), label: 'SPAN ×4', details: ['Model: SPAN ×4', 'Time: 9 s'] },
+    { ...item('hat', 'a'), label: 'HAT-S ×4', details: ['Model: HAT-S ×4', 'Time: 1:04'] },
+  ];
+  const view = render(ComparePane, { ...props, layout: 'boxes', items: entries });
+
+  const hideSpan = screen.getByRole('button', { name: 'Hide SPAN ×4 from the boxes' });
+  expect(hideSpan.getAttribute('title')).toBe('Hide this result, so the others get its room');
+  expect(hideSpan.getAttribute('aria-pressed')).toBe('false');
+
+  await fireEvent.click(hideSpan);
+  const showSpan = screen.getByRole('button', { name: 'Show SPAN ×4 in the boxes' });
+  expect(showSpan.getAttribute('title')).toBe('Show this result');
+  expect(showSpan.getAttribute('aria-pressed')).toBe('true');
+  expect(view.container.querySelectorAll('.box')).toHaveLength(2);
+  expect(
+    [...view.container.querySelectorAll('.box-bar .slot-number')].map((el) => el.textContent),
+  ).toEqual(['1', '3']);
+  expect(view.container.querySelectorAll('.compare-slot')[1].classList.contains('resting')).toBe(
+    true,
+  );
+
+  // Hiding the original leaves HAT-S as the last visible slot: its eye becomes disabled.
+  await fireEvent.click(screen.getByRole('button', { name: 'Hide the original from the boxes' }));
+  expect(view.container.querySelectorAll('.box')).toHaveLength(1);
+  const hideHat = screen.getByRole('button', {
+    name: 'Hide HAT-S ×4 from the boxes',
+  }) as HTMLButtonElement;
+  expect(hideHat.disabled).toBe(true);
+  expect(hideHat.getAttribute('title')).toBe('One picture stays.');
+
+  // Showing SPAN again re-enables HAT-S's eye.
+  await fireEvent.click(showSpan);
+  expect(hideHat.disabled).toBe(false);
+  expect(view.container.querySelectorAll('.box')).toHaveLength(2);
+  view.unmount();
+});
+
+it('Slider shows hidden slots again', async () => {
+  const entries = [
+    originalItem('orig', 'a'),
+    { ...item('span', 'a'), label: 'SPAN ×4', width: 600, height: 400 },
+    { ...item('hat', 'a'), label: 'HAT-S ×4', width: 600, height: 400 },
+  ];
+  const view = render(ComparePane, { ...props, layout: 'boxes', items: entries });
+  await fireEvent.click(screen.getByRole('button', { name: 'Hide SPAN ×4 from the boxes' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Hide HAT-S ×4 from the boxes' }));
+  expect(view.container.querySelectorAll('.box')).toHaveLength(1);
+
+  await view.rerender({ ...props, layout: 'slider', items: entries });
+  await view.rerender({ ...props, layout: 'boxes', items: entries });
+  expect(view.container.querySelectorAll('.box')).toHaveLength(3);
+  expect(
+    screen
+      .getByRole('button', { name: 'Hide SPAN ×4 from the boxes' })
+      .getAttribute('aria-pressed'),
+  ).toBe('false');
+  view.unmount();
+});
+
+it('falls back to Boxes with a note when the first two items have different framing', () => {
+  const wide = { ...item('one', 'a'), width: 1600, height: 1067 };
+  const square = { ...item('two', 'a'), width: 1000, height: 1000 };
+  const view = render(ComparePane, { ...props, layout: 'slider', items: [wide, square] });
+  expect(screen.queryByRole('slider')).toBeNull();
+  expect(view.container.querySelectorAll('.box')).toHaveLength(2);
+  expect(view.container.querySelector('.compare-slots-note')?.textContent).toMatch(
+    /framing|boxes/i,
+  );
+  view.unmount();
+});
+
+it('waits for the new compare generation before preparing video on swap or add', async () => {
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
+  const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+  const prepareVideo = vi.fn(async () => makeCombinedDescriptor(2));
+  const cancelVideo = vi.fn(async () => {});
+  const entries = [item('one', 'v'), item('two', 'v')].map((entry) => ({
+    ...entry,
+    media_kind: 'video',
+    fps: 30,
+  }));
+  try {
+    const view = render(ComparePane, {
+      ...props,
+      items: entries,
+      generation: 1,
+      prepareVideo,
+      cancelVideo,
+    });
+    await vi.waitFor(() => expect(prepareVideo).toHaveBeenCalledTimes(1));
+    expect(prepareVideo).toHaveBeenLastCalledWith(1, expect.any(String), false, false, 0);
+    // Swap items while host generation has not advanced yet (syncing / waiting for new generation).
+    await view.rerender({
+      ...props,
+      items: [entries[1], entries[0]],
+      generation: 1,
+      generationPending: true,
+      prepareVideo,
+      cancelVideo,
+    } as Record<string, unknown>);
+    await svelteTick();
+    await Promise.resolve();
+    expect(prepareVideo).toHaveBeenCalledTimes(1);
+    // Once request_compare returns generation 2, prepareVideo runs with generation 2.
+    await view.rerender({
+      ...props,
+      items: [entries[1], entries[0]],
+      generation: 2,
+      generationPending: false,
+      prepareVideo,
+      cancelVideo,
+    } as Record<string, unknown>);
+    await vi.waitFor(() => expect(prepareVideo).toHaveBeenCalledTimes(2));
+    expect(prepareVideo).toHaveBeenLastCalledWith(2, expect.any(String), false, false, 0);
+    view.unmount();
+  } finally {
+    pause.mockRestore();
+    load.mockRestore();
+  }
+});
+
+it('plays long videos from 10 s windows of the shared timeline, never whole-clip copies', async () => {
+  // Lane 437 (after issue #269): the Compare workspace asks for the window around its playhead.
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function (
+    this: HTMLMediaElement,
+  ) {
+    Object.defineProperty(this, 'paused', { configurable: true, value: true });
+  });
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (
+    this: HTMLMediaElement,
+  ) {
+    Object.defineProperty(this, 'paused', { configurable: true, value: false });
+  });
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage: vi.fn(),
+  } as unknown as CanvasRenderingContext2D);
+  const windowCopy = (start: number): CompareVideoSources => ({
+    ...makeCombinedDescriptor(2, { durations: [1500, 1500] }),
+    video_url: `https://fixture/window-${start}.webm`,
+    duration: 10,
+    window_start: start,
+    full_duration: 1500,
+  });
+  const prepareVideo = vi.fn(
+    async (_generation: number, _request: string, _force = false, _busy = false, playhead = 0) =>
+      windowCopy(Math.floor(playhead / 10) * 10),
+  );
+  const entries = [item('one', 'v'), item('two', 'v')].map((entry) => ({
+    ...entry,
+    media_kind: 'video',
+    fps: 30,
+  }));
+  try {
+    const view = render(ComparePane, {
+      ...props,
+      items: entries,
+      generation: 1,
+      prepareVideo,
+      cancelVideo: async () => {},
+    });
+    await vi.waitFor(() => expect(prepareVideo).toHaveBeenCalledTimes(1));
+    expect(prepareVideo).toHaveBeenCalledWith(1, expect.any(String), false, false, 0);
+    const video = view.container.querySelector('video')!;
+    await vi.waitFor(() => expect(video.getAttribute('src')).toBe('https://fixture/window-0.webm'));
+    Object.defineProperties(video, {
+      duration: { value: 10, configurable: true },
+      readyState: { value: 4, configurable: true },
+      videoWidth: { value: 1280 },
+      videoHeight: { value: 1444 },
+    });
+    await fireEvent.loadedData(video);
+    const scrubber = screen.getByRole('slider', { name: 'Video position' }) as HTMLInputElement;
+    expect(scrubber.max).toBe('1500');
+    // Inside the window: the copy seeks; outside it: the window that holds the time loads.
+    await fireEvent.input(scrubber, { target: { value: '7' } });
+    expect(video.currentTime).toBeCloseTo(7, 1);
+    expect(prepareVideo).toHaveBeenCalledTimes(1);
+    await fireEvent.input(scrubber, { target: { value: '1205' } });
+    await vi.waitFor(() => expect(prepareVideo).toHaveBeenCalledTimes(2));
+    expect(prepareVideo.mock.calls[1][4]).toBeCloseTo(1205, 0);
+    await vi.waitFor(() =>
+      expect(video.getAttribute('src')).toBe('https://fixture/window-1200.webm'),
+    );
+    expect(scrubber.max).toBe('1500');
+    await fireEvent.loadedData(video);
+    expect(video.currentTime).toBeCloseTo(5, 1);
+    expect(scrubber.value).toBe(String(Number(scrubber.value)));
+    expect(Number(scrubber.value)).toBeCloseTo(1205, 0);
+    // Played to the end of the window, the timeline goes on in the next one.
+    const canvas = screen.getByRole('region', { name: 'Compare canvas' });
+    await fireEvent.keyDown(canvas, { key: ' ' });
+    await vi.waitFor(() => expect(video.paused).toBe(false));
+    video.currentTime = 10;
+    await fireEvent.ended(video);
+    await vi.waitFor(() => expect(prepareVideo).toHaveBeenCalledTimes(3));
+    expect(prepareVideo.mock.calls[2][4]).toBe(1210);
+    await vi.waitFor(() =>
+      expect(video.getAttribute('src')).toBe('https://fixture/window-1210.webm'),
+    );
+    await fireEvent.loadedData(video);
+    await vi.waitFor(() => expect(video.paused).toBe(false));
+    expect(video.currentTime).toBeCloseTo(0, 2);
+    view.unmount();
+  } finally {
+    vi.restoreAllMocks();
   }
 });

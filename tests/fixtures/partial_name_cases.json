@@ -1,0 +1,85 @@
+{
+  "path_limit": 260,
+  "cases": [
+    {
+      "name": "photo-fills-the-path",
+      "kind": "photo",
+      "folder": "C:\\Users\\someone\\Pictures\\Trip to the mountains 2026 Trip to the mountains 2026 Trip to the mountains 2026 Trip to the mountains 2026",
+      "requested": "IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipf_upscaled_4x.png",
+      "partial": "IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipf_ups_partial.png"
+    },
+    {
+      "name": "photo-four-short-of-the-path",
+      "kind": "photo",
+      "folder": "C:\\Users\\someone\\Pictures\\Trip to the mountains 2026 Trip to the mountains 2026 Trip to the mountains 2026 Trip to the mountains 2026",
+      "requested": "IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 _upscaled_4x.png",
+      "partial": "IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 _upscale_partial.png"
+    },
+    {
+      "name": "photo-name-taken",
+      "kind": "photo",
+      "folder": "C:\\Users\\someone\\Pictures\\Trip to the mountains 2026 Trip to the mountains 2026 Trip to the mountains 2026 Trip to the mountains 2026",
+      "requested": "IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipf_upscaled_4x.png",
+      "taken": [
+        "IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipf_ups_partial.png"
+      ],
+      "partial": "IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipf_u_partial-2.png"
+    },
+    {
+      "name": "photo-short-name",
+      "kind": "photo",
+      "folder": "C:\\Users\\someone\\Pictures\\Trip to the mountains 2026 Trip to the mountains 2026 Trip to the mountains 2026 Trip to the mountains 2026",
+      "requested": "IMG_4021_upscaled_4x.png",
+      "partial": "IMG_4021_upscaled_4x_partial.png"
+    },
+    {
+      "name": "photo-long-paths-on",
+      "kind": "photo",
+      "folder": "C:\\Users\\someone\\Pictures\\Trip to the mountains 2026 Trip to the mountains 2026 Trip to the mountains 2026 Trip to the mountains 2026",
+      "requested": "IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipf_upscaled_4x.png",
+      "engine_path_limit": 32767,
+      "partial": "IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipfel IMG_4021 Gipf_upscaled_4x_partial.png"
+    },
+    {
+      "name": "photo-non-ascii",
+      "kind": "photo",
+      "folder": "C:\\Users\\someone\\Pictures\\Ferien in den Bergen 2026\\Ferien in den Bergen 2026\\Ferien in den Bergen 2026\\Ferien in den Bergen 2026\\Ferien in den Bergen 2026\\Ferien in den Bergen 2026\\Ferien in den Bergen 2026",
+      "requested": "日本の山と湖 日本の山と湖 日本の山と湖 日本の山と湖 日本の山と湖 _upscaled_2x.tif",
+      "partial": "日本の山と湖 日本の山と湖 日本の山と湖 日本の山と湖 日本の山と湖 _ups_partial.tif"
+    },
+    {
+      "name": "photo-astral",
+      "kind": "photo",
+      "folder": "C:\\Users\\someone\\Pictures\\Ferien in den Bergen 2026\\Ferien in den Bergen 2026\\Ferien in den Bergen 2026\\Ferien in den Bergen 2026\\Ferien in den Bergen 2026\\Ferien in den Bergen 2026\\Ferien in den Bergen 2026",
+      "requested": "🏔 Berg 🏔 Berg 🏔 Berg 🏔 Berg 🏔 _upscaled_2x.png",
+      "partial": "🏔 Berg 🏔 Berg 🏔 Berg 🏔 Berg 🏔 _ups_partial.png"
+    },
+    {
+      "name": "video-fills-the-path",
+      "kind": "video",
+      "seconds": 65.4,
+      "folder": "C:\\Users\\someone\\Pictures\\Trip to the mountains 2026 Trip to the mountains 2026 Trip to the mountains 2026 Trip to the mountains 2026",
+      "requested": "Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt C_upscaled_4x.mp4",
+      "partial": "Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt_partial_1m05s.mp4"
+    },
+    {
+      "name": "video-name-taken",
+      "kind": "video",
+      "seconds": 605,
+      "folder": "C:\\Users\\someone\\Pictures\\Trip to the mountains 2026 Trip to the mountains 2026 Trip to the mountains 2026 Trip to the mountains 2026",
+      "requested": "Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt C_upscaled_4x.mp4",
+      "taken": [
+        "Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahr_partial_10m05s.mp4"
+      ],
+      "partial": "Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfahrt Clip 0417 Abfa_partial_10m05s-2.mp4"
+    },
+    {
+      "name": "video-short-name",
+      "kind": "video",
+      "seconds": 7,
+      "folder": "C:\\Users\\someone\\Pictures\\Trip to the mountains 2026 Trip to the mountains 2026 Trip to the mountains 2026 Trip to the mountains 2026",
+      "requested": "clip_upscaled_4x.mp4",
+      "partial": "clip_upscaled_4x_partial_0m07s.mp4"
+    }
+  ]
+}

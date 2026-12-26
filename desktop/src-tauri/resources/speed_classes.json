@@ -1,0 +1,27 @@
+{
+  "m1_pro_gpu": 0.8337,
+  "m1_pro_neural_engine": 0.3878,
+  "m1_pro_model_rates": { "span_photo_x4": 0.0255208333 },
+  "apple_generation": { "m2": 0.92, "m3": 0.84, "m4": 0.72 },
+  "apple_tier": { "ultra": 0.36, "max": 0.56, "pro": 1.0, "base": 1.45 },
+  "integrated_gpu": 2.2,
+  "discrete_gpu": [[20, 0.24], [14, 0.38], [10, 0.52], [7, 0.76], [1, 1.15]],
+  "unknown_gpu": 0.75,
+  "cpu": 6.5,
+  "fixed_seconds": { "ddcolor_modelscope": 14.3, "birefnet_general": 25.3 },
+  "relative_overrides": { "nafnet_reds_deblur": 6.9 },
+  "save_rates": {
+    "png8": 0.066, "jpg8": 0.015, "jpeg8": 0.015, "webp8": 0.332,
+    "tif8": 0.047, "tiff8": 0.047, "heic8": 0.022, "png16": 0.056,
+    "tif16": 0.032, "tiff16": 0.032, "dng16": 0.029
+  },
+  "default_save_rate": 0.05,
+  "safe_memory_seconds": 6.5,
+  "kandinsky_tile_seconds": 28.7,
+  "vosr_tile_seconds": 3.65,
+  "recover_seconds_per_mp": { "cuda": 10.5, "rocm": 22.0, "mps": 50.0 },
+  "recover_cuda_reference_ratio": 0.38,
+  "recover_load_seconds": 25.0,
+  "ordinary_probe_seconds": 8.0,
+  "kandinsky_probe_seconds": 50.0
+}

@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
 import {
   engineDisplayName,
+  engineErrorActions,
   engineListRows,
   engineShortName,
   engineUsable,
+  isGpuBackend,
+  nvidiaEngineBlocked,
   plainEngineError,
   recommendedEngineOffer,
 } from './engines';
@@ -15,9 +18,68 @@ describe('engine helpers', () => {
     expect(engineDisplayName('directml')).toBe('DirectML');
     expect(engineDisplayName('cuda')).toBe('NVIDIA CUDA');
     expect(engineDisplayName('rocm')).toBe('AMD ROCm');
+    expect(engineDisplayName('xpu')).toBe('Intel XPU');
     expect(engineShortName('cuda')).toBe('NVIDIA');
     expect(engineShortName('rocm')).toBe('AMD');
+    expect(engineShortName('xpu')).toBe('Intel XPU');
     expect(engineShortName('directml')).toBe('DirectML');
+    expect(isGpuBackend('xpu')).toBe(true);
+    expect(engineDisplayName('cuda12')).toBe('NVIDIA CUDA 12');
+    expect(engineShortName('cuda12')).toBe('NVIDIA CUDA 12');
+    expect(isGpuBackend('cuda12')).toBe(true);
+  });
+
+  it('keeps the CUDA 12 engine of the Legacy edition on Pascal and Volta, and rules out the main one', () => {
+    const snapshot = demoSnapshot();
+    const reason =
+      "Your NVIDIA Tesla V100-SXM2-16GB is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). Use the NVIDIA CUDA 12 engine on this computer.";
+    const engines = {
+      ...snapshot.engines!,
+      bundled_backend: 'cuda12',
+      active_backend: 'cuda12',
+      recommendation: {
+        backend: 'cuda12',
+        adapter_name: 'Tesla V100-SXM2-16GB',
+        cuda_unavailable_reason: reason,
+      },
+      installed: [
+        {
+          id: 'bundled',
+          backend: 'cuda12',
+          bundled: true,
+          active: true,
+          path: '/engine',
+        },
+      ],
+    };
+    expect(nvidiaEngineBlocked(engines, 'cuda')).toBe(true);
+    expect(nvidiaEngineBlocked(engines, 'cuda12')).toBe(false);
+    // Its own engine is what it recommends: nothing to download.
+    expect(recommendedEngineOffer(engines, snapshot.settings)).toBeNull();
+    const rows = engineListRows(engines);
+    expect(rows.find((row) => row.backend === 'cuda')).toBeUndefined();
+    const legacy = rows.find((row) => row.backend === 'cuda12');
+    expect(legacy?.active).toBe(true);
+    expect(legacy?.unavailable).toBe(false);
+
+    // Kepler in the Legacy edition, or Pascal in the main one: neither NVIDIA engine runs.
+    const cpu = {
+      ...engines,
+      recommendation: { ...engines.recommendation, backend: 'cpu' },
+    };
+    expect(nvidiaEngineBlocked(cpu, 'cuda')).toBe(true);
+    expect(nvidiaEngineBlocked(cpu, 'cuda12')).toBe(true);
+    expect(engineListRows(cpu).find((row) => row.backend === 'cuda12')?.unavailable).toBe(true);
+    // No reason: nothing is ruled out.
+    expect(
+      nvidiaEngineBlocked(
+        {
+          ...engines,
+          recommendation: { ...engines.recommendation, cuda_unavailable_reason: null },
+        },
+        'cuda',
+      ),
+    ).toBe(false);
   });
 
   it('offers the recommended GPU engine only after setup and when not installed or dismissed', () => {
@@ -70,6 +132,59 @@ describe('engine helpers', () => {
         snapshot.settings,
       ),
     ).toBeNull();
+  });
+
+  it('offers no DirectML engine to the Windows ROCm edition, which carries DirectML', () => {
+    const snapshot = demoSnapshot();
+    const amd = {
+      ...snapshot.engines!,
+      recommendation: { backend: 'directml', adapter_name: 'AMD Radeon RX 7900 XTX' },
+    };
+    expect(recommendedEngineOffer(amd, snapshot.settings)?.backend).toBe('directml');
+    expect(
+      recommendedEngineOffer({ ...amd, bundled_backend: 'rocm' }, snapshot.settings),
+    ).toBeNull();
+    expect(
+      recommendedEngineOffer({ ...amd, active_backend: 'rocm' }, snapshot.settings),
+    ).toBeNull();
+  });
+
+  it('offers no DirectML engine to the Windows Intel XPU edition, which carries DirectML', () => {
+    const snapshot = demoSnapshot();
+    const intel = {
+      ...snapshot.engines!,
+      recommendation: { backend: 'directml', adapter_name: 'Intel(R) Arc(TM) A770 Graphics' },
+    };
+    expect(recommendedEngineOffer(intel, snapshot.settings)?.backend).toBe('directml');
+    expect(
+      recommendedEngineOffer({ ...intel, bundled_backend: 'xpu' }, snapshot.settings),
+    ).toBeNull();
+    expect(
+      recommendedEngineOffer({ ...intel, active_backend: 'xpu' }, snapshot.settings),
+    ).toBeNull();
+  });
+
+  it('offers no DirectML engine to Windows ROCm or Intel XPU even when a blocked NVIDIA GPU sets cuda_unavailable_reason', () => {
+    const snapshot = demoSnapshot();
+    const blocked = {
+      ...snapshot.engines!,
+      recommendation: {
+        backend: 'directml',
+        adapter_name: 'AMD Radeon RX 7900 XTX',
+        cuda_unavailable_reason:
+          'Your NVIDIA GeForce GTX 1060 cannot run the CUDA engine. Use DirectML instead.',
+      },
+    };
+    // A CPU or CUDA copy still gets the DirectML offer with the CUDA-blocked explanation.
+    expect(recommendedEngineOffer(blocked, snapshot.settings)?.backend).toBe('directml');
+    for (const backend of ['rocm', 'xpu'] as const) {
+      expect(
+        recommendedEngineOffer({ ...blocked, bundled_backend: backend }, snapshot.settings),
+      ).toBeNull();
+      expect(
+        recommendedEngineOffer({ ...blocked, active_backend: backend }, snapshot.settings),
+      ).toBeNull();
+    }
   });
 
   it("offers a moved portable folder this version's engine of the kind it brought", () => {
@@ -220,6 +335,34 @@ describe('engine helpers', () => {
     });
   });
 
+  it('orders xpu after rocm and before cpu in engine rows', () => {
+    const engines = structuredClone(demoSnapshot().engines!);
+    engines.recommendation = { backend: 'cpu' };
+    engines.catalog = [
+      {
+        backend: 'xpu',
+        engine_id: 'linux-x86_64-xpu-080',
+        version: '0.8.0-beta',
+        size: 1,
+        manifest_url: 'https://example.test/xpu/engine-payload.json',
+        parts_count: 1,
+        installed: false,
+        active: false,
+      },
+      {
+        backend: 'rocm',
+        engine_id: 'linux-x86_64-rocm-080',
+        version: '0.8.0-beta',
+        size: 1,
+        manifest_url: 'https://example.test/rocm/engine-payload.json',
+        parts_count: 1,
+        installed: false,
+        active: false,
+      },
+    ];
+    expect(engineListRows(engines).map((row) => row.backend)).toEqual(['rocm', 'xpu', 'cpu']);
+  });
+
   it('maps technical error prefixes into plain wording', () => {
     expect(plainEngineError('network error: error sending request for url (https://x)')).toBe(
       'Could not reach the download server. Check your internet connection and try again.',
@@ -290,5 +433,86 @@ describe('engine helpers', () => {
     expect(engineListRows(engines).find((row) => row.backend === 'cuda')?.installedEntry?.id).toBe(
       'new',
     );
+  });
+
+  it('qnn reads Snapdragon (QNN)', () => {
+    expect(engineDisplayName('qnn')).toBe('Snapdragon (QNN)');
+    expect(engineShortName('qnn')).toBe('Snapdragon');
+  });
+
+  it('no engine offer on a one-engine build', () => {
+    const snapshot = demoSnapshot({ armQnn: true });
+    const qnnEngines = {
+      supported: true,
+      managed_by_store: false,
+      configured: true,
+      active_backend: 'qnn',
+      active_engine_id: 'windows-arm64-qnn-080',
+      bundled_backend: 'qnn',
+      installed: [
+        {
+          id: 'windows-arm64-qnn-080',
+          backend: 'qnn',
+          bundled: true,
+          active: true,
+          path: '/engines/qnn',
+        },
+      ],
+      recommendation: { backend: 'qnn', adapter_name: 'Snapdragon X Elite NPU' },
+      catalog: [],
+      download: { stage: 'idle', backend: '', engine_id: '', downloaded: 0, total: 0 },
+    };
+    expect(recommendedEngineOffer(qnnEngines, snapshot.settings)).toBeNull();
+    expect(engineListRows(qnnEngines).map((row) => row.label)).toEqual(['Snapdragon (QNN)']);
+  });
+
+  it('an unreachable error names both hosts', () => {
+    const coded = {
+      code: 'unreachable' as const,
+      hosts: ['localsr.com', 'github.com'],
+      portable_url: 'https://localsr.com/download/#portable',
+    };
+    expect(plainEngineError(coded)).toBe(
+      'Could not reach localsr.com or github.com. Check your connection, or a firewall or antivirus that blocks them.',
+    );
+    expect(plainEngineError(JSON.stringify(coded))).toBe(
+      'Could not reach localsr.com or github.com. Check your connection, or a firewall or antivirus that blocks them.',
+    );
+    expect(engineErrorActions(coded)).toEqual({
+      unreachable: true,
+      headline: 'Could not reach localsr.com or github.com.',
+      detail: 'Check your connection, or a firewall or antivirus that blocks them.',
+      hosts: ['localsr.com', 'github.com'],
+      portableUrl: 'https://localsr.com/download/#portable',
+      portableTitle: 'Opens the download page for the portable copy, which has its engine inside.',
+    });
+  });
+
+  it('one host', () => {
+    const coded = {
+      code: 'unreachable' as const,
+      hosts: ['localsr.com'],
+      portable_url: 'https://localsr.com/download/#portable',
+    };
+    expect(plainEngineError(coded)).toBe(
+      'Could not reach localsr.com. Check your connection, or a firewall or antivirus that blocks it.',
+    );
+    expect(engineErrorActions(coded)).toEqual({
+      unreachable: true,
+      headline: 'Could not reach localsr.com.',
+      detail: 'Check your connection, or a firewall or antivirus that blocks it.',
+      hosts: ['localsr.com'],
+      portableUrl: 'https://localsr.com/download/#portable',
+      portableTitle: 'Opens the download page for the portable copy, which has its engine inside.',
+    });
+  });
+
+  it('an uncoded error keeps the old sentence', () => {
+    expect(plainEngineError('network error: error sending request for url (https://x)')).toBe(
+      'Could not reach the download server. Check your internet connection and try again.',
+    );
+    expect(
+      engineErrorActions('network error: error sending request for url (https://x)'),
+    ).toBeNull();
   });
 });

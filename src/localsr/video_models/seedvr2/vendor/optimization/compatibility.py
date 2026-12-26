@@ -680,22 +680,23 @@ if not os.environ.get("SEEDVR2_OPTIMIZATIONS_LOGGED"):
         print(f"🔧 Conv3d workaround active: PyTorch {torch_ver}, cuDNN {cudnn_ver} (fixing VAE 3x memory bug)")
 
 
-# Bfloat16 CUBLAS support
-def _probe_bfloat16_support() -> bool:
-    if not torch.cuda.is_available():
-        return True
-    try:
-        a = torch.randn(8, 8, dtype=torch.bfloat16, device='cuda:0')
-        _ = torch.matmul(a, a)
-        del a
-        return True
-    except RuntimeError as e:
-        if "CUBLAS_STATUS_NOT_SUPPORTED" in str(e):
-            return False
-        raise
+def seedvr2_compute_dtype(device: torch.device) -> torch.dtype:
+    """Choose DiT compute precision for the selected device, including ROCm."""
+    if device.type != "cuda":
+        return torch.bfloat16
+    # SeedVR2 DiT overflows in FP16 on ROCm (14.3/10.7/10.9/11.0/10.7 dB vs BF16
+    # on Radeon VII; 9.9–11.3 dB on RX 9060 XT). Radeon VII BF16 with GEMM unset
+    # took 20.7 s/frame vs 176.7 s/frame with GEMM disabled.
+    if torch.version.hip:
+        return torch.bfloat16
+    from localsr.core.cuda_precision import choose_cuda_bf16_dtype
 
-BFLOAT16_SUPPORTED = _probe_bfloat16_support()
-COMPUTE_DTYPE = torch.bfloat16 if BFLOAT16_SUPPORTED else torch.float16
+    return choose_cuda_bf16_dtype(device, fp16_safe=False)
+
+
+def validate_dit_compute_dtype(dtype: torch.dtype) -> None:
+    if dtype not in (torch.bfloat16, torch.float32):
+        raise ValueError(f"SeedVR2 DiT cannot compute in {dtype}. Use bfloat16 or float32.")
 
 
 def call_rope_with_stability(method, *args, **kwargs):
@@ -723,9 +724,9 @@ class CompatibleDiT(torch.nn.Module):
     
     Precision Handling:
     - FP8: Keeps native FP8 parameters (memory efficient), converts inputs/outputs to compute_dtype for arithmetic
-    - FP16/BFloat16/Float32: Uses native precision throughout
+    - CUDA BF16: Dense FP16 checkpoints use BF16 autocast for compute
     - GGUF: On-the-fly dequantization to compute_dtype
-    - MPS: Forces all parameters to compute_dtype (unified memory requires dtype consistency)
+    - MPS and FP32 fallback: Convert floating point parameters to compute_dtype
     - RoPE: Converted from FP8 to compute_dtype for numerical consistency
     
     Optimizations:
@@ -733,8 +734,9 @@ class CompatibleDiT(torch.nn.Module):
     - MPS Compatibility: Unified dtype conversion for Apple Silicon backends
     """
     
-    def __init__(self, dit_model, debug: 'Debug', compute_dtype: torch.dtype = torch.bfloat16, skip_conversion: bool = False):
+    def __init__(self, dit_model, debug: 'Debug', compute_dtype: torch.dtype = torch.bfloat16, skip_conversion: bool = False, device: torch.device | None = None, fp16_gemm: bool = False):
         super().__init__()
+        validate_dit_compute_dtype(compute_dtype)
         self.dit_model = dit_model
         self.debug = debug
         self.compute_dtype = compute_dtype
@@ -752,15 +754,20 @@ class CompatibleDiT(torch.nn.Module):
             self._convert_rope_freqs(target_dtype=self.compute_dtype)
             self.debug.end_timer("_convert_rope_freqs", "RoPE freqs conversion")
         
-        # MPS requires unified dtype for all parameters/buffers (no autocast fallback)
-        # Apply to ALL model types (FP8, FP16, GGUF) when dtype differs from compute_dtype
-        if not skip_conversion and hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
-            if self.model_dtype != self.compute_dtype:
-                self.debug.log(f"Converting NaDiT parameters/buffers to {self.compute_dtype} for MPS backend", category="setup", force=True)
-                self.debug.start_timer("_force_nadit_precision")
-                self._force_nadit_precision(target_dtype=self.compute_dtype)
-                self.debug.end_timer("_force_nadit_precision", "NaDiT parameters/buffers conversion")
-            
+        # FP32 is not an autocast dtype. MPS also needs matching weight and
+        # activation dtypes. Packed GGUF buffers retain their storage dtype.
+        is_mps = device is not None and device.type == "mps"
+        if not skip_conversion and (is_mps or compute_dtype == torch.float32):
+            self._force_nadit_precision(target_dtype=compute_dtype)
+
+        self.fp16_gemm = fp16_gemm
+        if fp16_gemm:
+            if compute_dtype != torch.float32 or device is None or device.type != "cuda" or torch.version.hip:
+                raise ValueError("SeedVR2 FP16 GEMM requires FP32 DiT compute on NVIDIA CUDA.")
+            from ...cuda_math import configure_fp16_linear_gemm
+
+            configure_fp16_linear_gemm(self.dit_model)
+
         # Apply RoPE stabilization for numerical stability
         self.debug.log(f"Stabilizing RoPE computations for numerical stability", category="setup")
         self.debug.start_timer("_stabilize_rope_computations")
@@ -815,6 +822,9 @@ class CompatibleDiT(torch.nn.Module):
         
         # Convert ALL parameters to target dtype
         for name, param in self.dit_model.named_parameters():
+            # Modified for LocalSR: packed INT8 ConvRot weights stay integer.
+            if not param.is_floating_point():
+                continue
             if original_dtype is None:
                 original_dtype = param.dtype
             if param.dtype != target_dtype:
@@ -832,7 +842,10 @@ class CompatibleDiT(torch.nn.Module):
             # Skip GGUF quantized buffers - these must stay in packed format for on-the-fly dequantization
             if hasattr(buffer, 'tensor_type'):
                 continue
-            if buffer.dtype != target_dtype:
+            # INT8 ConvRot per-row scales stay FP32 (Modified for LocalSR).
+            if name.endswith('weight_scale'):
+                continue
+            if buffer.is_floating_point() and buffer.dtype != target_dtype:
                 if buffer.device.type == "mps":
                     temp_cpu = buffer.data.to("cpu")
                     temp_converted = temp_cpu.to(target_dtype)
@@ -842,11 +855,12 @@ class CompatibleDiT(torch.nn.Module):
                     buffer.data = buffer.data.to(target_dtype)
                 converted_count += 1
         
-        self.debug.log(f"Converted {converted_count} NaDiT parameters/buffers to {target_dtype} for MPS", category="success")
+        self.debug.log(f"Converted {converted_count} NaDiT parameters/buffers to {target_dtype}", category="success")
         
         # Update detected dtype
         self.model_dtype = target_dtype
-        self.is_fp8_model = (target_dtype in (torch.float8_e4m3fn, torch.float8_e5m2))
+        self.is_fp8_model = False
+        self.is_fp16_model = False
 
     def _stabilize_rope_computations(self):
         """
@@ -880,11 +894,11 @@ class CompatibleDiT(torch.nn.Module):
                 module._original_get_axial_freqs = original_method
                 
                 # Error handler that prevents NaN propagation
-                def stable_rope_computation(self, *args, **kwargs):
+                def stable_rope_computation(self, *args, _original=original_method, **kwargs):
                     try:
-                        return original_method(*args, **kwargs)
+                        return _original(*args, **kwargs)
                     except Exception:
-                        return call_rope_with_stability(original_method, *args, **kwargs)
+                        return call_rope_with_stability(_original, *args, **kwargs)
                 
                 module.get_axial_freqs = types.MethodType(stable_rope_computation, module)
                 rope_count += 1
@@ -928,6 +942,11 @@ class CompatibleDiT(torch.nn.Module):
         
         # Execute forward pass
         try:
+            if self.fp16_gemm:
+                from ...cuda_math import fp32_gemm_accumulation
+
+                with fp32_gemm_accumulation():
+                    return self.dit_model(*args, **kwargs)
             return self.dit_model(*args, **kwargs)
         except Exception as e:
             self.debug.log(f"Forward pass error: {e}", level="ERROR", category="generation", force=True)

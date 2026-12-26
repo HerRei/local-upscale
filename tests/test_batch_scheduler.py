@@ -612,6 +612,10 @@ def test_the_budget_holds_with_real_large_outputs():
 
 def test_on_cancel_photos_outside_an_encoder_are_reported_while_a_save_still_runs():
     cancel, release = threading.Event(), threading.Event()
+    # Timing must not decide the outcome (a slow CI runner once finished and saved photo 1 before photo
+    # 0's save cancelled the batch): photo 0 has one tile, the others open only once it runs, and their
+    # tiles wait for the cancel. So photo 0 never waits for a lane, and no other photo is complete.
+    zero_started = threading.Event()
     outcomes = []
     cancelled_all = threading.Event()
 
@@ -621,7 +625,9 @@ def test_on_cancel_photos_outside_an_encoder_are_reported_while_a_save_still_run
             cancelled_all.set()
 
     def open_photo(key):
-        photo = Photo(key, tiles=3)
+        if key != 0:
+            assert zero_started.wait(10)
+        photo = Photo(key, tiles=1 if key == 0 else 3)
         if key == 0:
 
             def encode():
@@ -633,6 +639,10 @@ def test_on_cancel_photos_outside_an_encoder_are_reported_while_a_save_still_run
         return photo
 
     def slow(photo, tile):
+        if photo.key == 0:
+            zero_started.set()
+        else:
+            cancel.wait(10)
         time.sleep(0.01)
         return photo.key, tile
 

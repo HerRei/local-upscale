@@ -27,10 +27,29 @@ https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF at revision
     upstream `boundary_aware_window`.
   - The input is the decoded picture LocalSR already holds (sRGB, 0..1); the upstream image
     loading, ICC conversion and PNG writer are not vendored.
+  - `int8_convrot.py` (written for LocalSR, not adapted from upstream code) reads the official
+    INT8 ConvRot Safetensors (ComfyUI `int8_tensorwise` layout with `convrot` tags) and runs its
+    layers on AMD ROCm with LocalSR's own Triton kernels and PyTorch's `torch._int_mm`; anywhere
+    else, or when a kernel fails, it falls back to the same weights dequantized to BF16. It does
+    not use or bundle the upstream ConvRot runtime, comfy-kitchen or any other compiled kernel.
 - The model weights are not bundled. The catalog downloads the pinned BF16 transformer
-  (MIT) or its Q8_0 GGUF (MIT), and the FLUX.1-schnell VAE (Apache-2.0, Black Forest Labs),
-  with size and SHA-256 verification.
+  (MIT), its Q8_0 GGUF (MIT) or its INT8 ConvRot Safetensors (MIT), and the FLUX.1-schnell VAE
+  (Apache-2.0, Black Forest Labs), with size and SHA-256 verification.
 
 Credits: Kandinsky ImageSR 2.0 (Kandinsky Lab); Kandinsky 5 (Kandinsky Lab, Diffusers
 integration by the Kandinsky Team and The HuggingFace Team); FLUX.1-schnell VAE (Black Forest
 Labs).
+
+Flash support is adapted from kandinsky-image-sr 1.2.0 (MIT, copyright 2026
+kandinskylab and gen-ai-team), the wheel in the Flash repository at
+`18fa6a871d88c80bc02c92cfe36e8d8eaf98bff6`. LocalSR implements the per-block
+transformer layout, blocked sliding neighbourhood attention in PyTorch and MLX,
+shared latent, Hann-weighted VAE patches and wavelet colour correction.
+NATTEN is an optional external runtime on NVIDIA and is not packaged.
+The Flash Q8 transformer is MIT and the FLUX.1-schnell VAE is Apache-2.0.
+
+Optional TAEF1 weights by Ollin Boer Bohan (MIT) are fetched separately from
+https://huggingface.co/madebyollin/taef1/tree/b1b2d00e9e440cfbf3dedb34266864da86016ceb
+(model card `license: mit`; MIT text: Copyright (c) 2023 Ollin Boer Bohan,
+https://github.com/madebyollin/taesd/blob/main/LICENSE).
+They use the Diffusers AutoencoderTiny architecture with FLUX latent scaling.

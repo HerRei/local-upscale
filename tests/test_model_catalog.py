@@ -1,6 +1,7 @@
 import dataclasses
 import hashlib
 import io
+import json
 import re
 import shutil
 import threading
@@ -57,6 +58,25 @@ def _synthetic_test_model(
     )
 
 
+def test_desktop_catalog_classifies_model_detail_and_defaults_to_texture():
+    catalog = Path(__file__).resolve().parents[1] / "desktop/src-tauri/resources/model-catalog.json"
+    manifest = json.loads(catalog.read_text())
+    groups = (
+        "models",
+        "step_downloads",
+        "video_models",
+        "photo_models",
+        "interpolation_models",
+        "audio_models",
+    )
+    models = {model["model_id"]: model["detail"] for group in groups for model in manifest[group]}
+    assert set(models.values()) == {"faithful", "texture", "generative"}
+    assert _synthetic_test_model().detail == "texture"
+    assert models["hat_l_x4_imagenet"] == "faithful"
+    assert models["span_photo_x4"] == "texture"
+    assert models["kandinsky_imagesr_2_q8"] == "generative"
+
+
 def test_catalog_has_all_curated_models():
     expected_ids = [
         "hat_s_x4",
@@ -86,15 +106,17 @@ def test_catalog_has_all_curated_models():
         "migan",
         "cidnet_lowlight",
         "localsr_faces_x1",
+        "rawdenoise_treenet",
+        "rawdenoise_treenet_xtrans",
         "localsr_diagnosis_v2",
     ]
     catalog_ids = [model.model_id for model in MODEL_CATALOG]
     assert catalog_ids == expected_ids
-    assert len(MODEL_CATALOG) == 28
+    assert len(MODEL_CATALOG) == 30
 
     # Verify uniqueness of IDs and filenames
-    assert len({model.model_id for model in MODEL_CATALOG}) == 28
-    assert len({model.filename for model in MODEL_CATALOG}) == 28
+    assert len({model.model_id for model in MODEL_CATALOG}) == 30
+    assert len({model.filename for model in MODEL_CATALOG}) == 30
 
 
 def test_recent_same_size_rewrite_cannot_reuse_a_checksum_verdict(tmp_path, monkeypatch):
@@ -167,9 +189,12 @@ def test_catalog_attributes_and_integrity():
     for model in MODEL_CATALOG:
         assert isinstance(model.model_id, str) and len(model.model_id) > 0
         assert isinstance(model.name, str) and len(model.name) > 0
-        # Checkpoints load through Spandrel; Dust & scratches and Photo Check are ONNX graphs.
+        # Checkpoints load through Spandrel; Dust & scratches, Photo Check and RAW denoise are
+        # ONNX graphs.
         assert isinstance(model.filename, str) and model.filename.endswith(
-            (".onnx",) if model.stage_kind in {"inpaint", "diagnosis"} else (".pth", ".safetensors")
+            (".onnx",)
+            if model.stage_kind in {"inpaint", "diagnosis", "rawdenoise"}
+            else (".pth", ".safetensors")
         )
         assert isinstance(model.description, str) and len(model.description) > 0
         assert model.size_bytes > 0
@@ -264,7 +289,7 @@ def test_spandrel_compatible_models_metadata():
     assert span_photo.speed_factor == 0.96
     assert span_photo.memory_factor == 0.92
     assert span_photo.speed_tier == SpeedTier.FAST
-    assert "Quick Start preset" in span_photo.description
+    assert "Quick used it before LocalSR Photo S" in span_photo.description
 
     # 3. RealPLKSR NomosWebPhoto
     realplksr = CATALOG_BY_ID.get("realplksr_nomoswebphoto_x4")
@@ -277,7 +302,7 @@ def test_spandrel_compatible_models_metadata():
     assert realplksr.speed_factor == 0.70
     assert realplksr.memory_factor == 0.80
     assert realplksr.vram_estimate_mb == 1200
-    assert "Best Quality preset" in realplksr.description
+    assert "The Best preset uses it on graphics cards and Macs" in realplksr.description
 
     # 4. NAFNet Deblur
     nafnet_deblur = CATALOG_BY_ID.get("nafnet_gopro_deblur")
@@ -290,7 +315,8 @@ def test_spandrel_compatible_models_metadata():
     assert "NAFNet-GoPro-width64.pth" in nafnet_deblur.download_url
     assert nafnet_deblur.speed_factor == 0.65
     assert nafnet_deblur.memory_factor == 0.75
-    assert nafnet_deblur.quality_tier == QualityTier.HIGH
+    assert nafnet_deblur.quality_tier == QualityTier.MAXIMUM
+    assert nafnet_deblur.preset_eligible is True
     assert "Single-image camera motion deblurring model" in nafnet_deblur.description
 
     # 4b. NAFNet REDS Deblur: the same weights Qualcomm hosts for its AI Hub model (the file is
@@ -304,8 +330,10 @@ def test_spandrel_compatible_models_metadata():
     assert reds.size_bytes == 271_756_689
     assert reds.download_url.startswith("https://qaihub-public-assets.s3.us-west-2.amazonaws.com/")
     assert reds.source_url == "https://github.com/megvii-research/NAFNet"
-    assert reds.quality_tier > nafnet_deblur.quality_tier
-    assert reds.speed_factor >= nafnet_deblur.speed_factor
+    assert reds.quality_tier < nafnet_deblur.quality_tier
+    assert reds.preset_eligible is False
+    assert "strong defocus" in reds.description.lower()
+    assert "leave a sharp" not in reds.description.lower()
 
     # 5. LocalSR Quick and Best (PULSE)
     localsr_quick = CATALOG_BY_ID.get("localsr_quick_x4_v1")
@@ -386,7 +414,11 @@ def test_video_model_catalog_tiers():
     for model in VIDEO_MODEL_CATALOG:
         assert 1 <= model.quality_tier <= 4
         assert 0 <= model.speed_tier <= 3
-        assert model.speed_tier <= slowest_image_speed
+        # Live ×2 is the one video model built for speed: whole 720p frames on the Neural Engine.
+        if model.model_id != "localsr_live_x2_v1":
+            assert model.speed_tier <= slowest_image_speed
+    live = VIDEO_CATALOG_BY_ID["localsr_live_x2_v1"]
+    assert (live.quality_tier, live.speed_tier) == (2, 3)
 
     for model in (*INTERPOLATION_MODEL_CATALOG, *AUDIO_MODEL_CATALOG):
         assert model.quality_tier == 0
@@ -719,6 +751,18 @@ def test_model_download_insufficient_disk_space(tmp_path: Path):
             download_model(model, destination)
 
 
+def test_large_model_download_preserves_its_disk_margin(tmp_path: Path):
+    model = dataclasses.replace(_synthetic_test_model(), size_bytes=7_000_000_000)
+    destination = tmp_path / model.filename
+    with patch.object(
+        shutil,
+        "disk_usage",
+        return_value=shutil._ntuple_diskusage(256_000_000_000, 248_100_000_000, 7_900_000_000),
+    ):
+        with pytest.raises(ModelDownloadError, match="Need about 8050 MB, but only 7900 MB"):
+            download_model(model, destination, opener=lambda *_: pytest.fail("download started"))
+
+
 def test_model_download_resume_needs_room_only_for_what_is_still_missing(tmp_path: Path):
     full_content = b"0123456789ABCDEF" * 1024  # 16 KB
     model = _synthetic_test_model(content=full_content)
@@ -793,6 +837,9 @@ def test_specialist_models_stay_out_of_the_presets():
         "localsr_diagnosis_v2",
         "localsr_anime_x4_v1",
         "localsr_illustration_x4_v1",
+        "nafnet_reds_deblur",
+        "rawdenoise_treenet",
+        "rawdenoise_treenet_xtrans",
     }
     assert {model.model_id for model in MODEL_CATALOG if not model.preset_eligible} == expected
 
@@ -836,14 +883,16 @@ def test_no_catalog_text_promises_apple_hardware_unconditionally():
     )
     qualified_re = re.compile(
         r"\b(?:CUDA|ROCm|NVIDIA|AMD|CPU|Vulkan|DirectML|OpenVINO|"
-        r"graphics\s+(?:card|memory)|on\s+a\s+Mac|Measured\s+on)\b",
+        r"graphics\s+(?:card|memory)|on\s+(?:a\s+Mac|an\s+M[1-4])|Measured\s+on|"
+        r"\d+\s*GB\s+(?:Apple\s+silicon\s+)?Macs?)\b",
         re.IGNORECASE,
     )
 
     root = Path(__file__).resolve().parents[1]
-    edit_entries = json.loads(
+    raw_edit = json.loads(
         (root / "src" / "localsr" / "core" / "edit_catalog.json").read_text(encoding="utf-8")
     )
+    edit_entries = raw_edit["models"] if isinstance(raw_edit, dict) else raw_edit
     desktop_manifest = json.loads(
         (root / "desktop" / "src-tauri" / "resources" / "model-catalog.json").read_text(
             encoding="utf-8"
@@ -1067,3 +1116,126 @@ def test_download_model_waits_between_early_eof_retries(tmp_path: Path):
         )
     assert calls == 2
     assert time.monotonic() - started >= 0.12
+
+
+def test_seedvr2_descriptions_have_no_stale_dit_only_sizes_and_bundle_bytes_match():
+    from localsr.core.model_catalog import PHOTO_MODEL_CATALOG
+
+    seed_models = {m.model_id: m for m in VIDEO_MODEL_CATALOG if m.engine_kind == "seedvr2"}
+    assert set(seed_models) == {
+        "seedvr2_3b",
+        "seedvr2_3b_fp8",
+        "seedvr2_3b_q4",
+        "seedvr2_7b_q4",
+        "seedvr2_7b_sharp_q4",
+    }
+
+    # Fresh bundle byte totals: DiT + shared 501,324,814 B VAE.
+    assert seed_models["seedvr2_3b_q4"].total_size_bytes == 1_995_344_224 + 501_324_814
+    assert seed_models["seedvr2_7b_q4"].total_size_bytes == 4_758_306_592 + 501_324_814
+    assert seed_models["seedvr2_7b_sharp_q4"].total_size_bytes == 4_758_306_592 + 501_324_814
+    # 7B keeps its own family folder separate from 3B.
+    assert seed_models["seedvr2_3b_q4"].family == "seedvr2_3b"
+    assert seed_models["seedvr2_7b_q4"].family == "seedvr2_7b"
+    assert seed_models["seedvr2_7b_sharp_q4"].family == "seedvr2_7b"
+
+    # Seed descriptions must not hard-code stale DiT-only download numbers (2.0 GB / 4.8 GB).
+    for model_id, model in seed_models.items():
+        assert "2.0 GB" not in model.description, model_id
+        assert "4.8 GB" not in model.description, model_id
+        assert not re.search(r"\b\d+\.\d+\s*GB\b", model.description), (
+            f"{model_id} hard-codes a decimal GB download size: {model.description}"
+        )
+
+    # Photo bundles whose descriptions state a weight size must match their full bundle bytes.
+    for photo in PHOTO_MODEL_CATALOG:
+        expected_gb = f"{photo.total_size_bytes / 1e9:.1f} GB"
+        if re.search(r"\b\d+\.\d+\s*GB\b", photo.description):
+            assert expected_gb in photo.description, (photo.model_id, expected_gb)
+
+
+def test_model_store_bundle_missing_bytes_fresh_and_partial_shared_family_files(tmp_path: Path):
+    from localsr.core.model_catalog import CatalogVideoModel, ModelFile
+
+    shared_vae = b"shared-vae-content"
+    dit_a = b"dit-a-payload-bytes"
+    dit_b = b"dit-b-payload-bytes-longer"
+    vae_file = ModelFile(
+        role="vae",
+        filename="ema_vae_fp16.safetensors",
+        size_bytes=len(shared_vae),
+        sha256=hashlib.sha256(shared_vae).hexdigest(),
+        download_url="https://example.test/vae.safetensors",
+    )
+    bundle_3b_q4 = CatalogVideoModel(
+        model_id="seedvr2_3b_q4_test",
+        name="SeedVR2-3B Q4",
+        description="Test 3B Q4",
+        family="seedvr2_3b",
+        engine_kind="seedvr2",
+        files=(
+            ModelFile(
+                role="dit",
+                filename="dit_3b_q4.gguf",
+                size_bytes=len(dit_a),
+                sha256=hashlib.sha256(dit_a).hexdigest(),
+                download_url="https://example.test/dit_3b_q4.gguf",
+            ),
+            vae_file,
+        ),
+        license_name="Apache-2.0",
+        author="Test",
+        source_url="https://example.test",
+        min_unified_memory_gb=16,
+        min_vram_gb=8,
+        temporal_window=9,
+        temporal_overlap=2,
+    )
+    bundle_7b_q4 = dataclasses.replace(
+        bundle_3b_q4,
+        model_id="seedvr2_7b_q4_test",
+        family="seedvr2_7b",
+        files=(
+            ModelFile(
+                role="dit",
+                filename="dit_7b_q4.gguf",
+                size_bytes=len(dit_b),
+                sha256=hashlib.sha256(dit_b).hexdigest(),
+                download_url="https://example.test/dit_7b_q4.gguf",
+            ),
+            vae_file,
+        ),
+    )
+
+    store = ModelStore(tmp_path)
+    # Fresh install counts both DiT and VAE.
+    assert store.bundle_missing_bytes(bundle_3b_q4) == len(dit_a) + len(shared_vae)
+    assert store.bundle_missing_bytes(bundle_7b_q4) == len(dit_b) + len(shared_vae)
+
+    # Installing the shared VAE inside seedvr2_3b reduces 3B Q4 missing bytes,
+    # while leaving the separate seedvr2_7b family untouched.
+    dir_3b = tmp_path / "seedvr2_3b"
+    dir_3b.mkdir()
+    (dir_3b / vae_file.filename).write_bytes(shared_vae)
+    assert store.bundle_missing_bytes(bundle_3b_q4) == len(dit_a)
+    assert store.bundle_missing_bytes(bundle_7b_q4) == len(dit_b) + len(shared_vae)
+
+    # Once both 3B Q4 files are present, missing bytes drops to zero.
+    (dir_3b / "dit_3b_q4.gguf").write_bytes(dit_a)
+    assert store.bundle_missing_bytes(bundle_3b_q4) == 0
+    assert store.is_bundle_installed(bundle_3b_q4) is True
+
+
+def test_measured_untiled_steps_have_memory_estimates():
+    for model_id in (
+        "birefnet_general",
+        "migan",
+        "rawdenoise_treenet",
+        "rawdenoise_treenet_xtrans",
+        "localsr_diagnosis_v2",
+    ):
+        assert CATALOG_BY_ID[model_id].vram_estimate_mb > 0, model_id
+
+
+def test_measured_fbcnn_fits_a_two_gib_card():
+    assert 0 < CATALOG_BY_ID["fbcnn_color"].vram_estimate_mb <= 1500

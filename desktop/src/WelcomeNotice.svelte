@@ -1,11 +1,15 @@
 <script lang="ts">
   import BrandMark from './BrandMark.svelte';
+  import OpenerFeedback from './OpenerFeedback.svelte';
   import { openUserGuide } from './lib/api';
+  import { t } from './lib/i18n';
   import { updateState } from './lib/updates';
 
   /** Whether the anonymous update-check count is on, so the notice describes it truthfully. */
   export let anonymousUpdateCount = true;
   export let checkAtLaunch = true;
+  export let setupPending = false;
+  export let setupFinishedInSession = false;
 
   const SEEN_KEY = 'localsr.welcome.seen';
   // Check for Updates lives in the app menu on macOS and under Help elsewhere.
@@ -20,44 +24,68 @@
     }
   }
 
-  let visible = !seen();
-
-  // Store editions update through the Store and never send the count.
-  $: counts = $updateState.configured && !$updateState.managed_by_store;
-
-  function close(): void {
-    visible = false;
+  function markSeen(): void {
     try {
       window.localStorage.setItem(SEEN_KEY, '1');
     } catch {
       // Restricted storage: the notice simply returns next launch.
     }
   }
+
+  let dismissed = seen();
+  let suppressedBySetup = setupPending || setupFinishedInSession;
+  let guideError: unknown = null;
+
+  $: if (setupPending || setupFinishedInSession) {
+    suppressedBySetup = true;
+    markSeen();
+  }
+  export let visible = false;
+  $: visible = !dismissed && !suppressedBySetup && !setupPending && !setupFinishedInSession;
+
+  // Store editions update through the Store and never send the count.
+  $: counts = $updateState.configured && !$updateState.managed_by_store;
+
+  async function openGuide(): Promise<void> {
+    guideError = null;
+    try {
+      await openUserGuide();
+    } catch (caught) {
+      guideError = caught;
+    }
+  }
+
+  function close(): void {
+    dismissed = true;
+    markSeen();
+  }
 </script>
 
 {#if visible}
   <section class="welcome-notice" aria-labelledby="welcome-title">
     <div class="text">
-      <b id="welcome-title"><BrandMark size={16} />Welcome to LocalSR</b>
-      <span
-        >Photos and videos stay on this computer. Models download once, when a task first needs
-        them.</span
-      >
+      <b id="welcome-title"><BrandMark size={16} />{$t('common.welcomeToLocalSR')}</b>
+      <span>{$t('welcome.body')}</span>
       {#if counts}
-        <span class="count"
-          >{!checkAtLaunch
-            ? `LocalSR does not check for updates at launch; Check for Updates in the ${updatesMenu} menu still does.`
+        <span class="count">
+          {!checkAtLaunch
+            ? $t('welcome.updatesOff', { menu: updatesMenu })
             : anonymousUpdateCount
-              ? `At launch LocalSR checks for updates and sends an anonymous count: app version, platform and channel, at most once a day, with no files, names or identifiers. You can turn either off in the ${updatesMenu} menu.`
-              : 'At launch LocalSR checks for updates; the anonymous update-check count is off.'}</span
-        >
+              ? $t('welcome.updatesAndCountOn', {
+                  section: $t('settings.section.privacyAndUpdates'),
+                })
+              : $t('welcome.updatesOnCountOff')}
+        </span>
+      {/if}
+      {#if guideError}
+        <OpenerFeedback error={guideError} kind="link" />
       {/if}
     </div>
     <div class="buttons">
-      <button class="notice-button" type="button" on:click={() => void openUserGuide()}
-        >User guide</button
-      >
-      <button class="notice-button" type="button" on:click={close}>Got it</button>
+      <button class="button compact" type="button" on:click={() => void openGuide()}>
+        {$t('welcome.userGuide')}
+      </button>
+      <button class="button compact" type="button" on:click={close}>{$t('welcome.gotIt')}</button>
     </div>
   </section>
 {/if}
@@ -88,37 +116,35 @@
   .text b {
     display: flex;
     align-items: center;
-    gap: 8px;
-    font-size: calc(13px * var(--ui-scale));
+    gap: var(--space-4);
+    font-size: var(--text-lg);
     font-weight: 600;
   }
   .text span {
     color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
     line-height: 1.45;
     /* The short notice would otherwise leave "them." alone on its second line. */
     text-wrap: pretty;
   }
   .text .count {
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .buttons {
     display: flex;
     flex-wrap: wrap;
     justify-content: flex-end;
-    gap: 6px;
+    gap: var(--space-3);
   }
-  .notice-button {
-    padding: 6px 11px;
-    border: 1px solid var(--notice-outline);
-    border-radius: var(--radius);
+  .buttons :global(.button) {
+    min-height: 0;
+    padding: var(--space-3) 11px;
+    border-color: var(--notice-outline);
     background: var(--tint-subtle);
-    color: var(--text);
-    font-size: calc(12px * var(--ui-scale));
     font-weight: 500;
     white-space: nowrap;
   }
-  .notice-button:hover {
+  .buttons :global(.button:hover:not(:disabled)) {
     background: var(--control-hover);
   }
 </style>

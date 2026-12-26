@@ -33,6 +33,14 @@ use tauri_plugin_updater::UpdaterExt;
 pub(crate) const DEBIAN_PACKAGE_KIND: &str = "deb";
 const PACKAGE_MANAGER_UPDATES: &str =
     "This copy of LocalSR was installed as a .deb package. Download the new .deb from the download page and install it with apt.";
+pub(crate) const EDITION_NOT_READY_MESSAGE: &str =
+    "A newer LocalSR is out, but the build for this edition isn't ready yet.";
+
+pub(crate) const DEFAULT_PRIMARY_FEED: &str = "https://localsr.com/updates";
+/// Secondary signed feed host used when `localsr.com` cannot be reached (C23).
+/// Uses GitHub release assets rather than `herrei.github.io`, which 301-redirects to `localsr.com`.
+pub(crate) const DEFAULT_FALLBACK_FEED: &str =
+    "https://github.com/HerRei/local-upscale/releases/latest/download";
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct UpdateConfig {
@@ -48,7 +56,7 @@ impl UpdateConfig {
         if let Ok(path) = std::env::var("LOCALSR_TEST_UPDATE_CONFIG") {
             if let Ok(bytes) = fs::read(path) {
                 if let Ok(config) = serde_json::from_slice::<Self>(&bytes) {
-                    if config.feed.starts_with("http://127.0.0.1:") {
+                    if config.allow_loopback_http() {
                         return config;
                     }
                 }
@@ -59,7 +67,7 @@ impl UpdateConfig {
                 .unwrap_or("")
                 .into(),
             feed: option_env!("LOCALSR_UPDATE_FEED")
-                .unwrap_or("https://localsr.com/updates")
+                .unwrap_or(DEFAULT_PRIMARY_FEED)
                 .into(),
             backend: option_env!("LOCALSR_UPDATE_BACKEND").unwrap_or("").into(),
             engine_id: option_env!("LOCALSR_ENGINE_ID").unwrap_or("").into(),
@@ -67,6 +75,60 @@ impl UpdateConfig {
                 .unwrap_or("native")
                 .into(),
         }
+    }
+    /// Ordered feed base URLs to try (primary first, then signed fallback host, C23).
+    /// Excludes `herrei.github.io`, which redirects to `localsr.com`.
+    pub(crate) fn feed_bases(&self) -> Vec<String> {
+        let mut bases: Vec<String> = self
+            .feed
+            .split(',')
+            .map(|part| part.trim().trim_end_matches('/').to_owned())
+            .filter(|part| !part.is_empty())
+            .collect();
+        if bases.len() == 1 && bases[0].eq_ignore_ascii_case(DEFAULT_PRIMARY_FEED) {
+            if let Some(extra) = option_env!("LOCALSR_UPDATE_FALLBACK_FEEDS") {
+                for item in extra.split(',') {
+                    let trimmed = item.trim().trim_end_matches('/');
+                    if !trimmed.is_empty() {
+                        bases.push(trimmed.to_owned());
+                    }
+                }
+            } else {
+                bases.push(DEFAULT_FALLBACK_FEED.to_owned());
+            }
+        }
+        let mut unique = Vec::new();
+        for base in bases {
+            if reqwest::Url::parse(&base).ok().and_then(|u| {
+                u.host_str()
+                    .map(|h| h.eq_ignore_ascii_case("herrei.github.io"))
+            }) == Some(true)
+            {
+                continue;
+            }
+            if !unique.contains(&base) {
+                unique.push(base);
+            }
+        }
+        unique
+    }
+    /// Channel-specific feed URLs in fallback order (`<base>/<channel>.json`, C23).
+    pub(crate) fn feed_urls(&self, channel: &str) -> AppResult<Vec<reqwest::Url>> {
+        if !matches!(channel, "stable" | "beta") {
+            return Err(invalid("Unknown update channel"));
+        }
+        let bases = self.feed_bases();
+        if bases.is_empty() {
+            return Err(invalid("Invalid update feed URL: empty feed list"));
+        }
+        bases
+            .into_iter()
+            .map(|base| {
+                format!("{base}/{channel}.json")
+                    .parse::<reqwest::Url>()
+                    .map_err(|e| invalid(format!("Invalid update feed URL: {e}")))
+            })
+            .collect()
     }
     /// Whether apt, not LocalSR, installs this build's updates.
     pub(crate) fn installed_by_package_manager(&self) -> bool {
@@ -93,8 +155,42 @@ impl UpdateConfig {
         !self.public_key.is_empty() && !self.backend.is_empty() && !self.engine_id.is_empty()
     }
     pub(crate) fn allow_loopback_http(&self) -> bool {
-        cfg!(any(debug_assertions, test)) && self.feed.starts_with("http://127.0.0.1:")
+        if !cfg!(any(debug_assertions, test)) {
+            return false;
+        }
+        let bases = self.feed_bases();
+        !bases.is_empty()
+            && bases
+                .iter()
+                .all(|base| base.starts_with("http://127.0.0.1:"))
     }
+}
+
+/// Distinct host labels tried for a feed fetch, in order (C23).
+pub(crate) fn feed_host_labels(urls: &[reqwest::Url]) -> Vec<String> {
+    let mut hosts = Vec::new();
+    for url in urls {
+        let Some(host) = url.host_str() else {
+            continue;
+        };
+        let label = match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        };
+        if !hosts.contains(&label) {
+            hosts.push(label);
+        }
+    }
+    hosts
+}
+
+/// Coded error returned only when every configured update/engine feed host fails (C23).
+pub(crate) fn unreachable_feed_error(hosts: Vec<String>) -> AppError {
+    AppError::Coded(serde_json::json!({
+        "code": "unreachable",
+        "hosts": hosts,
+        "portable_url": crate::portable_copy::DOWNLOAD_PAGE_URL,
+    }))
 }
 
 /// The feed's platform key, `<os>-<arch>-<backend>-<kind>`, with "darwin" for macOS:
@@ -207,6 +303,13 @@ impl EngineUpdate {
             .ok_or_else(|| invalid("This engine package has no signed file list"))
     }
 }
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct MlxComponentUpdate {
+    pub id: String,
+    pub manifest: DownloadFile,
+    pub archive: DownloadFile,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub struct ReleaseContract {
     pub channel: String,
@@ -241,6 +344,10 @@ pub struct ReleaseContract {
     /// Pack file URLs matching `AppBundleChunkIndex.packs` by filename for HTTP Range downloads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub app_packs: Vec<crate::engine_chunks::PackUrl>,
+    /// Optional signed on-demand macOS MLX runtime component (FIX-PLAN P6). Outside
+    /// `ReleaseStatement` so older updaters ignore it; bound by its own minisign signatures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mlx_component: Option<MlxComponentUpdate>,
 }
 
 impl ReleaseContract {
@@ -344,6 +451,7 @@ struct StagedUpdate {
 #[derive(Default)]
 pub struct UpdateControl {
     checked: std::sync::Mutex<Option<CheckedUpdate>>,
+    pub(crate) busy_gate: std::sync::Mutex<()>,
     pub busy: AtomicBool,
     pub installing: AtomicBool,
     pub cancel: AtomicBool,
@@ -365,10 +473,46 @@ impl Drop for Busy<'_> {
         self.0.store(false, Ordering::SeqCst);
     }
 }
+pub(crate) struct OwnedUpdateBusy(Arc<AppState>);
+impl Drop for OwnedUpdateBusy {
+    fn drop(&mut self) {
+        self.0.updates.busy.store(false, Ordering::SeqCst);
+    }
+}
 pub(crate) fn acquire(flag: &AtomicBool) -> AppResult<Busy<'_>> {
     flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .map_err(|_| invalid("An update operation is already running"))?;
     Ok(Busy(flag))
+}
+pub(crate) fn acquire_update_exclusive(state: &AppState) -> AppResult<Busy<'_>> {
+    let _gate = lock(&state.updates.busy_gate)?;
+    if state.engines.busy.load(Ordering::SeqCst) {
+        return Err(invalid("An engine installation is already running"));
+    }
+    acquire(&state.updates.busy)
+}
+pub(crate) fn acquire_update_exclusive_owned(state: &Arc<AppState>) -> AppResult<OwnedUpdateBusy> {
+    let _gate = lock(&state.updates.busy_gate)?;
+    if state.engines.busy.load(Ordering::SeqCst) {
+        return Err(invalid("An engine installation is already running"));
+    }
+    if state
+        .updates
+        .busy
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err(invalid("An update operation is already running"));
+    }
+    Ok(OwnedUpdateBusy(state.clone()))
+}
+pub(crate) fn acquire_engine_exclusive(state: &AppState) -> AppResult<Busy<'_>> {
+    let _gate = lock(&state.updates.busy_gate)?;
+    if state.updates.busy.load(Ordering::SeqCst) || state.updates.installing.load(Ordering::SeqCst)
+    {
+        return Err(invalid("An app update operation is already running"));
+    }
+    acquire(&state.engines.busy)
 }
 pub(crate) fn invalid(message: impl Into<String>) -> AppError {
     AppError::Validation(message.into())
@@ -631,6 +775,39 @@ pub(crate) fn channel(state: &AppState) -> String {
         .filter(|s| matches!(s.as_str(), "stable" | "beta"))
         .unwrap_or("beta".into())
 }
+/// Saves the release channel when it is chosen, not only after a check succeeds: a choice made
+/// offline or without a check used to fall back to Beta at the next launch (bug hunt F7). An
+/// update checked or staged for the other channel no longer applies, so a staged one is
+/// refused (the panel discards it first) and a checked one is forgotten.
+#[tauri::command]
+pub fn set_update_channel(state: State<'_, Arc<AppState>>, channel: String) -> AppResult<()> {
+    set_update_channel_checked(&state, &channel)
+}
+
+pub(crate) fn set_update_channel_checked(state: &AppState, chosen: &str) -> AppResult<()> {
+    crate::distribution::require_direct_updates()?;
+    if !matches!(chosen, "stable" | "beta") {
+        return Err(invalid("Unknown update channel"));
+    }
+    let _busy = acquire_update_exclusive(state)?;
+    require_no_swap_recovery_pending(&state.paths)?;
+    if lock(&state.updates.staged)?.is_some() {
+        return Err(invalid(
+            "Discard the downloaded update before changing channels",
+        ));
+    }
+    if channel(state) == chosen {
+        return Ok(());
+    }
+    fs::create_dir_all(&state.paths.next_root)?;
+    update_storage::write_atomic(
+        &state.paths.next_root.join("update-channel.json"),
+        chosen.as_bytes(),
+    )?;
+    *lock(&state.updates.checked)? = None;
+    state.engines.clear_for_channel_change(chosen);
+    Ok(())
+}
 fn swap_recovery_pending(paths: &crate::paths::AppPaths) -> bool {
     !crate::macos_bundle_installer::is_macos_swap_journal_absent(
         &paths
@@ -731,7 +908,7 @@ fn validated_discover_url(value: Option<&str>) -> String {
 #[tauri::command]
 pub fn open_update_discover(state: State<'_, Arc<AppState>>) -> AppResult<()> {
     let status = lock(&state.updates.status)?;
-    open::that_detached(validated_discover_url(Some(&status.discover_url)))?;
+    crate::host_open::that_detached(validated_discover_url(Some(&status.discover_url)))?;
     Ok(())
 }
 
@@ -774,7 +951,7 @@ pub fn open_store_updates(state: State<'_, Arc<AppState>>) -> AppResult<()> {
             "Finish or cancel processing before opening Store updates",
         ));
     }
-    open::that_detached("ms-windows-store://downloadsandupdates")?;
+    crate::host_open::that_detached("ms-windows-store://downloadsandupdates")?;
     Ok(())
 }
 fn launch_check_allowed(settings: &crate::types::UiSettings) -> bool {
@@ -1057,6 +1234,69 @@ fn windows_updater_installer_args(install_dir: &str, update_token: &str) -> Vec<
         .collect()
 }
 
+fn show_edition_not_ready(status: &mut UpdateStatus) {
+    status.stage = "unavailable".into();
+    status.version.clear();
+    status.notes.clear();
+    status.discover_url.clear();
+    status.size = 0;
+    status.downloaded = 0;
+    status.message = EDITION_NOT_READY_MESSAGE.into();
+}
+
+enum FeedCheckOutcome {
+    Checked(Option<Box<tauri_plugin_updater::Update>>),
+    EditionNotReady,
+}
+
+async fn check_feed_endpoints<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    config: &UpdateConfig,
+    endpoints: &[reqwest::Url],
+    #[cfg(target_os = "windows")] windows_install_dir: Option<&Path>,
+    #[cfg(target_os = "windows")] windows_update_token: &str,
+) -> AppResult<FeedCheckOutcome> {
+    let mut target_not_found = false;
+    for endpoint in endpoints {
+        let builder = app
+            .updater_builder()
+            .pubkey(&config.public_key)
+            .target(config.target());
+        #[cfg(target_os = "windows")]
+        let builder = {
+            let builder = builder.restart_after_install(false);
+            if let Some(dir) = windows_install_dir {
+                builder.installer_args(windows_updater_installer_args_os(dir, windows_update_token))
+            } else {
+                builder
+            }
+        };
+        let checked = builder
+            .endpoints(vec![endpoint.clone()])
+            .map_err(|e| invalid(e.to_string()))?
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| invalid(e.to_string()))?
+            .check()
+            .await;
+        match checked {
+            Ok(update) => return Ok(FeedCheckOutcome::Checked(update.map(Box::new))),
+            Err(
+                tauri_plugin_updater::Error::TargetNotFound(_)
+                | tauri_plugin_updater::Error::TargetsNotFound(_),
+            ) => {
+                target_not_found = true;
+            }
+            Err(_) => {}
+        }
+    }
+    if target_not_found {
+        Ok(FeedCheckOutcome::EditionNotReady)
+    } else {
+        Err(unreachable_feed_error(feed_host_labels(endpoints)))
+    }
+}
+
 #[tauri::command]
 pub async fn check_update(
     state: State<'_, Arc<AppState>>,
@@ -1086,7 +1326,7 @@ pub async fn check_update(
     // The .deb reads the native entry of its edition; status and count keep its own target.
     let installed = config;
     let config = installed.feed_config();
-    let endpoint = format!("{}/{}.json", config.feed.trim_end_matches('/'), channel);
+    let endpoints = config.feed_urls(&channel)?;
     let mut status = UpdateStatus {
         configured: true,
         channel: channel.clone(),
@@ -1099,41 +1339,21 @@ pub async fn check_update(
     let (windows_install_dir, windows_update_token) =
         (windows_install_dir(), uuid::Uuid::new_v4().to_string());
     publish(&state, &app, &mut status);
-    let result = async {
-        let builder = app
-            .updater_builder()
-            .pubkey(&config.public_key)
-            .target(config.target());
+    let result = check_feed_endpoints(
+        &app,
+        &config,
+        &endpoints,
         #[cfg(target_os = "windows")]
-        let builder = {
-            let builder = builder.restart_after_install(false);
-            if let Some(dir) = windows_install_dir.as_deref() {
-                builder.installer_args(windows_updater_installer_args_os(
-                    dir,
-                    &windows_update_token,
-                ))
-            } else {
-                builder
-            }
-        };
-        builder
-            .endpoints(vec![endpoint
-                .parse()
-                .map_err(|e| invalid(format!("Invalid update URL: {e}")))?])
-            .map_err(|e| invalid(e.to_string()))?
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| invalid(e.to_string()))?
-            .check()
-            .await
-            .map_err(|e| invalid(e.to_string()))
-    }
+        windows_install_dir.as_deref(),
+        #[cfg(target_os = "windows")]
+        &windows_update_token,
+    )
     .await;
-    if result.is_ok() && !config.feed.starts_with("http://127.0.0.1:") {
+    if result.is_ok() && !config.allow_loopback_http() {
         send_usage_ping(&state, &app, &installed, &channel);
     }
-    let update = match result {
-        Ok(update) => update,
+    let outcome = match result {
+        Ok(outcome) => outcome,
         Err(error) => {
             status.stage = "error".into();
             status.message = error.to_string();
@@ -1146,24 +1366,60 @@ pub async fn check_update(
     // The engine catalog this check read from the feed, if it could.
     let mut catalog_read = None;
     let validated = (|| -> AppResult<()> {
-        if let Some(update) = update {
-            let contract: ReleaseContract = serde_json::from_value(
-                update.raw_json["platforms"][config.target()]["localsr"].clone(),
-            )?;
-            validate_contract(&config, &channel, &update.version, &contract)?;
-            let installed_version = app.package_info().version.to_string();
-            verify_statement(
-                &config,
-                &config.target(),
-                &channel,
-                &update.version,
-                &installed_version,
-                &contract,
-            )?;
-            if installed.installed_by_package_manager() || portable {
-                // apt installs it, or the user replaces the portable app: report the signed
-                // release, keep the engine catalog current, and keep nothing to download
-                // or install.
+        match outcome {
+            FeedCheckOutcome::EditionNotReady => {
+                show_edition_not_ready(&mut status);
+                return update_storage::write_atomic(
+                    &state.paths.next_root.join("update-channel.json"),
+                    channel.as_bytes(),
+                );
+            }
+            FeedCheckOutcome::Checked(Some(update)) => {
+                let update = *update;
+                let contract: ReleaseContract = serde_json::from_value(
+                    update.raw_json["platforms"][config.target()]["localsr"].clone(),
+                )?;
+                validate_contract(&config, &channel, &update.version, &contract)?;
+                let installed_version = app.package_info().version.to_string();
+                verify_statement(
+                    &config,
+                    &config.target(),
+                    &channel,
+                    &update.version,
+                    &installed_version,
+                    &contract,
+                )?;
+                if installed.installed_by_package_manager() || portable {
+                    // apt installs it, or the user replaces the portable app: report the signed
+                    // release, keep the engine catalog current, and keep nothing to download
+                    // or install.
+                    catalog_read = crate::engine_manager::update_catalog_from_feed(
+                        &state,
+                        &update.raw_json,
+                        &config,
+                        &channel,
+                        &installed_version,
+                    );
+                    status.version = update.version.clone();
+                    status.notes = update.body.clone().unwrap_or_default();
+                    status.discover_url = discover_url_for(&update.raw_json, &update.version);
+                    status.managed_by_package_manager = installed.installed_by_package_manager();
+                    status.portable = portable;
+                    show_report_only_update(&mut status, installed.installed_by_package_manager());
+                    return update_storage::write_atomic(
+                        &state.paths.next_root.join("update-channel.json"),
+                        channel.as_bytes(),
+                    );
+                }
+                let resolved_engine = resolve_update_engine_outcome(
+                    &update.raw_json,
+                    &config,
+                    &contract,
+                    &channel,
+                    &update.version,
+                    &installed_version,
+                    &state.paths,
+                )?;
                 catalog_read = crate::engine_manager::update_catalog_from_feed(
                     &state,
                     &update.raw_json,
@@ -1171,83 +1427,66 @@ pub async fn check_update(
                     &channel,
                     &installed_version,
                 );
+                let Some(resolved_engine) = resolved_engine else {
+                    show_edition_not_ready(&mut status);
+                    return update_storage::write_atomic(
+                        &state.paths.next_root.join("update-channel.json"),
+                        channel.as_bytes(),
+                    );
+                };
                 status.version = update.version.clone();
                 status.notes = update.body.clone().unwrap_or_default();
                 status.discover_url = discover_url_for(&update.raw_json, &update.version);
-                status.managed_by_package_manager = installed.installed_by_package_manager();
-                status.portable = portable;
-                show_report_only_update(&mut status, installed.installed_by_package_manager());
-                return update_storage::write_atomic(
+                status.size = contract.size
+                    + resolved_engine
+                        .engine
+                        .as_ref()
+                        .filter(|e| {
+                            engine_needs_package_for(
+                                &state.paths.next_root,
+                                &config,
+                                &e.id,
+                                &resolved_engine.backend,
+                            )
+                        })
+                        .map_or(0, |e| {
+                            let source =
+                                engine_source(&state, &config, &resolved_engine.backend, e);
+                            engine_downloads(e, source)
+                                .iter()
+                                .map(|file| file.size)
+                                .sum::<u64>()
+                        });
+                status.stage = "available".into();
+                status.message = "A compatible signed update is available.".into();
+                // The install checks the entry against this file: write it first, so a
+                // failed write never leaves an update that no longer matches its channel.
+                update_storage::write_atomic(
                     &state.paths.next_root.join("update-channel.json"),
                     channel.as_bytes(),
-                );
+                )?;
+                *lock(&state.updates.checked)? = Some(CheckedUpdate {
+                    update,
+                    contract,
+                    config,
+                    engine_backend: resolved_engine.backend,
+                    engine_id: resolved_engine.engine_id,
+                    engine_package: resolved_engine.engine,
+                    engine_unpacked_size: resolved_engine.unpacked_size,
+                    #[cfg(target_os = "windows")]
+                    windows_install_dir,
+                    #[cfg(target_os = "windows")]
+                    windows_update_token,
+                });
             }
-            let resolved_engine = resolve_update_engine_for_backend(
-                &update.raw_json,
-                &config,
-                &contract,
-                &channel,
-                &update.version,
-                &installed_version,
-                &state.paths,
-            )?;
-            catalog_read = crate::engine_manager::update_catalog_from_feed(
-                &state,
-                &update.raw_json,
-                &config,
-                &channel,
-                &installed_version,
-            );
-            status.version = update.version.clone();
-            status.notes = update.body.clone().unwrap_or_default();
-            status.discover_url = discover_url_for(&update.raw_json, &update.version);
-            status.size = contract.size
-                + resolved_engine
-                    .engine
-                    .as_ref()
-                    .filter(|e| {
-                        engine_needs_package_for(
-                            &state.paths.next_root,
-                            &config,
-                            &e.id,
-                            &resolved_engine.backend,
-                        )
-                    })
-                    .map_or(0, |e| {
-                        let source = engine_source(&state, &config, &resolved_engine.backend, e);
-                        engine_downloads(e, source)
-                            .iter()
-                            .map(|file| file.size)
-                            .sum::<u64>()
-                    });
-            status.stage = "available".into();
-            status.message = "A compatible signed update is available.".into();
-            // The install checks the entry against this file: write it first, so a
-            // failed write never leaves an update that no longer matches its channel.
-            update_storage::write_atomic(
-                &state.paths.next_root.join("update-channel.json"),
-                channel.as_bytes(),
-            )?;
-            *lock(&state.updates.checked)? = Some(CheckedUpdate {
-                update,
-                contract,
-                config,
-                engine_backend: resolved_engine.backend,
-                engine_id: resolved_engine.engine_id,
-                engine_package: resolved_engine.engine,
-                engine_unpacked_size: resolved_engine.unpacked_size,
-                #[cfg(target_os = "windows")]
-                windows_install_dir,
-                #[cfg(target_os = "windows")]
-                windows_update_token,
-            });
-        } else {
-            status.stage = "current".into();
-            status.message = "No newer compatible release is available in this channel.".into();
-            update_storage::write_atomic(
-                &state.paths.next_root.join("update-channel.json"),
-                channel.as_bytes(),
-            )?;
+            FeedCheckOutcome::Checked(None) => {
+                status.stage = "current".into();
+                status.message = "No newer compatible release is available in this channel.".into();
+                update_storage::write_atomic(
+                    &state.paths.next_root.join("update-channel.json"),
+                    channel.as_bytes(),
+                )?;
+            }
         }
         Ok(())
     })();
@@ -1257,7 +1496,7 @@ pub async fn check_update(
         publish(&state, &app, &mut status);
         return Err(error);
     }
-    if status.stage == "current" {
+    if matches!(status.stage.as_str(), "current" | "unavailable") && catalog_read.is_none() {
         if let Ok(feed_json) =
             crate::engine_manager::fetch_feed_json(&catalog_config, &channel).await
         {
@@ -1722,10 +1961,7 @@ async fn download_application(
 pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) -> AppResult<()> {
     crate::distribution::require_direct_updates()?;
     require_self_update(&UpdateConfig::load(), state.paths.is_portable_copy())?;
-    if state.engines.busy.load(Ordering::SeqCst) {
-        return Err(invalid("An engine installation is already running"));
-    }
-    let _busy = acquire(&state.updates.busy)?;
+    let _busy = acquire_update_exclusive(&state)?;
     require_no_swap_recovery_pending(&state.paths)?;
     state.updates.cancel.store(false, Ordering::SeqCst);
     let (version, file, config, contract, engine_backend, engine_package, engine_unpacked_size) = {
@@ -2055,10 +2291,7 @@ pub fn cancel_update(state: State<'_, Arc<AppState>>) {
 #[tauri::command]
 pub fn discard_update(state: State<'_, Arc<AppState>>) -> AppResult<()> {
     crate::distribution::require_direct_updates()?;
-    if state.engines.busy.load(Ordering::SeqCst) {
-        return Err(invalid("An engine installation is already running"));
-    }
-    let _busy = acquire(&state.updates.busy)?;
+    let _busy = acquire_update_exclusive(&state)?;
     require_no_swap_recovery_pending(&state.paths)?;
     let directory = state.paths.next_root.join("updates");
     if directory.exists() {
@@ -2082,6 +2315,13 @@ pub fn discard_update(state: State<'_, Arc<AppState>>) -> AppResult<()> {
 }
 #[tauri::command]
 pub fn recover_update_settings(state: State<'_, Arc<AppState>>, app: AppHandle) -> AppResult<()> {
+    recover_update_settings_checked(&state)?;
+    crate::native_menu::reconcile(&app);
+    crate::state::emit_state_changed(&app);
+    Ok(())
+}
+
+pub(crate) fn recover_update_settings_checked(state: &AppState) -> AppResult<()> {
     if !lock(&state.runtime)?.active_job_id.is_empty() {
         return Err(invalid("Finish or cancel processing before recovery"));
     }
@@ -2090,7 +2330,14 @@ pub fn recover_update_settings(state: State<'_, Arc<AppState>>, app: AppHandle) 
         // recovered one: a switch saved meanwhile waits and then applies on top.
         let _io = lock(&state.settings_io)?;
         crate::settings::recover_defaults(&state.paths)?;
-        let (settings, recipes) = crate::settings::load(&state.paths);
+        let (mut settings, recipes) = crate::settings::load(&state.paths);
+        let capabilities = lock(&state.capabilities)?.clone();
+        if capabilities.device_choice.is_some() {
+            let supported = lock(&state.engine)?
+                .as_ref()
+                .is_some_and(|engine| engine.features.iter().any(|f| f == "automatic_device"));
+            worker::resolve_automatic_hardware(&mut settings, &capabilities, supported, false);
+        }
         state.grants.reconcile_outputs(&settings.output_directory);
         state.grants.reconcile_models(
             &settings.custom_model_path,
@@ -2102,8 +2349,6 @@ pub fn recover_update_settings(state: State<'_, Arc<AppState>>, app: AppHandle) 
         *lock(&state.recipes)? = recipes;
         state.write_settings()?;
     }
-    crate::native_menu::reconcile(&app);
-    crate::state::emit_state_changed(&app);
     Ok(())
 }
 
@@ -2721,43 +2966,6 @@ impl EngineFileStamp {
     }
 }
 
-#[derive(Clone)]
-struct CachedCodeFile {
-    expected_sha256: String,
-    stamp: EngineFileStamp,
-}
-
-// Per-process cache of engine code files that passed their checksum. The engine restarts
-// after every Stop; a file is hashed again whenever its stamp or expected checksum changes.
-static ENGINE_CODE_HASH_CACHE: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<PathBuf, CachedCodeFile>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
-
-fn code_cache_key(path: &Path) -> Option<PathBuf> {
-    std::path::absolute(path).ok()
-}
-
-fn remove_cached_code_key(key: &Option<PathBuf>) {
-    let Some(key) = key else {
-        return;
-    };
-    if let Ok(mut cache) = ENGINE_CODE_HASH_CACHE.lock() {
-        cache.remove(key);
-    }
-}
-
-/// Hash every code file of engine `id` again at its next start, rather than trusting the
-/// stamps recorded when they last passed: after its worker ended in a way LocalSR did not
-/// ask for.
-pub(crate) fn forget_verified_engine_code(next_root: &Path, id: &str) {
-    let Some(engine) = code_cache_key(&next_root.join("engines").join(id).join("engine")) else {
-        return;
-    };
-    if let Ok(mut cache) = ENGINE_CODE_HASH_CACHE.lock() {
-        cache.retain(|path, _| !path.starts_with(&engine));
-    }
-}
-
 fn hash_opened_engine_file(file: &mut fs::File) -> io::Result<(u64, String)> {
     #[cfg(test)]
     record_engine_file_hash();
@@ -2769,59 +2977,20 @@ fn hash_engine_file(path: &Path) -> io::Result<(u64, String)> {
     hash_opened_engine_file(&mut file)
 }
 
-fn verify_code_file_cached(path: &Path, expected_size: u64, expected_sha256: &str) -> bool {
-    let key = code_cache_key(path);
+/// Always hash code files at engine start rather than trusting an mtime+size shortcut,
+/// which misses same-tick writes (e.g. NTFS 15.6 ms ticks) and restored modification times.
+fn verify_code_file(path: &Path, expected_size: u64, expected_sha256: &str) -> bool {
     let Ok(mut file) = fs::File::open(path) else {
-        remove_cached_code_key(&key);
         return false;
     };
-    // Read the stamp from the opened handle so it always describes the same file
-    // whose bytes are hashed on a miss.
     let Ok(meta) = file.metadata() else {
-        remove_cached_code_key(&key);
         return false;
     };
-    if !meta.is_file() {
-        remove_cached_code_key(&key);
+    if !meta.is_file() || meta.len() != expected_size {
         return false;
     }
-    let stamp = EngineFileStamp::from_metadata(&meta).ok();
-
-    if let (Some(key), Some(stamp)) = (&key, &stamp) {
-        if let Ok(cache) = ENGINE_CODE_HASH_CACHE.lock() {
-            if stamp.len == expected_size
-                && cache.get(key).is_some_and(|entry| {
-                    entry.expected_sha256 == expected_sha256 && &entry.stamp == stamp
-                })
-            {
-                return true;
-            }
-        }
-    }
-
-    let ok = hash_opened_engine_file(&mut file)
-        .is_ok_and(|(size, digest)| size == expected_size && digest == expected_sha256);
-
-    if let Some(key) = key {
-        if let Ok(mut cache) = ENGINE_CODE_HASH_CACHE.lock() {
-            if ok {
-                if let Some(stamp) = stamp {
-                    cache.insert(
-                        key,
-                        CachedCodeFile {
-                            expected_sha256: expected_sha256.to_owned(),
-                            stamp,
-                        },
-                    );
-                } else {
-                    cache.remove(&key);
-                }
-            } else {
-                cache.remove(&key);
-            }
-        }
-    }
-    ok
+    hash_opened_engine_file(&mut file)
+        .is_ok_and(|(size, digest)| size == expected_size && digest == expected_sha256)
 }
 
 fn verify_engine_directory(
@@ -2859,26 +3028,18 @@ fn verify_engine_directory_for_os(
             if folder_view_file(path) && !code() {
                 return Ok(());
             }
-            if matches!(check, EngineCheck::Code) {
-                remove_cached_code_key(&code_cache_key(path));
-            }
             return Err(invalid(format!(
                 "Engine file is not on its list: {relative}"
             )));
         };
         if stat.len() != entry.size {
-            if matches!(check, EngineCheck::Code) {
-                remove_cached_code_key(&code_cache_key(path));
-            }
             return Err(invalid(format!(
                 "Engine file has the wrong size: {relative}"
             )));
         }
         let hash_matches = match check {
             EngineCheck::Sizes => true,
-            EngineCheck::Code => {
-                !code() || verify_code_file_cached(path, entry.size, &entry.sha256)
-            }
+            EngineCheck::Code => !code() || verify_code_file(path, entry.size, &entry.sha256),
             EngineCheck::Full => hash_engine_file(path)
                 .is_ok_and(|(size, digest)| size == entry.size && digest == entry.sha256),
         };
@@ -3161,7 +3322,7 @@ fn chosen_backend_for_host(paths: &crate::paths::AppPaths, host: &HostEngine) ->
     {
         return meta.backend;
     }
-    if host.backend == "cuda" {
+    if !host.allows_backend(host.backend) {
         if let Some(fallback) = host.cuda_fallback {
             return fallback.to_owned();
         }
@@ -3241,7 +3402,7 @@ fn engine_id_allows_start(paths: &crate::paths::AppPaths, host: &HostEngine, id:
     if id == host.compiled_id {
         return host.allows_backend(host.backend);
     }
-    !id.contains("-cuda-")
+    !id.contains("-cuda-") && (!id.contains("-cuda12-") || host.allows_backend("cuda12"))
 }
 
 fn worker_candidate_ids(
@@ -3252,7 +3413,7 @@ fn worker_candidate_ids(
     let (mut ids, active) = configured_engine_ids(paths, host);
     let Some(fallback) = host.cuda_fallback.filter(|_| {
         !host.store
-            && (host.backend == "cuda"
+            && (!host.allows_backend(host.backend)
                 || active
                     .as_deref()
                     .is_some_and(|id| !engine_id_allows_start(paths, host, id)))
@@ -3427,10 +3588,10 @@ pub(crate) fn worker_engine_choice(
 
 /// Whether the engine beside the app must name the engine it is (`--install-engine` writes
 /// `engine_payload::BUNDLED_ENGINE_ID_FILE`) before a host built for `compiled_id` runs it.
-/// Every package carries its engine and an update replaces it, except the Windows CUDA
-/// installer (`external_engine` in ci/tauri-targets.json): it installs its engine from
-/// separate parts, and an update the updater manages keeps the folder as an earlier version
-/// left it (packaging/windows/engine-payload.nsh). A development build (no id) runs what it
+/// Every package carries its engine and an update replaces it, except the Windows CUDA, ROCm
+/// and Intel XPU installers (`external_engine` in ci/tauri-targets.json): they install their
+/// engine from separate parts, and an update the updater manages keeps the folder as an
+/// earlier version left it (packaging/windows/engine-payload.nsh). A development build (no id) runs what it
 /// ships.
 /// A Microsoft Store package (`store`) carries its engine and the Store replaces the package
 /// whole (scripts/prepare_windows_msix.py), so it never needs the name.
@@ -3440,11 +3601,14 @@ pub(crate) fn bundled_engine_needs_name(
     os: &str,
     store: bool,
 ) -> bool {
-    !store && !compiled_id.is_empty() && os == "windows" && backend == "cuda"
+    !store
+        && !compiled_id.is_empty()
+        && os == "windows"
+        && matches!(backend, "cuda" | "rocm" | "xpu")
 }
 
 /// Whether `executable`, the engine beside the app, is the engine this host was built for.
-/// On Windows CUDA only an engine this version's installer named with the host's id is: an
+/// On Windows CUDA and ROCm only an engine this version's installer named with the host's id is: an
 /// unnamed one was left by an earlier installer, one with another id by another version.
 pub(crate) fn bundled_engine_is_hosts(executable: &Path, host: &HostEngine) -> bool {
     !bundled_engine_needs_name(host.compiled_id, host.backend, host.os, host.store)
@@ -3491,8 +3655,8 @@ pub(crate) struct HostEngine<'a> {
 }
 
 impl HostEngine<'_> {
-    fn allows_backend(&self, backend: &str) -> bool {
-        backend != "cuda" || self.cuda_fallback.is_none()
+    pub(crate) fn allows_backend(&self, backend: &str) -> bool {
+        !crate::types::nvidia_backend_blocked(backend, self.cuda_fallback)
     }
 
     fn compatible_bundle(&self, bundled: Option<PathBuf>) -> Option<PathBuf> {
@@ -3716,13 +3880,12 @@ pub(crate) fn active_engine_for_host(
 pub async fn install_update(state: State<'_, Arc<AppState>>, app: AppHandle) -> AppResult<()> {
     crate::distribution::require_direct_updates()?;
     require_self_update(&UpdateConfig::load(), state.paths.is_portable_copy())?;
-    if state.engines.busy.load(Ordering::SeqCst) {
-        return Err(invalid("An engine installation is already running"));
-    }
     let state = state.inner().clone();
+    // Acquire synchronously before scheduling blocking work so no engine operation can
+    // enter concurrently (Sol B4).
+    let busy = acquire_update_exclusive_owned(&state)?;
     tauri::async_runtime::spawn_blocking(move || {
-        // A second request while one runs must not rewrite the first one's status.
-        let _busy = acquire(&state.updates.busy)?;
+        let _busy = busy;
         require_no_swap_recovery_pending(&state.paths)?;
         let result = install_checked(&state, &app);
         if let Err(error) = &result {
@@ -3757,7 +3920,7 @@ pub(crate) struct ResolvedUpdateEngine {
     pub unpacked_size: u64,
 }
 
-pub(crate) fn resolve_update_engine_for_backend(
+pub(crate) fn resolve_update_engine_outcome(
     raw_json: &serde_json::Value,
     config: &UpdateConfig,
     base_contract: &ReleaseContract,
@@ -3765,8 +3928,8 @@ pub(crate) fn resolve_update_engine_for_backend(
     version: &str,
     installed_version: &str,
     paths: &crate::paths::AppPaths,
-) -> AppResult<ResolvedUpdateEngine> {
-    resolve_update_engine_for_backend_on(
+) -> AppResult<Option<ResolvedUpdateEngine>> {
+    resolve_update_engine_outcome_on(
         raw_json,
         config,
         base_contract,
@@ -3779,6 +3942,7 @@ pub(crate) fn resolve_update_engine_for_backend(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_update_engine_for_backend_on(
     raw_json: &serde_json::Value,
@@ -3791,21 +3955,50 @@ pub(crate) fn resolve_update_engine_for_backend_on(
     os: &str,
     arch: &str,
 ) -> AppResult<ResolvedUpdateEngine> {
+    resolve_update_engine_outcome_on(
+        raw_json,
+        config,
+        base_contract,
+        channel,
+        version,
+        installed_version,
+        paths,
+        os,
+        arch,
+    )?
+    .ok_or_else(|| {
+        let chosen = chosen_backend_for(paths, config, os, arch);
+        invalid(format!(
+            "This release does not include the {chosen} engine for this platform"
+        ))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_update_engine_outcome_on(
+    raw_json: &serde_json::Value,
+    config: &UpdateConfig,
+    base_contract: &ReleaseContract,
+    channel: &str,
+    version: &str,
+    installed_version: &str,
+    paths: &crate::paths::AppPaths,
+    os: &str,
+    arch: &str,
+) -> AppResult<Option<ResolvedUpdateEngine>> {
     let chosen = chosen_backend_for(paths, config, os, arch);
     if chosen.is_empty() || chosen == config.backend {
-        return Ok(ResolvedUpdateEngine {
+        return Ok(Some(ResolvedUpdateEngine {
             backend: config.backend.clone(),
             engine_id: base_contract.engine_id.clone(),
             engine: base_contract.engine.clone(),
             unpacked_size: base_contract.unpacked_size,
-        });
+        }));
     }
     let target = platform_key(os, arch, &chosen, &config.kind);
     let chosen_value = &raw_json["platforms"][&target]["localsr"];
     if chosen_value.is_null() {
-        return Err(invalid(format!(
-            "This release does not include the {chosen} engine for this platform"
-        )));
+        return Ok(None);
     }
     let chosen_contract: ReleaseContract = serde_json::from_value(chosen_value.clone())?;
     validate_contract_for_backend(config, &chosen, channel, version, &chosen_contract, false)?;
@@ -3832,14 +4025,14 @@ pub(crate) fn resolve_update_engine_for_backend_on(
             "The {chosen} release entry supplies no compatible engine package"
         )));
     }
-    Ok(ResolvedUpdateEngine {
+    Ok(Some(ResolvedUpdateEngine {
         backend: chosen,
         engine_id: chosen_contract.engine_id,
         engine: chosen_contract.engine,
         unpacked_size: base_contract
             .unpacked_size
             .max(chosen_contract.unpacked_size),
-    })
+    }))
 }
 
 /// Whether the update must bring the engine package. A different engine id always does.
@@ -5002,6 +5195,9 @@ fn prepare_update_engine_for(
 
 /// The caller holds `updates.busy`.
 fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
+    if state.engines.busy.load(Ordering::SeqCst) {
+        return Err(invalid("An engine installation is already running"));
+    }
     let _installing = acquire(&state.updates.installing)?;
     // Scheduling and new settings/media mutations are blocked for the complete
     // transaction. Cancellation must have really finished, not merely been sent.
@@ -5485,7 +5681,13 @@ fn resume_after_failed_install(
     start_worker: impl FnOnce() -> AppResult<()>,
 ) -> AppResult<()> {
     let database = reopen_database();
-    state.worker.shutting_down.store(false, Ordering::SeqCst);
+    if !crate::quit_in_progress(state) {
+        state
+            .worker
+            .app_shutting_down
+            .store(false, Ordering::SeqCst);
+        state.worker.shutting_down.store(false, Ordering::SeqCst);
+    }
     let worker = if state.worker.pid.load(Ordering::SeqCst) == 0 {
         start_worker()
     } else {
@@ -5503,6 +5705,46 @@ fn finish_install(backup: &Path, version: &str, downloads: &Path) -> AppResult<(
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const MACOS_ADMIN_UPDATE_REQUIRED_KEY: &str = "backend.detail.updateAdminRequired";
+#[cfg(any(target_os = "macos", test))]
+const MACOS_ADMIN_UPDATE_REQUIRED_DEFAULT: &str =
+    "An administrator must install this update from the download page.";
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MacosFallbackInstallDecision {
+    AllowPluginInstall,
+    RefuseAdminRequired(String),
+}
+
+/// Decide whether macOS may fall back to `tauri-plugin-updater` for a full-archive install.
+/// When the running `.app` sits in a folder this user cannot write (such as `/Applications`
+/// for a standard user), refuse instead of letting the plugin prompt for an admin password
+/// and move a user-owned unpacked bundle into `/Applications`.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn macos_fallback_install_decision(
+    eligibility: &crate::macos_bundle_installer::BundleSwapEligibility,
+    strings: &crate::native_strings::NativeStrings,
+) -> MacosFallbackInstallDecision {
+    match eligibility {
+        crate::macos_bundle_installer::BundleSwapEligibility::ParentNotWritable => {
+            MacosFallbackInstallDecision::RefuseAdminRequired(
+                strings
+                    .get(
+                        MACOS_ADMIN_UPDATE_REQUIRED_KEY,
+                        MACOS_ADMIN_UPDATE_REQUIRED_DEFAULT,
+                    )
+                    .to_owned(),
+            )
+        }
+        crate::macos_bundle_installer::BundleSwapEligibility::Eligible(_)
+        | crate::macos_bundle_installer::BundleSwapEligibility::NotReplaceable(_) => {
+            MacosFallbackInstallDecision::AllowPluginInstall
+        }
     }
 }
 
@@ -5594,7 +5836,15 @@ fn install_package(
         }
         #[cfg(not(windows))]
         {
-            let _ = (state, backup, downloads, pending_engine_id);
+            let _ = (backup, downloads, pending_engine_id);
+            let strings = state.native_strings_snapshot();
+            let exe = std::env::current_exe()?;
+            let eligibility = crate::macos_bundle_installer::check_delta_swap_bundle(&exe);
+            if let MacosFallbackInstallDecision::RefuseAdminRequired(message) =
+                macos_fallback_install_decision(&eligibility, &strings)
+            {
+                return Err(invalid(message));
+            }
             checked
                 .update
                 .install(bytes)
@@ -6099,7 +6349,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// way: a failed start leaves the user to reopen LocalSR, never to keep it running.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn relaunch(restored: &Path) -> bool {
-    if let Err(error) = std::process::Command::new(restored)
+    if let Err(error) = crate::host_open::host_command(restored)
         .args(std::env::args_os().skip(1))
         .spawn()
     {
@@ -6133,9 +6383,9 @@ pub(crate) fn running_appimage(
 /// and return its trimmed semver string.
 pub(crate) fn read_executable_update_version(executable: &Path) -> AppResult<String> {
     use std::io::{Seek, SeekFrom};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let mut output = tempfile::tempfile()?;
-    let mut command = Command::new(executable);
+    let mut command = crate::host_open::host_command(executable);
     command
         .arg("--headless-update-version")
         .stdin(Stdio::null())
@@ -6248,7 +6498,7 @@ fn restart_service() -> AppResult<bool> {
         {
             // A normal child relaunch is killed when a systemd service's main
             // process exits. Ask the user manager to restart this exact unit.
-            let status = std::process::Command::new("systemctl")
+            let status = crate::host_open::host_command("systemctl")
                 .args(["--user", "--no-block", "restart", unit])
                 .status()?;
             if status.success() {
@@ -6289,7 +6539,29 @@ fn restart_application(app: &AppHandle) -> AppResult<()> {
             app.exit(0);
             Ok(())
         }
-        RestartPlan::Respawn => app.restart(),
+        RestartPlan::Respawn => {
+            #[cfg(target_os = "linux")]
+            {
+                let env = tauri::Manager::env(app);
+                if let Ok(current) = std::env::current_exe() {
+                    if let Some(appimage) = running_appimage(
+                        env.appimage.map(PathBuf::from),
+                        env.appdir.map(PathBuf::from),
+                        &current,
+                    ) {
+                        if let Err(error) = crate::host_open::host_command(&appimage)
+                            .args(std::env::args_os().skip(1))
+                            .spawn()
+                        {
+                            eprintln!("LocalSR: update installed; reopen LocalSR: {error}");
+                        }
+                        app.exit(0);
+                        return Ok(());
+                    }
+                }
+            }
+            app.restart()
+        }
     }
 }
 

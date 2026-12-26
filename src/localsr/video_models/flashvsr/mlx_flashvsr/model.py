@@ -83,6 +83,11 @@ class WanModel(nn.Module):
             blk.cross_attn.init_cache(ctx_txt)
         self._cross_kv_initialized = True
 
+    def fuse_qkv_projections(self):
+        """Fuse Q, K, V linear projections in every SelfAttention block without growing memory."""
+        for blk in self.blocks:
+            blk.self_attn.fuse_qkv()
+
     def patchify(self, x: mx.array) -> Tuple[mx.array, Tuple[int, int, int]]:
         # Input is (B, C, F, H, W); MLX Conv3d expects (B, F, H, W, C).
         x_nhwc = x.transpose(0, 2, 3, 4, 1)

@@ -1,6 +1,6 @@
 [project]
 name = "localsr"
-version = "0.7.4-beta"
+version = "0.8.0-beta"
 description = "A local-first desktop application for image and video restoration using Tauri, PyTorch, and Spandrel."
 authors = [{name = "Hermes Reisner"}]
 readme = "README.md"
@@ -22,16 +22,28 @@ dependencies = [
     "spandrel>=0.4.0",
     "Pillow>=13.0.0",
     "rawpy>=0.25.1",
-    # Current macOS Intel PyTorch wheels use the NumPy 1.x C API. NumPy 2.x
-    # imports but leaves torch.from_numpy()/Tensor.numpy() unavailable.
-    "numpy>=1.24.0,<2.0",
+    # Keep NumPy 1.x for the Python 3.11 desktop builds. NumPy 1.26 has no
+    # Python 3.13 wheels, and the ONNX exporter's ml-dtypes requires 2.1 there.
+    "numpy>=1.24.0,<2.0; python_version < '3.13'",
+    "numpy>=2.1.0,<3.0; python_version >= '3.13'",
     "tifffile>=2023.0.0",
+    # libdeflate bindings (MIT, libdeflate statically inside the wheel): 1.6-2.1x faster TIFF strip
+    # deflate than zlib-ng. Wheels exist for every shipped target; the code falls back to zlib without it.
+    "deflate>=0.9.0",
     "av>=12.0.0",
     "psutil>=7.0.0",
+    "einops",
+    # 4.10 is the newest line with both macOS 12 x86_64 and arm64 wheels
+    # while remaining compatible with the NumPy 1.x runtime required by the
+    # one-release PyTorch 2.2.2 cross-build exception.
+    "opencv-python-headless==4.10.0.84",
     # Apple silicon: converts supported checkpoints for Core ML (Neural Engine).
     "coremltools>=9.0,<10; sys_platform == 'darwin' and platform_machine == 'arm64'",
     # Runs those programs without holding the GIL, so decoding and encoding overlap.
     "pyobjc-framework-CoreML>=12.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    # PNG export: zlib-ng for the strips on Linux and Windows, where Pillow keeps its own
+    # zlib-ng inside its module (core/png_writer.py). PSF-2.0, with zlib-ng under Zlib.
+    "zlib-ng>=1.1.0,<2",
 ]
 requires-python = ">=3.11"
 
@@ -56,8 +68,6 @@ video = [
     # wheels for it, so no LocalSR package targets it.
     "diffusers>=0.38.0,<0.44",
     "rotary-embedding-torch>=0.5.3",
-    "einops",
-    "psutil",
     "tqdm",
     "gguf",
     # FlashVSR (Labs) on Apple silicon: the MLX port runs the model on Metal.
@@ -66,15 +76,12 @@ video = [
     # onnxruntime-directml under another name, and its release check would fail.
     "onnxruntime>=1.24",
 ]
-package = ["pyinstaller>=6.21.0,<7", "pillow>=10.0.0"]
+package = ["pyinstaller>=6.21.0,<7"]
 # scripts/make_macos_dmg.py: the drag-to-Applications disk image.
 macos-release = ["dmgbuild>=1.6.7,<2"]
-face = [
-    # 4.10 is the newest line with both macOS 12 x86_64 and arm64 wheels
-    # while remaining compatible with the NumPy 1.x runtime required by the
-    # one-release PyTorch 2.2.2 cross-build exception.
-    "opencv-python-headless==4.10.0.84",
-]
+# Retained as an empty extra so existing `.[...,face]` and `--extra face` installs stay valid;
+# opencv-python-headless==4.10.0.84 is now in [project].dependencies because core modules import cv2.
+face = []
 
 [build-system]
 requires = ["setuptools>=84.1.0"]
@@ -120,7 +127,9 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "localsr.core" = [
+    "benchmark_profiles.json.gz",
     "benchmark_references.json",
+    "benchmark_v4_workloads.json",
     "diagnosis_calibration.json",
     "edit_catalog.json",
     "fp16_gate.json",
@@ -132,7 +141,9 @@ where = ["src"]
 "localsr.image_models.nerve" = ["*.md"]
 "localsr.image_models.pulse" = ["*.md"]
 "localsr.image_models.kandinsky_sr" = ["*.md", "LICENSE"]
+"localsr.image_models.vosr" = ["LICENSE"]
 "localsr.video_models.rife" = ["*.md"]
+"localsr.video_models.kandinsky_vsr" = ["*.md"]
 "localsr.video_models.flashvsr" = ["*.safetensors", "*.md", "LICENSE", "LICENSES/*.txt"]
 "localsr.video_models.seedvr2" = [
     "*.safetensors",

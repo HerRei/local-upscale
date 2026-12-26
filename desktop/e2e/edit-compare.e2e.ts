@@ -34,7 +34,7 @@ for (const [width, height] of [
       await openEdit(page, width, height);
       await expect(page.getByRole('slider', { name: 'Before and after comparison' })).toBeVisible();
       const views = page.getByRole('radiogroup', { name: 'Comparison view' });
-      await expect(views.getByRole('radio')).toHaveText(['Original', 'Split', 'Enhanced']);
+      await expect(views.getByRole('radio')).toHaveText(['Original', 'Split', 'Result']);
       await expect(views.getByRole('radio', { name: 'Split' })).toBeChecked();
       await expect(page.locator('.comparison-note')).toHaveCount(0);
       // The labels name the edit and give the size of its file.
@@ -62,7 +62,7 @@ for (const [width, height] of [
       const views = page.getByRole('radiogroup', { name: 'Comparison view' });
       await views.getByRole('radio', { name: 'Original' }).click();
       await expect(page.locator('.result-image')).toHaveCSS('clip-path', /100%/);
-      await views.getByRole('radio', { name: 'Enhanced' }).click();
+      await views.getByRole('radio', { name: 'Result' }).click();
       await expect(page.locator('.result-image')).not.toHaveCSS('clip-path', /100%/);
       await views.getByRole('radio', { name: 'Split' }).click();
       await page.keyboard.down('m');

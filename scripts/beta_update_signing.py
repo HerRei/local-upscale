@@ -37,7 +37,9 @@ from release_targets import (
     engine_id,
     expected_update_identity,
     feed_targets,
+    platform_key,
     protocol_version,
+    target_tier,
     update_files,
     version,
 )
@@ -317,11 +319,17 @@ def _check_target(downloads: Path, target: dict, release_version: str, commit: s
             f"{target['id']}: the engine payload is not the one the installed package was "
             "tested with"
         )
+    require_engine_chunks = _require_engine_chunks()
     chunks_path: Path | None = None
     chunks_digest: tuple[str, int] | None = None
     chunk_packs: list[Path] = []
     candidate_chunks = directory / files["engine_chunks"]
-    if candidate_chunks.exists():
+    if not candidate_chunks.exists() and not candidate_chunks.is_symlink():
+        if require_engine_chunks:
+            raise ValueError(
+                f"{target['id']}: missing required engine chunk index {candidate_chunks.name}"
+            )
+    else:
         chunks_path = _regular(candidate_chunks)
         chunks_digest = _sha256([chunks_path])
         pack_prefix = files["engine_chunks_pack_prefix"]
@@ -334,6 +342,8 @@ def _check_target(downloads: Path, target: dict, release_version: str, commit: s
             raise ValueError(
                 f"{target['id']}: {chunks_path.name} is present without any {pack_prefix}* packs"
             )
+        if len(chunk_packs) > 64:
+            raise ValueError(f"{target['id']}: expected at most 64 engine chunk packs")
         for index, pack in enumerate(chunk_packs, start=1):
             expected_pack = f"{pack_prefix}{index:04d}"
             if pack.name != expected_pack:
@@ -365,6 +375,10 @@ def _check_target(downloads: Path, target: dict, release_version: str, commit: s
     }
 
 
+def _require_engine_chunks() -> bool:
+    return os.environ.get("LOCALSR_REQUIRE_ENGINE_CHUNKS") == "1"
+
+
 def _find_engine_chunks_binary() -> Path | None:
     env_bin = os.environ.get("LOCALSR_ENGINE_CHUNKS_BIN")
     if env_bin:
@@ -382,7 +396,7 @@ def _find_engine_chunks_binary() -> Path | None:
 def _verify_chunk_store_cli(chunks_path: Path, files_path: Path, packs_dir: Path) -> None:
     binary = _find_engine_chunks_binary()
     if binary is None:
-        if os.environ.get("LOCALSR_REQUIRE_ENGINE_CHUNKS") == "1":
+        if _require_engine_chunks():
             raise ValueError(
                 f"engine-chunks binary is required to verify {chunks_path.name} but was not found"
             )
@@ -494,15 +508,30 @@ def platform_entries(
     *,
     host: str,
     sign: Callable[[Path], None],
+    existing_platforms: set[str] | None = None,
+    skipped_optional: list[str] | None = None,
 ) -> tuple[dict[str, dict], list[Path]]:
-    """Check every Windows and Linux edition, then sign copies of exactly those bytes."""
+    """Check every Windows and Linux edition, then sign copies of exactly those bytes.
+
+    Tier A targets must be present (either in `downloads` or already in `existing_platforms`
+    for late B-tier publishing). Tier B (Labs) targets whose download directory is absent are
+    skipped and recorded in `skipped_optional`; present Tier B folders still face every gate.
+    """
     protocol = protocol_version()
-    checked = [
-        _check_target(downloads, target, release_version, commit)
-        # The .deb has no feed entry: apt installs its updates (release_targets.py).
-        for target in feed_targets()
-        if target["platform"] != "macos"
-    ]
+    checked = []
+    # The .deb has no feed entry: apt installs its updates (release_targets.py).
+    for target in feed_targets():
+        if target["platform"] == "macos":
+            continue
+        directory = downloads / target["id"]
+        if not directory.is_dir():
+            if target_tier(target) == "B":
+                if skipped_optional is not None:
+                    skipped_optional.append(target["id"])
+                continue
+            if existing_platforms is not None and platform_key(target) in existing_platforms:
+                continue
+        checked.append(_check_target(downloads, target, release_version, commit))
     entries: dict[str, dict] = {}
     signatures: list[Path] = []
 
@@ -576,6 +605,8 @@ def platform_entries(
                     {"name": pack.name, "url": f"{host}/{pack.name}"}
                     for pack in item.get("chunk_packs", [])
                 ]
+            elif _require_engine_chunks():
+                raise ValueError(f"{target['id']}: missing required engine chunk store for signing")
             identity = engine_id(target, commit)
             engine_unpacked = item["manifest"]["unpacked_bytes"]
             # Room to install: the package itself (an NSIS installer unpacks its bundled
@@ -605,6 +636,8 @@ def platform_entries(
             if chunks_entry is not None and packs_entries:
                 engine_block["chunks"] = chunks_entry
                 engine_block["packs"] = packs_entries
+            elif _require_engine_chunks():
+                raise ValueError(f"{target['id']}: engine.chunks and engine.packs are required")
             contract["engine"] = engine_block
             key = expected_update_identity(target, commit)["target"]
             _sign_statement(contract, release_version, key, workspace, sign)
@@ -630,6 +663,7 @@ def add_platforms(
     release_version: str | None = None,
     host: str | None = None,
     sign: Callable[[Path], None] = sign_artifact,
+    skipped_optional: list[str] | None = None,
 ) -> list[Path]:
     """Add the Windows and Linux entries to the Mac build's feed; returns the signatures."""
     release_version = release_version or version()
@@ -646,15 +680,16 @@ def add_platforms(
         commit,
         host=host or RELEASE_HOST.format(version=release_version),
         sign=sign,
+        existing_platforms=set(data["platforms"]),
+        skipped_optional=skipped_optional,
     )
     data["platforms"].update(entries)
     _write_feed(feed, data)
     return signatures
 
 
-def add_statements(feed: Path, sign: Callable[[Path], None] = sign_artifact) -> list[str]:
-    """Sign both release statements of every feed entry that lacks either; returns their keys."""
-    data = json.loads(feed.read_text(encoding="utf-8"))
+def _add_statements_to_data(data: dict, sign: Callable[[Path], None] = sign_artifact) -> list[str]:
+    """Sign both release statements in memory for every feed entry lacking either."""
     added = []
     with tempfile.TemporaryDirectory(prefix="localsr-signing-") as temporary:
         for key, entry in data["platforms"].items():
@@ -673,6 +708,73 @@ def add_statements(feed: Path, sign: Callable[[Path], None] = sign_artifact) -> 
                     raise ValueError(f"{key} has no engine package to sign a statement for")
                 _sign_statement(contract, data["version"], key, Path(temporary), sign)
                 added.append(key)
+    return added
+
+
+def add_statements(feed: Path, sign: Callable[[Path], None] = sign_artifact) -> list[str]:
+    """Sign both release statements of every feed entry that lacks either; returns their keys."""
+    data = json.loads(feed.read_text(encoding="utf-8"))
+    added = _add_statements_to_data(data, sign=sign)
+    _write_feed(feed, data)
+    return added
+
+
+def merge_platform_entry(
+    feed: Path,
+    entry_file: Path,
+    *,
+    sign: Callable[[Path], None] | None = None,
+) -> str:
+    """Merge one platform entry JSON into an existing release feed without overwriting others."""
+    if not feed.is_file():
+        raise ValueError(f"{feed} is missing: refusing to overwrite or fabricate a release feed")
+    data = json.loads(feed.read_text(encoding="utf-8"))
+    platforms = data.get("platforms")
+    if not isinstance(platforms, dict):
+        raise ValueError(f"{feed} has no platforms object")
+    payload = json.loads(entry_file.read_text(encoding="utf-8"))
+    entry_version = payload.get("version")
+    target_key = payload.get("target")
+    entry = payload.get("entry")
+    if not isinstance(entry_version, str) or entry_version != data.get("version"):
+        raise ValueError(
+            f"entry version {entry_version!r} does not match feed version {data.get('version')!r}"
+        )
+    if not isinstance(target_key, str) or not target_key.strip():
+        raise ValueError(f"invalid platform target key: {target_key!r}")
+    if not isinstance(entry, dict) or not isinstance(entry.get("localsr"), dict):
+        raise ValueError(f"invalid platform entry for {target_key!r}")
+    if not all(
+        isinstance(entry.get(field), str) and entry[field] for field in ("url", "signature")
+    ):
+        raise ValueError(f"platform entry for {target_key!r} is missing url or signature")
+    platforms[target_key] = entry
+    if sign is not None:
+        _add_statements_to_data(data, sign=sign)
+    _write_feed(feed, data)
+    return target_key
+
+
+def merge_platform(
+    feed: Path,
+    platform_key_name: str,
+    entry: dict,
+    *,
+    release_version: str | None = None,
+    sign: Callable[[Path], None] = sign_artifact,
+) -> list[str]:
+    """Merge a single signed platform entry (e.g. Intel Mac Labs) into an existing feed
+    without overwriting other platforms, and sign its release statements atomically."""
+    if not feed.is_file():
+        raise ValueError(f"{feed} is missing: run release_macos_beta.sh for this release first")
+    data = json.loads(feed.read_text(encoding="utf-8"))
+    expected_version = release_version or data.get("version")
+    if data.get("version") != expected_version or "darwin-aarch64-mps-native" not in data.get(
+        "platforms", {}
+    ):
+        raise ValueError(f"{feed} is not the macOS feed of version {expected_version}")
+    data["platforms"][platform_key_name] = json.loads(json.dumps(entry))
+    added = _add_statements_to_data(data, sign=sign)
     _write_feed(feed, data)
     return added
 
@@ -681,24 +783,40 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("action", choices=("prepare", "sign", "platforms", "statement"))
+    parser.add_argument(
+        "action", choices=("prepare", "sign", "platforms", "statement", "merge-platform")
+    )
     parser.add_argument("artifact", type=Path, nargs="?")
-    parser.add_argument("--feed", type=Path, help="platforms: the Mac build's beta.json")
+    parser.add_argument(
+        "--feed",
+        type=Path,
+        help="platforms/merge-platform: the Mac build's beta.json",
+    )
     parser.add_argument("--commit", help="platforms: the release commit every build came from")
     parser.add_argument("--host", help="platforms: download base URL (default: the GitHub release)")
     args = parser.parse_args()
     if args.action == "prepare":
         print(json.dumps(prepare(), indent=2))
         return
+    if args.action == "merge-platform":
+        if args.artifact is None or not args.artifact.is_file() or not args.feed:
+            parser.error("merge-platform requires an entry JSON file and --feed")
+        merged_key = merge_platform_entry(args.feed, args.artifact, sign=sign_artifact)
+        print(json.dumps({"feed": str(args.feed), "merged": merged_key}))
+        return
     if args.action == "platforms":
         if args.artifact is None or not args.artifact.is_dir() or not args.feed or not args.commit:
             parser.error("platforms requires the downloads folder, --feed and --commit")
-        signatures = add_platforms(args.artifact, args.feed, args.commit, host=args.host)
+        skipped: list[str] = []
+        signatures = add_platforms(
+            args.artifact, args.feed, args.commit, host=args.host, skipped_optional=skipped
+        )
         print(
             json.dumps(
                 {
                     "feed": str(args.feed),
                     "upload": [str(path) for path in signatures],
+                    "skipped_optional": skipped,
                 },
                 indent=2,
             )

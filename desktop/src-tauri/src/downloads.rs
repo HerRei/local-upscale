@@ -36,6 +36,9 @@ pub(crate) struct PlannedFile {
     pub destination: PathBuf,
     pub partial: PathBuf,
     pub expected_size: u64,
+    /// A verified-looking copy of this file sits in another family's folder, so it is linked,
+    /// not downloaded (`shared_files`): it needs no free space for its bytes.
+    pub linkable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +54,7 @@ pub(crate) struct DownloadEntry {
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
     pub received_bytes: u64,
-    pub verifying: bool,
+    pub phase: &'static str,
     pub planned_files: Vec<PlannedFile>,
     pub cancellation: Arc<AtomicBool>,
     pub cancel_notify: Arc<Notify>,
@@ -65,6 +68,8 @@ struct DownloadEnv {
     available_space_override: Option<u64>,
     #[cfg(test)]
     retry_clock: Option<&'static dyn RetryClock>,
+    #[cfg(test)]
+    progress_interval: Option<Duration>,
 }
 
 #[cfg(test)]
@@ -101,6 +106,14 @@ impl DownloadEnv {
             return clock.now();
         }
         start.elapsed()
+    }
+
+    fn progress_publish_interval(self) -> Duration {
+        #[cfg(test)]
+        if let Some(interval) = self.progress_interval {
+            return interval;
+        }
+        Duration::from_secs(1)
     }
 
     fn is_allowed_url(self, parsed: &Url) -> bool {
@@ -160,7 +173,27 @@ pub async fn download_model(
     model_id: String,
     accepted_terms: bool,
 ) -> AppResult<()> {
-    download_model_with_env(state, app, model_id, accepted_terms, DownloadEnv::default()).await
+    let result = download_model_with_env(
+        state.clone(),
+        app.clone(),
+        model_id.clone(),
+        accepted_terms,
+        DownloadEnv::default(),
+    )
+    .await;
+    if result.is_ok() {
+        let is_flashvsr = lock(&state.catalog).ok().is_some_and(|catalog| {
+            bundle_model(&catalog, &model_id).is_some_and(|model| model.engine_kind == "flashvsr")
+        });
+        if is_flashvsr {
+            crate::engine_manager::queue_mlx_component_install_for_flashvsr(
+                state.clone(),
+                app.clone(),
+            );
+        }
+        crate::commands::trigger_post_download_prepare(&state, &model_id);
+    }
+    result
 }
 
 async fn download_model_with_env<R: tauri::Runtime>(
@@ -221,7 +254,7 @@ async fn download_model_with_env<R: tauri::Runtime>(
                         downloaded_bytes: 0,
                         total_bytes,
                         received_bytes: 0,
-                        verifying: false,
+                        phase: "downloading",
                         planned_files: planned_files.clone(),
                         cancellation: cancellation.clone(),
                         cancel_notify: cancel_notify.clone(),
@@ -545,8 +578,18 @@ fn check_summed_disk_space_locked(
         return Err(AppError::Download(refusal.into()));
     }
     let mut unique: HashMap<&Path, &PlannedFile> = HashMap::new();
+    // One file planned twice counts once, and as a download when any plan downloads it: a
+    // bundle file planned as a link whose link then failed is downloaded by its fallback plan,
+    // which a running entry's `linkable: true` copy must not hide (bug hunt F9).
     for file in running_files.chain(extra_files.iter()) {
-        unique.entry(file.destination.as_path()).or_insert(file);
+        unique
+            .entry(file.destination.as_path())
+            .and_modify(|kept| {
+                if kept.linkable && !file.linkable {
+                    *kept = file;
+                }
+            })
+            .or_insert(file);
     }
     let mut total_remaining: u64 = 0;
     for file in unique.into_values() {
@@ -554,7 +597,7 @@ fn check_summed_disk_space_locked(
             .destination
             .metadata()
             .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.expected_size);
-        if installed {
+        if installed || file.linkable {
             continue;
         }
         let partial_size = std::fs::metadata(&file.partial)
@@ -578,7 +621,7 @@ fn check_summed_disk_space_locked(
 }
 
 fn sync_runtime_downloads(state: &AppState, finished: Option<&AppResult<()>>) {
-    let statuses = {
+    let mut statuses = {
         let downloads = state
             .downloads
             .lock()
@@ -596,16 +639,26 @@ fn sync_runtime_downloads(state: &AppState, finished: Option<&AppResult<()>>) {
                 progress: entry.progress,
                 downloaded_bytes: entry.downloaded_bytes,
                 total_bytes: entry.total_bytes,
-                phase: if entry.verifying {
-                    "verifying"
-                } else {
-                    "downloading"
-                }
-                .into(),
+                phase: entry.phase.into(),
                 received_bytes: entry.received_bytes,
             })
             .collect::<Vec<_>>()
     };
+    if let Ok(preparing) = state.worker.preparing_models.lock() {
+        for (model_id, (progress, _message)) in preparing.iter() {
+            if !statuses.iter().any(|item| item.model_id == *model_id) {
+                statuses.push(ModelDownloadStatus {
+                    model_id: model_id.clone(),
+                    status: "downloading".into(),
+                    progress: *progress,
+                    downloaded_bytes: 0,
+                    total_bytes: 0,
+                    phase: "preparing".into(),
+                    received_bytes: 0,
+                });
+            }
+        }
+    }
 
     let mut runtime = state
         .runtime
@@ -701,9 +754,12 @@ impl Drop for DownloadSlot<'_> {
 
 pub fn cancel_download(state: &AppState, model_id: &str) -> AppResult<()> {
     let downloads = lock(&state.downloads)?;
-    let entry = downloads
-        .get(model_id)
-        .ok_or_else(|| AppError::Validation("that model is not being downloaded".into()))?;
+    let entry = downloads.get(model_id).ok_or_else(|| {
+        AppError::coded(
+            "errors.host.modelNotDownloading",
+            "That model is not being downloaded.",
+        )
+    })?;
     entry.cancellation.store(true, Ordering::SeqCst);
     entry.cancel_notify.notify_waiters();
     Ok(())
@@ -773,6 +829,17 @@ impl DownloadTarget {
     }
 
     fn validate_policy(&self, accepted_terms: bool) -> AppResult<()> {
+        let coming_soon_name = match self {
+            Self::Image(model) if model.is_coming_soon() => Some(model.name.as_str()),
+            Self::Video(model) if model.is_coming_soon() => Some(model.name.as_str()),
+            Self::Edit(model) if model.is_coming_soon() => Some(model.name.as_str()),
+            _ => None,
+        };
+        if let Some(name) = coming_soon_name {
+            return Err(AppError::Validation(
+                crate::types::coming_soon_error_message(name),
+            ));
+        }
         let (allowed, terms_required) = match self {
             Self::Image(model) => (
                 model.automated_download_allowed,
@@ -816,6 +883,7 @@ impl DownloadTarget {
                     partial: partial_path(&destination),
                     destination,
                     expected_size: model.size_bytes,
+                    linkable: false,
                 }])
             }
             Self::Video(model) => planned_bundle_files(state, &model.family, &model.files, env),
@@ -903,10 +971,18 @@ fn planned_bundle_files(
             env,
         )?;
         let destination = state.model_root().join(family).join(&file.filename);
+        let sources = crate::shared_files::sources_for_destination(
+            state,
+            &destination,
+            file.size_bytes,
+            &file.sha256,
+        );
+        let linkable = crate::shared_files::can_hard_link(&sources, &destination, file.size_bytes);
         planned.push(PlannedFile {
             partial: partial_path(&destination),
             destination,
             expected_size: file.size_bytes,
+            linkable,
         });
     }
     Ok(planned)
@@ -930,12 +1006,23 @@ fn set_verifying<R: tauri::Runtime>(
     downloaded: u64,
     total: u64,
 ) {
+    set_download_phase(
+        state,
+        model_id,
+        if value { "verifying" } else { "downloading" },
+    );
+    publish_progress(state, app, model_id, downloaded, total);
+}
+
+fn set_download_phase(state: &AppState, model_id: &str, phase: &'static str) -> bool {
     if let Ok(mut entries) = state.downloads.lock() {
         if let Some(entry) = entries.get_mut(model_id) {
-            entry.verifying = value;
+            let changed = entry.phase != phase;
+            entry.phase = phase;
+            return changed;
         }
     }
-    publish_progress(state, app, model_id, downloaded, total);
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1035,6 +1122,10 @@ async fn download_one<R: tauri::Runtime>(
     env: DownloadEnv,
 ) -> AppResult<()> {
     validate_artifact_metadata_with_env(url, expected_size, expected_sha256, env)?;
+    // One download of a file at a time, whichever family folder it goes to: the second
+    // family then finds the first one's verified copy and links it.
+    let content_mutex = file_lock_for(state, &PathBuf::from(format!("sha256:{expected_sha256}")))?;
+    let _content_guard = lock_file_with_cancel(&content_mutex, cancellation, cancel_notify).await?;
     let file_mutex = file_lock_for(state, destination)?;
     let _file_guard = lock_file_with_cancel(&file_mutex, cancellation, cancel_notify).await?;
     if tracked_verify(
@@ -1091,10 +1182,29 @@ async fn download_one<R: tauri::Runtime>(
     if reused? {
         return Ok(());
     }
+    if link_shared_file(
+        state,
+        app,
+        model_id,
+        destination,
+        parent,
+        expected_size,
+        expected_sha256,
+        completed_before,
+        overall_total,
+        env,
+    )
+    .await?
+    {
+        // The half-fetched copy of this file, if any, is of no use now.
+        let _ = fs::remove_file(&partial).await;
+        return Ok(());
+    }
     let fallback = PlannedFile {
         destination: destination.to_path_buf(),
         partial: partial.clone(),
         expected_size,
+        linkable: false,
     };
     check_summed_disk_space(state, &fallback, parent, env)?;
 
@@ -1103,6 +1213,7 @@ async fn download_one<R: tauri::Runtime>(
     let mut failures = 0_u32;
     let mut server_attempts = 0_u32;
     let mut trickle_reconnects = 0_u32;
+    let mut range_restarts = 0_u32;
     loop {
         check_cancel(cancellation)?;
         let before = fs::metadata(&partial).await.map(|m| m.len()).unwrap_or(0);
@@ -1131,6 +1242,15 @@ async fn download_one<R: tauri::Runtime>(
         let message = error.to_string();
         if message.starts_with("model server sent more data than expected") {
             return Err(error);
+        }
+        if message == RANGE_RESTART_ERROR {
+            range_restarts += 1;
+            if range_restarts > 1 {
+                return Err(AppError::Download(format!(
+                    "download size mismatch: the model server's file ends before the expected \
+                     {expected_size} bytes; the partial file was removed"
+                )));
+            }
         }
         let is_trickle = message.starts_with(TRICKLE_ERROR);
         let after = fs::metadata(&partial).await.map(|m| m.len()).unwrap_or(0);
@@ -1176,6 +1296,15 @@ async fn download_one<R: tauri::Runtime>(
                 4 => 25,
                 _ => 45,
             };
+            if set_download_phase(state, model_id, "downloading") {
+                publish_progress(
+                    state,
+                    app,
+                    model_id,
+                    completed_before.saturating_add(after),
+                    overall_total,
+                );
+            }
             env.retry_sleep(Duration::from_secs(backoff), cancellation, cancel_notify)
                 .await?;
             continue;
@@ -1200,6 +1329,15 @@ async fn download_one<R: tauri::Runtime>(
             _ => 60,
         });
         failures = failures.saturating_add(1);
+        // Keep reporting the connection wait through subsequent attempts until bytes arrive.
+        set_download_phase(state, model_id, "waiting_for_connection");
+        publish_progress(
+            state,
+            app,
+            model_id,
+            completed_before.saturating_add(after),
+            overall_total,
+        );
         env.retry_sleep(
             delay.min(Duration::from_secs(600) - elapsed),
             cancellation,
@@ -1296,9 +1434,7 @@ async fn download_attempt<R: tauri::Runtime>(
     if offset > 0 && status == StatusCode::RANGE_NOT_SATISFIABLE {
         // Stale or mismatched partial file: discard and retry cleanly from byte 0.
         let _ = fs::remove_file(partial).await;
-        return Err(AppError::Download(
-            "connection ended before resume range could be satisfied".into(),
-        ));
+        return Err(AppError::Download(RANGE_RESTART_ERROR.into()));
     }
     if !status.is_success() {
         return Err(AppError::Download(format!(
@@ -1375,12 +1511,18 @@ async fn download_attempt<R: tauri::Runtime>(
             .write_all(&chunk)
             .await
             .map_err(map_storage_io_error)?;
+        let mut connection_recovered = false;
         if let Ok(mut entries) = state.downloads.lock() {
             if let Some(entry) = entries.get_mut(model_id) {
                 entry.received_bytes = entry.received_bytes.saturating_add(chunk.len() as u64);
+                if entry.phase == "waiting_for_connection" && !chunk.is_empty() {
+                    entry.phase = "downloading";
+                    connection_recovered = true;
+                }
             }
         }
-        if last_published_at.elapsed() >= Duration::from_secs(1)
+        if connection_recovered
+            || last_published_at.elapsed() >= env.progress_publish_interval()
             || downloaded.saturating_sub(last_published) >= 4 * 1024 * 1024
             || downloaded == expected_size
         {
@@ -1496,6 +1638,67 @@ async fn reuse_complete_partial(
     Ok(false)
 }
 
+/// Link `destination` to the verified copy of the same file in another family's folder.
+/// False when there is none (or none that hashes right): the caller downloads it.
+#[allow(clippy::too_many_arguments)]
+async fn link_shared_file<R: tauri::Runtime>(
+    state: &Arc<AppState>,
+    app: &AppHandle<R>,
+    model_id: &str,
+    destination: &Path,
+    parent: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+    completed_before: u64,
+    overall_total: u64,
+    env: DownloadEnv,
+) -> AppResult<bool> {
+    let sources = crate::shared_files::sources_for_destination(
+        state,
+        destination,
+        expected_size,
+        expected_sha256,
+    );
+    if !crate::shared_files::has_candidate(&sources, expected_size) {
+        return Ok(false);
+    }
+    let temporary = appended_path(destination, ".link");
+    set_verifying(
+        state,
+        app,
+        model_id,
+        true,
+        completed_before + expected_size,
+        overall_total,
+    );
+    let (hash_temporary, hash_sha256) = (temporary.clone(), expected_sha256.to_owned());
+    let check_state = Arc::clone(state);
+    let fallback = PlannedFile {
+        destination: destination.to_path_buf(),
+        partial: partial_path(destination),
+        expected_size,
+        linkable: false,
+    };
+    let check_parent = parent.to_path_buf();
+    let linked = tokio::task::spawn_blocking(move || {
+        crate::shared_files::link_verified_checked(
+            &sources,
+            &hash_temporary,
+            expected_size,
+            &hash_sha256,
+            || check_summed_disk_space(&check_state, &fallback, &check_parent, env),
+        )
+    })
+    .await
+    .map_err(|error| AppError::Download(format!("link task failed: {error}")))?;
+    set_verifying(state, app, model_id, false, completed_before, overall_total);
+    if linked?.is_none() {
+        return Ok(false);
+    }
+    install_atomically(&temporary, destination).await?;
+    Ok(true)
+}
+
 async fn install_atomically(partial: &Path, destination: &Path) -> AppResult<()> {
     let backup = appended_path(destination, ".replaced");
     let had_destination = fs::metadata(destination).await.is_ok();
@@ -1565,11 +1768,7 @@ fn publish_progress<R: tauri::Runtime>(
     let mut received_bytes = 0;
     if let Ok(mut downloads) = state.downloads.lock() {
         if let Some(entry) = downloads.get_mut(model_id) {
-            phase = if entry.verifying {
-                "verifying"
-            } else {
-                "downloading"
-            };
+            phase = entry.phase;
             received_bytes = entry.received_bytes;
             entry.progress = progress;
             entry.downloaded_bytes = downloaded;
@@ -1616,6 +1815,10 @@ const HEALTHY_BURST_BYTES: u64 = 5 * 1024 * 1024;
 const HEALTHY_BYTES_PER_SEC: u64 = 250 * 1024;
 const MAX_CONSECUTIVE_TRICKLE_RECONNECTS: u32 = 2;
 const TRICKLE_ERROR: &str = "the model server connection slowed to a trickle";
+/// A ranged GET answered 416: the partial file was removed and the download starts again from
+/// byte 0, once. A second 416 means the server's file ends before the catalog size, so a
+/// restart can only download the same short file again (bug hunt F8).
+const RANGE_RESTART_ERROR: &str = "connection ended before resume range could be satisfied";
 /// How often a wait for the server looks at the cancel flag.
 const CANCEL_POLL: Duration = Duration::from_millis(250);
 
@@ -1851,6 +2054,42 @@ mod tests {
     }
 
     #[test]
+    fn coming_soon_models_refuse_download_with_the_engines_message() {
+        let catalog = serde_json::from_str::<CatalogManifest>(include_str!(
+            "../resources/model-catalog.json"
+        ))
+        .unwrap();
+        let photo = catalog
+            .models
+            .iter()
+            .find(|m| m.is_coming_soon())
+            .unwrap()
+            .clone();
+        let video = catalog
+            .video_models
+            .iter()
+            .find(|m| m.is_coming_soon())
+            .unwrap()
+            .clone();
+        let photo_err = DownloadTarget::Image(Box::new(photo.clone()))
+            .validate_policy(true)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            photo_err,
+            format!("{} is coming soon and can't be used yet.", photo.name)
+        );
+        let video_err = DownloadTarget::Video(Box::new(video.clone()))
+            .validate_policy(true)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            video_err,
+            format!("{} is coming soon and can't be used yet.", video.name)
+        );
+    }
+
+    #[test]
     fn an_old_copy_left_by_an_interrupted_install_is_removed_by_the_next_install() {
         let directory = tempfile::tempdir().unwrap();
         let destination = directory.path().join("model.bin");
@@ -1872,7 +2111,7 @@ mod tests {
         let outcome = current_thread_runtime().block_on(until_data(
             std::future::pending::<()>(),
             &cancel,
-            Duration::from_millis(300),
+            Duration::from_millis(60),
         ));
         assert!(
             matches!(outcome, Err(AppError::Download(message)) if message.contains("stopped sending"))
@@ -1885,7 +2124,7 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(20));
             flag.store(true, Ordering::SeqCst);
         });
         let started = std::time::Instant::now();
@@ -1905,7 +2144,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let outcome = current_thread_runtime().block_on(until_data(
             async {
-                tokio::time::sleep(Duration::from_millis(400)).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
                 7
             },
             &cancel,
@@ -1930,7 +2169,7 @@ mod tests {
                     downloaded_bytes: 0,
                     total_bytes: 10,
                     received_bytes: 0,
-                    verifying: false,
+                    phase: "downloading",
                     planned_files: Vec::new(),
                     cancellation: Arc::new(AtomicBool::new(false)),
                     cancel_notify: Arc::new(Notify::new()),
@@ -2040,7 +2279,8 @@ mod tests {
             serde_json::from_str(include_str!("../resources/model-catalog.json")).unwrap();
         let q8 = bundle_model(&manifest, "kandinsky_imagesr_2_q8").unwrap();
         let bf16 = bundle_model(&manifest, "kandinsky_imagesr_2_bf16").unwrap();
-        for model in [&q8, &bf16] {
+        let int8 = bundle_model(&manifest, "kandinsky_imagesr_2_int8").unwrap();
+        for model in [&q8, &bf16, &int8] {
             assert_eq!(model.engine_kind, "kandinsky_sr");
             assert_eq!(model.family, "kandinsky_imagesr_2");
             assert!(model.automated_download_allowed);
@@ -2058,7 +2298,9 @@ mod tests {
                 .is_ok());
         }
         assert_eq!(q8.files[1].filename, bf16.files[1].filename);
+        assert_eq!(q8.files[1].filename, int8.files[1].filename);
         assert_ne!(q8.files[0].filename, bf16.files[0].filename);
+        assert_ne!(q8.files[0].filename, int8.files[0].filename);
     }
 
     #[test]
@@ -2194,6 +2436,7 @@ mod tests {
     struct FakeRetryClock {
         elapsed: std::sync::Mutex<Duration>,
         waits: std::sync::Mutex<Vec<Duration>>,
+        on_sleep: Option<Box<dyn Fn() + Send + Sync>>,
     }
     impl RetryClock for FakeRetryClock {
         fn now(&self) -> Duration {
@@ -2204,10 +2447,87 @@ mod tests {
             duration: Duration,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
             Box::pin(async move {
+                if let Some(on_sleep) = &self.on_sleep {
+                    on_sleep();
+                }
                 self.waits.lock().unwrap().push(duration);
                 *self.elapsed.lock().unwrap() += duration;
             })
         }
+    }
+
+    #[test]
+    fn offline_download_reports_connection_wait_before_each_retry_sleep() {
+        use tauri::Listener;
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let captured = events.clone();
+            app.handle().listen("worker-message", move |event| {
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(event.payload()).unwrap());
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                while let Ok((connection, _)) = listener.accept().await {
+                    drop(connection);
+                }
+            });
+            state.catalog.lock().unwrap().models = vec![test_image_model(
+                "m",
+                "model.bin",
+                &[42; 8],
+                format!("http://{addr}/model.bin"),
+            )];
+            let retry_state = state.clone();
+            let clock = Box::leak(Box::new(FakeRetryClock {
+                on_sleep: Some(Box::new(move || {
+                    let events = events.lock().unwrap();
+                    let last = events
+                        .iter()
+                        .rev()
+                        .find(|e| e["type"] == "download-progress");
+                    assert_eq!(
+                        last.map(|e| &e["data"]["phase"]),
+                        Some(&json!("waiting_for_connection"))
+                    );
+                    let runtime = retry_state.runtime.lock().unwrap();
+                    assert_eq!(runtime.downloads[0].phase, "waiting_for_connection");
+                    assert_eq!(runtime.downloads[0].downloaded_bytes, 0);
+                })),
+                ..Default::default()
+            }));
+            let result = download_model_with_env(
+                state,
+                app.handle().clone(),
+                "m".into(),
+                false,
+                DownloadEnv {
+                    allow_local_http: true,
+                    available_space_override: Some(10_000_000),
+                    retry_clock: Some(clock),
+                    progress_interval: None,
+                },
+            )
+            .await;
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("connection retries"));
+            assert_eq!(clock.now(), Duration::from_secs(600));
+            assert_eq!(
+                &clock.waits.lock().unwrap()[..5],
+                &[5, 10, 20, 40, 60].map(Duration::from_secs)
+            );
+            server.abort();
+        });
     }
 
     #[test]
@@ -2267,12 +2587,19 @@ mod tests {
                                 } else {
                                     Vec::new()
                                 };
+                                let flush_wait = if range.is_empty() {
+                                    Some(Duration::from_millis(10))
+                                } else {
+                                    None
+                                };
                                 let stream = futures_util::stream::once(async move {
                                     Ok::<_, std::io::Error>(bytes)
                                 })
                                 .chain(
-                                    futures_util::stream::once(async {
-                                        tokio::time::sleep(Duration::from_millis(50)).await;
+                                    futures_util::stream::once(async move {
+                                        if let Some(wait) = flush_wait {
+                                            tokio::time::sleep(wait).await;
+                                        }
                                         Err::<Vec<u8>, _>(std::io::Error::other(
                                             "connection dropped",
                                         ))
@@ -2312,6 +2639,7 @@ mod tests {
                     allow_local_http: true,
                     available_space_override: Some(10_000_000),
                     retry_clock: Some(clock),
+                    progress_interval: None,
                 };
                 let result = download_model_with_env(
                     state.clone(),
@@ -2333,6 +2661,18 @@ mod tests {
                         .iter()
                         .filter(|e| e["type"] == "download-progress")
                         .collect();
+                    let waiting = progress
+                        .iter()
+                        .position(|e| e["data"]["phase"] == "waiting_for_connection")
+                        .unwrap();
+                    assert_eq!(progress[waiting]["data"]["downloaded_bytes"], 1048576);
+                    assert_eq!(progress[waiting + 1]["data"]["phase"], "downloading");
+                    assert!(
+                        progress[waiting + 1]["data"]["received_bytes"]
+                            .as_u64()
+                            .unwrap()
+                            > 1048576
+                    );
                     assert!(progress.iter().any(|e| e["data"]["phase"] == "verifying"));
                     assert_eq!(progress.last().unwrap()["data"]["received_bytes"], 2097152);
                 } else {
@@ -2352,6 +2692,101 @@ mod tests {
                 }
                 server.abort();
             }
+        });
+    }
+
+    /// A server file shorter than the catalog size: the full GET ends early, the resume gets
+    /// 416, the part is removed and the download starts once more from byte 0. The second 416
+    /// fails with a size error instead of downloading the short file every ~10 s forever.
+    #[test]
+    fn a_server_file_shorter_than_the_catalog_restarts_once_then_fails_as_damaged() {
+        use tauri::Listener;
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let events = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let captured = events.clone();
+            app.handle().listen("worker-message", move |event| {
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(event.payload()).unwrap())
+            });
+            let payload = vec![42_u8; 2 * 1024 * 1024];
+            let short = payload[..1024 * 1024].to_vec();
+            let ranges = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let recorded = ranges.clone();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let router = Router::new().route(
+                "/model.bin",
+                get(move |headers: axum::http::HeaderMap| {
+                    let short = short.clone();
+                    let recorded = recorded.clone();
+                    async move {
+                        let range = headers
+                            .get(http_header::RANGE)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_owned();
+                        recorded.lock().unwrap().push(range.clone());
+                        if range.is_empty() {
+                            Response::builder()
+                                .status(AxumStatus::OK)
+                                .header(http_header::CONTENT_LENGTH, short.len())
+                                .body(Body::from(short))
+                                .unwrap()
+                        } else {
+                            Response::builder()
+                                .status(AxumStatus::RANGE_NOT_SATISFIABLE)
+                                .header(http_header::CONTENT_RANGE, "bytes */1048576")
+                                .body(Body::empty())
+                                .unwrap()
+                        }
+                    }
+                }),
+            );
+            let server = tokio::spawn(async move {
+                axum::serve(listener, router).await.unwrap();
+            });
+            state.catalog.lock().unwrap().models = vec![test_image_model(
+                "m",
+                "model.bin",
+                &payload,
+                format!("http://{addr}/model.bin"),
+            )];
+            let clock = Box::leak(Box::new(FakeRetryClock::default()));
+            let result = download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "m".into(),
+                false,
+                DownloadEnv {
+                    allow_local_http: true,
+                    available_space_override: Some(10_000_000),
+                    retry_clock: Some(clock),
+                    progress_interval: None,
+                },
+            )
+            .await;
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("download size mismatch"), "{error}");
+            assert_eq!(
+                *ranges.lock().unwrap(),
+                ["", "bytes=1048576-", "", "bytes=1048576-"]
+            );
+            let events = events.lock().unwrap();
+            let failed = events
+                .iter()
+                .find(|e| e["type"] == "download-failed")
+                .unwrap();
+            assert_eq!(failed["data"]["reason"], "damaged");
+            assert_eq!(failed["data"]["downloaded_bytes"], 0);
+            assert!(!state.model_root().join("model.bin").exists());
+            server.abort();
         });
     }
 
@@ -2389,7 +2824,7 @@ mod tests {
                         if i == 10 {
                             None
                         } else {
-                            tokio::time::sleep(Duration::from_millis(300)).await;
+                            tokio::time::sleep(Duration::from_millis(25)).await;
                             Some((Ok::<_, std::io::Error>(vec![7_u8; 65536]), i + 1))
                         }
                     });
@@ -2412,6 +2847,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: Some(Duration::from_millis(75)),
             };
             download_model_with_env(state, app.handle().clone(), "slow".into(), false, env)
                 .await
@@ -2442,9 +2878,18 @@ mod tests {
             assert!(
                 started < downloading[0].0 && downloading[0].0 < verifying && verifying < completed
             );
-            assert!(downloading.windows(2).all(
-                |pair| pair[1].1 .0.duration_since(pair[0].1 .0) <= Duration::from_millis(1500)
-            ));
+            // The cadence is the gap between progress events while bytes arrive. The last
+            // `downloading` event comes after the checksum (fsync + a debug-build SHA-256 sit
+            // between it and the previous one), so it is not part of the once-per-second claim.
+            let during_download: Vec<_> = downloading
+                .iter()
+                .filter(|(index, _)| *index < verifying)
+                .map(|(_, (at, _))| *at)
+                .collect();
+            assert!(during_download.len() >= 3);
+            assert!(during_download
+                .windows(2)
+                .all(|pair| pair[1].duration_since(pair[0]) <= Duration::from_millis(500)));
             assert_eq!(changes.load(Ordering::SeqCst), 3);
             server.abort();
         });
@@ -2519,6 +2964,7 @@ mod tests {
                     allow_local_http: true,
                     available_space_override: Some(10_000_000),
                     retry_clock: None,
+                    progress_interval: None,
                 };
                 let result =
                     download_model_with_env(state, app.handle().clone(), "m".into(), false, env)
@@ -2592,6 +3038,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
             download_model_with_env(state, app.handle().clone(), "bundle".into(), false, env)
                 .await
@@ -2707,6 +3154,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
             let mut tasks = Vec::new();
             for i in 1..=3 {
@@ -2907,6 +3355,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
             let t_keep1 = tokio::spawn(download_model_with_env(
                 state.clone(),
@@ -3013,6 +3462,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(1500),
                 retry_clock: None,
+                progress_interval: None,
             };
             let t_a = tokio::spawn(download_model_with_env(
                 state.clone(),
@@ -3049,6 +3499,7 @@ mod tests {
         let family_dir = directory.path().join("family");
         let shared = PlannedFile {
             destination: family_dir.join("shared.safetensors"),
+            linkable: false,
             partial: family_dir.join("shared.safetensors.part"),
             expected_size: 800,
         };
@@ -3056,11 +3507,13 @@ mod tests {
             destination: family_dir.join("a.safetensors"),
             partial: family_dir.join("a.safetensors.part"),
             expected_size: 400,
+            linkable: false,
         };
         let unique_b = PlannedFile {
             destination: family_dir.join("b.safetensors"),
             partial: family_dir.join("b.safetensors.part"),
             expected_size: 400,
+            linkable: false,
         };
         let mut downloads = HashMap::new();
         downloads.insert(
@@ -3072,7 +3525,7 @@ mod tests {
                 downloaded_bytes: 0,
                 total_bytes: 1200,
                 received_bytes: 0,
-                verifying: false,
+                phase: "downloading",
                 planned_files: vec![shared.clone(), unique_a],
                 cancellation: Arc::new(AtomicBool::new(false)),
                 cancel_notify: Arc::new(Notify::new()),
@@ -3084,6 +3537,7 @@ mod tests {
             allow_local_http: true,
             available_space_override: Some(1900),
             retry_clock: None,
+            progress_interval: None,
         };
         assert!(check_summed_disk_space_locked(
             &downloads,
@@ -3097,6 +3551,7 @@ mod tests {
             allow_local_http: true,
             available_space_override: Some(1800),
             retry_clock: None,
+            progress_interval: None,
         };
         assert!(check_summed_disk_space_locked(
             &downloads,
@@ -3108,17 +3563,75 @@ mod tests {
     }
 
     #[test]
+    fn a_link_that_fell_back_to_a_download_counts_its_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let linked = PlannedFile {
+            destination: directory.path().join("shared.safetensors"),
+            partial: directory.path().join("shared.safetensors.part"),
+            expected_size: 1000,
+            linkable: true,
+        };
+        let fallback = PlannedFile {
+            linkable: false,
+            ..linked.clone()
+        };
+        let mut downloads = HashMap::new();
+        downloads.insert(
+            "bundle".into(),
+            DownloadEntry {
+                order: 0,
+                status: DownloadPhase::Downloading,
+                progress: 0.0,
+                downloaded_bytes: 0,
+                total_bytes: 1000,
+                received_bytes: 0,
+                phase: "downloading",
+                planned_files: vec![linked.clone()],
+                cancellation: Arc::new(AtomicBool::new(false)),
+                cancel_notify: Arc::new(Notify::new()),
+            },
+        );
+        let env = |space| DownloadEnv {
+            allow_local_http: true,
+            available_space_override: Some(space),
+            retry_clock: None,
+            progress_interval: None,
+        };
+        // 1000 bytes to download need 1150 with the margin: 500 free is refused up front.
+        assert!(check_summed_disk_space_locked(
+            &downloads,
+            std::slice::from_ref(&fallback),
+            directory.path(),
+            env(500)
+        )
+        .is_err());
+        assert!(check_summed_disk_space_locked(
+            &downloads,
+            &[fallback],
+            directory.path(),
+            env(1200)
+        )
+        .is_ok());
+        // A plan that still links needs no room.
+        assert!(
+            check_summed_disk_space_locked(&downloads, &[linked], directory.path(), env(0)).is_ok()
+        );
+    }
+
+    #[test]
     fn a_file_over_4_gb_is_refused_on_a_fat32_drive_before_the_download_starts() {
         let directory = tempfile::tempdir().unwrap();
         let file = |size: u64| PlannedFile {
             destination: directory.path().join("edit.gguf"),
             partial: directory.path().join("edit.gguf.part"),
             expected_size: size,
+            linkable: false,
         };
         let env = DownloadEnv {
             allow_local_http: true,
             available_space_override: Some(u64::MAX / 2),
             retry_clock: None,
+            progress_interval: None,
         };
         let check = |size: u64| {
             check_summed_disk_space_locked(&HashMap::new(), &[file(size)], directory.path(), env)
@@ -3137,6 +3650,314 @@ mod tests {
         assert!(small.is_ok());
         // exFAT, NTFS and the others hold it.
         assert!(check(12_000_000_000).is_ok());
+    }
+
+    /// A server that counts the requests for each file name.
+    async fn counting_server(
+        files: Vec<(&'static str, Vec<u8>)>,
+    ) -> (
+        std::net::SocketAddr,
+        Arc<std::sync::Mutex<HashMap<String, usize>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        #[derive(Clone)]
+        struct Served {
+            files: Arc<Vec<(&'static str, Vec<u8>)>>,
+            hits: Arc<std::sync::Mutex<HashMap<String, usize>>>,
+        }
+        let hits = Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = Router::new()
+            .route(
+                "/{name}",
+                get(
+                    |AxumPath(name): AxumPath<String>, AxumState(served): AxumState<Served>| async move {
+                        *served.hits.lock().unwrap().entry(name.clone()).or_insert(0) += 1;
+                        let body = served
+                            .files
+                            .iter()
+                            .find(|(file, _)| *file == name)
+                            .map(|(_, bytes)| bytes.clone())
+                            .unwrap();
+                        Response::builder()
+                            .status(AxumStatus::OK)
+                            .header(http_header::CONTENT_LENGTH, body.len())
+                            .body(Body::from(body))
+                            .unwrap()
+                    },
+                ),
+            )
+            .with_state(Served {
+                files: Arc::new(files),
+                hits: hits.clone(),
+            });
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        (addr, hits, server)
+    }
+
+    fn pinned(addr: std::net::SocketAddr, name: &str, bytes: &[u8]) -> ModelFile {
+        ModelFile {
+            role: name.into(),
+            filename: name.into(),
+            size_bytes: bytes.len() as u64,
+            sha256: sha256_hex(bytes),
+            download_url: format!("http://{addr}/{name}"),
+        }
+    }
+
+    const LINK_ENV: DownloadEnv = DownloadEnv {
+        allow_local_http: true,
+        available_space_override: Some(10_000_000),
+        retry_clock: None,
+        progress_interval: None,
+    };
+
+    #[test]
+    fn a_second_family_links_the_file_it_shares_instead_of_downloading_it() {
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let shared = b"the vae both families use".to_vec();
+            let (addr, hits, server) = counting_server(vec![
+                ("vae.bin", shared.clone()),
+                ("a.bin", b"family a".to_vec()),
+                ("b.bin", b"family b".to_vec()),
+            ])
+            .await;
+            let vae = pinned(addr, "vae.bin", &shared);
+            state.catalog.lock().unwrap().video_models = vec![
+                test_video_bundle(
+                    "bundle_a",
+                    "family_a",
+                    vec![vae.clone(), pinned(addr, "a.bin", b"family a")],
+                ),
+                test_video_bundle(
+                    "bundle_b",
+                    "family_b",
+                    vec![vae, pinned(addr, "b.bin", b"family b")],
+                ),
+            ];
+            let handle = app.handle().clone();
+            download_model_with_env(
+                state.clone(),
+                handle.clone(),
+                "bundle_a".into(),
+                false,
+                LINK_ENV,
+            )
+            .await
+            .unwrap();
+            assert_eq!(hits.lock().unwrap().get("vae.bin"), Some(&1));
+            download_model_with_env(state.clone(), handle, "bundle_b".into(), false, LINK_ENV)
+                .await
+                .unwrap();
+
+            // No second request for the shared file, one for the file only family B has.
+            assert_eq!(hits.lock().unwrap().get("vae.bin"), Some(&1));
+            assert_eq!(hits.lock().unwrap().get("b.bin"), Some(&1));
+            let a = state.paths.model_root.join("family_a/vae.bin");
+            let b = state.paths.model_root.join("family_b/vae.bin");
+            assert_eq!(std::fs::read(&b).unwrap(), shared);
+            assert!(same_file::is_same_file(&a, &b).unwrap(), "one file on disk");
+            // The result is the file the catalog pins.
+            assert!(verified_file(&b, shared.len() as u64, &sha256_hex(&shared)));
+            // Nothing was left beside it.
+            let names: Vec<String> = std::fs::read_dir(state.paths.model_root.join("family_b"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(names.len(), 2, "{names:?}");
+
+            // Removing family A's name leaves family B's file whole, and the other way round.
+            std::fs::remove_file(&a).unwrap();
+            assert!(verified_file(&b, shared.len() as u64, &sha256_hex(&shared)));
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn a_damaged_copy_in_another_family_is_not_linked_and_is_left_alone() {
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let shared = b"the vae both families use".to_vec();
+            let (addr, hits, server) = counting_server(vec![("vae.bin", shared.clone())]).await;
+            let vae = pinned(addr, "vae.bin", &shared);
+            state.catalog.lock().unwrap().video_models = vec![
+                test_video_bundle("bundle_a", "family_a", vec![vae.clone()]),
+                test_video_bundle("bundle_b", "family_b", vec![vae]),
+            ];
+            // Family A holds a file of the right size with other bytes.
+            let damaged = vec![b'x'; shared.len()];
+            let a = state.paths.model_root.join("family_a/vae.bin");
+            std::fs::create_dir_all(a.parent().unwrap()).unwrap();
+            std::fs::write(&a, &damaged).unwrap();
+            // And a half-downloaded copy of the whole file: never a source either.
+            std::fs::write(a.with_extension("bin.part"), &shared).unwrap();
+
+            download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "bundle_b".into(),
+                false,
+                LINK_ENV,
+            )
+            .await
+            .unwrap();
+            let b = state.paths.model_root.join("family_b/vae.bin");
+            assert_eq!(hits.lock().unwrap().get("vae.bin"), Some(&1), "downloaded");
+            assert_eq!(std::fs::read(&b).unwrap(), shared);
+            assert!(!same_file::is_same_file(&a, &b).unwrap());
+            assert_eq!(std::fs::read(&a).unwrap(), damaged);
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn a_linked_file_needs_no_free_space_for_its_bytes() {
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let shared = vec![7_u8; 50_000];
+            let (addr, _hits, server) = counting_server(vec![
+                ("vae.bin", shared.clone()),
+                ("b.bin", b"family b".to_vec()),
+            ])
+            .await;
+            let vae = pinned(addr, "vae.bin", &shared);
+            state.catalog.lock().unwrap().video_models = vec![
+                test_video_bundle("bundle_a", "family_a", vec![vae.clone()]),
+                test_video_bundle(
+                    "bundle_b",
+                    "family_b",
+                    vec![vae, pinned(addr, "b.bin", b"family b")],
+                ),
+            ];
+            download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "bundle_a".into(),
+                false,
+                LINK_ENV,
+            )
+            .await
+            .unwrap();
+            // 1 000 bytes free: far short of the 50 000-byte file, enough for the 8 bytes
+            // family B still has to fetch.
+            let tight = DownloadEnv {
+                available_space_override: Some(1_000),
+                ..LINK_ENV
+            };
+            download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "bundle_b".into(),
+                false,
+                tight,
+            )
+            .await
+            .unwrap();
+            assert!(verified_file(
+                &state.paths.model_root.join("family_b/vae.bin"),
+                shared.len() as u64,
+                &sha256_hex(&shared)
+            ));
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn a_shared_file_on_a_drive_without_hard_links_budgets_disk_space_before_copying() {
+        multi_thread_runtime().block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap(),
+            );
+            let app = tauri::test::mock_app();
+            let shared = vec![7_u8; 50_000];
+            let (addr, hits, server) = counting_server(vec![
+                ("vae.bin", shared.clone()),
+                ("b.bin", b"family b".to_vec()),
+            ])
+            .await;
+            let vae = pinned(addr, "vae.bin", &shared);
+            state.catalog.lock().unwrap().video_models = vec![
+                test_video_bundle("bundle_a", "family_a", vec![vae.clone()]),
+                test_video_bundle(
+                    "bundle_b",
+                    "family_b",
+                    vec![vae, pinned(addr, "b.bin", b"family b")],
+                ),
+            ];
+            download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "bundle_a".into(),
+                false,
+                LINK_ENV,
+            )
+            .await
+            .unwrap();
+            assert_eq!(hits.lock().unwrap().get("vae.bin"), Some(&1));
+
+            // Simulate an exFAT model drive without hard-link support: copying `vae.bin` needs
+            // 50 000 bytes on disk, so 1 000 bytes free must be refused before copying.
+            crate::shared_files::disable_hard_links_under(&state.paths.model_root);
+            let tight = DownloadEnv {
+                available_space_override: Some(1_000),
+                ..LINK_ENV
+            };
+            let refused = download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "bundle_b".into(),
+                false,
+                tight,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                refused.to_string().contains("not enough disk space"),
+                "expected disk-space refusal before local copy, got: {refused}"
+            );
+            assert!(!state.paths.model_root.join("family_b/vae.bin").exists());
+            assert_eq!(hits.lock().unwrap().get("vae.bin"), Some(&1));
+            assert_eq!(hits.lock().unwrap().get("b.bin"), None);
+
+            // With enough free space for the copy, family B copies locally without re-downloading.
+            let roomy = DownloadEnv {
+                available_space_override: Some(100_000),
+                ..LINK_ENV
+            };
+            download_model_with_env(
+                state.clone(),
+                app.handle().clone(),
+                "bundle_b".into(),
+                false,
+                roomy,
+            )
+            .await
+            .unwrap();
+            let a = state.paths.model_root.join("family_a/vae.bin");
+            let b = state.paths.model_root.join("family_b/vae.bin");
+            assert!(verified_file(&b, shared.len() as u64, &sha256_hex(&shared)));
+            assert!(!same_file::is_same_file(&a, &b).unwrap());
+            assert_eq!(hits.lock().unwrap().get("vae.bin"), Some(&1));
+            assert_eq!(hits.lock().unwrap().get("b.bin"), Some(&1));
+            server.abort();
+        });
     }
 
     #[test]
@@ -3252,6 +4073,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
             let t_a = tokio::spawn(download_model_with_env(
                 state.clone(),
@@ -3372,6 +4194,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
             let (r1, r_bad, r2) = tokio::join!(
                 download_model_with_env(state.clone(), handle.clone(), "good1".into(), false, env),
@@ -3446,6 +4269,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
             download_model_with_env(
                 state.clone(),
@@ -3576,6 +4400,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
 
             let err = download_model_with_env(
@@ -3741,6 +4566,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
             let dest = state.model_root().join("item.bin");
             let part = partial_path(&dest);
@@ -3904,6 +4730,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
             let result = download_model_with_env(
                 state.clone(),
@@ -4019,6 +4846,7 @@ mod tests {
                 allow_local_http: true,
                 available_space_override: Some(10_000_000),
                 retry_clock: None,
+                progress_interval: None,
             };
 
             let state_first = state.clone();

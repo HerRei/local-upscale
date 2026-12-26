@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
-import type { Recipe, UiSettings } from './types';
+import type { CatalogModel, Recipe, UiSettings } from './types';
 import { applyWorkerEnvelope } from './workerEvents';
 import { chooseFixModel } from './fixStages';
 import {
@@ -15,6 +15,7 @@ import {
   libraryModelsForTask,
   NOT_RAW_FORMAT,
   outputBitDepthFor,
+  modelsAvailableBeyondSelection,
   modelsForTask,
   pendingDownloads,
   photoModel,
@@ -24,6 +25,7 @@ import {
   stepStagesReady,
   skipsUpscaleModel,
   supportsHdrPreservation,
+  withKeptBytes,
 } from './plan';
 import { recipeFixStages, recipeMatches } from './recipes';
 import { buildStartInput } from './startInput';
@@ -255,7 +257,7 @@ describe('Kandinsky ImageSR in the plan', () => {
     const snapshot = kandinskySnapshot(false);
     const q8 = photoModel(snapshot, 'kandinsky_imagesr_2_q8')!;
     expect(q8.scales).toEqual([1, 2, 4]);
-    expect(q8.parameters).toEqual(['creativity']);
+    expect(q8.parameters).toEqual(['creativity', 'fast_preview_decoder']);
     expect(q8.licenses?.map((part) => part.license_name)).toEqual(['MIT', 'Apache-2.0']);
     expect(photoModelRunsAt1x(q8)).toBe(true);
     expect(photoModel(snapshot, 'span_photo_x4')).toBeUndefined();
@@ -384,37 +386,36 @@ describe('model library resolution', () => {
   it('maps fix chips to restoration checkpoints by quality', () => {
     const snapshot = demoSnapshot();
     expect(chooseFixModel(snapshot, 'jpeg', 'best')?.model_id).toBe('fbcnn_color');
-    expect(chooseFixModel(snapshot, 'blur', 'quick')?.model_id).toBe('nafnet_reds_deblur');
-    expect(chooseFixModel(snapshot, 'blur', 'best')?.model_id).toBe('nafnet_reds_deblur');
+    expect(chooseFixModel(snapshot, 'blur', 'quick')?.model_id).toBe('nafnet_gopro_deblur');
+    expect(chooseFixModel(snapshot, 'blur', 'best')?.model_id).toBe('nafnet_gopro_deblur');
     expect(chooseFixModel(snapshot, 'noise', 'quick')?.model_id).toBe('denoise_realplksr_1x');
-    expect(chooseFixModel(snapshot, 'noise', 'best')?.model_id).toBe('nafnet_sidd_width64');
+    // Best noise picks SCUNet on every device (GD-3 b1 + 13 Dec real-photo check).
+    expect(chooseFixModel(snapshot, 'noise', 'best')?.model_id).toBe('scunet_color_real_psnr');
   });
 
   it('reads a remembered fix model first, but only one that fits that problem', () => {
     const snapshot = demoSnapshot();
-    const pins = { 'fix/noise/best': 'scunet_color_real_psnr' };
-    expect(chooseFixModel(snapshot, 'noise', 'best', pins)?.model_id).toBe(
-      'scunet_color_real_psnr',
-    );
+    const pins = { 'fix/noise/best': 'nafnet_sidd_width64' };
+    expect(chooseFixModel(snapshot, 'noise', 'best', pins)?.model_id).toBe('nafnet_sidd_width64');
     // Quick keeps its own default; the choice was made for Best.
     expect(chooseFixModel(snapshot, 'noise', 'quick', pins)?.model_id).toBe('denoise_realplksr_1x');
     // A pin naming no model, a model for another problem, or an upscaler falls back.
     for (const id of ['gone', 'fbcnn_color', 'span_photo_x4']) {
       expect(chooseFixModel(snapshot, 'noise', 'best', { 'fix/noise/best': id })?.model_id).toBe(
-        'nafnet_sidd_width64',
+        'scunet_color_real_psnr',
       );
     }
-    const scunet = snapshot.catalog.models.find(
-      (model) => model.model_id === 'scunet_color_real_psnr',
+    const nafnet = snapshot.catalog.models.find(
+      (model) => model.model_id === 'nafnet_sidd_width64',
     )!;
-    scunet.commercial_use_allowed = false;
-    expect(chooseFixModel(snapshot, 'noise', 'best', pins)?.model_id).toBe('nafnet_sidd_width64');
-    // Kept out of the automatic choice, but the user chose it.
-    scunet.commercial_use_allowed = true;
-    scunet.preset_eligible = false;
+    nafnet.commercial_use_allowed = false;
     expect(chooseFixModel(snapshot, 'noise', 'best', pins)?.model_id).toBe(
       'scunet_color_real_psnr',
     );
+    // Kept out of the automatic choice, but the user chose it.
+    nafnet.commercial_use_allowed = true;
+    nafnet.preset_eligible = false;
+    expect(chooseFixModel(snapshot, 'noise', 'best', pins)?.model_id).toBe('nafnet_sidd_width64');
   });
 
   it('every fix chip has a model in the bundled catalog for Quick and Best', () => {
@@ -430,14 +431,15 @@ describe('model library resolution', () => {
   it('picks the expected bundled defaults for every fix in Quick and Best', () => {
     const snapshot = demoSnapshot();
     expect(chooseFixModel(snapshot, 'noise', 'quick')?.model_id).toBe('denoise_realplksr_1x');
-    expect(chooseFixModel(snapshot, 'noise', 'best')?.model_id).toBe('nafnet_sidd_width64');
+    // Best noise picks SCUNet on every device (GD-3 b1 + 13 Dec real-photo check).
+    expect(chooseFixModel(snapshot, 'noise', 'best')?.model_id).toBe('scunet_color_real_psnr');
     for (const quality of ['quick', 'best'] as const) {
-      expect(chooseFixModel(snapshot, 'blur', quality)?.model_id).toBe('nafnet_reds_deblur');
+      expect(chooseFixModel(snapshot, 'blur', quality)?.model_id).toBe('nafnet_gopro_deblur');
       expect(
         chooseFixModel(snapshot, 'blur', quality, {
-          [`fix/blur/${quality}`]: 'nafnet_gopro_deblur',
+          [`fix/blur/${quality}`]: 'nafnet_reds_deblur',
         })?.model_id,
-      ).toBe('nafnet_gopro_deblur');
+      ).toBe('nafnet_reds_deblur');
       expect(chooseFixModel(snapshot, 'jpeg', quality)?.model_id).toBe('fbcnn_color');
       expect(chooseFixModel(snapshot, 'colour', quality)?.model_id).toBe('ddcolor_modelscope');
     }
@@ -531,11 +533,12 @@ describe('model library resolution', () => {
 
     snapshot.catalog.models.find((m) => m.model_id === 'localsr_quick_x4_v1')!.installed = true;
     expect(presetDownload('quick', snapshot, ui)).toBe('301 MB download');
-    expect(presetDownload('best', snapshot, ui)).toBe('766 MB download');
+    // Best noise defaults to SCUNet (72 MB) instead of NAFNet SIDD (464 MB).
+    expect(presetDownload('best', snapshot, ui)).toBe('373 MB download');
 
     const sameSize = { ...ui, task: 'denoise' as const, output_scale: 1 };
     expect(presetDownload('quick', snapshot, sameSize)).toBe('301 MB download');
-    expect(presetDownload('best', snapshot, sameSize)).toBe('736 MB download');
+    expect(presetDownload('best', snapshot, sameSize)).toBe('344 MB download');
 
     const noFixSameSize = { ...sameSize, fix_stages: [], fixes: [] };
     expect(presetDownload('quick', snapshot, noFixSameSize)).toBe('');
@@ -543,12 +546,12 @@ describe('model library resolution', () => {
 
     const pinnedNoise = {
       ...sameSize,
-      fix_stages: [{ fix: 'noise' as const, model_id: 'scunet_color_real_psnr' }],
+      fix_stages: [{ fix: 'noise' as const, model_id: 'nafnet_sidd_width64' }],
       fixes: ['noise' as const],
-      preset_pins: { 'fix/noise/quick': 'scunet_color_real_psnr' },
+      preset_pins: { 'fix/noise/quick': 'nafnet_sidd_width64' },
     };
-    expect(presetDownload('quick', snapshot, pinnedNoise)).toBe('72 MB download');
-    expect(presetDownload('best', snapshot, pinnedNoise)).toBe('464 MB download');
+    expect(presetDownload('quick', snapshot, pinnedNoise)).toBe('464 MB download');
+    expect(presetDownload('best', snapshot, pinnedNoise)).toBe('72 MB download');
   });
 
   it('labels Same size plan rows by fix, Fix for own file, Colour for colour, and omits a catalog primary without fixes', () => {
@@ -635,7 +638,7 @@ describe('model library resolution', () => {
       type: 'job_completed',
       data: { job_id: 'job', output_path: '/out.png' },
     });
-    expect(snapshot.runtime.status_detail).toBe('The output was written successfully.');
+    expect(snapshot.runtime.status_detail).toBe('Saved.');
   });
 
   it('never picks a fix model that is kept out of the presets', () => {
@@ -1142,5 +1145,270 @@ describe('the Quick add-on stage of an Edit', () => {
     const installed = edit(true, 'lightning');
     expect(installed.stages[1].sizeBytes).toBe(0);
     expect(pendingDownloads(installed.stages).bytes).toBe(installed.model.total_size_bytes);
+  });
+
+  it('skips coming-soon models across choosePresetModel and resolvePlan', () => {
+    const snapshot = demoSnapshot();
+    const standIn = snapshot.catalog.models.find((model) => model.availability === 'coming_soon')!;
+    expect(standIn).toBeDefined();
+
+    for (const quality of ['quick', 'best'] as const) {
+      for (const content of ['photo', 'illustration'] as const) {
+        const picked = choosePresetModel(snapshot, 'upscale', quality, content, {
+          [`upscale/${content}/${quality}`]: standIn.model_id,
+        });
+        expect(picked?.availability).not.toBe('coming_soon');
+      }
+    }
+
+    const planned = resolvePlan(
+      snapshot,
+      {
+        ...snapshot.settings,
+        task: 'upscale',
+        selected_model_id: standIn.model_id,
+        fix_stages: [{ fix: 'noise', model_id: standIn.model_id }],
+      },
+      { usingTemporalVideo: false },
+    );
+    expect(planned.every((stage) => stage.model?.availability !== 'coming_soon')).toBe(true);
+    expect(planned.find((stage) => stage.role === 'primary')?.model).toBeUndefined();
+  });
+
+  it('never counts coming-soon stand-ins in modelsAvailableBeyondSelection', () => {
+    const snapshot = demoSnapshot();
+    const first = snapshot.catalog.models.find((m) => m.availability !== 'coming_soon')!;
+    const second = snapshot.catalog.models.find(
+      (m) => m.availability !== 'coming_soon' && m.model_id !== first.model_id,
+    )!;
+    const standIn = snapshot.catalog.models.find((m) => m.availability === 'coming_soon')!;
+    expect(
+      modelsAvailableBeyondSelection(
+        [{ ...first, installed: true }, { ...second, installed: false }, standIn],
+        first.model_id,
+      ),
+    ).toBe(1);
+  });
+
+  it('includes a chosen not-downloaded step model in resolvePlan and pendingDownloads', () => {
+    const base = demoSnapshot();
+    const sample = base.catalog.models[0];
+    const vdModel = {
+      ...structuredClone(sample),
+      model_id: 'vid_denoise_26m',
+      name: 'LocalSR Video Denoise',
+      display_name: 'LocalSR Video Denoise',
+      purposes: ['video_denoise'],
+      native_scale: 1,
+      installed: false,
+      automated_download_allowed: true,
+      size_bytes: 26_000_000,
+      preset_eligible: false,
+      availability: 'available' as const,
+    };
+    const flickerModel = {
+      ...structuredClone(sample),
+      model_id: 'flicker_12m',
+      name: 'LocalSR Flicker',
+      display_name: 'LocalSR Flicker',
+      purposes: ['flicker'],
+      native_scale: 1,
+      installed: false,
+      automated_download_allowed: true,
+      size_bytes: 12_000_000,
+      preset_eligible: false,
+      availability: 'available' as const,
+    };
+    const snapshot = {
+      ...base,
+      catalog: {
+        ...base.catalog,
+        models: [
+          ...base.catalog.models.map((m) => ({ ...m, installed: true })),
+          vdModel,
+          flickerModel,
+        ],
+      },
+    };
+    const primary = snapshot.catalog.models.find((m) => m.native_scale === 4 && m.installed)!;
+    const stages = resolvePlan(
+      snapshot,
+      {
+        ...snapshot.settings,
+        task: 'video',
+        video_task: 'upscale',
+        selected_model_id: primary.model_id,
+        selected_video_model_id: 'frame_by_frame',
+        deflicker: true,
+        step_stages: [
+          { step: 'temporal_denoise', params: { strength: 75 }, model_id: vdModel.model_id },
+          { step: 'deflicker', model_id: flickerModel.model_id },
+        ],
+      },
+      { usingTemporalVideo: false, features: ['video_temporal_denoise'] },
+    );
+    expect(stages.find((stage) => stage.kind === 'temporal_denoise')?.model?.model_id).toBe(
+      vdModel.model_id,
+    );
+    expect(stages.find((stage) => stage.kind === 'deflicker')?.model?.model_id).toBe(
+      flickerModel.model_id,
+    );
+    expect(pendingDownloads(stages).bytes).toBe(38_000_000);
+  });
+
+  it('Temporal denoise has a detail', () => {
+    const base = demoSnapshot();
+    const template = base.catalog.models[0];
+    const vdModel: CatalogModel = {
+      ...structuredClone(template),
+      model_id: 'localsr_video_denoise',
+      name: 'LocalSR Video Denoise — Labs',
+      display_name: 'LocalSR Video Denoise',
+      purposes: ['video_denoise'],
+      preset_eligible: false,
+      installed: true,
+    };
+    const snapshot = {
+      ...base,
+      catalog: {
+        ...base.catalog,
+        models: [...base.catalog.models, vdModel],
+      },
+    };
+    const primary = snapshot.catalog.models.find((m) => m.native_scale === 4)!;
+    const standardStages = resolvePlan(
+      snapshot,
+      {
+        ...snapshot.settings,
+        task: 'video',
+        video_task: 'upscale',
+        selected_model_id: primary.model_id,
+        selected_video_model_id: 'frame_by_frame',
+        step_stages: [{ step: 'temporal_denoise', params: { strength: 60 } }],
+      },
+      { usingTemporalVideo: false, features: ['video_temporal_denoise'] },
+    );
+    expect(standardStages.find((stage) => stage.kind === 'temporal_denoise')?.detail).toBe(
+      '60% · Standard',
+    );
+
+    const modelStages = resolvePlan(
+      snapshot,
+      {
+        ...snapshot.settings,
+        task: 'video',
+        video_task: 'upscale',
+        selected_model_id: primary.model_id,
+        selected_video_model_id: 'frame_by_frame',
+        step_stages: [
+          { step: 'temporal_denoise', params: { strength: 75 }, model_id: vdModel.model_id },
+        ],
+      },
+      { usingTemporalVideo: false, features: ['video_temporal_denoise'] },
+    );
+    expect(modelStages.find((stage) => stage.kind === 'temporal_denoise')?.detail).toBe(
+      '75% · LocalSR Video Denoise',
+    );
+  });
+
+  it('ignores an impossible upscaler pin on a 2 GB GPU while keeping it for larger machines', () => {
+    const snapshot = demoSnapshot();
+    const gpu2 = {
+      id: 'cuda:0',
+      type: 'cuda',
+      name: 'GPU 2 GB',
+      total_memory: 2 * 1024 ** 3,
+      free_memory: Math.round(1.5 * 1024 ** 3),
+      supports_fp16: true,
+      is_integrated: false,
+      recommended_tile_sizes: [256],
+    };
+    const gpu16 = { ...gpu2, name: 'GPU 16 GB', total_memory: 16 * 1024 ** 3 };
+    const pins = { 'upscale/photo/best': 'hat_l_x4_imagenet' };
+
+    const picked2 = choosePresetModel(snapshot, 'upscale', 'best', 'photo', pins, 'upscale', gpu2);
+    expect(picked2?.model_id).not.toBe('hat_l_x4_imagenet');
+    expect(picked2!.vram_estimate_mb * 1024 * 1024).toBeLessThanOrEqual(gpu2.total_memory);
+    expect(pins['upscale/photo/best']).toBe('hat_l_x4_imagenet');
+    expect(
+      choosePresetModel(snapshot, 'upscale', 'best', 'photo', pins, 'upscale', gpu16)?.model_id,
+    ).toBe('hat_l_x4_imagenet');
+  });
+
+  it('uses missing_size_bytes for partial bundle installs and total_size_bytes for fresh installs', () => {
+    const snapshot = demoSnapshot();
+    const seed3bQ4 = snapshot.catalog.video_models.find((m) => m.model_id === 'seedvr2_3b_q4')!;
+    const seed7bQ4 = snapshot.catalog.video_models.find((m) => m.model_id === 'seedvr2_7b_q4')!;
+    expect(seed3bQ4.total_size_bytes).toBe(1_995_344_224 + 501_324_814);
+    expect(seed7bQ4.total_size_bytes).toBe(4_758_306_592 + 501_324_814);
+
+    // Fresh install (missing_size_bytes omitted or equal to total_size_bytes): quotes full bundle.
+    const freshPlan = resolvePlan(
+      snapshot,
+      { ...snapshot.settings, task: 'video', selected_video_model_id: 'seedvr2_3b_q4' },
+      { usingTemporalVideo: true, selectedVideoModel: { ...seed3bQ4, installed: false } },
+    );
+    expect(freshPlan[0].sizeBytes).toBe(1_995_344_224 + 501_324_814);
+
+    // Partial install (VAE already present in seedvr2_3b): quotes only the missing DiT bytes.
+    const partialPlan = resolvePlan(
+      snapshot,
+      { ...snapshot.settings, task: 'video', selected_video_model_id: 'seedvr2_3b_q4' },
+      {
+        usingTemporalVideo: true,
+        selectedVideoModel: {
+          ...seed3bQ4,
+          installed: false,
+          missing_size_bytes: 1_995_344_224,
+        },
+      },
+    );
+    expect(partialPlan[0].sizeBytes).toBe(1_995_344_224);
+  });
+
+  it('subtracts only partial kept bytes when missing_size_bytes already excludes completed bundle files', () => {
+    const snapshot = demoSnapshot();
+    const flash = snapshot.catalog.video_models.find((m) => m.model_id === 'flashvsr_v11')!;
+    expect(flash).toBeTruthy();
+    const [dit, lq, tcd] = flash.files;
+    const partialOfLq = 300_000_000;
+    const keptAfterCancel = withKeptBytes({}, flash.model_id, dit.size_bytes + partialOfLq);
+    const reallyLeft = lq.size_bytes - partialOfLq + tcd.size_bytes;
+
+    // After snapshot refresh: missing_size_bytes already excludes the finished DiT file.
+    const refreshedPlan = resolvePlan(
+      snapshot,
+      { ...snapshot.settings, task: 'video', selected_video_model_id: flash.model_id },
+      {
+        usingTemporalVideo: true,
+        selectedVideoModel: {
+          ...flash,
+          installed: false,
+          missing_size_bytes: lq.size_bytes + tcd.size_bytes,
+        },
+      },
+    );
+    expect(pendingDownloads(refreshedPlan, keptAfterCancel).bytes).toBe(reallyLeft);
+
+    // Before snapshot refresh: missing_size_bytes is still the full bundle size.
+    const stalePlan = resolvePlan(
+      snapshot,
+      { ...snapshot.settings, task: 'video', selected_video_model_id: flash.model_id },
+      {
+        usingTemporalVideo: true,
+        selectedVideoModel: {
+          ...flash,
+          installed: false,
+          missing_size_bytes: flash.total_size_bytes,
+        },
+      },
+    );
+    expect(pendingDownloads(stalePlan, keptAfterCancel).bytes).toBe(reallyLeft);
+
+    // Cancelled right after DiT finished (no partial of LQ yet): quotes LQ + TCDecoder.
+    const keptCompleteOnly = withKeptBytes({}, flash.model_id, dit.size_bytes);
+    expect(pendingDownloads(refreshedPlan, keptCompleteOnly).bytes).toBe(
+      lq.size_bytes + tcd.size_bytes,
+    );
   });
 });

@@ -6,6 +6,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
   chooseExternalFFmpeg: vi.fn<() => Promise<string | null>>(async () => null),
+  nvidiaPackStatus: vi.fn(async () => ({
+    supported: true,
+    present: false,
+    installed: false,
+    size: 1912137577,
+    consent: 'TensorRT-SLA-10.16.1.11',
+  })),
+  changeNvidiaPack: vi.fn<(action: string, consent?: string) => Promise<void>>(
+    async () => undefined,
+  ),
+  cancelNvidiaPackInstall: vi.fn(async () => undefined),
+  listenForNvidiaPackProgress: vi.fn(
+    async (_handler: (progress: { downloaded: number; total: number }) => void) => () => {},
+  ),
+  openNvidiaLicence: vi.fn(async () => undefined),
   detectExternalFFmpeg: vi.fn<() => Promise<string[]>>(async () => []),
   updateStatus: vi.fn(async () => ({
     configured: true,
@@ -27,9 +42,14 @@ vi.mock('./lib/api', () => api);
 
 import SettingsSheet from './SettingsSheet.svelte';
 import { demoSnapshot } from './lib/demo';
+import { resetLocaleForTests, setLocalePreference } from './lib/i18n';
 import type { CapabilityInfo, SettingsSection, UiSettings } from './lib/types';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.removeItem('localsr.i18n.pseudo');
+  resetLocaleForTests();
+});
 
 function withPlatform(platform: string, userAgent?: string): () => void {
   const platformDesc = Object.getOwnPropertyDescriptor(navigator, 'platform');
@@ -132,6 +152,117 @@ const stick = {
 };
 
 describe('SettingsSheet', () => {
+  it('downloads the NVIDIA pack only after the user agrees to NVIDIA terms', async () => {
+    const user = userEvent.setup();
+    renderSheet({
+      section: 'performance',
+      capabilities: {
+        ...macCapabilities,
+        devices: [
+          ...macCapabilities.devices,
+          {
+            id: 'cuda:0',
+            type: 'cuda',
+            name: 'NVIDIA RTX',
+            supports_fp16: true,
+            total_memory: 16 * 1024 ** 3,
+            free_memory: 12 * 1024 ** 3,
+            is_integrated: false,
+            recommended_tile_sizes: [128, 256],
+          },
+        ],
+      },
+    });
+    const button = await screen.findByRole('button', { name: 'Agree and install' });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(api.changeNvidiaPack).not.toHaveBeenCalled();
+    expect(screen.getByText('TensorRT acceleration (NVIDIA GPUs)')).toBeTruthy();
+    expect(screen.queryByText('NVIDIA acceleration pack')).toBeNull();
+    expect(
+      screen.getByText(
+        /NVIDIA and TensorRT are trademarks of NVIDIA Corporation\. LocalSR is not affiliated with or endorsed by NVIDIA\./,
+      ),
+    ).toBeTruthy();
+    await user.click(
+      screen.getByRole('button', { name: /NVIDIA TensorRT SDK license agreement/i }),
+    );
+    expect(api.openNvidiaLicence).toHaveBeenCalledOnce();
+    await user.click(
+      screen.getByRole('checkbox', {
+        name: 'I have read and accept the NVIDIA TensorRT SDK License Agreement and the NVIDIA Software License Agreement for the TensorRT wheels linked above, and confirm I am of legal age and have authority to accept them.',
+      }),
+    );
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+    api.nvidiaPackStatus.mockResolvedValueOnce({
+      supported: true,
+      present: true,
+      installed: true,
+      size: 1912137577,
+      consent: 'TensorRT-SLA-10.16.1.11',
+    });
+    await user.click(button);
+    expect(api.changeNvidiaPack).toHaveBeenCalledWith('install', 'TensorRT-SLA-10.16.1.11');
+    const remove = await screen.findByRole('button', { name: 'Remove' });
+    await user.click(remove);
+    expect(api.changeNvidiaPack).toHaveBeenCalledWith('remove', undefined);
+  });
+
+  it('shows NVIDIA pack download progress and cancels it without an error', async () => {
+    const user = userEvent.setup();
+    let report: ((progress: { downloaded: number; total: number }) => void) | null = null;
+    api.listenForNvidiaPackProgress.mockImplementationOnce(async (handler) => {
+      report = handler;
+      return () => {};
+    });
+    let fail: ((error: Error) => void) | null = null;
+    api.changeNvidiaPack.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    api.cancelNvidiaPackInstall.mockImplementationOnce(async () => {
+      fail?.(new Error('NVIDIA acceleration pack download cancelled'));
+    });
+    renderSheet({
+      section: 'performance',
+      capabilities: {
+        ...macCapabilities,
+        devices: [
+          ...macCapabilities.devices,
+          {
+            id: 'cuda:0',
+            type: 'cuda',
+            name: 'NVIDIA RTX',
+            supports_fp16: true,
+            total_memory: 16 * 1024 ** 3,
+            free_memory: 12 * 1024 ** 3,
+            is_integrated: false,
+            recommended_tile_sizes: [128, 256],
+          },
+        ],
+      },
+    });
+    const install = await screen.findByRole('button', { name: 'Agree and install' });
+    await user.click(screen.getByRole('checkbox', { name: /I have read and accept/ }));
+    await user.click(install);
+    await waitFor(() => expect(report).not.toBeNull());
+    report!({ downloaded: 512 * 1024 ** 2, total: 1912137577 });
+    expect(
+      await screen.findByText(/Downloading TensorRT from NVIDIA: .+ of .+\. LocalSR keeps working/),
+    ).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Cancel download' }));
+    expect(api.cancelNvidiaPackInstall).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByText(/Downloading TensorRT/)).toBeNull());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('tells a portable copy that it adds no file-manager actions', () => {
+    renderSheet({ section: 'general', portable: stick });
+    expect(screen.getByText(/A portable copy adds no file-manager actions or menus/)).toBeTruthy();
+    expect(screen.queryByText('Optional right-click actions for your file manager.')).toBeNull();
+  });
+
   it('shows a portable copy its data folder first in Storage, with Reveal also while locked', async () => {
     const restore = withPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
     try {
@@ -156,8 +287,8 @@ describe('SettingsSheet', () => {
           'This is a portable copy. LocalSR keeps its settings, recipes, queue, models, engines, logs and caches in this folder beside the app. Results are saved where you choose.',
         ),
       ).toBeTruthy();
-      const reveal = screen.getByRole('button', { name: 'Show the data folder in Explorer' });
-      expect(reveal.getAttribute('title')).toBe('Show the data folder in Explorer');
+      const reveal = screen.getByRole('button', { name: 'Show the data folder in File Explorer' });
+      expect(reveal.getAttribute('title')).toBe('Show the data folder in File Explorer');
       const field = reveal.closest('.directory-field') as HTMLElement;
       expect(within(field).getByText('Reveal')).toBeTruthy();
       expect(field.querySelector('.file-name')?.getAttribute('title')).toBe(
@@ -229,7 +360,7 @@ describe('SettingsSheet', () => {
       renderSheet();
       const text = document.getElementById('settings-preview-patch-desc')?.textContent ?? '';
       expect(text.replace(/\s+/g, ' ').trim()).toBe(
-        'Shows what the ticked fixes and the size do on a part of the open photo before you start. Automatic updates the square by itself when that takes about 5 seconds or less on this computer. It waits for a click when it takes longer, and for Reflections and Kandinsky ImageSR until they have been timed here.',
+        'Shows what the ticked fixes and the size do on a part of the open photo before you start. Automatic updates the square by itself when that takes about 5 seconds or less on this computer. It waits for a click when it takes longer, always for Reflections, and for Kandinsky ImageSR until it has been timed here.',
       );
       expect(text).toContain('Reflections');
       expect(text).toContain('Kandinsky ImageSR');
@@ -293,6 +424,11 @@ describe('SettingsSheet', () => {
       await user.click(screen.getByRole('radio', { name: 'Light' }));
       expect(props.setPreference).toHaveBeenCalledWith('appearance', 'light');
 
+      await user.selectOptions(screen.getByLabelText('Viewer background'), 'grey');
+      expect(props.setPreference).toHaveBeenCalledWith('viewer_background', 'grey');
+
+      // Accessibility
+      await user.click(screen.getByRole('tab', { name: 'Accessibility' }));
       await user.click(screen.getByRole('switch', { name: 'Colour-blind friendly colours' }));
       expect(props.setPreference).toHaveBeenCalledWith('colour_blind_palette', true);
 
@@ -301,9 +437,6 @@ describe('SettingsSheet', () => {
 
       await user.selectOptions(screen.getByLabelText('Interface text'), '125');
       expect(props.setPreference).toHaveBeenCalledWith('interface_scale', 125);
-
-      await user.selectOptions(screen.getByLabelText('Viewer background'), 'grey');
-      expect(props.setPreference).toHaveBeenCalledWith('viewer_background', 'grey');
 
       // Performance
       await user.click(screen.getByRole('tab', { name: 'Performance' }));
@@ -360,7 +493,7 @@ describe('SettingsSheet', () => {
       expect(props.setPreference).toHaveBeenCalledWith('check_updates_at_launch', false);
 
       await user.click(
-        screen.getByRole('switch', { name: 'Send an anonymous count with each update check' }),
+        screen.getByRole('switch', { name: 'Send an anonymous daily count with update checks' }),
       );
       expect(props.setPreference).toHaveBeenCalledWith('anonymous_update_count', true);
 
@@ -422,10 +555,12 @@ describe('SettingsSheet', () => {
     ).toBe(false);
 
     await user.click(screen.getByRole('tab', { name: 'Appearance' }));
+    expect((screen.getByLabelText('Viewer background') as HTMLSelectElement).disabled).toBe(false);
+
+    await user.click(screen.getByRole('tab', { name: 'Accessibility' }));
     expect(
       (screen.getByRole('switch', { name: 'High contrast' }) as HTMLInputElement).disabled,
     ).toBe(false);
-    expect((screen.getByLabelText('Viewer background') as HTMLSelectElement).disabled).toBe(false);
 
     cleanup();
     const missingSettings = { ...demoSnapshot().settings };
@@ -440,29 +575,42 @@ describe('SettingsSheet', () => {
     ).toBe(true);
   });
 
+  it('explains next to Keep the computer awake that closing the lid still puts the computer to sleep', () => {
+    renderSheet({ section: 'performance' });
+    const keepAwake = screen.getByRole('switch', {
+      name: 'Keep the computer awake while working',
+    });
+    const descId = keepAwake.getAttribute('aria-describedby');
+    expect(descId).toBeTruthy();
+    const desc = document.getElementById(descId!);
+    expect(desc?.textContent).toContain('Closing the lid still puts the computer to sleep.');
+  });
+
   it('defaults High contrast and Viewer background when fields are missing, turns High contrast off to system, and shows the background tip', async () => {
     const user = userEvent.setup();
     const settings = { ...demoSnapshot().settings };
     delete settings.contrast;
     delete settings.viewer_background;
-    const { props } = renderSheet({ settings, section: 'appearance' });
+    renderSheet({ settings, section: 'appearance' });
 
-    const contrastSwitch = screen.getByRole('switch', {
-      name: 'High contrast',
-    }) as HTMLInputElement;
     const backgroundSelect = screen.getByLabelText('Viewer background') as HTMLSelectElement;
-    expect(contrastSwitch.checked).toBe(false);
     expect(backgroundSelect.value).toBe('checker');
 
     const tipButton = screen.getByRole('button', { name: 'About Viewer background' });
     await user.click(tipButton);
     expect(screen.getByRole('tooltip').textContent).toContain(
-      'Background behind pictures in the viewer and Compare. Grey is 18% neutral grey for judging brightness and colour, Black and White check edges, and Checkerboard shows transparency. Saved files are unchanged.',
+      'Background behind pictures in the viewer and Compare. Grey is neutral for judging brightness and colour; Checkerboard shows transparency. Saved files are unchanged.',
     );
+
+    await user.click(screen.getByRole('tab', { name: 'Accessibility' }));
+    const contrastSwitch = screen.getByRole('switch', {
+      name: 'High contrast',
+    }) as HTMLInputElement;
+    expect(contrastSwitch.checked).toBe(false);
 
     cleanup();
     const highSettings = { ...demoSnapshot().settings, contrast: 'high' as const };
-    const { props: highProps } = renderSheet({ settings: highSettings, section: 'appearance' });
+    const { props: highProps } = renderSheet({ settings: highSettings, section: 'accessibility' });
     const onSwitch = screen.getByRole('switch', { name: 'High contrast' }) as HTMLInputElement;
     expect(onSwitch.checked).toBe(true);
     await user.click(onSwitch);
@@ -531,7 +679,7 @@ describe('SettingsSheet', () => {
       screen.queryByRole('switch', { name: 'Check for updates when LocalSR starts' }),
     ).toBeNull();
     expect(
-      screen.queryByRole('switch', { name: 'Send an anonymous count with each update check' }),
+      screen.queryByRole('switch', { name: 'Send an anonymous daily count with update checks' }),
     ).toBeNull();
     expect(screen.queryByRole('button', { name: 'Check for Updates…' })).toBeNull();
     expect(screen.getByRole('switch', { name: 'Offer to report crashes' })).toBeTruthy();
@@ -558,7 +706,7 @@ describe('SettingsSheet', () => {
     await user.click(screen.getByRole('tab', { name: 'Privacy & updates' }));
     const check = screen.getByRole('switch', { name: 'Check for updates when LocalSR starts' });
     const count = screen.getByRole('switch', {
-      name: 'Send an anonymous count with each update check',
+      name: 'Send an anonymous daily count with update checks',
     });
     expect((check as HTMLInputElement).disabled).toBe(true);
     expect((count as HTMLInputElement).disabled).toBe(true);
@@ -666,12 +814,15 @@ describe('SettingsSheet', () => {
 
     expect(screen.getByText('Moving 1 of 2 files…')).toBeTruthy();
     expect(screen.getByText('50%')).toBeTruthy();
-    const progress = document.querySelector('progress.download-progress') as HTMLProgressElement;
-    expect(progress.value).toBe(50);
+    const progress = document.querySelector('[role="progressbar"].download-progress');
+    expect(progress?.getAttribute('aria-valuenow')).toBe('50');
     expect(
       (screen.getByRole('button', { name: /^Model folder / }) as HTMLButtonElement).disabled,
     ).toBe(true);
-    expect((screen.getByRole('button', { name: 'Done' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: 'Close settings' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(screen.queryByRole('button', { name: /^Done$/ })).toBeNull();
     expect(screen.getByText('Wait for the model move to finish.')).toBeTruthy();
 
     api.detectExternalFFmpeg.mockRejectedValueOnce('The search was refused.');
@@ -738,7 +889,7 @@ describe('SettingsSheet', () => {
     expect(screen.queryByText('Engine')).toBeNull();
   });
 
-  it('cannot be closed by Esc, backdrop click, or Done while moving models, and resets scroll on section change', async () => {
+  it('cannot be closed by Esc, backdrop click, or close button while moving models, and resets scroll on section change', async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     renderSheet({
@@ -751,9 +902,9 @@ describe('SettingsSheet', () => {
     await user.keyboard('{Escape}');
     const backdrop = document.querySelector('.settings-backdrop') as HTMLElement;
     await fireEvent.click(backdrop);
-    const done = screen.getByRole('button', { name: 'Done' }) as HTMLButtonElement;
-    expect(done.disabled).toBe(true);
-    await user.click(done);
+    const closeBtn = screen.getByRole('button', { name: 'Close settings' }) as HTMLButtonElement;
+    expect(closeBtn.disabled).toBe(true);
+    await user.click(closeBtn);
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByText('Wait for the model move to finish.')).toBeTruthy();
 
@@ -790,10 +941,51 @@ describe('SettingsSheet', () => {
     expect(props.setPreference).toHaveBeenCalledWith('stopped_job_result', 'discard');
   });
 
+  it('shows Ask before moving an output to the Trash in General and saves confirm_trash_output via setPreference', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ settingsLocked: true });
+    const toggle = screen.getByRole('switch', {
+      name: /Ask before moving an output to the (Trash|Recycle Bin)/,
+    }) as HTMLInputElement;
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.checked).toBe(true);
+    expect(screen.getByText('“Move all” always asks.')).toBeTruthy();
+
+    await user.click(toggle);
+    expect(props.setPreference).toHaveBeenCalledWith('confirm_trash_output', false);
+  });
+
   describe('Labs', () => {
     it('is not offered by an engine that cannot check photos', () => {
       renderSheet();
       expect(screen.queryByRole('tab', { name: 'Labs' })).toBeNull();
+    });
+
+    it('offers opt-in hardware video preferences on a supporting engine', async () => {
+      const user = userEvent.setup();
+      const snapshot = demoSnapshot();
+      snapshot.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '0.8.0',
+        features: ['hardware_video_encode_labs', 'hardware_video_decode_labs'],
+        model_formats: [],
+        video_engines: [],
+      };
+      const { props } = renderSheet({ section: 'labs', snapshot });
+      const encoder = screen.getByRole('switch', {
+        name: 'Hardware AV1 encoding',
+      }) as HTMLInputElement;
+      const decoder = screen.getByRole('switch', {
+        name: 'Hardware video decoding',
+      }) as HTMLInputElement;
+      expect(encoder.checked).toBe(false);
+      expect(decoder.checked).toBe(false);
+      await user.click(encoder);
+      await user.click(decoder);
+      expect(props.setPreference).toHaveBeenCalledWith('hardware_video_encode', true);
+      expect(props.setPreference).toHaveBeenCalledWith('hardware_video_decode', true);
     });
 
     it('offers Suggestions, off by default, and saves the switch as a host preference', async () => {
@@ -819,6 +1011,172 @@ describe('SettingsSheet', () => {
       expect(row.disabled).toBe(false);
       await user.click(row);
       expect(props.setPreference).toHaveBeenCalledWith('suggestions', false);
+    });
+
+    it('offers Recover, off by default, where the engine runs it, and saves the switch', async () => {
+      const user = userEvent.setup();
+      const snapshot = demoSnapshot();
+      snapshot.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '0.8.0',
+        features: ['image_seedvr2_recover_labs'],
+        model_formats: [],
+        video_engines: ['seedvr2'],
+      };
+      const { props } = renderSheet({ section: 'labs', snapshot });
+      expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
+      const row = screen.getByRole('switch', {
+        name: 'Recover damaged photos',
+      }) as HTMLInputElement;
+      expect(row.checked).toBe(false);
+      expect(screen.getByText(/SeedVR2-3B Q4/)).toBeTruthy();
+      await user.click(row);
+      expect(props.setPreference).toHaveBeenCalledWith('photo_recover', true);
+    });
+
+    it('says on Recover, Flash and Expand that a computer without a usable GPU cannot run them, separated by a space (GUI R2 C2-12, C3-09)', () => {
+      const restore = withPlatform('Linux x86_64');
+      try {
+        const snapshot = demoSnapshot();
+        snapshot.engine = {
+          protocol_version: 1,
+          minimum_protocol_version: 1,
+          engine_id: 'test',
+          engine_version: '0.8.0',
+          features: [
+            'image_seedvr2_recover_labs',
+            'image_kandinsky_sr',
+            'image_kandinsky_sr_flash_labs',
+            'edit_expand',
+          ],
+          model_formats: [],
+          video_engines: ['seedvr2'],
+        };
+        const cpuOnly: CapabilityInfo = {
+          ...macCapabilities,
+          devices: macCapabilities.devices.filter((device) => device.id === 'cpu'),
+        };
+        renderSheet({ section: 'labs', snapshot, capabilities: cpuOnly });
+        const recover = (document.getElementById('settings-photo-recover-desc')!.textContent ?? '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const flash = (document.getElementById('settings-photo-flash-desc')!.textContent ?? '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const expand = (document.getElementById('settings-expand-desc')!.textContent ?? '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const none = 'This computer has no GPU it can run on, so it won’t run here.';
+        expect(recover).toContain(
+          `It needs an NVIDIA or AMD graphics card with 6 GB of memory. ${none}`,
+        );
+        expect(flash).toContain(`AMD ROCm. ${none}`);
+        expect(expand).toContain(`AI composite. ${none}`);
+
+        cleanup();
+        setLocalePreference('de');
+        renderSheet({ section: 'labs', snapshot, capabilities: cpuOnly });
+        const recoverDe = (
+          document.getElementById('settings-photo-recover-desc')!.textContent ?? ''
+        )
+          .replace(/\s+/g, ' ')
+          .trim();
+        const expandDe = (document.getElementById('settings-expand-desc')!.textContent ?? '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        expect(recoverDe).toContain('6 GB Speicher. Dieser Computer');
+        expect(expandDe).toContain('KI-Komposit markiert. Dieser Computer');
+      } finally {
+        restore();
+      }
+    });
+
+    it('offers Kandinsky ImageSR Flash, off by default, where the engine runs it, and saves the switch', async () => {
+      const user = userEvent.setup();
+      const snapshot = demoSnapshot();
+      snapshot.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '0.8.0',
+        features: ['image_kandinsky_sr', 'image_kandinsky_sr_flash_labs'],
+        model_formats: [],
+        video_engines: [],
+      };
+      const { props } = renderSheet({ section: 'labs', snapshot });
+      expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
+      const row = screen.getByRole('switch', {
+        name: 'Fast generative upscaling (Flash)',
+      }) as HTMLInputElement;
+      expect(row.checked).toBe(false);
+      expect(screen.getByText(/Kandinsky ImageSR 2\.0 Flash in the photo models/)).toBeTruthy();
+      await user.click(row);
+      expect(props.setPreference).toHaveBeenCalledWith('photo_flash', true);
+    });
+
+    it('does not offer Flash on an engine without it, unless it is still on', () => {
+      renderSheet({ section: 'labs', suggestionsAvailable: true });
+      expect(
+        screen.queryByRole('switch', { name: 'Fast generative upscaling (Flash)' }),
+      ).toBeNull();
+      cleanup();
+      renderSheet({
+        section: 'labs',
+        settings: { ...demoSnapshot().settings, photo_flash: true },
+      });
+      const row = screen.getByRole('switch', {
+        name: 'Fast generative upscaling (Flash)',
+      }) as HTMLInputElement;
+      expect(row.checked).toBe(true);
+    });
+
+    it('does not offer Recover on an engine without SeedVR2, unless it is still on', () => {
+      renderSheet({ section: 'labs', suggestionsAvailable: true });
+      expect(screen.queryByRole('switch', { name: 'Recover damaged photos' })).toBeNull();
+      cleanup();
+      renderSheet({
+        section: 'labs',
+        settings: { ...demoSnapshot().settings, photo_recover: true },
+      });
+      const row = screen.getByRole('switch', {
+        name: 'Recover damaged photos',
+      }) as HTMLInputElement;
+      expect(row.checked).toBe(true);
+    });
+
+    it('offers Live ×2, off by default, where the engine runs it, and saves the switch', async () => {
+      const user = userEvent.setup();
+      const snapshot = demoSnapshot();
+      snapshot.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'test',
+        engine_version: '0.8.0',
+        features: ['video_live_ane_labs'],
+        model_formats: [],
+        video_engines: ['spandrel_image'],
+      };
+      const { props } = renderSheet({ section: 'labs', snapshot });
+      expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
+      const row = screen.getByRole('switch', { name: 'Live ×2 for videos' }) as HTMLInputElement;
+      expect(row.checked).toBe(false);
+      expect(screen.getByText(/Neural Engine/)).toBeTruthy();
+      await user.click(row);
+      expect(props.setPreference).toHaveBeenCalledWith('live_video', true);
+    });
+
+    it('does not offer Live ×2 on an engine without it, unless it is still on', () => {
+      renderSheet({ section: 'labs', suggestionsAvailable: true });
+      expect(screen.queryByRole('switch', { name: 'Live ×2 for videos' })).toBeNull();
+      cleanup();
+      renderSheet({
+        section: 'labs',
+        settings: { ...demoSnapshot().settings, live_video: true },
+      });
+      const row = screen.getByRole('switch', { name: 'Live ×2 for videos' }) as HTMLInputElement;
+      expect(row.checked).toBe(true);
     });
 
     it('says what Suggestions do in the copy words', () => {
@@ -900,7 +1258,7 @@ describe('SettingsSheet', () => {
     renderSheet({ suggestionsAvailable: true });
     const tablist = screen.getByRole('tablist', { name: 'Settings sections' });
     const tabs = within(tablist).getAllByRole('tab');
-    expect(tabs).toHaveLength(7);
+    expect(tabs).toHaveLength(8);
     expect(document.activeElement).toBe(tabs[0]);
 
     await user.keyboard('{Tab}');
@@ -915,5 +1273,629 @@ describe('SettingsSheet', () => {
     await user.keyboard('{Tab}');
     expect(tablist.contains(document.activeElement)).toBe(false);
     expect(screen.getByRole('tabpanel').contains(document.activeElement)).toBe(true);
+  });
+
+  it('the NPU note lists what the engine says it runs', () => {
+    const qnnCapabilities: CapabilityInfo = {
+      ...demoSnapshot().capabilities,
+      devices: [
+        {
+          id: 'qnn:0',
+          type: 'npu',
+          name: 'Snapdragon X Elite NPU (QNN)',
+          total_memory: 16 * 1024 ** 3,
+          free_memory: 12 * 1024 ** 3,
+          supports_fp16: true,
+          is_integrated: true,
+          recommended_tile_sizes: [128, 256],
+        },
+        {
+          id: 'directml:0',
+          type: 'directml',
+          name: 'Qualcomm Adreno X1-85 GPU (DirectML)',
+          total_memory: 16 * 1024 ** 3,
+          free_memory: 12 * 1024 ** 3,
+          supports_fp16: false,
+          is_integrated: true,
+          recommended_tile_sizes: [128, 256],
+        },
+        {
+          id: 'cpu',
+          type: 'cpu',
+          name: 'CPU',
+          total_memory: 16 * 1024 ** 3,
+          free_memory: 12 * 1024 ** 3,
+          supports_fp16: false,
+          is_integrated: false,
+          recommended_tile_sizes: [128, 256],
+        },
+      ],
+      npu_architectures: ['SPAN', 'ESRGAN', 'NAFNet'],
+    };
+
+    const withField = renderSheet({
+      section: 'performance',
+      capabilities: qnnCapabilities,
+      settings: { ...demoSnapshot().settings, device_id: 'qnn:0' },
+    });
+    const select = screen.getByLabelText('Hardware') as HTMLSelectElement;
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      'Snapdragon X Elite NPU',
+      'Qualcomm Adreno X1-85 GPU',
+      'CPU',
+    ]);
+    expect(
+      screen.getByText(
+        "The NPU runs SPAN, Real-ESRGAN and NAFNet models; others run on the CPU. LocalSR prepares a model once for the NPU, which can take a few minutes, and checks once that its result matches the CPU's.",
+      ),
+    ).toBeTruthy();
+    expect(document.getElementById('help-hardware')?.textContent).toContain(
+      ' On a Snapdragon PC the NPU runs supported models like Quick.',
+    );
+    withField.unmount();
+
+    const withoutFieldCaps: CapabilityInfo = { ...qnnCapabilities };
+    delete withoutFieldCaps.npu_architectures;
+    renderSheet({
+      section: 'performance',
+      capabilities: withoutFieldCaps,
+      settings: { ...demoSnapshot().settings, device_id: 'qnn:0' },
+    });
+    expect(
+      screen.getByText(
+        "The NPU runs SPAN, PULSE, Real-ESRGAN, FBCNN and NAFNet models; others run on the CPU. LocalSR compiles a model once for the NPU, which can take a minute, and checks once that its result matches the CPU's.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it('the CPU-was-faster note names the slower GPU', async () => {
+    const user = userEvent.setup();
+    const slowGpuCaps: CapabilityInfo = {
+      ...demoSnapshot().capabilities,
+      devices: [
+        {
+          id: 'directml:0',
+          type: 'directml',
+          name: 'NVIDIA GeForce GT 1030 (DirectML)',
+          total_memory: 2 * 1024 ** 3,
+          free_memory: 1.5 * 1024 ** 3,
+          supports_fp16: false,
+          is_integrated: false,
+          recommended_tile_sizes: [128, 256],
+        },
+        {
+          id: 'cpu',
+          type: 'cpu',
+          name: 'CPU',
+          total_memory: 16 * 1024 ** 3,
+          free_memory: 10 * 1024 ** 3,
+          supports_fp16: false,
+          is_integrated: false,
+          recommended_tile_sizes: [128, 256],
+        },
+      ],
+      device_choice: {
+        device_id: 'cpu',
+        code: 'cpu_faster',
+        slower_name: 'GT 1030',
+      },
+    };
+    const view = renderSheet({
+      section: 'performance',
+      capabilities: slowGpuCaps,
+      settings: { ...demoSnapshot().settings, device_id: 'cpu' },
+    });
+    expect(
+      screen.getByText('LocalSR uses the CPU: it was faster than the GT 1030 in the speed check.'),
+    ).toBeTruthy();
+
+    await user.selectOptions(screen.getByLabelText('Hardware'), 'directml:0');
+    expect(
+      screen.queryByText(
+        'LocalSR uses the CPU: it was faster than the GT 1030 in the speed check.',
+      ),
+    ).toBeNull();
+    view.unmount();
+
+    // Absent when a manual non-CPU pick is already saved.
+    renderSheet({
+      section: 'performance',
+      capabilities: slowGpuCaps,
+      settings: { ...demoSnapshot().settings, device_id: 'directml:0' },
+    });
+    expect(
+      screen.queryByText(
+        'LocalSR uses the CPU: it was faster than the GT 1030 in the speed check.',
+      ),
+    ).toBeNull();
+  });
+
+  it('shows the auto-skipped crashed device note with a Try again button in Automatic mode', async () => {
+    const user = userEvent.setup();
+    const onRetrySkippedDevice = vi.fn(async () => undefined);
+    const skippedCaps = {
+      ...demoSnapshot().capabilities,
+      devices: [
+        {
+          id: 'openvino:0',
+          type: 'openvino',
+          name: 'Intel(R) UHD Graphics 620 (iGPU) (OpenVINO)',
+          total_memory: 8 * 1024 ** 3,
+          free_memory: 4 * 1024 ** 3,
+          supports_fp16: false,
+          is_integrated: true,
+          recommended_tile_sizes: [128, 256],
+        },
+        {
+          id: 'directml:0',
+          type: 'directml',
+          name: 'Intel(R) UHD Graphics 620 (DirectML)',
+          total_memory: 8 * 1024 ** 3,
+          free_memory: 4 * 1024 ** 3,
+          supports_fp16: false,
+          is_integrated: true,
+          recommended_tile_sizes: [128, 256],
+        },
+        {
+          id: 'cpu',
+          type: 'cpu',
+          name: 'CPU',
+          total_memory: 16 * 1024 ** 3,
+          free_memory: 10 * 1024 ** 3,
+          supports_fp16: false,
+          is_integrated: false,
+          recommended_tile_sizes: [128, 256],
+        },
+      ],
+      device_choice: {
+        device_id: 'directml:0',
+        code: 'picked' as const,
+        skipped_device_id: 'openvino:0',
+        skipped_name: 'Intel UHD Graphics 620 (OpenVINO)',
+        skipped_recorded: '2026-12-21T23:00:00+00:00',
+      },
+    };
+
+    const view = renderSheet({
+      section: 'performance',
+      capabilities: skippedCaps,
+      settings: {
+        ...demoSnapshot().settings,
+        device_id: 'directml:0',
+        automatic_device: true,
+      },
+      onRetrySkippedDevice,
+    });
+    expect(
+      screen.getByText(
+        'Automatic skipped Intel UHD Graphics 620 (OpenVINO) after it crashed last time.',
+      ),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetrySkippedDevice).toHaveBeenCalledTimes(1);
+    expect(onRetrySkippedDevice).toHaveBeenCalledWith('openvino:0', undefined);
+    view.unmount();
+  });
+
+  it('says so when the graphics card that was picked is gone and LocalSR is on Automatic', () => {
+    const view = renderSheet({
+      section: 'performance',
+      settings: {
+        ...demoSnapshot().settings,
+        device_id: 'cpu',
+        automatic_device: true,
+        device_pick_lost: 'NVIDIA GeForce GTX 850M',
+      },
+    });
+    expect(
+      screen.getByText(
+        'The graphics card you picked, NVIDIA GeForce GTX 850M, is no longer available, so LocalSR switched back to Automatic.',
+      ),
+    ).toBeTruthy();
+    view.unmount();
+    const clean = renderSheet({ section: 'performance' });
+    expect(screen.queryByTestId('hardware-pick-lost')).toBeNull();
+    clean.unmount();
+  });
+
+  it('the engine row carries Labs on the ARM build', async () => {
+    const user = userEvent.setup();
+    const snap = demoSnapshot({ armQnn: true });
+    snap.app_version = '0.8.0-beta';
+    const qnnEngines = {
+      supported: true,
+      managed_by_store: false,
+      configured: true,
+      active_backend: 'qnn',
+      active_engine_id: 'windows-arm64-qnn-080',
+      bundled_backend: 'qnn',
+      installed: [
+        {
+          id: 'windows-arm64-qnn-080',
+          backend: 'qnn',
+          bundled: true,
+          active: true,
+          path: '/engines/qnn',
+        },
+      ],
+      recommendation: { backend: 'qnn', adapter_name: 'Snapdragon X Elite NPU' },
+      catalog: [],
+      download: { stage: 'idle', backend: '', engine_id: '', downloaded: 0, total: 0 },
+    };
+    renderSheet({
+      section: 'performance',
+      snapshot: snap,
+      capabilities: snap.capabilities,
+      settings: snap.settings,
+      engines: qnnEngines,
+    });
+
+    const engineLabel = screen.getByText('Snapdragon (QNN)');
+    const engineRow = engineLabel.closest('.setting-row') as HTMLElement;
+    const enginePill = within(engineRow).getByText('Labs');
+    expect(enginePill.classList.contains('pill')).toBe(true);
+    expect(enginePill.getAttribute('title')).toBe('A trial build. Tested on few devices so far.');
+
+    await user.click(screen.getByRole('tab', { name: 'Privacy & updates' }));
+    const versionText = screen.getByText('0.8.0-beta · Windows on ARM');
+    const versionRow = versionText.closest('.setting-row') as HTMLElement;
+    const versionPill = within(versionRow).getByText('Labs');
+    expect(versionPill.getAttribute('title')).toBe('A trial build. Tested on few devices so far.');
+  });
+
+  it('shows Intel Mac and the Labs pill tooltip in Privacy & updates on the Intel Mac edition', () => {
+    const snap = demoSnapshot();
+    snap.app_version = '0.8.0-beta';
+    snap.build = { arch: 'x64', labs: true, emulated: false, edition: 'macos-intel' };
+    renderSheet({
+      section: 'privacy',
+      snapshot: snap,
+      capabilities: snap.capabilities,
+      settings: snap.settings,
+    });
+
+    const versionText = screen.getByText('0.8.0-beta · Intel Mac');
+    const versionRow = versionText.closest('.setting-row') as HTMLElement;
+    const versionPill = within(versionRow).getByText('Labs');
+    expect(versionPill.classList.contains('pill')).toBe(true);
+    expect(versionPill.getAttribute('title')).toBe(
+      'A trial build. It gets fewer features and may get updates later than the main editions.',
+    );
+  });
+
+  it('Folders of numbered pictures has three choices', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ section: 'general' });
+    const select = screen.getByLabelText('Folders of numbered pictures') as HTMLSelectElement;
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      'Ask',
+      'Add as one sequence',
+      'Add as photos',
+    ]);
+    expect([...select.options].map((option) => option.value)).toEqual([
+      'ask',
+      'sequence',
+      'photos',
+    ]);
+    expect(select.value).toBe('ask');
+    await user.selectOptions(select, 'sequence');
+    expect(props.setPreference).toHaveBeenCalledWith('folder_frames', 'sequence');
+    await user.selectOptions(select, 'photos');
+    expect(props.setPreference).toHaveBeenCalledWith('folder_frames', 'photos');
+  });
+
+  it('Language choice lists System default and complete catalogs with machine-translated labels', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ section: 'general' });
+    const select = screen.getByLabelText('Language') as HTMLSelectElement;
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      'System default',
+      'English',
+      'Deutsch (maschinell übersetzt)',
+      '简体中文（机器翻译）',
+    ]);
+    expect([...select.options].map((option) => option.value)).toEqual([
+      'system',
+      'en',
+      'de',
+      'zh-CN',
+    ]);
+    expect(select.value).toBe('system');
+    await user.selectOptions(select, 'en');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'en');
+    await user.selectOptions(select, 'zh-CN');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'zh-CN');
+    await user.selectOptions(select, 'de');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'de');
+    await user.selectOptions(select, 'system');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'system');
+  });
+
+  it('hides the pseudo-locale by default, and shows it when the dev flag is enabled', async () => {
+    const user = userEvent.setup();
+    const first = renderSheet({ section: 'general' });
+    const closedSelect = screen.getByLabelText('Language') as HTMLSelectElement;
+    expect([...closedSelect.options].some((o) => o.value === 'pseudo')).toBe(false);
+    expect([...closedSelect.options].some((o) => o.value === 'de')).toBe(true);
+    expect([...closedSelect.options].some((o) => o.value === 'zh-CN')).toBe(true);
+    first.unmount();
+
+    localStorage.setItem('localsr.i18n.pseudo', '1');
+    const { props } = renderSheet({ section: 'general' });
+    const select = screen.getByLabelText('Language') as HTMLSelectElement;
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      'System default',
+      'English',
+      'Deutsch (maschinell übersetzt)',
+      '简体中文（机器翻译）',
+      'Pseudo [Þšëüðö]',
+    ]);
+    expect([...select.options].map((option) => option.value)).toEqual([
+      'system',
+      'en',
+      'de',
+      'zh-CN',
+      'pseudo',
+    ]);
+    await user.selectOptions(select, 'zh-CN');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'zh-CN');
+    await user.selectOptions(select, 'de');
+    expect(props.setPreference).toHaveBeenCalledWith('language', 'de');
+    await user.selectOptions(select, 'pseudo');
+    expect(props.setPreference).not.toHaveBeenCalledWith('language', 'pseudo');
+    expect(document.getElementById('settings-title')?.textContent).toMatch(/^\[.+\]$/);
+  });
+
+  it('shows machine-translated option labels in every UI language and shows the machineNote only when the resolved locale is machine translated', async () => {
+    const user = userEvent.setup();
+    const originalLanguages = Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages');
+    try {
+      // English active: no machineNote, aria-describedby only references main desc.
+      setLocalePreference('en');
+      const view = renderSheet({
+        section: 'general',
+        settings: { ...demoSnapshot().settings, language: 'en' },
+      });
+      const select = screen.getByLabelText('Language') as HTMLSelectElement;
+      expect([...select.options].map((option) => option.textContent)).toEqual([
+        'System default',
+        'English',
+        'Deutsch (maschinell übersetzt)',
+        '简体中文（机器翻译）',
+      ]);
+      expect(document.getElementById('settings-language-machine-note')).toBeNull();
+      expect(select.getAttribute('aria-describedby')).toBe('settings-language-desc');
+
+      // Explicit German: shows German machineNote, added to aria-describedby, option labels stay native.
+      await user.selectOptions(select, 'de');
+      const deNote = document.getElementById('settings-language-machine-note');
+      expect(deNote?.textContent?.trim()).toBe(
+        'Maschinell übersetzt. Manche Formulierungen können ungenau sein.',
+      );
+      expect(deNote?.classList.contains('setting-desc')).toBe(true);
+      expect(select.getAttribute('aria-describedby')).toBe(
+        'settings-language-desc settings-language-machine-note',
+      );
+      expect([...select.options].map((option) => option.textContent)).toEqual([
+        'Systemstandard',
+        'English',
+        'Deutsch (maschinell übersetzt)',
+        '简体中文（机器翻译）',
+      ]);
+
+      // Explicit Simplified Chinese: shows Chinese machineNote, option labels stay native.
+      await user.selectOptions(select, 'zh-CN');
+      const zhNote = document.getElementById('settings-language-machine-note');
+      expect(zhNote?.textContent?.trim()).toBe('界面文本由机器翻译生成，部分措辞可能不准确。');
+      expect(select.getAttribute('aria-describedby')).toBe(
+        'settings-language-desc settings-language-machine-note',
+      );
+      expect([...select.options].map((option) => option.textContent)).toEqual([
+        '系统默认',
+        'English',
+        'Deutsch (maschinell übersetzt)',
+        '简体中文（机器翻译）',
+      ]);
+      view.unmount();
+
+      // System default on a German computer: resolved active language is de -> shows machineNote.
+      Object.defineProperty(navigator, 'languages', {
+        configurable: true,
+        get: () => ['de-DE'],
+      });
+      setLocalePreference('system');
+      const sysDe = renderSheet({
+        section: 'general',
+        settings: { ...demoSnapshot().settings, language: 'system' },
+      });
+      const sysDeSelect = document.getElementById('settings-language') as HTMLSelectElement;
+      expect(sysDeSelect.value).toBe('system');
+      expect(document.getElementById('settings-language-machine-note')?.textContent?.trim()).toBe(
+        'Maschinell übersetzt. Manche Formulierungen können ungenau sein.',
+      );
+      expect(sysDeSelect.getAttribute('aria-describedby')).toBe(
+        'settings-language-desc settings-language-machine-note',
+      );
+      sysDe.unmount();
+
+      // System default on a Chinese computer: resolved active language is zh-CN -> shows machineNote.
+      Object.defineProperty(navigator, 'languages', {
+        configurable: true,
+        get: () => ['zh-CN'],
+      });
+      setLocalePreference('system');
+      const sysZh = renderSheet({
+        section: 'general',
+        settings: { ...demoSnapshot().settings, language: 'system' },
+      });
+      const sysZhSelect = document.getElementById('settings-language') as HTMLSelectElement;
+      expect(sysZhSelect.value).toBe('system');
+      expect(document.getElementById('settings-language-machine-note')?.textContent?.trim()).toBe(
+        '界面文本由机器翻译生成，部分措辞可能不准确。',
+      );
+      expect(sysZhSelect.getAttribute('aria-describedby')).toBe(
+        'settings-language-desc settings-language-machine-note',
+      );
+      sysZh.unmount();
+
+      // System default on an English computer: resolved active language is en -> hides machineNote.
+      Object.defineProperty(navigator, 'languages', {
+        configurable: true,
+        get: () => ['en-US'],
+      });
+      setLocalePreference('system');
+      const sysEn = renderSheet({
+        section: 'general',
+        settings: { ...demoSnapshot().settings, language: 'system' },
+      });
+      const sysEnSelect = document.getElementById('settings-language') as HTMLSelectElement;
+      expect(sysEnSelect.value).toBe('system');
+      expect(document.getElementById('settings-language-machine-note')).toBeNull();
+      expect(sysEnSelect.getAttribute('aria-describedby')).toBe('settings-language-desc');
+      sysEn.unmount();
+    } finally {
+      if (originalLanguages) {
+        Object.defineProperty(Navigator.prototype, 'languages', originalLanguages);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).languages;
+      }
+    }
+  });
+
+  it('Font has three choices and writes interface_font', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ section: 'accessibility' });
+    const select = screen.getByLabelText('Font') as HTMLSelectElement;
+    expect(document.getElementById('settings-interface-font-desc')?.textContent?.trim()).toBe(
+      'Atkinson Hyperlegible has letter shapes that are harder to mix up; Lexend spaces letters wider for dyslexia.',
+    );
+    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['plex', 'IBM Plex Sans'],
+      ['legible', 'Atkinson Hyperlegible · easier to read'],
+      ['lexend', 'Lexend · dyslexia-friendly · Labs'],
+    ]);
+    expect(select.value).toBe('plex');
+    await user.selectOptions(select, 'legible');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'legible');
+    await user.selectOptions(select, 'lexend');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'lexend');
+    await user.selectOptions(select, 'plex');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'plex');
+  });
+
+  it('offers Black appearance and 150% interface text scale', async () => {
+    const user = userEvent.setup();
+    const { props } = renderSheet({ section: 'appearance' });
+    await user.click(screen.getByRole('radio', { name: 'Black' }));
+    expect(props.setPreference).toHaveBeenCalledWith('appearance', 'black');
+
+    await user.click(screen.getByRole('tab', { name: 'Accessibility' }));
+    const scale = screen.getByLabelText('Interface text') as HTMLSelectElement;
+    expect([...scale.options].map((option) => option.value)).toEqual(['100', '110', '125', '150']);
+    await user.selectOptions(scale, '150');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_scale', 150);
+  });
+
+  it('Accent colour row offers System, LocalSR blue, Custom with swatches and live colour input', async () => {
+    const user = userEvent.setup();
+    const snapshot = demoSnapshot();
+    const { props, unmount } = renderSheet({
+      section: 'appearance',
+      settings: { ...snapshot.settings, accent: 'system' },
+    });
+
+    const select = screen.getByLabelText('Accent colour') as HTMLSelectElement;
+    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['system', 'System'],
+      ['localsr', 'LocalSR blue'],
+      ['custom', 'Custom'],
+    ]);
+    expect(select.value).toBe('system');
+    expect(screen.queryByLabelText('Pick a custom accent colour')).toBeNull();
+
+    await user.selectOptions(select, 'custom');
+    expect(props.setPreference).toHaveBeenCalledWith('accent', 'custom');
+    unmount();
+
+    const customView = renderSheet({
+      section: 'appearance',
+      settings: {
+        ...snapshot.settings,
+        accent: 'custom' as UiSettings['accent'],
+        accent_custom: '#2968de',
+      } as UiSettings,
+    });
+    const swatchesGroup = screen.getByRole('group', { name: 'Custom accent colours' });
+    const swatches = within(swatchesGroup).getAllByRole('button');
+    expect(swatches.length).toBeGreaterThanOrEqual(6);
+    expect(swatches.length).toBeLessThanOrEqual(8);
+
+    await user.click(within(swatchesGroup).getByRole('button', { name: 'Orange' }));
+    expect(customView.props.setPreference).toHaveBeenCalledWith('accent_custom', '#f37513');
+
+    const picker = screen.getByLabelText('Pick a custom accent colour') as HTMLInputElement;
+    expect(picker.type).toBe('color');
+    await fireEvent.input(picker, { target: { value: '#c026d3' } });
+    expect(customView.props.setPreference).toHaveBeenCalledWith('accent_custom', '#c026d3');
+  });
+
+  it('places Accessibility after Appearance with readability controls while Appearance keeps Theme, Accent and Viewer background', async () => {
+    const user = userEvent.setup();
+    renderSheet({ section: 'appearance' });
+    const tabs = screen.getAllByRole('tab').map((tab) => tab.textContent?.trim());
+    const appearanceIndex = tabs.indexOf('Appearance');
+    const accessibilityIndex = tabs.indexOf('Accessibility');
+    expect(appearanceIndex).toBeGreaterThan(-1);
+    expect(accessibilityIndex).toBe(appearanceIndex + 1);
+
+    // Appearance keeps Theme, Accent colour, and Viewer background; readability controls moved out.
+    expect(screen.getByText('Theme')).toBeTruthy();
+    expect(screen.getByLabelText('Accent colour')).toBeTruthy();
+    expect(screen.getByLabelText('Viewer background')).toBeTruthy();
+    expect(screen.queryByRole('switch', { name: 'Colour-blind friendly colours' })).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'High contrast' })).toBeNull();
+    expect(screen.queryByLabelText('Interface text')).toBeNull();
+    expect(screen.queryByLabelText('Font')).toBeNull();
+
+    // Accessibility holds colour-blind palette, high contrast, interface text scale, and font.
+    await user.click(screen.getByRole('tab', { name: 'Accessibility' }));
+    expect(screen.getByRole('switch', { name: 'Colour-blind friendly colours' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'High contrast' })).toBeTruthy();
+    expect(screen.getByLabelText('Interface text')).toBeTruthy();
+    expect(screen.getByLabelText('Font')).toBeTruthy();
+  });
+
+  it('Font in Accessibility offers Plex, Atkinson Hyperlegible, and Lexend (Labs) with HelpTip and Labs note', async () => {
+    const user = userEvent.setup();
+    const { props, unmount } = renderSheet({ section: 'accessibility' });
+    const select = screen.getByLabelText('Font') as HTMLSelectElement;
+    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['plex', 'IBM Plex Sans'],
+      ['legible', 'Atkinson Hyperlegible · easier to read'],
+      ['lexend', 'Lexend · dyslexia-friendly · Labs'],
+    ]);
+    await user.selectOptions(select, 'lexend');
+    expect(props.setPreference).toHaveBeenCalledWith('interface_font', 'lexend');
+
+    const tipButton = screen.getByRole('button', { name: 'About Font' });
+    await user.click(tipButton);
+    expect(screen.getByRole('tooltip').textContent).toContain('Lexend');
+    expect(screen.getByRole('tooltip').textContent).toContain('Labs');
+    expect(document.getElementById('settings-interface-font-labs-desc')).toBeNull();
+    unmount();
+
+    renderSheet({
+      section: 'accessibility',
+      settings: {
+        ...demoSnapshot().settings,
+        interface_font: 'lexend',
+      },
+    });
+    const labsNote = document.getElementById('settings-interface-font-labs-desc');
+    expect(labsNote?.textContent?.trim()).toContain('Not fully tested yet');
+    expect(
+      (screen.getByLabelText('Font') as HTMLSelectElement).getAttribute('aria-describedby'),
+    ).toContain('settings-interface-font-labs-desc');
   });
 });

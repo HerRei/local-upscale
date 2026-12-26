@@ -12,9 +12,10 @@ const QUICK = 'localsr_quick_x4_v1';
 
 /** Q8 downloaded and chosen. */
 const installed = { ...kandinsky, installed: [QUICK, Q8] };
-/** Quick chosen and a card that can hold the model: the start of the choosing test. */
+/** Quick chosen on a card that meets the Q8 minimum. */
 const quick = {
   ...kandinsky,
+  memoryGb: 4,
   settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
   concurrentDownloads: true,
 };
@@ -45,9 +46,9 @@ test.describe('Kandinsky ImageSR', () => {
     await panel(page);
     const library = await openLibrary(page);
     await expect(library.getByText('Generative · Labs')).toBeVisible();
-    await library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }).click();
+    await library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ }).click();
     await library
-      .getByRole('list', { name: 'Quantisations' })
+      .getByRole('list', { name: 'Sizes of this model' })
       .getByRole('button', { name: /Q8/ })
       .click();
     await library.getByRole('button', { name: 'Use for this job' }).click();
@@ -107,9 +108,9 @@ test.describe('Kandinsky ImageSR', () => {
     await panel(page);
     await size(page, 'Same size').click();
     await expect(plan(page)).toHaveAttribute('title', 'Enhance');
-    await expect(page.getByRole('button', { name: 'Restore selected' })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Restore' })).toBeEnabled();
     await expect(creativityGroup(page)).toBeVisible();
-    await page.getByRole('button', { name: 'Restore selected' }).click();
+    await page.getByRole('button', { name: 'Restore' }).click();
     await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
     const input = (
       (await hostCalls(page, 'start_jobs'))[0].args as {
@@ -140,7 +141,7 @@ test.describe('Kandinsky ImageSR', () => {
           el.closest('.inspector-scroll')!.scrollTop,
       );
     const tops = async () => ({
-      preset: await top(page.getByRole('group', { name: 'Preset' })),
+      preset: await top(page.getByRole('radiogroup', { name: 'Preset' })),
       method: await top(page.getByRole('radiogroup', { name: 'Method' })),
       background: await top(
         page
@@ -150,9 +151,9 @@ test.describe('Kandinsky ImageSR', () => {
     });
     const before = await tops();
     const library = await openLibrary(page);
-    await library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ }).click();
+    await library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ }).click();
     await library
-      .getByRole('list', { name: 'Quantisations' })
+      .getByRole('list', { name: 'Sizes of this model' })
       .getByRole('button', { name: /Q8/ })
       .click();
     await library.getByRole('button', { name: 'Use for this job' }).click();
@@ -160,7 +161,7 @@ test.describe('Kandinsky ImageSR', () => {
     const after = await tops();
     // Preset reserves `.preset-meta` space, so neither Preset nor Method shifts vertically.
     await expect(
-      page.getByRole('radiogroup', { name: 'Method' }).getByRole('radio', { name: 'Redraw · AI' }),
+      page.getByRole('radiogroup', { name: 'Method' }).getByRole('radio', { name: 'Redraw' }),
     ).toHaveAttribute('aria-checked', 'true');
     expect(Math.abs(after.preset - before.preset)).toBeLessThanOrEqual(0.5);
     expect(Math.abs(after.method - before.method)).toBeLessThanOrEqual(0.5);
@@ -209,6 +210,16 @@ test.describe('Kandinsky ImageSR', () => {
             ),
         );
       expect(inner).toEqual([]);
+      const fastRow = page.locator('.panel-switch-row');
+      await expect(fastRow).toBeVisible();
+      const fastLabel = fastRow.locator('label[for="fast-preview-decoder"]');
+      const fastLabelBox = (await fastLabel.boundingBox())!;
+      // Single-line label rather than wrapping into the narrow 76 px key column.
+      expect(fastLabelBox.height).toBeLessThan(scale === 100 ? 26 : 32);
+      const fastToggle = (await page
+        .getByRole('switch', { name: 'Fast preview decoder' })
+        .boundingBox())!;
+      expect(fastToggle.x + fastToggle.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
     });
   }
 
@@ -218,14 +229,14 @@ test.describe('Kandinsky ImageSR', () => {
     await openApp(page, { ...kandinskySmall, settings: { ...ready.settings } });
     await panel(page);
     const library = await openLibrary(page);
-    const familyRow = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0/ });
+    const familyRow = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0(?! Flash)/ });
     await expect(familyRow).toHaveCount(1);
-    await expect(familyRow.locator('.pill.bad')).toHaveText('Needs 10 GB');
+    await expect(familyRow.locator('.pill.bad')).toHaveText('Needs 4 GB GPU');
     await familyRow.click();
-    const quants = library.getByRole('list', { name: 'Quantisations' }).getByRole('button');
+    const quants = library.getByRole('list', { name: 'Sizes of this model' }).getByRole('button');
     await expect(quants).toHaveCount(2);
-    await expect(quants.nth(0)).toContainText('needs 10 GB');
-    await expect(quants.nth(1)).toContainText('needs 16 GB');
+    await expect(quants.nth(0)).toContainText('graphics card 4 GB+ · Mac 16 GB+');
+    await expect(quants.nth(1)).toContainText('graphics card 16 GB+ · Mac 24 GB+');
     for (const index of [0, 1]) {
       await quants.nth(index).click();
       await expect(library.getByRole('button', { name: 'Use for this job' })).toBeDisabled();
@@ -242,7 +253,7 @@ test.describe('Kandinsky ImageSR', () => {
     await expect(page.locator('.inline-warning')).toHaveText(
       'Kandinsky ImageSR 2.0 BF16 needs 16 GB of GPU memory. This GPU has 12 GB.',
     );
-    await expect(page.getByRole('button', { name: 'Upscale selected' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Upscale', exact: true })).toBeDisabled();
     for (const stop of ['Faithful', 'Balanced', 'Creative'] as const) {
       await expect(creativityStop(page, stop)).toBeDisabled();
     }

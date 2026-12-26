@@ -4,12 +4,9 @@ import {
   frameOnScreen,
   matchedSteps,
   movePatch,
-  openingZoom,
-  patchCentrePan,
-  patchChips,
+  patchAnswer,
   patchPanBounds,
-  resultZoom,
-  viewInsideFrame,
+  patchStepDone,
   patchPlanEntries,
   patchRequestKey,
   pickPatchRegion,
@@ -112,29 +109,6 @@ describe('previewPatch', () => {
     expect(movePatch(edge, 'ArrowUp', true, image).y).toBe(0);
   });
 
-  it('patchChips for a plan with a missing second model', () => {
-    const chips = patchChips(
-      state([
-        step({ fix: 'jpeg', state: 'done', seconds: 0.8 }),
-        step({ fix: 'noise', state: 'missing' }),
-        step({ kind: 'upscale', state: 'waiting' }),
-      ]),
-      [{ name: 'JPEG' }, { name: 'Noise', modelName: 'RealPLKSR Denoise' }, { name: '4×' }],
-    );
-    expect(chips.map((chip) => chip.label)).toEqual(['Original', 'JPEG', '↓ Noise', '4×']);
-    expect(chips.map((chip) => chip.state)).toEqual(['original', 'done', 'missing', 'waiting']);
-    expect(chips[1].title).toBe('After JPEG · 0.8 s');
-    expect(chips[2].title).toBe('RealPLKSR Denoise is not downloaded.');
-  });
-
-  it('patchChips disables a skipped step and uses its note', () => {
-    const chips = patchChips(
-      state([step({ fix: 'noise', state: 'skipped', note: 'Too small.' })]),
-      [{ name: 'Noise' }],
-    );
-    expect(chips[1]).toMatchObject({ disabled: true, title: 'Too small.' });
-  });
-
   it('shownStep follows the newest done step, a pick, and falls back when the pick leaves', () => {
     const steps = [
       step({ fix: 'jpeg', state: 'done' }),
@@ -148,20 +122,8 @@ describe('previewPatch', () => {
     expect(shownStep([step({ state: 'waiting' })], null)).toBe(-1);
   });
 
-  it('a step of another model does not give its picture to the chip', () => {
+  it('a step of another model does not give its picture to matchedSteps', () => {
     // The Noise model was changed: the host's picture is the old model's.
-    const chips = patchChips(
-      state([
-        step({ fix: 'jpeg', model_id: 'fbcnn', state: 'done', url: 'a.png', seconds: 1 }),
-        step({ fix: 'noise', model_id: 'old_denoiser', state: 'done', url: 'b.png', seconds: 1 }),
-      ]),
-      [
-        { name: 'JPEG', key: 'jpeg', modelId: 'fbcnn' },
-        { name: 'Noise', key: 'noise', modelId: 'new_denoiser' },
-      ],
-    );
-    expect(chips.map((chip) => chip.state)).toEqual(['original', 'done', 'waiting']);
-    expect(chips[2].title).toBe('');
     const steps = matchedSteps(
       state([step({ fix: 'noise', model_id: 'old_denoiser', state: 'done', url: 'b.png' })]),
       [{ name: 'Noise', key: 'noise', modelId: 'new_denoiser' }],
@@ -170,7 +132,7 @@ describe('previewPatch', () => {
     expect(steps[0].state).toBe('waiting');
   });
 
-  it('a removed fix leaves no picture under the next chip', () => {
+  it('a removed fix leaves no picture under the next step', () => {
     // The plan was JPEG, Noise, 4×; JPEG was unticked and the answer is still the old one.
     const old = state([
       step({ fix: 'jpeg', model_id: 'j', state: 'done', url: 'j.png', seconds: 1 }),
@@ -181,20 +143,17 @@ describe('previewPatch', () => {
       { name: 'Noise', key: 'noise', modelId: 'n' },
       { name: '4×', key: 'upscale', modelId: 'u' },
     ];
-    const chips = patchChips(old, plan);
-    expect(chips.map((chip) => chip.state)).toEqual(['original', 'waiting', 'waiting']);
-    expect(chips.map((chip) => chip.id)).toEqual(['original', 'noise', 'upscale']);
     const steps = matchedSteps(old, plan);
     expect(steps.map((entry) => entry.url)).toEqual(['', '']);
     expect(shownStep(steps, null)).toBe(-1);
   });
 
   it('a step without a known key or model still counts, as before', () => {
-    const chips = patchChips(
+    const steps = matchedSteps(
       state([step({ fix: 'noise', model_id: 'n', state: 'done', seconds: 1 })]),
       [{ name: 'Noise' }],
     );
-    expect(chips[1].state).toBe('done');
+    expect(steps[0].state).toBe('done');
   });
 
   it('shownStep keeps the last picture of a step that waits for its new one', () => {
@@ -259,18 +218,6 @@ describe('previewPatch', () => {
     );
   });
 
-  it('a done step with a note has the note as title and stays enabled', () => {
-    const chips = patchChips(
-      state([step({ kind: 'remove', state: 'done', note: 'No paint in this square.' })]),
-      [{ name: 'Remove objects', key: 'remove' }],
-    );
-    expect(chips[1]).toMatchObject({
-      state: 'done',
-      disabled: false,
-      title: 'No paint in this square.',
-    });
-  });
-
   it('the running text reads Remove objects 2/5 · 4 s and drops the count at one window', () => {
     expect(
       runningText(
@@ -287,14 +234,6 @@ describe('previewPatch', () => {
       ),
     ).toBe('Remove objects · 4 s');
     expect(runningText(undefined, 'Noise', 2)).toBe('Noise · 2 s');
-  });
-
-  it('a skipped Remove objects chip keeps the engine’s note', () => {
-    const note = 'The Generative fill shows in the result, not in the preview.';
-    const chips = patchChips(state([step({ kind: 'remove', state: 'skipped', note })]), [
-      { name: 'Remove objects', key: 'remove' },
-    ]);
-    expect(chips[1]).toMatchObject({ state: 'skipped', disabled: true, title: note });
   });
 });
 
@@ -344,7 +283,7 @@ describe('Patch, background', () => {
 });
 
 describe('Patch, Dust & scratches model', () => {
-  it('names MI-GAN on the repair entry, and a missing one gives the download chip', () => {
+  it('names MI-GAN on the repair entry', () => {
     const snapshot = demoSnapshot();
     const settings = {
       ...snapshot.settings,
@@ -362,15 +301,6 @@ describe('Patch, Dust & scratches model', () => {
     const entries = patchPlanEntries(plan, settings);
     expect(entries.map((entry) => entry.name)).toEqual(['Dust & scratches', '4×']);
     expect(entries[0].modelName).toBe('MI-GAN');
-    const chips = patchChips(
-      state([step({ kind: 'repair', model_id: 'migan', state: 'missing' }), step({})]),
-      entries,
-    );
-    expect(chips[1].label).toBe('↓ Dust & scratches');
-    expect(chips[1].title).toBe('MI-GAN is not downloaded.');
-    // The other steps still show.
-    expect(chips[2].label).toBe('4×');
-    expect(chips[2].state).toBe('waiting');
   });
 });
 
@@ -392,24 +322,9 @@ describe('Patch, Reflections', () => {
     settings,
   );
 
-  it('is a chip named Reflections with WindowSeat, and a missing size gives the download chip', () => {
+  it('is an entry named Reflections with WindowSeat', () => {
     expect(entries.map((entry) => entry.name)).toEqual(['Reflections', '4×']);
     expect(entries[0].modelName).toBe('WindowSeat');
-    const chips = patchChips(
-      state([step({ kind: 'dereflect', model_id: 'windowseat_q4', state: 'missing' }), step({})]),
-      entries,
-    );
-    expect(chips[1].label).toBe('↓ Reflections');
-    expect(chips[1].title).toBe('WindowSeat is not downloaded.');
-    expect(chips[2].state).toBe('waiting');
-    const done = patchChips(
-      state([
-        step({ kind: 'dereflect', model_id: 'windowseat_q4', state: 'done', seconds: 12 }),
-        step({}),
-      ]),
-      entries,
-    );
-    expect(done[1].title).toBe('After Reflections · 12 s');
   });
 });
 
@@ -430,23 +345,9 @@ describe('Patch, Low light', () => {
     settings,
   );
 
-  it('is a chip named Low light with HVI-CIDNet, and a missing model gives the download chip', () => {
+  it('is an entry named Low light with HVI-CIDNet', () => {
     expect(entries.map((entry) => entry.name)).toEqual(['Low light', '4×']);
     expect(entries[0].modelName).toBe('HVI-CIDNet');
-    const chips = patchChips(
-      state([step({ kind: 'lowlight', model_id: 'cidnet_lowlight', state: 'missing' }), step({})]),
-      entries,
-    );
-    expect(chips[1].label).toBe('↓ Low light');
-    expect(chips[1].title).toBe('HVI-CIDNet is not downloaded.');
-    const done = patchChips(
-      state([
-        step({ kind: 'lowlight', model_id: 'cidnet_lowlight', state: 'done', seconds: 1.1 }),
-        step({}),
-      ]),
-      entries,
-    );
-    expect(done[1].title).toBe('After Low light · 1.1 s');
   });
 
   it('the request key differs for two strengths and for a stage limit', () => {
@@ -569,79 +470,6 @@ describe('Patch, strength', () => {
   });
 });
 
-describe('openingZoom', () => {
-  const photo = { width: 6000, height: 4000 };
-  // The viewer fits the photo into the canvas; 768 × 512 is its fitted size here.
-  const fitted = { width: 768, height: 512 };
-
-  it('is the 1:1 zoom when the whole square fits, not 1', () => {
-    // 6000 source pixels over 768 screen pixels: one source pixel per screen pixel is 7.8 times Fit.
-    const zoom = openingZoom(photo, fitted, { width: 824, height: 739 }, 384);
-    expect(zoom).toBeCloseTo(6000 / 768, 5);
-    expect(zoom).toBeGreaterThan(7.8);
-    expect(zoom).toBeLessThan(7.82);
-  });
-
-  it('is lower when the canvas`s shorter side minus 120 px is smaller than the square', () => {
-    const zoom = openingZoom(photo, fitted, { width: 748, height: 487 }, 384);
-    // The square then takes 367 screen pixels: 487 − 120.
-    expect(zoom).toBeCloseTo((367 * 6000) / (384 * 768), 5);
-    expect(zoom).toBeLessThan(6000 / 768);
-    const screenSide = (384 * zoom * fitted.width) / photo.width;
-    expect(screenSide).toBeCloseTo(367, 3);
-  });
-
-  it('puts the whole square inside the canvas with 60 px to spare on each side', () => {
-    for (const canvas of [
-      { width: 320, height: 500 },
-      { width: 748, height: 487 },
-      { width: 1200, height: 600 },
-    ]) {
-      const zoom = openingZoom(photo, fitted, canvas, 384);
-      const screenSide = (384 * zoom * fitted.width) / photo.width;
-      expect(screenSide).toBeLessThanOrEqual(Math.min(canvas.width, canvas.height) - 120 + 0.001);
-    }
-  });
-
-  it('is never above 1:1, also for a canvas with room to spare', () => {
-    const zoom = openingZoom(photo, fitted, { width: 4000, height: 4000 }, 384);
-    expect(zoom).toBeCloseTo(6000 / 768, 5);
-  });
-
-  it('never exceeds the viewer`s maximum zoom', () => {
-    // 300000 source pixels over 768: 1:1 would be 390 times Fit, the viewer stops at 64.
-    const huge = openingZoom(
-      { width: 300000, height: 200000 },
-      fitted,
-      { width: 4000, height: 4000 },
-      384,
-    );
-    expect(huge).toBe(64);
-  });
-
-  it('opens a small photo at 1:1, which is below Fit', () => {
-    // 640 × 480 shown at 744 px: Fit enlarges it, 1:1 is 0.86 of Fit and stays reachable.
-    const zoom = openingZoom(
-      { width: 640, height: 480 },
-      { width: 744, height: 558 },
-      { width: 800, height: 600 },
-      384,
-    );
-    expect(zoom).toBeCloseTo(640 / 744, 5);
-  });
-
-  it('stops at the lowest zoom the viewer has for a small photo', () => {
-    const zoom = openingZoom(
-      { width: 300, height: 300 },
-      { width: 600, height: 600 },
-      { width: 400, height: 300 },
-      300,
-    );
-    // 180 px of room would ask for 0.3, but the viewer goes no lower than 1:1 (0.5 of Fit) here.
-    expect(zoom).toBeCloseTo(0.5, 5);
-  });
-});
-
 describe('placeRegion', () => {
   const image = { width: 2000, height: 1400 };
 
@@ -692,28 +520,7 @@ describe('placeRegion', () => {
   });
 });
 
-describe('resultZoom', () => {
-  const photo = { width: 6000, height: 4000 };
-  const fitted = { width: 768, height: 512 };
-
-  it('is the zoom at which one pixel of the result is one screen pixel', () => {
-    // 1:1 of the source is 7.8 times Fit; at 2× the result's pixels are twice that.
-    expect(resultZoom(photo, fitted, 2)).toBeCloseTo((6000 / 768) * 2, 5);
-  });
-
-  it('never exceeds the viewer`s maximum', () => {
-    // A 6000 px photo: the viewer goes to twice its source pixels, 15.6 times Fit.
-    expect(resultZoom(photo, fitted, 4)).toBeCloseTo(2 * (6000 / 768), 5);
-    expect(resultZoom({ width: 300000, height: 200000 }, fitted, 4)).toBe(64);
-  });
-
-  it('is null for a picture the size of the source, which 1:1 already shows', () => {
-    expect(resultZoom(photo, fitted, 1)).toBeNull();
-    expect(resultZoom(photo, fitted, 0.5)).toBeNull();
-  });
-});
-
-describe('frameOnScreen and viewInsideFrame', () => {
+describe('frameOnScreen', () => {
   const image = { width: 2000, height: 1000 };
   const stage = { width: 744, height: 372 };
   const canvas = { width: 800, height: 600 };
@@ -728,18 +535,6 @@ describe('frameOnScreen and viewInsideFrame', () => {
     const zoomed = frameOnScreen(region, image, stage, 2, { x: 10, y: -20 }, canvas);
     expect(zoomed.right - zoomed.left).toBeCloseTo(2 * 384 * (744 / 2000), 5);
     expect(zoomed.left).toBeCloseTo(400 + 10 + (816 / 2000 - 0.5) * 744 * 2, 5);
-  });
-
-  it('is inside only while no edge of the frame is in the canvas', () => {
-    const covers = { left: -50, top: -40, right: 900, bottom: 700 };
-    expect(viewInsideFrame(covers, canvas)).toBe(true);
-    // Any edge in view: not inside.
-    expect(viewInsideFrame({ ...covers, left: 10 }, canvas)).toBe(false);
-    expect(viewInsideFrame({ ...covers, right: 790 }, canvas)).toBe(false);
-    expect(viewInsideFrame({ ...covers, top: 5 }, canvas)).toBe(false);
-    expect(viewInsideFrame({ ...covers, bottom: 590 }, canvas)).toBe(false);
-    // A frame beside the canvas is not "inside" either.
-    expect(viewInsideFrame({ left: 1000, top: 0, right: 1400, bottom: 400 }, canvas)).toBe(false);
   });
 });
 
@@ -840,25 +635,52 @@ describe('sideComplete, sideMark and alternative request key (W3.8)', () => {
       maxY: 196,
     });
   });
+});
 
-  it('patchCentrePan places a top-edge square cleanly below the preview bar', () => {
-    const image = { width: 1600, height: 1067 };
-    const canvas = { width: 880, height: 780 };
-    const fitted = { width: 824, height: 549.5 };
-    const topInset = 90;
-    const zoom = openingZoom(image, fitted, canvas, 384, topInset);
-    const topLeft = { x: 0, y: 0, width: 384, height: 384 };
-    const pan = patchCentrePan(topLeft, image, fitted, zoom, canvas, topInset);
-    const frame = frameOnScreen(topLeft, image, fitted, zoom, pan, canvas);
-    expect(frame.top).toBeCloseTo(topInset, 1);
+describe('patchAnswer and patchStepDone', () => {
+  const region = { x: 16, y: 32, width: 384, height: 384 };
+
+  it('returns a failed PatchState when the host refused a request for a media item', () => {
+    const existing: PatchState = {
+      state: 'ready',
+      media_id: 'p1',
+      region,
+      estimate_seconds: 1.5,
+      error: '',
+      steps: [step({ state: 'done', url: 'old.png' })],
+    };
+    expect(patchAnswer(existing, 'GPU busy', 'p1', region)).toEqual({
+      state: 'failed',
+      media_id: 'p1',
+      region,
+      estimate_seconds: 0,
+      error: 'GPU busy',
+      steps: [],
+    });
+    expect(patchAnswer(existing, 'GPU busy', undefined, region)).toBe(existing);
+    expect(patchAnswer(existing, '', 'p1', region)).toBe(existing);
+    expect(patchAnswer(undefined, '', 'p1', region)).toBeNull();
   });
 
-  it('openingZoom shrinks when a tall wrapped bar leaves less height than the square', () => {
-    const photo = { width: 6000, height: 4000 };
-    const fitted = { width: 768, height: 512 };
-    const canvas = { width: 800, height: 460 };
-    const zoom = openingZoom(photo, fitted, canvas, 384, 120);
-    const screenSide = (384 * zoom * fitted.width) / photo.width;
-    expect(screenSide).toBeLessThanOrEqual(460 - 120 - 32 + 0.001);
+  it('checks whether the stage at stageLimit is done for the same media and position', () => {
+    const ready: PatchState = {
+      state: 'ready',
+      media_id: 'p1',
+      region,
+      estimate_seconds: 0,
+      error: '',
+      steps: [
+        step({ kind: 'lowlight', state: 'done' }),
+        step({ kind: 'upscale', state: 'running' }),
+      ],
+    };
+    expect(patchStepDone(ready, 'p1', region, 1)).toBe(true);
+    expect(patchStepDone(ready, 'p1', region, 2)).toBe(false);
+    expect(patchStepDone(ready, 'p1', region, 3)).toBe(false);
+    expect(patchStepDone(ready, 'other', region, 1)).toBe(false);
+    expect(patchStepDone(ready, 'p1', { ...region, x: 0 }, 1)).toBe(false);
+    expect(patchStepDone(ready, 'p1', { ...region, y: 0 }, 1)).toBe(false);
+    expect(patchStepDone({ ...ready, region: null }, 'p1', region, 1)).toBe(false);
+    expect(patchStepDone(undefined, 'p1', region, 1)).toBe(false);
   });
 });

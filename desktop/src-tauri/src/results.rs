@@ -71,9 +71,18 @@ pub(crate) fn is_sequence_result(path: &Path) -> bool {
 
 /// The columns `summary_from_row` reads, in its order.
 pub const SUMMARY_COLUMNS: &str =
-    "id, updated_at, status, output_path, error, elapsed_seconds, request_json, ui_json, (SELECT fps FROM media WHERE media.id=jobs.media_id), (SELECT duration_seconds FROM media WHERE media.id=jobs.media_id), partial_json";
+    "jobs.id, jobs.updated_at, jobs.status, jobs.output_path, jobs.error, jobs.elapsed_seconds, jobs.request_json, jobs.ui_json, media.fps, media.duration_seconds, jobs.partial_json";
+/// The tables `SUMMARY_COLUMNS` reads: a job whose media row is gone still lists (fps and duration NULL).
+pub const SUMMARY_FROM: &str = "jobs LEFT JOIN media ON media.id = jobs.media_id";
 /// How many columns `SUMMARY_COLUMNS` has: a query that appends its own reads them after.
 pub const SUMMARY_COLUMN_COUNT: usize = 11;
+
+/// One fix skipped during a job, with its label and reason (W-12).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SkippedStep {
+    pub step: String,
+    pub reason: String,
+}
 
 /// Host-only labels recorded when a job is queued. They never enter the worker
 /// request, so the protocol and the timing profile stay as they were.
@@ -91,6 +100,16 @@ pub struct ResultUi {
     /// never goes there again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub launch_folder: bool,
+    /// The job was one of a model trial's ("Try others"), listed with the kind `trial`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trial: bool,
+    /// Fixes skipped at run time with their reasons (W-12).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedStep>,
+    /// Steps dropped before start (e.g. unpainted `repair`) so `JobStep` can mark them
+    /// `skipped_before_start: true` without sending them to the engine (C14).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_before_start: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -149,11 +168,17 @@ pub struct ResultSummary {
     pub stages: Vec<ResultStage>,
     /// Completion notes (such as a skipped fix) or the failure reason.
     pub notes: String,
+    /// Fixes skipped during the run, each with its label and reason (W-12).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedStep>,
     /// Run time, including model loading and saving; 0 when unknown.
     pub elapsed_seconds: f64,
     /// Device and Neural Engine preference recorded in the request, not the actual route.
     pub device: String,
     pub neural_engine: bool,
+    /// Actual tiled devices reported by a job that used automatic CPU fallback.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actual_devices: Vec<String>,
     pub ui: Option<ResultUi>,
     /// The result of a run of a part of a video (`start_jobs` with a `video_range`): a clip in
     /// the cache that previews the settings, not a result of the video itself. It is left out of
@@ -183,6 +208,70 @@ pub struct MediaResults {
 pub fn is_section_request(request: &Value) -> bool {
     let data = &request["data"];
     data["start_frame"].is_number() || data["end_frame"].is_number()
+}
+
+/// `is_section_request` on the stored text, reading only the two frame fields instead of
+/// building the whole request tree. Text that is not a JSON object is no section. (The probes
+/// are map visitors on purpose: a derived struct would also accept a JSON array.)
+pub fn is_section_json(request: &str) -> bool {
+    use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
+
+    struct Frames(bool);
+    struct Probe(bool);
+
+    struct FramesVisitor;
+    impl<'de> Visitor<'de> for FramesVisitor {
+        type Value = Frames;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Frames, A::Error> {
+            // The last of a repeated key wins, as in `serde_json::Value`.
+            let (mut start, mut end) = (false, false);
+            while let Some(key) = map.next_key::<String>()? {
+                match key.as_str() {
+                    "start_frame" => start = map.next_value::<Value>()?.is_number(),
+                    "end_frame" => end = map.next_value::<Value>()?.is_number(),
+                    _ => {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+            }
+            Ok(Frames(start || end))
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for Frames {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_map(FramesVisitor)
+        }
+    }
+
+    struct ProbeVisitor;
+    impl<'de> Visitor<'de> for ProbeVisitor {
+        type Value = Probe;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Probe, A::Error> {
+            let mut section = false;
+            while let Some(key) = map.next_key::<String>()? {
+                if key == "data" {
+                    // A `data` that is no object stops the read: no section (as `Value` has no
+                    // frame fields there either).
+                    section = map.next_value::<Option<Frames>>()?.is_some_and(|f| f.0);
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(Probe(section))
+        }
+    }
+    impl<'de> serde::Deserialize<'de> for Probe {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_map(ProbeVisitor)
+        }
+    }
+    serde_json::from_str::<Probe>(request).is_ok_and(|probe| probe.0)
 }
 
 /// The primary model of a recorded request: its id and a fallback label.
@@ -261,6 +350,35 @@ pub fn request_model(request: &Value) -> (String, String) {
     (id, label)
 }
 
+/// The words a queue row shows for a job (EQ H-8): an edit's instruction with its white space
+/// made single, cut to 40 characters with "…" when it was longer; else the kind of work,
+/// "Upscale 4×" with its scale, "Restore" or "Video".
+pub fn job_label(request: &Value, kind: &str) -> String {
+    const EDIT_LABEL_CHARACTERS: usize = 40;
+    match kind {
+        "edit" => {
+            let words = request["data"]["prompt"]
+                .as_str()
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if words.chars().count() <= EDIT_LABEL_CHARACTERS {
+                words
+            } else {
+                let cut: String = words.chars().take(EDIT_LABEL_CHARACTERS).collect();
+                format!("{}…", cut.trim_end())
+            }
+        }
+        "video" => "Video".into(),
+        "restore" => "Restore".into(),
+        _ => match request["data"]["output_scale"].as_u64() {
+            Some(scale) if scale >= 2 => format!("Upscale {scale}×"),
+            _ => "Upscale".into(),
+        },
+    }
+}
+
 pub fn request_kind(request: &Value) -> &'static str {
     match request["type"].as_str() {
         Some("edit_job_request") => "edit",
@@ -296,10 +414,18 @@ pub fn catalog_label(catalog: &CatalogManifest, model_id: &str) -> Option<String
         .iter()
         .find(|model| model.model_id == model_id)
     else {
-        // Video engines, frame-interpolation, audio and photo bundles have a plain name.
+        // Video engines, frame-interpolation, audio and photo bundles: the name before the
+        // role suffix (`SeedVR2-3B — Labs` reads `SeedVR2-3B`, as in the window).
         return crate::catalog::bundles(catalog)
             .find(|model| model.model_id == model_id)
-            .map(|model| model.name.clone())
+            .map(|model| {
+                model
+                    .name
+                    .split(" — ")
+                    .next()
+                    .unwrap_or(&model.name)
+                    .to_owned()
+            })
             .or_else(|| {
                 crate::catalog::retired_model(model_id).map(|model| model.display_name.to_owned())
             });
@@ -316,10 +442,13 @@ pub fn catalog_label(catalog: &CatalogManifest, model_id: &str) -> Option<String
 }
 
 fn video_checkpoint_id<'a>(catalog: &'a CatalogManifest, filename: &str) -> Option<&'a str> {
+    if filename.is_empty() {
+        return None;
+    }
     catalog
         .models
         .iter()
-        .find(|model| model.filename == filename)
+        .find(|model| !model.is_coming_soon() && model.filename == filename)
         .map(|model| model.model_id.as_str())
 }
 
@@ -352,12 +481,21 @@ fn video_timing(request: &Value, source_fps: f64, source_duration: f64) -> (f64,
     } else {
         source_duration
     };
-    let output_fps = match data["interpolation"].as_str().unwrap_or("off") {
-        "x2" => fps * 2.0,
-        "x4" => fps * 4.0,
-        "fps60" if fps > 0.0 && fps < 59.4 => 60.0,
-        "fps120" if fps > 0.0 && fps < 118.8 => 120.0,
-        _ => fps,
+    let slow_motion = data["slow_motion"].as_bool().unwrap_or(false);
+    let interpolation = data["interpolation"].as_str().unwrap_or("off");
+    let (duration, output_fps) = if slow_motion && matches!(interpolation, "x2" | "x4") {
+        // Slow motion writes the extra frames at the source frame rate (080-list.md:113).
+        let factor = if interpolation == "x4" { 4.0 } else { 2.0 };
+        (duration * factor, fps)
+    } else {
+        let output_fps = match interpolation {
+            "x2" => fps * 2.0,
+            "x4" => fps * 4.0,
+            "fps60" if fps > 0.0 && fps < 59.4 => 60.0,
+            "fps120" if fps > 0.0 && fps < 118.8 => 120.0,
+            _ => fps,
+        };
+        (duration, output_fps)
     };
     (duration.max(0.0), output_fps.max(0.0))
 }
@@ -522,7 +660,40 @@ fn partial_extension_with_dot(path: &Path) -> String {
     }
 }
 
+/// Whether `head` is the stem the engine gives a kept part of `stem` that ends in `ending`
+/// beside `requested` (`output_publish.fit_output_stem`): cut to the file-name limit, then,
+/// where Windows' classic `path_limit` applies, to the room the folder leaves in the path
+/// (`commands::path_room`, the rule the host's own result name follows). The engine makes
+/// no path cut where Windows long paths are on, so the name cut only to the file-name limit
+/// is the engine's as well.
+fn is_engine_partial_stem(
+    requested: &Path,
+    stem: &str,
+    ending: &str,
+    head: &str,
+    path_limit: Option<usize>,
+) -> bool {
+    let named = fit_partial_stem(stem, ending);
+    if head == named {
+        return true;
+    }
+    let (Some(limit), Some(folder)) = (path_limit, requested.parent()) else {
+        return false;
+    };
+    let room =
+        crate::commands::path_room(folder, limit).saturating_sub(ending.encode_utf16().count());
+    head == crate::commands::fit_stem_units(named, room)
+}
+
 pub(crate) fn partial_output_seconds(requested: &Path, reported: &Path) -> Option<u64> {
+    partial_output_seconds_within(requested, reported, crate::commands::platform_path_limit())
+}
+
+fn partial_output_seconds_within(
+    requested: &Path,
+    reported: &Path,
+    path_limit: Option<usize>,
+) -> Option<u64> {
     if requested.parent() != reported.parent() || requested.extension() != reported.extension() {
         return None;
     }
@@ -535,7 +706,7 @@ pub(crate) fn partial_output_seconds(requested: &Path, reported: &Path) -> Optio
     let (head, duration) = name.rsplit_once("_partial_")?;
     let suffix = partial_extension_with_dot(requested);
     let ending = format!("_partial_{duration}{suffix}");
-    if head != fit_partial_stem(stem, &ending) {
+    if !is_engine_partial_stem(requested, stem, &ending, head, path_limit) {
         return None;
     }
     parse_minutes_seconds(without_copy_number(duration), 'm', 's')
@@ -544,6 +715,14 @@ pub(crate) fn partial_output_seconds(requested: &Path, reported: &Path) -> Optio
 /// `<name>_partial.<ext>` or `<name>_partial-N.<ext>` beside the requested photo: where the
 /// engine saves the finished tiles of a stopped photo (`partial_image.partial_output_path`).
 pub(crate) fn is_partial_photo_output(requested: &Path, reported: &Path) -> bool {
+    is_partial_photo_output_within(requested, reported, crate::commands::platform_path_limit())
+}
+
+fn is_partial_photo_output_within(
+    requested: &Path,
+    reported: &Path,
+    path_limit: Option<usize>,
+) -> bool {
     if requested.parent() != reported.parent() || requested.extension() != reported.extension() {
         return false;
     }
@@ -561,7 +740,7 @@ pub(crate) fn is_partial_photo_output(requested: &Path, reported: &Path) -> bool
     }
     let suffix = partial_extension_with_dot(requested);
     let ending = format!("_partial{rest}{suffix}");
-    head == fit_partial_stem(stem, &ending)
+    is_engine_partial_stem(requested, stem, &ending, head, path_limit)
 }
 
 /// Drops the `-N` the engine appends when a kept part's name is already taken.
@@ -604,8 +783,51 @@ fn stopped_kept_seconds(notes: &str) -> Option<u64> {
     parse_minutes_seconds(time, ':', '\0')
 }
 
+/// An automatic Remove objects step that filled every object with Classic ran no model, so
+/// its stage loses the model the request named (MI-GAN or a generative bundle) and the result
+/// is labelled as an explicit Classic removal is.
+fn without_unused_removal_model(request: &mut Value, kept: &Value) {
+    if kept["remove_method"].as_str() != Some("classic") {
+        return;
+    }
+    let Some(data) = request.get_mut("data").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let mut unused_paths = Vec::new();
+    let stages = data.get_mut("stages").and_then(Value::as_array_mut);
+    for stage in stages
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        if stage.get("kind").and_then(Value::as_str) == Some("remove") {
+            stage.remove("model_id");
+            if let Some(Value::String(path)) = stage.remove("model_path") {
+                unused_paths.push(path);
+            }
+        }
+    }
+    if data
+        .get("model_path")
+        .and_then(Value::as_str)
+        .is_some_and(|path| !path.is_empty() && unused_paths.iter().any(|unused| unused == path))
+    {
+        data.insert("model_path".into(), Value::String(String::new()));
+    }
+}
+
 pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSummary> {
-    let request: Value = serde_json::from_str(&row.get::<_, String>(6)?).unwrap_or_default();
+    let mut request: Value = serde_json::from_str(&row.get::<_, String>(6)?).unwrap_or_default();
+    // Recorded when a stop kept the finished part (worker.rs partial_record), or with facts
+    // about a whole result; older rows and queries without the column have none.
+    let kept: Value = row
+        .get::<_, Option<String>>(10)
+        .ok()
+        .flatten()
+        .filter(|text| !text.is_empty())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Value::Null);
+    without_unused_removal_model(&mut request, &kept);
     let data = &request["data"];
     let status: String = row.get(2)?;
     let output_path: String = row.get(3)?;
@@ -634,15 +856,6 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
     } else {
         None
     };
-    // Recorded when a stop kept the finished part (worker.rs partial_record); older rows
-    // and queries without the column have none.
-    let kept: Value = row
-        .get::<_, Option<String>>(10)
-        .ok()
-        .flatten()
-        .filter(|text| !text.is_empty())
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or(Value::Null);
     let finished_tiles: Vec<[u64; 4]> = kept["finished_tiles"]
         .as_array()
         .map(|tiles| {
@@ -662,12 +875,32 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
         .as_f64()
         .filter(|s| s.is_finite() && *s > 0.0)
         .unwrap_or(output_duration_seconds);
+    // One stat per row: it answers both "is it a file" and the size.
+    let output_info = if output_path.is_empty() {
+        None
+    } else {
+        std::fs::metadata(&output_path).ok()
+    };
+    let ui: Option<ResultUi> = {
+        let mut ui: Option<ResultUi> = if ui_json.is_empty() {
+            edit_quality(&request, kind)
+        } else {
+            serde_json::from_str(&ui_json).ok()
+        };
+        if resized_only {
+            if let Some(ui) = &mut ui {
+                ui.quality.clear();
+            }
+        }
+        ui
+    };
+    let skipped = ui.as_ref().map(|u| u.skipped.clone()).unwrap_or_default();
     Ok(ResultSummary {
         job_id: row.get(0)?,
         completed_at: row.get(1)?,
         available: status == "completed"
             && !output_path.is_empty()
-            && (Path::new(&output_path).is_file()
+            && (output_info.as_ref().is_some_and(std::fs::Metadata::is_file)
                 || (data["container"] == "sequence"
                     && is_sequence_result(Path::new(&output_path)))),
         status,
@@ -677,9 +910,7 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
             .and_then(|name| name.to_str())
             .unwrap_or_default()
             .to_owned(),
-        size_bytes: std::fs::metadata(&output_path)
-            .map(|m| m.len())
-            .unwrap_or(0),
+        size_bytes: output_info.map_or(0, |m| m.len()),
         output_path,
         model_id,
         model_label,
@@ -717,28 +948,63 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
             request_stages(&request)
         },
         notes,
+        skipped,
         elapsed_seconds: row.get(5)?,
         device: data["device"].as_str().unwrap_or_default().to_owned(),
         neural_engine: data["neural_engine"].as_bool().unwrap_or(false),
-        ui: {
-            let mut ui: Option<ResultUi> = if ui_json.is_empty() {
-                edit_quality(&request, kind)
-            } else {
-                serde_json::from_str(&ui_json).ok()
-            };
-            if resized_only {
-                if let Some(ui) = &mut ui {
-                    ui.quality.clear();
-                }
-            }
-            ui
-        },
+        actual_devices: serde_json::from_value(kept["actual_devices"].clone()).unwrap_or_default(),
+        ui,
         section: is_section_request(&request),
     })
 }
 
 #[cfg(test)]
 mod tests {
+    /// The kept-part names the engine makes on Windows (`tests/test_partial_names_windows.py`
+    /// checks the engine against the same file): the host accepts each, also when the name
+    /// fills the 260-character path, and refuses a stem cut one character further.
+    #[test]
+    fn kept_parts_named_by_the_engines_windows_path_rule_are_recognised() {
+        use super::{is_partial_photo_output_within, partial_output_seconds_within};
+        use std::path::PathBuf;
+
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/partial_name_cases.json"
+        ))
+        .unwrap();
+        let limit = Some(cases["path_limit"].as_u64().unwrap() as usize);
+        let on_this_system = |folder: &str, name: &str| {
+            PathBuf::from(folder.replace('\\', std::path::MAIN_SEPARATOR_STR)).join(name)
+        };
+        for case in cases["cases"].as_array().unwrap() {
+            let text = |key: &str| case[key].as_str().unwrap();
+            let requested = on_this_system(text("folder"), text("requested"));
+            let partial = text("partial");
+            let reported = on_this_system(text("folder"), partial);
+            let (head, ending) = partial.split_at(partial.rfind("_partial").unwrap());
+            let mut shorter = head.to_owned();
+            shorter.pop();
+            let cut = on_this_system(text("folder"), &format!("{shorter}{ending}"));
+            if case["kind"] == "photo" {
+                assert!(
+                    is_partial_photo_output_within(&requested, &reported, limit),
+                    "{}",
+                    case["name"]
+                );
+                assert!(!is_partial_photo_output_within(&requested, &cut, limit));
+            } else {
+                let seconds = case["seconds"].as_f64().unwrap() as u64;
+                assert_eq!(
+                    partial_output_seconds_within(&requested, &reported, limit),
+                    Some(seconds),
+                    "{}",
+                    case["name"]
+                );
+                assert_eq!(partial_output_seconds_within(&requested, &cut, limit), None);
+            }
+        }
+    }
+
     #[test]
     fn kept_parts_with_a_copy_number_are_recognised() {
         use crate::results::{is_partial_photo_output, partial_output_seconds};
@@ -931,6 +1197,68 @@ mod tests {
     }
 
     #[test]
+    fn an_automatic_removal_that_filled_with_classic_is_not_labelled_with_its_model() {
+        use serde_json::json;
+        let directory = tempfile::tempdir().unwrap();
+        let catalog =
+            crate::catalog::load_catalog(&crate::paths::AppPaths::under(directory.path())).unwrap();
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let request = json!({
+            "type": "job_request",
+            "data": {
+                "model_path": "",
+                "output_scale": 1,
+                "stages": [{
+                    "kind": "remove",
+                    "step": "remove",
+                    "model_id": "migan",
+                    "model_path": "/models/migan.onnx",
+                    "params": {"remove_method": "auto"}
+                }]
+            }
+        })
+        .to_string();
+        let read = |completion: &str| {
+            let mut summary = db
+                .query_row(
+                    "SELECT 'job', 1, 'completed', '/out/p.png', '', 1.0, ?1, '', NULL, NULL, ?2",
+                    [request.as_str(), completion],
+                    super::summary_from_row,
+                )
+                .unwrap();
+            super::label_summary(&catalog, &mut summary);
+            summary
+        };
+        let gan = read(r#"{"remove_method":"gan"}"#);
+        assert_eq!(gan.stages[0].model_id, "migan");
+        assert_ne!(gan.model_label, "Remove objects");
+
+        let classic = read(r#"{"remove_method":"classic"}"#);
+        assert_eq!(classic.model_id, "");
+        assert_eq!(classic.model_label, "Remove objects");
+        assert_eq!(classic.stages[0].model_id, "");
+        assert!(!classic.stages[0].model_label.contains("MI-GAN"));
+        assert!(!classic.partial);
+    }
+
+    #[test]
+    fn saved_results_expose_the_actual_devices_after_automatic_fallback() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let result = db
+            .query_row(
+                "SELECT 'job', 1, 'completed', '', '', 0.0, ?1, '', NULL, NULL, ?2",
+                [
+                    r#"{"data":{"device":"directml:0","automatic_device":true}}"#,
+                    r#"{"actual_devices":["cpu"]}"#,
+                ],
+                super::summary_from_row,
+            )
+            .unwrap();
+        assert_eq!(result.actual_devices, vec!["cpu"]);
+        assert!(!result.partial);
+    }
+
+    #[test]
     fn video_results_include_interpolation_and_audio_models_in_order() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         let read = |order: &str| {
@@ -998,15 +1326,25 @@ mod tests {
             "model_path": "", "video_model_id": engine.model_id}});
         let (id, _) = super::request_model(&request);
         assert_eq!(id, engine.model_id);
+        // The catalog name carries a role suffix (`SeedVR2-3B — Labs`); the label does not.
+        let plain = |name: &str| name.split(" — ").next().unwrap_or(name).to_owned();
         assert_eq!(
-            super::catalog_label(&catalog, &id).as_deref(),
-            Some(engine.name.as_str())
+            super::catalog_label(&catalog, &id),
+            Some(plain(&engine.name))
         );
         let interpolation = &catalog.interpolation_models[0];
         assert_eq!(
-            super::catalog_label(&catalog, &interpolation.model_id).as_deref(),
-            Some(interpolation.name.as_str())
+            super::catalog_label(&catalog, &interpolation.model_id),
+            Some(plain(&interpolation.name))
         );
+        for bundle in crate::catalog::bundles(&catalog) {
+            let label = super::catalog_label(&catalog, &bundle.model_id).unwrap();
+            assert!(
+                !label.contains(" — "),
+                "{} keeps its suffix: {label}",
+                bundle.model_id
+            );
+        }
         assert_eq!(super::catalog_label(&catalog, "no-such-model"), None);
     }
 

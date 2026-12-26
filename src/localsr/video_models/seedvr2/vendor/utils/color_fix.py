@@ -21,6 +21,50 @@ from typing import Optional
 from torchvision.transforms import ToTensor, ToPILImage
 from ..common.half_precision_fixes import safe_pad_operation, safe_interpolate_operation, ensure_float32_precision
 
+# Modified for LocalSR: cache small wavelet/color-matrix tensors per device+dtype
+# and invert sort permutations in O(N) via scatter_ instead of an O(N log N) argsort.
+FAST_COLOR_FIX = True
+_WAVELET_KERNEL_CACHE: dict[tuple[int, torch.dtype, torch.device], Tensor] = {}
+_COLOR_MATRIX_CACHE: dict[tuple[str, torch.device], Tensor] = {}
+
+
+def _get_wavelet_kernel(num_channels: int, dtype: torch.dtype, device: torch.device) -> Tensor:
+    key = (num_channels, dtype, device)
+    cached = _WAVELET_KERNEL_CACHE.get(key)
+    if cached is not None:
+        return cached
+    kernel_vals = [
+        [0.0625, 0.125, 0.0625],
+        [0.125, 0.25, 0.125],
+        [0.0625, 0.125, 0.0625],
+    ]
+    kernel = torch.tensor(kernel_vals, dtype=dtype, device=device)
+    kernel = kernel[None, None].repeat(num_channels, 1, 1, 1)
+    _WAVELET_KERNEL_CACHE[key] = kernel
+    return kernel
+
+
+def _get_color_matrix(name: str, device: torch.device) -> Tensor:
+    key = (name, device)
+    cached = _COLOR_MATRIX_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if name == "rgb_to_xyz":
+        vals = [
+            [0.4124564, 0.3575761, 0.1804375],
+            [0.2126729, 0.7151522, 0.0721750],
+            [0.0193339, 0.1191920, 0.9503041],
+        ]
+    else:
+        vals = [
+            [3.2404542, -1.5371385, -0.4985314],
+            [-0.9692660, 1.8760108, 0.0415560],
+            [0.0556434, -0.2040259, 1.0572252],
+        ]
+    mat = torch.tensor(vals, dtype=torch.float32, device=device)
+    _COLOR_MATRIX_CACHE[key] = mat
+    return mat
+
 
 def adain_color_fix(target: Image.Image, source: Image.Image) -> Image.Image:
     """
@@ -142,13 +186,16 @@ def wavelet_blur(image: Tensor, radius: int) -> Tensor:
     num_channels = image.shape[1]
     
     # 3x3 Gaussian-approximation kernel
-    kernel_vals = [
-        [0.0625, 0.125, 0.0625],
-        [0.125,  0.25,  0.125],
-        [0.0625, 0.125, 0.0625],
-    ]
-    kernel = torch.tensor(kernel_vals, dtype=image.dtype, device=image.device)
-    kernel = kernel[None, None].repeat(num_channels, 1, 1, 1)
+    if FAST_COLOR_FIX:
+        kernel = _get_wavelet_kernel(num_channels, image.dtype, image.device)
+    else:
+        kernel_vals = [
+            [0.0625, 0.125, 0.0625],
+            [0.125,  0.25,  0.125],
+            [0.0625, 0.125, 0.0625],
+        ]
+        kernel = torch.tensor(kernel_vals, dtype=image.dtype, device=image.device)
+        kernel = kernel[None, None].repeat(num_channels, 1, 1, 1)
     
     # Apply padding and grouped convolution
     image = safe_pad_operation(image, (radius, radius, radius, radius), mode='replicate')
@@ -300,17 +347,21 @@ def lab_color_transfer(
     style_feat, _ = ensure_float32_precision(style_feat)
     
     # Precompute color space conversion matrices
-    rgb_to_xyz_matrix = torch.tensor([
-        [0.4124564, 0.3575761, 0.1804375],
-        [0.2126729, 0.7151522, 0.0721750],
-        [0.0193339, 0.1191920, 0.9503041]
-    ], dtype=torch.float32, device=device)
-    
-    xyz_to_rgb_matrix = torch.tensor([
-        [ 3.2404542, -1.5371385, -0.4985314],
-        [-0.9692660,  1.8760108,  0.0415560],
-        [ 0.0556434, -0.2040259,  1.0572252]
-    ], dtype=torch.float32, device=device)
+    if FAST_COLOR_FIX:
+        rgb_to_xyz_matrix = _get_color_matrix("rgb_to_xyz", device)
+        xyz_to_rgb_matrix = _get_color_matrix("xyz_to_rgb", device)
+    else:
+        rgb_to_xyz_matrix = torch.tensor([
+            [0.4124564, 0.3575761, 0.1804375],
+            [0.2126729, 0.7151522, 0.0721750],
+            [0.0193339, 0.1191920, 0.9503041]
+        ], dtype=torch.float32, device=device)
+        
+        xyz_to_rgb_matrix = torch.tensor([
+            [ 3.2404542, -1.5371385, -0.4985314],
+            [-0.9692660,  1.8760108,  0.0415560],
+            [ 0.0556434, -0.2040259,  1.0572252]
+        ], dtype=torch.float32, device=device)
     
     # LAB conversion constants
     epsilon = 6.0 / 29.0
@@ -531,11 +582,16 @@ def _histogram_matching_channel(source: Tensor, reference: Tensor, device: torch
     
     del source_sorted, source_flat
     
-    # Reconstruct using argsort (portable across CUDA/ROCm/MPS)
-    inverse_indices = torch.argsort(source_indices)
-    del source_indices
-    matched_flat = matched_sorted[inverse_indices]
-    del matched_sorted, inverse_indices
+    # Reconstruct permutation inverse: O(N) scatter_ is bit-identical to argsort+gather
+    if FAST_COLOR_FIX:
+        matched_flat = torch.empty_like(matched_sorted)
+        matched_flat.scatter_(0, source_indices, matched_sorted)
+        del matched_sorted, source_indices
+    else:
+        inverse_indices = torch.argsort(source_indices)
+        del source_indices
+        matched_flat = matched_sorted[inverse_indices]
+        del matched_sorted, inverse_indices
     
     return matched_flat.reshape(original_shape)
 

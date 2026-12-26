@@ -112,3 +112,70 @@ def test_allowlist_matches_the_dependabot_dev_tools_groups():
         prefix + "*" for prefixes in automerge.ALLOWED_PREFIXES.values() for prefix in prefixes
     }
     assert patterns == allowed
+
+
+def test_workflow_avoids_pull_request_target_startup_failure():
+    workflow = (ROOT / ".github/workflows/dependabot-automerge.yml").read_text(encoding="utf-8")
+    assert "pull_request_target:" not in workflow
+    assert "workflow_run:" in workflow
+    assert 'workflows: ["CI"]' in workflow
+
+
+def test_extracts_metadata_from_verified_dependabot_commit_trailer():
+    message = (
+        "Bump the dev-tools group across 1 directory with 2 updates\n\n"
+        "---\n"
+        "updated-dependencies:\n"
+        '- dependency-name: "@testing-library/svelte"\n'
+        "  dependency-version: 5.3.1\n"
+        "  dependency-type: direct:development\n"
+        "  update-type: version-update:semver-patch\n"
+        "  dependency-group: dev-tools\n"
+        "- dependency-name: vitest\n"
+        "  dependency-version: 4.1.0\n"
+        "  dependency-type: direct:development\n"
+        "  update-type: version-update:semver-minor\n"
+        "  dependency-group: dev-tools\n"
+        "...\n\n"
+        "Signed-off-by: dependabot[bot] <support@github.com>\n"
+    )
+    group, ecosystem, deps = automerge.extract_commit_metadata(
+        head_ref="dependabot/npm_and_yarn/desktop/dev-tools-abcdef1234",
+        commits=[{"commit": {"message": message}}],
+    )
+    assert group == "dev-tools"
+    assert ecosystem == "npm_and_yarn"
+    assert deps == [
+        {
+            "dependencyName": "@testing-library/svelte",
+            "updateType": "version-update:semver-patch",
+        },
+        {
+            "dependencyName": "vitest",
+            "updateType": "version-update:semver-minor",
+        },
+    ]
+    assert case(group=group, ecosystem=ecosystem, dependencies=deps) == []
+
+    # Fails closed when trailer is missing, branch is not dependabot/*, or groups conflict.
+    assert automerge.extract_commit_metadata("feature/foo", [{"commit": {"message": message}}]) == (
+        "dev-tools",
+        "",
+        [
+            {
+                "dependencyName": "@testing-library/svelte",
+                "updateType": "version-update:semver-patch",
+            },
+            {
+                "dependencyName": "vitest",
+                "updateType": "version-update:semver-minor",
+            },
+        ],
+    )
+    assert automerge.extract_commit_metadata(
+        "dependabot/uv/dev-tools-123", [{"commit": {"message": "Plain commit without trailer"}}]
+    ) == ("", "uv", [])
+    mixed = message.replace("dependency-group: dev-tools\n...", "dependency-group: runtime\n...")
+    assert automerge.extract_commit_metadata(
+        "dependabot/npm_and_yarn/desktop/dev-tools-123", [{"commit": {"message": mixed}}]
+    ) == ("", "npm_and_yarn", [])

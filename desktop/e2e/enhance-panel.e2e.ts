@@ -1,5 +1,12 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { contrastOnPage, openApp, openUpscalerLibrary, planText, showPane } from './app';
+import {
+  contentButton,
+  contrastOnPage,
+  openApp,
+  openUpscalerLibrary,
+  planText,
+  showPane,
+} from './app';
 import { emit, hostCalls } from './fake-host';
 import {
   asPhoto,
@@ -44,7 +51,7 @@ for (const scale of [100, 125]) {
     const upscale = page.getByRole('region', { name: 'Upscale' });
     const label = upscale.locator('.panel-label', { hasText: /^Model$/ });
     const row = label.locator('xpath=ancestor::*[contains(@class,"upscale-model-row")][1]');
-    const button = row.getByRole('button', { name: 'Choose others…' });
+    const button = row.getByRole('button', { name: /^Upscale model,/ });
     await expect(row.locator('.upscale-model-name')).toHaveText('LocalSR Photo S');
     // It sits under Size, nothing in it is cut, and the label and value share a line.
     const size = (await page.getByRole('radiogroup', { name: 'Size' }).boundingBox())!;
@@ -57,13 +64,17 @@ for (const scale of [100, 125]) {
     const column = (await page.locator('.inspector-scroll').boundingBox())!;
     const value = (await button.boundingBox())!;
     expect(value.x + value.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
-    // Choose others… opens the library.
+    // Opening the picker and clicking All N models… opens the library.
     await button.click();
+    await page
+      .getByRole('group', { name: 'Upscale model options' })
+      .getByRole('button', { name: /^All \d+ models…$/ })
+      .click();
     await expect(page.getByRole('dialog', { name: 'Model library' })).toBeVisible();
     // At Same size the row is gone.
     await page.keyboard.press('Escape');
     await page.getByRole('radio', { name: 'Same size' }).click();
-    await expect(upscale.getByRole('button', { name: 'Choose others…' })).toHaveCount(0);
+    await expect(upscale.getByRole('button', { name: /^Upscale model,/ })).toHaveCount(0);
   });
 }
 
@@ -75,26 +86,30 @@ for (const scale of [100, 125]) {
     );
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    // The list of upscalers is the Upscale model select at the top of Advanced settings.
+    // The list of upscalers opens from the Upscale model picker at the top of Advanced settings.
     await page.locator('.foot-plan').click();
     const sheet = page.getByRole('group', { name: 'Advanced settings' });
-    const list = sheet.getByRole('combobox', { name: 'Upscale model' });
-    await expect(list).toBeVisible();
-    await expect(list.locator('option')).toHaveCount(12);
-    await expect(list.locator('option:checked')).toHaveText('LocalSR Photo S · Quick');
-    await expect(list.locator('option').last()).toHaveText('Choose others…');
+    const trigger = sheet.getByRole('button', { name: /^Upscale model,/ });
+    await expect(trigger).toBeVisible();
+    await expect(trigger).toHaveText('LocalSR Photo S');
+    await trigger.click();
+    const pop = page.getByRole('group', { name: 'Upscale model options' });
+    const menu = pop.getByRole('menu', { name: 'Upscale model' });
+    await expect(menu).toBeVisible();
+    const items = menu.getByRole('menuitemradio');
+    expect(await items.count()).toBeGreaterThanOrEqual(4);
+    await expect(items.first()).toHaveAttribute('aria-checked', 'true');
     const view = page.viewportSize()!;
-    const box = (await list.boundingBox())!;
+    const box = (await pop.boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(0);
     expect(box.y).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(view.width);
     expect(box.y + box.height).toBeLessThanOrEqual(view.height);
-    // The library button beside it is whole, inside the sheet and the window.
-    const library = sheet.getByRole('button', { name: 'Library…' });
-    const sheetBox = (await sheet.boundingBox())!;
+    // The All N models… footer link is whole, inside the popover and the window.
+    const library = pop.getByRole('button', { name: /^All \d+ models…$/ });
     const libraryBox = (await library.boundingBox())!;
     expect(await library.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-    expect(libraryBox.x + libraryBox.width).toBeLessThanOrEqual(sheetBox.x + sheetBox.width + 0.5);
+    expect(libraryBox.x + libraryBox.width).toBeLessThanOrEqual(box.x + box.width + 0.5);
     expect(libraryBox.x + libraryBox.width).toBeLessThanOrEqual(view.width);
     expect(libraryBox.y + libraryBox.height).toBeLessThanOrEqual(view.height);
   });
@@ -106,8 +121,8 @@ test('Quality is the second row for a photo, a video and with no file', async ({
     await showPane(page, 'enhance');
     const notNow = page.getByRole('button', { name: 'Not now' });
     if (await notNow.isVisible()) await notNow.click();
-    const task = page.getByRole('group', { name: 'Task' });
-    const quality = page.getByRole('group', { name: 'Preset' });
+    const task = page.getByRole('radiogroup', { name: 'Task' });
+    const quality = page.getByRole('radiogroup', { name: 'Preset' });
     if (scenario === empty) {
       await expect(quality).toHaveCount(0);
       continue;
@@ -119,28 +134,67 @@ test('Quality is the second row for a photo, a video and with no file', async ({
     // The next row after Task (the recipe buttons sit between them), before the photo's own
     // section and before Size.
     const rows = page.locator('.inspector-scroll .panel-row');
-    await expect(rows.nth(0).getByRole('group', { name: 'Task' })).toBeVisible();
-    await expect(rows.nth(1).getByRole('group', { name: 'Preset' })).toBeVisible();
-    const content = page.getByRole('combobox', { name: 'Content' });
+    await expect(rows.nth(0).getByRole('radiogroup', { name: 'Task' })).toBeVisible();
+    await expect(rows.nth(1).getByRole('radiogroup', { name: 'Preset' })).toBeVisible();
+    const content = contentButton(page);
     if (await content.isVisible())
       expect((await content.boundingBox())!.y).toBeGreaterThan(qualityBox.y);
     const size = page.getByRole('radiogroup', { name: 'Size' });
     if (await size.isVisible()) expect((await size.boundingBox())!.y).toBeGreaterThan(qualityBox.y);
-    await expect(quality.getByRole('button', { name: 'Quick' })).toBeVisible();
-    await expect(quality.getByRole('button', { name: 'Best' })).toBeVisible();
+    await expect(quality.getByRole('radio', { name: 'Quick' })).toBeVisible();
+    await expect(quality.getByRole('radio', { name: 'Best' })).toBeVisible();
   }
 });
 
-test('pressing Best changes the Noise row to NAFNet SIDD Width64', async ({ page }) => {
+test('pressing Best changes the Noise row to SCUNet Color', async ({ page }) => {
   await openApp(page, ready);
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
   await fix(page, 'Noise').check();
   await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise');
-  await page.getByRole('group', { name: 'Preset' }).getByRole('button', { name: 'Best' }).click();
-  await expect(value(page, 'Noise')).toHaveText('NAFNet SIDD Width64');
-  await page.getByRole('group', { name: 'Preset' }).getByRole('button', { name: 'Quick' }).click();
+  await page
+    .getByRole('radiogroup', { name: 'Preset' })
+    .getByRole('radio', { name: 'Best' })
+    .click();
+  await expect(value(page, 'Noise')).toHaveText('SCUNet Color');
+  await page
+    .getByRole('radiogroup', { name: 'Preset' })
+    .getByRole('radio', { name: 'Quick' })
+    .click();
   await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise');
+});
+
+test('RAW noise is a Labs step that downloads both sensor models for a RAW photo', async ({
+  page,
+}) => {
+  const rawStep = { step: 'raw_denoise', model_id: 'rawdenoise_treenet' };
+  const scenario = asPhoto({
+    ...ready,
+    features: [...(ready.features ?? []), 'image_raw_denoise'],
+    settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
+  });
+  await openApp(page, { ...scenario, photoPaths: ['/fixture/camera.NEF'] });
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const row = fix(page, 'RAW noise');
+  await expect(row.locator('../..')).toContainText('Labs');
+  await row.check();
+  await expect(page.getByRole('button', { name: 'Download 20 MB, then upscale' })).toBeVisible();
+  await expect.poll(() => planText(page)).toContain('RAW noise');
+
+  await openApp(page, {
+    ...scenario,
+    settings: { ...scenario.settings, step_stages: [rawStep] },
+  });
+  await showPane(page, 'enhance');
+  await expect(fix(page, 'RAW noise')).toHaveCount(0);
+  await expect(page.locator('.foot-plan')).not.toHaveAttribute('title', /RAW noise/);
+  await page.getByRole('radio', { name: 'Same size' }).click();
+  await expect(
+    page
+      .getByText('Nothing to run. Pick what to fix, or choose a larger size.', { exact: true })
+      .first(),
+  ).toBeVisible();
 });
 
 test('photo rows stay put as fixes and Same size are chosen', async ({ page }) => {
@@ -171,15 +225,16 @@ test('photo rows stay put as fixes and Same size are chosen', async ({ page }) =
     const nextFootTop = (await foot.boundingBox())!.y;
     expect(Math.abs(nextFootTop - footTop)).toBeLessThanOrEqual(0.5);
     footTop = nextFootTop;
-    // Inline trays deliberately move later rows while open; compare after closing the tray.
+    // Popovers float above the panel without shifting later rows.
     await value(page, name).click();
     const current = await top();
     current.forEach((y, i) => expect(Math.abs(y - initial[i])).toBeLessThanOrEqual(0.5));
     expect(Math.abs((await contentTop(size)) - sizeTop)).toBeLessThanOrEqual(0.5);
+    await page.keyboard.press('Escape');
   }
   await page.getByRole('radio', { name: 'Same size' }).click();
   expect(Math.abs((await contentTop(size)) - sizeTop)).toBeLessThanOrEqual(0.5);
-  await expect(page.getByRole('combobox', { name: 'Content' })).toBeDisabled();
+  await expect(contentButton(page)).toBeDisabled();
   const cut = await body
     .locator('.panel-key, .seg-inline button')
     .evaluateAll((els) =>
@@ -228,32 +283,31 @@ test('fix options open and close by keyboard from the value', async ({ page, bro
   await fix(page, 'Noise').check();
   const trigger = value(page, 'Noise');
   const pop = page.getByRole('group', { name: 'Noise options' });
-  const model = pop.getByRole('combobox', { name: 'Model for Noise' });
-  // Ticking opens the row's options under it; Enter on the value closes and opens them.
-  await expect(pop).toBeVisible();
-  await trigger.focus();
-  await page.keyboard.press('Enter');
+  // Enter on the value opens the Popover; Escape closes it and returns focus to the trigger.
   await expect(pop).toHaveCount(0);
-  await expect(trigger).toHaveAttribute('aria-expanded', 'false');
-  await expect(trigger).toBeFocused();
+  await trigger.focus();
   await page.keyboard.press('Enter');
   await expect(pop).toBeVisible();
   await expect(trigger).toHaveAttribute('aria-expanded', 'true');
-  // Tab goes on to the model, then to the foot, and Shift+Tab comes back.
-  await page.keyboard.press(tabKey(browserName));
-  await expect(model).toBeFocused();
+  const firstModel = pop
+    .getByRole('menu', { name: 'Model for Noise' })
+    .getByRole('menuitemradio')
+    .first();
+  await expect(firstModel).toBeFocused();
   await page.keyboard.press(tabKey(browserName));
   await expect(
     pop.getByRole('button', { name: /^(All \d+ models|Open in (the )?library)…$/ }),
   ).toBeFocused();
-  await page.keyboard.press(`Shift+${tabKey(browserName)}`);
-  await expect(model).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(pop).toHaveCount(0);
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  await expect(trigger).toBeFocused();
 });
 
 test('loading and failed plans prevent a premature start', async ({ page }) => {
   await openApp(page, { ...ready, plan: { delayMs: 1500 } });
   await showPane(page, 'enhance');
-  await expect(page.locator('.foot-plan')).toHaveAccessibleName(/Working out the plan/);
+  await expect(page.locator('.foot-plan')).toHaveAccessibleDescription(/Working out the plan/);
   await expect.poll(() => planText(page)).toContain('Upscale');
   await page.evaluate(() =>
     (
@@ -385,12 +439,14 @@ test('a hand-picked temporal video model has its own controls', async ({ page })
   await showPane(page, 'enhance');
   await openUpscalerLibrary(page);
   const library = page.getByRole('dialog', { name: 'Model library' });
-  const flash = library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+  const flash = library.getByRole('button', { name: /^FlashVSR v1\.1\b/ });
   await flash.click();
   await flash.click();
   await library.getByRole('button', { name: 'Use for this job' }).click();
   await expect(
-    page.getByRole('radiogroup', { name: 'Size' }).getByRole('radio', { name: 'Target ▾' }),
+    page
+      .getByRole('radiogroup', { name: 'Size' })
+      .getByRole('radio', { name: 'Target', exact: true }),
   ).toBeVisible();
   await expect(page.getByLabel('FlashVSR memory')).toBeVisible();
   await expect(
@@ -424,20 +480,21 @@ test('system accent and accessible palette overrides', async ({ page }) => {
   }
 });
 
-test("a low fix's options open under its row inside the scroll body", async ({ page }) => {
+test("a low fix's options open in a popover inside the window", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 658 });
   await openApp(page, asPhoto(ready));
   await showPane(page, 'enhance');
   await fix(page, 'Noise').check();
   const trigger = value(page, 'Noise');
+  await trigger.click();
   const pop = page.getByRole('group', { name: 'Noise options' });
   await expect(pop).toBeVisible();
   const popBox = (await pop.boundingBox())!;
-  const triggerBox = (await trigger.boundingBox())!;
-  const bodyBox = (await page.locator('.inspector-scroll').boundingBox())!;
-  expect(popBox.y).toBeGreaterThanOrEqual(triggerBox.y + triggerBox.height - 1);
-  expect(popBox.x).toBeGreaterThanOrEqual(bodyBox.x);
-  expect(popBox.x + popBox.width).toBeLessThanOrEqual(bodyBox.x + bodyBox.width + 1);
+  const view = page.viewportSize()!;
+  expect(popBox.x).toBeGreaterThanOrEqual(0);
+  expect(popBox.y).toBeGreaterThanOrEqual(0);
+  expect(popBox.x + popBox.width).toBeLessThanOrEqual(view.width + 1);
+  expect(popBox.y + popBox.height).toBeLessThanOrEqual(view.height + 1);
 });
 
 test('the cost line shows a measured time, and nothing without one', async ({ page }) => {
@@ -490,7 +547,7 @@ test('Backgr.: Remove fills the plan, the Output line and the cost', async ({ pa
         el.closest('.inspector-scroll')!.scrollTop,
     );
   const size = page.getByRole('radiogroup', { name: 'Size' });
-  const quality = page.getByRole('group', { name: 'Preset' });
+  const quality = page.getByRole('radiogroup', { name: 'Preset' });
   const sizeTop = await top(size);
   const qualityTop = await top(quality);
   await background(page).check();
@@ -557,7 +614,7 @@ test('Scan: a video that says it is progressive has no row', async ({ page }) =>
   await openApp(page, { ...tape, videoFieldOrder: 'progressive' });
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
-  await expect(page.getByRole('combobox', { name: 'Content' })).toBeVisible();
+  await expect(contentButton(page)).toBeVisible();
   await expect(scan(page)).toHaveCount(0);
 });
 
@@ -582,8 +639,8 @@ async function openNoise(page: Page): Promise<void> {
   await openApp(page, asPhoto(strength));
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
-  // Ticking the row opens its options under it.
   await fix(page, 'Noise').check();
+  await value(page, 'Noise').click();
 }
 
 test('Strength: the three segments fit the popover and arrow keys move between them', async ({
@@ -624,8 +681,8 @@ for (const scale of [100, 125]) {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     for (const name of ['Blur', 'JPEG artifacts', 'Noise', 'Colour']) await fix(page, name).check();
-    // The strength first, then the model's short name; Colour has no strength.
-    const names = ['Full · NAFNet', 'Full · FBCNN', 'Full · RealPLKSR', 'DDColor'];
+    // At Full, each row shows its model's name; Colour has no strength.
+    const names = ['NAFNet GoPro Deblur', 'FBCNN Color', 'RealPLKSR Denoise', 'DDColor'];
     const rowNames = ['Blur', 'JPEG artifacts', 'Noise', 'Colour'];
     for (const [i, name] of rowNames.entries()) {
       await expect(value(page, name)).toHaveText(names[i]);
@@ -633,8 +690,24 @@ for (const scale of [100, 125]) {
     // Light on Noise: the name stays and the strength follows it.
     await value(page, 'Noise').click();
     await strengthGroup(page).getByRole('radio', { name: 'Light' }).click();
-    await expect(value(page, 'Noise')).toHaveText('Light · RealPLKSR');
+    await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise · Light');
     await expect(value(page, 'Noise')).toHaveAttribute('title', 'RealPLKSR Denoise · Light');
+    // As drawn, a space stands between the name and the dot (GUI round 2, #12): a flex row
+    // drops a bare space between its items, which drew "RealPLKSR Denoise· Light".
+    const dotGap = await value(page, 'Noise').evaluate((button) => {
+      const name = button.querySelector('.fix-value-name')!;
+      const strength = button.querySelector('.fix-value-strength')!.firstChild!;
+      const dotAt = strength.textContent!.indexOf('·');
+      const dot = document.createRange();
+      dot.setStart(strength, dotAt);
+      dot.setEnd(strength, dotAt + 1);
+      return dot.getBoundingClientRect().left - name.getBoundingClientRect().right;
+    });
+    expect(dotGap).toBeGreaterThanOrEqual(2);
+    // Spoken with its row first, as the other fix values are.
+    await expect(value(page, 'Noise')).toHaveAccessibleName(
+      'Noise options, RealPLKSR Denoise · Light',
+    );
     // Whatever shortens, the value is whole and inside its row.
     const valueText = value(page, 'Noise').locator('.fix-value-text');
     expect(await valueText.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
@@ -656,10 +729,55 @@ test('Strength: choosing one moves no row', async ({ page }) => {
     Promise.all((await rows.all()).map(async (row) => (await row.boundingBox())!.y));
   const before = await tops();
   await strengthGroup(page).getByRole('radio', { name: 'Light' }).click();
-  await expect(value(page, 'Noise')).toHaveText('Light · RealPLKSR');
+  await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise · Light');
   await expect.poll(() => planText(page)).toContain('Noise (light)');
   await expect(strengthGroup(page)).toBeVisible();
   expect(await tops()).toEqual(before);
+});
+
+test('Strength: the open popover and the scroll stay put while the Time row refreshes', async ({
+  page,
+}) => {
+  // GUI check 18 Dec, item 4: after a pick the plan and the estimate reload; the Time row in
+  // the foot used to go and come back, which moved an open popover by about 23 px for good.
+  await openApp(page, asPhoto({ ...strength, estimateSeconds: 240, plan: { delayMs: 250 } }));
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await fix(page, 'Noise').check();
+  const time = page.locator('.panel-foot .foot-cost');
+  await expect(time).toContainText('4 min');
+  // Watch the foot: the Time row must never be taken out while the plan and estimate refresh.
+  await page.evaluate(() => {
+    const win = window as unknown as { __timeRowRemoved: number };
+    win.__timeRowRemoved = 0;
+    const row = document.querySelector('.panel-foot .foot-cost')!;
+    new MutationObserver(() => {
+      if (!row.isConnected) win.__timeRowRemoved += 1;
+    }).observe(document.querySelector('.panel-foot')!, { childList: true, subtree: true });
+  });
+  const scroll = page.locator('.inspector-scroll');
+  await scroll.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await value(page, 'Noise').click();
+  const group = strengthGroup(page);
+  await expect(group).toBeVisible();
+  const before = {
+    y: (await group.boundingBox())!.y,
+    top: await scroll.evaluate((el) => el.scrollTop),
+  };
+  const asked = (await hostCalls(page, 'estimate_start')).length;
+  await group.getByRole('radio', { name: 'Medium' }).click();
+  await expect.poll(() => planText(page)).toContain('Noise (medium)');
+  // The new estimate has arrived once the request has gone out and the row shows a time again.
+  await expect
+    .poll(async () => (await hostCalls(page, 'estimate_start')).length)
+    .toBeGreaterThan(asked);
+  await expect(time).toContainText('about 4 min');
+  await expect(group).toBeVisible();
+  expect((await group.boundingBox())!.y).toBe(before.y);
+  expect(await scroll.evaluate((el) => el.scrollTop)).toBe(before.top);
+  expect(
+    await page.evaluate(() => (window as unknown as { __timeRowRemoved: number }).__timeRowRemoved),
+  ).toBe(0);
 });
 
 test("Slow motion: the option's text is not cut in the select and the head fits", async ({
@@ -710,8 +828,13 @@ test('Stabilise: ticking moves no other row and changes no number in the head', 
   await fix(page, 'Stabilise').check();
   await expect(value(page, 'Stabilise')).toHaveText('Medium');
   expect(await names()).toEqual(before);
-  // Ticking opens the row's options under it; closed again, every row is back in its place.
+  // Ticking does not auto-open; opening and closing the popover moves no row.
+  await expect(page.getByRole('group', { name: 'Stabilise options' })).toHaveCount(0);
+  expect(await tops()).toEqual(topsBefore);
   await value(page, 'Stabilise').click();
+  await expect(page.getByRole('group', { name: 'Stabilise options' })).toBeVisible();
+  expect(await tops()).toEqual(topsBefore);
+  await page.keyboard.press('Escape');
   await expect(page.getByRole('group', { name: 'Stabilise options' })).toHaveCount(0);
   expect(await tops()).toEqual(topsBefore);
   await expect(page.locator('.panel-head-value.field-value')).toHaveText(headBefore ?? '');
@@ -725,14 +848,15 @@ test('Stabilise: the band shows while the popover is open and goes when it close
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
   await fix(page, 'Stabilise').check();
-  // Ticking opens the options, and with them the band.
+  await value(page, 'Stabilise').click();
+  // Opening the popover shows the band.
   await expect(crop(page)).toHaveAttribute('data-crop', '0.05');
   await page
     .getByRole('radiogroup', { name: 'Smoothing' })
     .getByRole('radio', { name: 'Strong' })
     .click();
   await expect(crop(page)).toHaveAttribute('data-crop', '0.08');
-  await value(page, 'Stabilise').click();
+  await page.keyboard.press('Escape');
   await expect(crop(page)).toHaveCount(0);
   await value(page, 'Stabilise').click();
   await expect(crop(page)).toHaveAttribute('data-crop', '0.08');
@@ -760,7 +884,9 @@ test('Dust & scratches with its model: the cost line asks for 28 MB and no row m
   await other.setViewportSize(page.viewportSize()!);
   const after = await ticked(other, scratchedModel);
   await expect(other.locator('.status-actions button.primary.start')).toContainText('28 MB');
-  await expect(other.getByRole('button', { name: 'Download 28 MB, then upscale' })).toBeVisible();
+  await expect(
+    other.getByRole('button', { name: 'Download 28 MB, then upscale all 2' }),
+  ).toBeVisible();
   expect(after.rows).toHaveLength(before.rows.length);
   after.rows.forEach((y, i) => expect(Math.abs(y - before.rows[i])).toBeLessThanOrEqual(0.5));
   expect(Math.abs(after.result - before.result)).toBeLessThanOrEqual(0.5);
@@ -959,15 +1085,8 @@ test('Dust & scratches: every control of the bar is reached by Tab and shows a f
       browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab',
     );
   }
-  // Undo has nothing to take yet, so it is off and out of the order.
-  expect(names).toEqual([
-    'Paint',
-    'Erase',
-    'Brush size',
-    'Clear',
-    'About Dust & scratches',
-    'Done',
-  ]);
+  // Undo is disabled, Erase shares a roving-tabindex radiogroup with Paint, and the ? tip is out of Tab order.
+  expect(names).toEqual(['Paint', 'Brush size', 'Clear', 'Done']);
 });
 
 test('Dust & scratches: the ring is as wide as the brush at the current zoom', async ({ page }) => {
@@ -996,7 +1115,7 @@ test('Dust & scratches: the ring is as wide as the brush at the current zoom', a
 
 const lowLight = (page: Page) => fix(page, 'Low light');
 const lowLightValue = (page: Page) => value(page, 'Low light');
-const strengthSlider = (page: Page) => page.getByRole('slider', { name: 'Lift' });
+const strengthSlider = (page: Page) => page.getByRole('slider', { name: 'Strength' });
 const lowLightOptions = (page: Page) => page.getByRole('group', { name: 'Low light options' });
 const HVI = 'cidnet_lowlight';
 const dimInstalled = asPhoto({ ...dim, installed: [...(dim.installed ?? []), HVI] });
@@ -1022,8 +1141,13 @@ test('Low light: ticking fills the plan and the cost and moves no other row', as
   await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Low light/);
   await expect(page.locator('.status-actions button.primary.start')).toContainText('8 MB');
   await expect(page.getByRole('button', { name: 'Download 8 MB, then upscale' })).toBeVisible();
-  // Ticking opens the row's options under it; closed again, every row is back in its place.
+  // Ticking does not auto-open the options; opening and closing the popover moves no row.
+  await expect(lowLightOptions(page)).toHaveCount(0);
   await lowLightValue(page).click();
+  await expect(lowLightOptions(page)).toBeVisible();
+  const whileOpen = await tops();
+  whileOpen.forEach((y, i) => expect(Math.abs(y - before.rows[i])).toBeLessThanOrEqual(0.5));
+  await page.keyboard.press('Escape');
   await expect(lowLightOptions(page)).toHaveCount(0);
   const after = await tops();
   expect(after).toHaveLength(before.rows.length);
@@ -1033,19 +1157,18 @@ test('Low light: ticking fills the plan and the cost and moves no other row', as
 
 test('Low light: the arrow keys change the strength by 5 and the value follows', async ({
   page,
-  browserName,
 }) => {
   await openApp(page, dimInstalled);
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
   await lowLight(page).check();
   await expect(lowLightValue(page)).toHaveText('50%');
-  // Ticking opens the options; Tab goes from the value to the slider.
+  // Enter on the value opens the popover and focuses the slider.
   await lowLightValue(page).focus();
-  await page.keyboard.press(tabKey(browserName));
+  await page.keyboard.press('Enter');
   const slider = strengthSlider(page);
   await expect(slider).toBeFocused();
-  const head = lowLightOptions(page).locator('.tray-slider-num');
+  const head = lowLightOptions(page).locator('.range-head b');
   await expect(head).toHaveText('50%');
   await page.keyboard.press('ArrowRight');
   await expect(head).toHaveText('55%');
@@ -1066,9 +1189,8 @@ test('Low light: the arrow keys change the strength by 5 and the value follows',
   expect(saved.settings.step_stages).toEqual([
     { step: 'lowlight', model_id: HVI, params: { lowlight_strength: 0.95 } },
   ]);
-  // Enter on the value closes the options and keeps the focus there.
-  await lowLightValue(page).focus();
-  await page.keyboard.press('Enter');
+  // Escape closes the popover and returns focus to the value button.
+  await page.keyboard.press('Escape');
   await expect(lowLightOptions(page)).toHaveCount(0);
   await expect(lowLightValue(page)).toBeFocused();
 });
@@ -1080,6 +1202,7 @@ test('Low light: a release outside the popover still writes the setting and keep
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
   await lowLight(page).check();
+  await lowLightValue(page).click();
   const slider = strengthSlider(page);
   const box = (await slider.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -1111,7 +1234,8 @@ test('Low light: nothing is cut at 1024 × 700 and the popover is inside the win
       els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent),
     );
   expect(cut).toEqual([]);
-  // The options open under the row, inside the window.
+  // The popover opens inside the window.
+  await lowLightValue(page).click();
   const pop = (await lowLightOptions(page).boundingBox())!;
   const view = page.viewportSize()!;
   expect(pop.x).toBeGreaterThanOrEqual(0);
@@ -1119,7 +1243,7 @@ test('Low light: nothing is cut at 1024 × 700 and the popover is inside the win
   expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
   expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
   const inner = await lowLightOptions(page)
-    .locator('.tray-key, .tray-slider-num, .tray-static, .tray-note')
+    .locator('.range-head, .fix-pop-model, .fix-pop-note')
     .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
   expect(inner).toBe(0);
 });
@@ -1133,10 +1257,10 @@ test('Low light: a device with too little memory has the row disabled with its r
   await expect(lowLight(page)).toBeDisabled();
   await expect(lowLight(page).locator('../..')).toHaveAttribute(
     'title',
-    'Not available on this device: Low light needs about 7.8 GB of graphics memory.',
+    'Not available on this device: Low light needs 6 GB of graphics memory.',
   );
   await page.getByRole('button', { name: 'About Low light' }).hover();
-  await expect(page.getByRole('tooltip')).toContainText('needs about 7.8 GB of graphics memory');
+  await expect(page.getByRole('tooltip')).toContainText('needs 6 GB of graphics memory');
 });
 
 test('Low light: a video has no row', async ({ page }) => {
@@ -1176,8 +1300,13 @@ test('Reflections: ticking fills the plan and the cost and moves no other row', 
   await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Reflections/);
   await expect(page.locator('.status-actions button.primary.start')).toContainText('10.2 GB');
   await expect(page.getByRole('button', { name: 'Download 10.2 GB, then upscale' })).toBeVisible();
-  // Ticking opens the row's options under it; closed again, every row is back in its place.
+  // Ticking does not auto-open; opening and closing the popover moves no row.
+  await expect(page.getByRole('group', { name: 'Reflections options' })).toHaveCount(0);
   await reflectionsValue(page).click();
+  await expect(page.getByRole('group', { name: 'Reflections options' })).toBeVisible();
+  const whileOpen = await tops();
+  whileOpen.forEach((y, i) => expect(Math.abs(y - before.rows[i])).toBeLessThanOrEqual(0.5));
+  await page.keyboard.press('Escape');
   await expect(page.getByRole('group', { name: 'Reflections options' })).toHaveCount(0);
   const after = await tops();
   expect(after).toHaveLength(before.rows.length);
@@ -1185,18 +1314,18 @@ test('Reflections: ticking fills the plan and the cost and moves no other row', 
   expect(Math.abs((await top(result)) - before.result)).toBeLessThanOrEqual(0.5);
 });
 
-test('Reflections: the arrow keys choose a size and the cost follows', async ({
-  page,
-  browserName,
-}) => {
+test('Reflections: the arrow keys choose a size and the cost follows', async ({ page }) => {
   await openApp(page, asPhoto(glass));
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
-  // Ticking opens the options; Tab goes from the value to the first size.
+  // Enter on the value opens the popover and focuses the checked size (Medium).
   await reflections(page).check();
   await reflectionsValue(page).focus();
-  await page.keyboard.press(tabKey(browserName));
-  await expect(size(page, 'Small')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(size(page, 'Medium')).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(size(page, 'Small')).toBeChecked();
+  await expect(page.locator('.status-actions button.primary.start')).toContainText('7.9 GB');
   await page.keyboard.press('ArrowRight');
   await expect(size(page, 'Medium')).toBeChecked();
   await expect(page.locator('.status-actions button.primary.start')).toContainText('10.2 GB');
@@ -1213,9 +1342,8 @@ test('Reflections: the arrow keys choose a size and the cost follows', async ({
   expect(saved.settings.step_stages).toEqual([{ step: 'dereflect', model_id: 'windowseat_q2' }]);
   // Choosing by key starts no download.
   expect(await hostCalls(page, 'download_model')).toHaveLength(0);
-  // Enter on the value closes the options and keeps the focus there.
-  await reflectionsValue(page).focus();
-  await page.keyboard.press('Enter');
+  // Escape closes the popover and returns focus to the value button.
+  await page.keyboard.press('Escape');
   await expect(page.getByRole('group', { name: 'Reflections options' })).toHaveCount(0);
   await expect(reflectionsValue(page)).toBeFocused();
 });
@@ -1225,6 +1353,7 @@ test('Reflections: a size that does not fit is passed over', async ({ page }) =>
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
   await reflections(page).check();
+  await reflectionsValue(page).click();
   await expect(size(page, 'Medium')).toBeChecked();
   await expect(size(page, 'Large')).toBeDisabled();
   await expect(size(page, 'Large')).toHaveAttribute('title', 'Needs 16 GB of GPU memory.');
@@ -1235,7 +1364,7 @@ test('Reflections: a size that does not fit is passed over', async ({ page }) =>
   await expect(size(page, 'Medium')).toBeChecked();
 });
 
-test('Reflections: a popover opened near the foot of the panel scrolls until it clears the footer', async ({
+test('Reflections: a popover opened near the foot of the panel clears the viewport edge and stays clickable', async ({
   page,
 }) => {
   await openApp(page, asPhoto(glassMid));
@@ -1244,29 +1373,20 @@ test('Reflections: a popover opened near the foot of the panel scrolls until it 
   await reflections(page).check();
   // The download state: the footer carries the cost line, which makes it taller.
   await expect(page.locator('.status-actions button.primary.start')).toContainText('10.2 GB');
-  // Ticking opens the options under the row.
-  const link = page
-    .getByRole('group', { name: 'Reflections options' })
-    .getByRole('button', { name: 'See on photo' });
+  await reflectionsValue(page).click();
+  const popEl = page.getByRole('group', { name: 'Reflections options' });
+  const link = popEl.getByRole('button', { name: 'See it on this photo' });
   await expect(link).toBeVisible();
-  await expect
-    .poll(async () => {
-      const foot = (await page.locator('.panel-foot').boundingBox())!;
-      const box = (await link.boundingBox())!;
-      return box.y + box.height <= foot.y;
-    })
-    .toBe(true);
+  const view = page.viewportSize()!;
+  const pop = (await popEl.boundingBox())!;
+  expect(pop.y).toBeGreaterThanOrEqual(0);
+  expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
   const box = (await link.boundingBox())!;
   const onTop = await page.evaluate(
     ([x, y]) => document.elementFromPoint(x, y)?.textContent?.trim(),
     [box.x + box.width / 2, box.y + box.height / 2],
   );
-  expect(onTop).toBe('See on photo');
-  // The whole of the options is in the scroll area, not only its last line.
-  const pop = (await page.getByRole('group', { name: 'Reflections options' }).boundingBox())!;
-  const scroll = (await page.locator('.inspector-scroll').boundingBox())!;
-  expect(pop.y).toBeGreaterThanOrEqual(scroll.y);
-  expect(pop.y + pop.height).toBeLessThanOrEqual(scroll.y + scroll.height);
+  expect(onTop).toBe('See it on this photo');
 });
 
 for (const scale of [100, 125]) {
@@ -1282,12 +1402,12 @@ for (const scale of [100, 125]) {
     );
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    // Ticking opens the options under the row: the list is the Model select in them.
     await fix(page, 'Noise').check();
+    await value(page, 'Noise').click();
     const pop = page.getByRole('group', { name: 'Noise options' });
-    const menu = pop.getByRole('combobox', { name: 'Model for Noise' });
+    const menu = pop.getByRole('menu', { name: 'Model for Noise' });
     await expect(menu).toBeVisible();
-    await expect(menu.locator('option')).toHaveCount(3);
+    await expect(menu.getByRole('menuitemradio')).toHaveCount(4);
     const view = page.viewportSize()!;
     const box = (await pop.boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(0);
@@ -1299,7 +1419,7 @@ for (const scale of [100, 125]) {
     expect(inner.x).toBeGreaterThanOrEqual(box.x);
     expect(inner.x + inner.width).toBeLessThanOrEqual(box.x + box.width + 0.5);
     const cut = await pop
-      .locator('.tray-key, .seg-inline button')
+      .locator('.seg-inline button')
       .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
     expect(cut).toBe(0);
     // The foot is reachable: the library link is inside the options and the window.
@@ -1312,7 +1432,7 @@ for (const scale of [100, 125]) {
 }
 
 for (const scale of [100, 125] as const) {
-  test(`Blur and Noise tray model names fit without clipping at interface_scale ${scale}`, async ({
+  test(`Blur and Noise popover model names fit without clipping at interface_scale ${scale}`, async ({
     page,
   }) => {
     await openApp(
@@ -1327,34 +1447,15 @@ for (const scale of [100, 125] as const) {
 
     for (const step of ['Blur', 'Noise'] as const) {
       await fix(page, step).check();
-      const tray = page.getByRole('group', { name: `${step} options` });
-      const select = tray.getByRole('combobox', { name: `Model for ${step}` });
-      await expect(select).toBeVisible();
-      const metrics = await select.evaluate((el) => {
-        const box = el as HTMLSelectElement;
-        const style = getComputedStyle(box);
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d')!;
-        ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-        const label = box.selectedOptions[0]?.textContent?.trim() ?? '';
-        const textWidth = ctx.measureText(label).width;
-        const availableWidth =
-          box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-        return {
-          label,
-          scrollWidth: box.scrollWidth,
-          clientWidth: box.clientWidth,
-          textWidth,
-          availableWidth,
-        };
-      });
-      expect(metrics.label.length).toBeGreaterThan(0);
-      expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth);
-      expect(metrics.textWidth).toBeLessThanOrEqual(metrics.availableWidth);
-      const cutStatic = await tray
-        .locator('.tray-key, .tray-static')
+      await value(page, step).click();
+      const pop = page.getByRole('group', { name: `${step} options` });
+      const menu = pop.getByRole('menu', { name: `Model for ${step}` });
+      await expect(menu).toBeVisible();
+      const cutNames = await menu
+        .locator('.picker-name')
         .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
-      expect(cutStatic).toBe(0);
+      expect(cutNames).toBe(0);
+      await page.keyboard.press('Escape');
     }
   });
 }
@@ -1364,6 +1465,7 @@ test('All 3 models… opens the library on Noise', async ({ page }) => {
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
   await fix(page, 'Noise').check();
+  await value(page, 'Noise').click();
   await page
     .getByRole('group', { name: 'Noise options' })
     .getByRole('button', { name: 'All 3 models…' })
@@ -1384,9 +1486,10 @@ for (const scale of [100, 125]) {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await reflections(page).check();
+    await reflectionsValue(page).click();
     await size(page, 'Large').click();
     await expect(reflectionsValue(page)).toHaveText('Large · 13.5 GB');
-    await reflectionsValue(page).click();
+    await page.keyboard.press('Escape');
     const row = reflections(page).locator('../..');
     // The value may end in an ellipsis at a larger interface; its title and the cost line hold it.
     const cut = await row
@@ -1412,7 +1515,7 @@ for (const scale of [100, 125]) {
       expect(box.x + box.width).toBeLessThanOrEqual(pop.x + pop.width);
     }
     const inner = await options
-      .locator('.tray-key, .tray-note')
+      .locator('.fix-pop-model, .fix-pop-note')
       .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
     expect(inner).toBe(0);
   });
@@ -1461,7 +1564,9 @@ test('Finish is the last row of the Result block for a photo and a video', async
     await expect(group.getByRole('checkbox')).toHaveCount(2);
     for (const name of ['Dehalo', 'Natural sharpen'])
       await expect(group.getByRole('checkbox', { name, exact: true })).not.toBeChecked();
-    await expect(page.getByRole('button', { name: /^More/ })).toHaveCount(0);
+    await expect(page.locator('.enhance-pane').getByRole('button', { name: /^More/ })).toHaveCount(
+      0,
+    );
     const cleanUp = page.getByRole('group', { name: /^Clean up/ });
     expect((await group.boundingBox())!.y).toBeGreaterThan((await cleanUp.boundingBox())!.y);
     const sizeBox = (await page.getByRole('radiogroup', { name: 'Size' }).boundingBox())!;
@@ -1501,8 +1606,9 @@ for (const scale of [100, 125]) {
     expect(tip.x + tip.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
     // The head fits on one line.
     expect((await head.boundingBox())!.height).toBeLessThan(40 * (scale / 100));
-    // Ticking opens the row's options under it.
+    // Clicking the value opens the row's popover inside the window.
     await finishRow(page, 'Dehalo').getByRole('checkbox').check();
+    await finishRow(page, 'Dehalo').locator('.fix-value').click();
     const options = page.getByRole('group', { name: 'Dehalo options' });
     const pop = (await options.boundingBox())!;
     const view = page.viewportSize()!;
@@ -1514,9 +1620,8 @@ for (const scale of [100, 125]) {
       .locator('.seg-inline button')
       .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
     expect(cut).toBe(0);
-    // Enter on the value closes them and keeps the focus there.
-    await finishRow(page, 'Dehalo').locator('.fix-value').focus();
-    await page.keyboard.press('Enter');
+    // Escape closes the popover and returns focus to the value button.
+    await page.keyboard.press('Escape');
     await expect(options).toHaveCount(0);
     await expect(finishRow(page, 'Dehalo').locator('.fix-value')).toBeFocused();
   });
@@ -1532,7 +1637,11 @@ test('Film grain joins the preview plan and saves its slider only on release', a
   // Trying another upscaler opens the unified comparison pill with grain in the preview request.
   await page
     .getByRole('region', { name: 'Upscale' })
-    .getByRole('button', { name: 'Choose others…' })
+    .getByRole('button', { name: /^Upscale model,/ })
+    .click();
+  await page
+    .getByRole('group', { name: 'Upscale model options' })
+    .getByRole('button', { name: /^All \d+ models…$/ })
     .click();
   const library = page.getByRole('dialog', { name: 'Model library' });
   await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
@@ -1561,7 +1670,7 @@ test('Film grain joins the preview plan and saves its slider only on release', a
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await expect(
-    page.getByRole('group', { name: 'Film grain options' }).locator('.tray-slider-num').first(),
+    page.getByRole('group', { name: 'Film grain options' }).locator('.range-head b').first(),
   ).toHaveText('70%');
   await expect(finishRow(page, 'Film grain').locator('.fix-value')).toHaveText('70% · 1 px');
   // Nothing is saved while it moves.
@@ -1585,7 +1694,7 @@ test('the plan line names Text right after the upscale', async ({ page }) => {
   await page.getByRole('button', { name: 'Not now' }).click();
   await finishRow(page, 'Natural sharpen').getByRole('checkbox').check();
   await finishRow(page, 'Text').getByRole('checkbox').check();
-  await expect(finishRow(page, 'Text').locator('.fix-tag')).toHaveText('Labs');
+  await expect(finishRow(page, 'Text').locator('.fix-tag')).toHaveCount(0);
   await expect(finishRow(page, 'Text').locator('.fix-value')).toHaveText('Check…');
   await expect(page.locator('.foot-plan')).toHaveAttribute(
     'title',
@@ -1699,9 +1808,233 @@ test('panel chrome text is not selectable while messages and text fields stay se
   expect(warnSelect).not.toBe('none');
 
   // Edit prompt textarea stays selectable.
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByRole('radio', { name: 'Edit', exact: true }).click();
   const prompt = page.locator('textarea');
   await expect(prompt).toBeVisible();
   const promptSelect = await prompt.evaluate((el) => getComputedStyle(el).userSelect);
   expect(promptSelect).not.toBe('none');
+});
+
+test('a stand-in is listed and cannot be chosen', async ({ page }) => {
+  await openApp(page, {
+    ...lettered,
+    settings: { ...lettered.settings, step_stages: [{ step: 'text' }] },
+  });
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.locator('.fix-value[data-paints="text"]').click();
+  const bar = page.getByRole('toolbar', { name: 'Text' });
+  await bar.getByRole('button', { name: /2 lines/ }).click();
+
+  const popover = page.getByRole('group', { name: 'Find text' });
+  const menu = popover.getByRole('menu', { name: 'Redraw' });
+  await expect(menu).toBeVisible();
+  const options = menu.getByRole('menuitemradio');
+  await expect(options).toHaveCount(2);
+  await expect(options.nth(0)).toHaveText(/Standard/);
+  await expect(options.nth(0)).toHaveAttribute('aria-checked', 'true');
+  await expect(options.nth(1)).toHaveText(/LocalSR Text v3 · soon/);
+  await expect(options.nth(1)).toBeDisabled();
+  await expect(options.nth(1)).toHaveAttribute('title', 'Coming in an update.');
+
+  const savesBefore = (await hostCalls(page, 'save_settings')).length;
+  // Pointer cannot choose the stand-in.
+  await options.nth(1).click({ force: true });
+  await expect(options.nth(0)).toHaveAttribute('aria-checked', 'true');
+  await expect(options.nth(1)).toHaveAttribute('aria-checked', 'false');
+
+  // Keyboard navigation skips the disabled stand-in and never selects it.
+  await options.nth(0).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(options.nth(0)).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(options.nth(0)).toBeFocused();
+  expect((await hostCalls(page, 'save_settings')).length).toBe(savesBefore);
+});
+
+test('opening a fix or finish popover shifts no panel row and stays inside 880×640', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 880, height: 640 });
+  await openApp(page, asPhoto(strength));
+  await showPane(page, 'enhance');
+  const notNow = page.getByRole('button', { name: 'Not now' });
+  if (await notNow.isVisible()) await notNow.click();
+
+  const rows = page.locator('.fix-row');
+  const contentTop = (element: Locator) =>
+    element.evaluate((el) => {
+      const scroll = el.closest('.inspector-scroll')!;
+      return el.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop;
+    });
+  const tops = async () => Promise.all((await rows.all()).map(contentTop));
+
+  await fix(page, 'Noise').check();
+  await fix(page, 'Blur').check();
+  await finishRow(page, 'Dehalo').getByRole('checkbox').check();
+  const noiseTrigger = value(page, 'Noise');
+  const dehaloTrigger = finishRow(page, 'Dehalo').locator('.fix-value');
+  // Close any open surface first so we measure the closed baseline.
+  if ((await noiseTrigger.getAttribute('aria-expanded')) === 'true') await noiseTrigger.click();
+  if ((await dehaloTrigger.getAttribute('aria-expanded')) === 'true') await dehaloTrigger.click();
+  const baseline = await tops();
+
+  // Opening Noise options must use a Popover, move no row, and stay within 880×640.
+  await noiseTrigger.click();
+  const noisePop = page.getByRole('group', { name: 'Noise options' });
+  await expect(noisePop).toBeVisible();
+  await expect(page.locator('.inline-tray')).toHaveCount(0);
+  const afterNoise = await tops();
+  afterNoise.forEach((y, i) => expect(Math.abs(y - baseline[i])).toBeLessThanOrEqual(0.5));
+  const noiseBox = (await noisePop.boundingBox())!;
+  expect(noiseBox.x).toBeGreaterThanOrEqual(0);
+  expect(noiseBox.y).toBeGreaterThanOrEqual(0);
+  expect(noiseBox.x + noiseBox.width).toBeLessThanOrEqual(880);
+  expect(noiseBox.y + noiseBox.height).toBeLessThanOrEqual(640);
+
+  // Close Noise popover before opening Dehalo (floating popover sits over lower rows at 880×640).
+  await page.keyboard.press('Escape');
+  await expect(noisePop).toHaveCount(0);
+
+  // Opening Dehalo options (FinishList) must also move no row and stay within 880×640.
+  await dehaloTrigger.click();
+  const dehaloPop = page.getByRole('group', { name: 'Dehalo options' });
+  await expect(dehaloPop).toBeVisible();
+  const afterDehalo = await tops();
+  afterDehalo.forEach((y, i) => expect(Math.abs(y - baseline[i])).toBeLessThanOrEqual(0.5));
+  const dehaloBox = (await dehaloPop.boundingBox())!;
+  expect(dehaloBox.x).toBeGreaterThanOrEqual(0);
+  expect(dehaloBox.y).toBeGreaterThanOrEqual(0);
+  expect(dehaloBox.x + dehaloBox.width).toBeLessThanOrEqual(880);
+  expect(dehaloBox.y + dehaloBox.height).toBeLessThanOrEqual(640);
+});
+
+test('astro: content, stretch and the blur amount', async ({ page }) => {
+  await openApp(page, {
+    photos: 0,
+    fits: { name: 'M31.fits', bits: 32, linear: true, mono: true },
+    worker: 'ready',
+    features: ['image_multi_fix', 'fix_strength', 'image_fits', 'diagnosis'],
+    extraModels: [
+      {
+        model_id: 'localsr_astro_deconv_x1',
+        name: 'AstroDeconv',
+        display_name: 'AstroDeconv',
+        native_scale: 1,
+        purposes: ['deblur'],
+        fixes: ['blur'],
+        content: ['astro'],
+        parameters: ['amount'],
+        preset_eligible: false,
+        commercial_use_allowed: true,
+        availability: 'available',
+        installed: true,
+        size_bytes: 24_000_000,
+      },
+      {
+        model_id: 'localsr_astro_denoise_x1',
+        name: 'AstroDenoise',
+        display_name: 'AstroDenoise',
+        native_scale: 1,
+        purposes: ['denoise'],
+        fixes: ['noise'],
+        content: ['astro'],
+        preset_eligible: false,
+        commercial_use_allowed: true,
+        availability: 'available',
+        installed: true,
+        size_bytes: 22_000_000,
+      },
+    ],
+    suggestions: {},
+    settings: {
+      task: 'upscale',
+      output_scale: 4,
+      auto_detect_content: true,
+      suggestions: true,
+      fits_stretch: 'auto',
+    },
+  });
+  await showPane(page, 'enhance');
+  const notNow = page.getByRole('button', { name: 'Not now' });
+  if (await notNow.isVisible()) await notNow.click();
+
+  // Photo facts line shows FITS, bit depth, and mono (dimensions live in the viewer header).
+  await expect(page.locator('.pane-heading-facts')).toHaveText('FITS · 32-bit · mono');
+
+  // Content auto-detects Astro (Auto) and Size starts at Same.
+  await expect(contentButton(page)).toHaveAccessibleName('Content, Astro (Auto)');
+  await expect(contentButton(page)).toHaveText('Astro (Auto)');
+  await expect(page.getByRole('radio', { name: 'Same size' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+
+  // Stretch row shows for linear FITS and writes fits_stretch.
+  const stretch = page.getByRole('radiogroup', { name: 'Stretch' });
+  await expect(stretch).toBeVisible();
+  await expect(stretch.getByRole('radio', { name: 'Automatic' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await stretch.getByRole('radio', { name: 'None' }).click();
+  await expect(stretch.getByRole('radio', { name: 'None' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await expect
+    .poll(
+      async () =>
+        (
+          (await hostCalls(page, 'save_settings')).at(-1)?.args as {
+            settings?: { fits_stretch?: string };
+          }
+        )?.settings?.fits_stretch,
+    )
+    .toBe('none');
+
+  // Ticking Blur picks AstroDeconv with Amount slider (default 50%) and Astro copy.
+  await expect(page.locator('.fix-row[data-step="blur"]')).toHaveAttribute(
+    'title',
+    'Sharpens stars and fine detail blurred by the air and by tracking.',
+  );
+  await expect(page.locator('.fix-row[data-step="noise"]')).toHaveAttribute(
+    'title',
+    'Removes the grain of a stacked picture and keeps faint stars.',
+  );
+  await fix(page, 'Blur').check();
+  const blurValue = value(page, 'Blur');
+  await expect(blurValue).toHaveText('AstroDeconv · 50%');
+  await blurValue.click();
+  const blurPop = page.getByRole('group', { name: 'Blur options' });
+  const amountSlider = blurPop.getByRole('slider', { name: 'Amount' });
+  await expect(amountSlider).toHaveValue('50');
+  await amountSlider.evaluate((input: HTMLInputElement) => {
+    input.value = '75';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect(blurValue).toHaveText('AstroDeconv · 75%');
+  await expect
+    .poll(async () => {
+      const saved = (await hostCalls(page, 'save_settings')).at(-1)?.args as {
+        settings?: { fix_stages?: { fix: string; params?: { amount?: number } }[] };
+      };
+      return saved?.settings?.fix_stages?.find((s) => s.fix === 'blur')?.params?.amount;
+    })
+    .toBe(0.75);
+  await page.keyboard.press('Escape');
+
+  // Output sheet lists FITS enabled for a FITS photo.
+  await page.locator('.foot-output').click();
+  const fitsOpt = page.locator('#format option[value="fits"]');
+  await expect(fitsOpt).toHaveText('FITS');
+  await expect(fitsOpt).toBeEnabled();
+  await page.keyboard.press('Escape');
+
+  // Suggest is not offered for Astro content.
+  await page.getByRole('button', { name: 'Suggest' }).click();
+  await expect(page.locator('.recipe-draft')).toContainText(
+    'Not offered: astro photos are not checked',
+  );
 });

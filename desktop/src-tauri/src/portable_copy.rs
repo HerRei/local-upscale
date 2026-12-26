@@ -213,7 +213,7 @@ fn writable(data: &Path) -> Result<(), String> {
 
 /// The variables that point the engine's caches into a writable data folder: LocalSR's
 /// own, which the engine reads (`output_writer.py`, `coreml_runtime.py`, `gpu_guard.py`,
-/// `speed_table.py`), and the GPU libraries' caches the engine would otherwise keep in the
+/// `speed_table.py`, `media_features.py`, `benchmark_v4.py`), and the GPU libraries' caches the engine would otherwise keep in the
 /// account's folders (Triton, MIOpen, CUDA). A library variable the user has set is left
 /// as it is (`is_set`). The model folder is always passed (`LOCALSR_MODEL_DIR`, worker.rs).
 pub(crate) fn engine_environment(
@@ -230,6 +230,8 @@ pub(crate) fn engine_environment(
         ("LOCALSR_COREML_CACHE", own.join("coreml")),
         ("LOCALSR_ONNX_GATE_CACHE", own.join("gpu-checks")),
         ("LOCALSR_SPEED_TABLE", own.join("speeds.json")),
+        ("LOCALSR_PROBE_CACHE", own.join("media-runtime.json")),
+        ("LOCALSR_BENCHMARK_CACHE", own.join("benchmark").join("v4")),
     ];
     for (name, folder) in [
         ("TRITON_CACHE_DIR", cache.join("triton")),
@@ -392,7 +394,9 @@ impl OutputFallback {
         default_output: &Path,
     ) -> Option<Self> {
         copy?;
-        if !output_folder_missing(&settings.output_directory) {
+        if settings.output_location.unwrap_or_default() != crate::types::OutputLocation::Folder
+            || !output_folder_missing(&settings.output_directory)
+        {
             return None;
         }
         let session = default_output.to_string_lossy().into_owned();
@@ -531,7 +535,7 @@ pub(crate) fn stop_at_start() -> Option<i32> {
                 ))
                 .show();
             if answer == rfd::MessageDialogResult::Custom(SHOW_FOLDER.into()) {
-                if let Err(error) = open::that_detached(folder) {
+                if let Err(error) = crate::host_open::that_detached(folder) {
                     eprintln!("LocalSR could not show {}: {error}", folder.display());
                 }
             }
@@ -1091,6 +1095,14 @@ mod tests {
         assert_eq!(
             get("LOCALSR_SPEED_TABLE"),
             Some(cache.join("LocalSR").join("speeds.json"))
+        );
+        assert_eq!(
+            get("LOCALSR_PROBE_CACHE"),
+            Some(cache.join("LocalSR").join("media-runtime.json"))
+        );
+        assert_eq!(
+            get("LOCALSR_BENCHMARK_CACHE"),
+            Some(cache.join("LocalSR").join("benchmark").join("v4"))
         );
         assert_eq!(get("TRITON_CACHE_DIR"), Some(cache.join("triton")));
         assert_eq!(get("CUDA_CACHE_PATH"), None);

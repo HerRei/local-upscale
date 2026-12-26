@@ -1,5 +1,6 @@
 <script lang="ts">
   import { createEventDispatcher } from 'svelte';
+  import { t, type MessageKey } from './lib/i18n';
   import type { UiSettings } from './lib/types';
 
   type Appearance = UiSettings['appearance'];
@@ -10,11 +11,12 @@
 
   const dispatch = createEventDispatcher<{ choose: Appearance }>();
 
-  const APPEARANCES: { id: Appearance; label: string }[] = [
-    { id: 'dark', label: 'Dark' },
-    { id: 'light', label: 'Light' },
-    { id: 'system', label: 'Match system' },
-    { id: 'christmas', label: 'Christmas' },
+  const APPEARANCES: { id: Appearance; key: MessageKey }[] = [
+    { id: 'dark', key: 'settings.appearance.theme.dark' },
+    { id: 'black', key: 'settings.appearance.theme.black' },
+    { id: 'light', key: 'settings.appearance.theme.light' },
+    { id: 'system', key: 'settings.appearance.theme.system' },
+    { id: 'christmas', key: 'settings.appearance.theme.christmas' },
   ];
 
   let tileButtons: HTMLButtonElement[] = [];
@@ -49,6 +51,7 @@
       class:active={appearance === option.id}
       role="radio"
       aria-checked={appearance === option.id}
+      tabindex={appearance === option.id ? 0 : -1}
       bind:this={tileButtons[index]}
       on:click={() => choose(option.id)}
       on:keydown={onThemeKeydown}
@@ -58,6 +61,7 @@
           <div
             class="setup-mock-half left"
             data-theme="dark"
+            data-polarity="dark"
             data-palette={colourBlind ? 'colour-blind' : 'default'}
           >
             <div class="setup-mock-bar"><span></span><span></span><span></span></div>
@@ -69,6 +73,7 @@
           <div
             class="setup-mock-half right"
             data-theme="light"
+            data-polarity="light"
             data-palette={colourBlind ? 'colour-blind' : 'default'}
           >
             <div class="setup-mock-bar"></div>
@@ -86,6 +91,7 @@
           class:setup-mock-christmas={option.id === 'christmas'}
           aria-hidden="true"
           data-theme={option.id}
+          data-polarity={option.id === 'light' ? 'light' : 'dark'}
           data-palette={colourBlind ? 'colour-blind' : 'default'}
         >
           <div class="setup-mock-bar"><span></span><span></span><span></span></div>
@@ -102,7 +108,7 @@
       {/if}
       <span class="setup-theme-label">
         <span class="setup-theme-dot" aria-hidden="true"></span>
-        <span>{option.label}</span>
+        <span>{$t(option.key)}</span>
       </span>
     </button>
   {/each}

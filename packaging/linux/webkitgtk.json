@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "summary": "The WebKitGTK the Linux AppImages bundle. Ubuntu 22.04's own 2.50.4 gets no more security updates, so scripts/build_webkitgtk.sh builds this upstream release on Ubuntu 22.04 (glibc 2.35) with these CMake options, and the AppImage jobs install it over 22.04's copy before bundling. The SHA-256 is upstream's, from webkitgtk-<version>.tar.xz.sums at webkitgtk.org/releases. The CI cache of the build is keyed on this file and the patches, so a change to either rebuilds it (about two hours); bump 'recipe' when a change to the build script itself must rebuild it.",
+  "version": "2.54.5",
+  "url": "https://webkitgtk.org/releases/webkitgtk-2.54.5.tar.xz",
+  "sha256": "006a84c92c71a7f168d4dce7db8b3cbe7bd92fe6cb5c87565cdbfd56aedbd7b1",
+  "patches": [
+    "packaging/linux/webkitgtk-gcc12-angle.patch",
+    "packaging/linux/webkitgtk-skia-colrv1-freetype-abi.patch"
+  ],
+  "compiler": "gcc-12",
+  "recipe": 1,
+  "cmake_args": [
+    "-G",
+    "Ninja",
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DPORT=GTK",
+    "-DUSE_GTK4=OFF",
+    "-DCMAKE_INSTALL_PREFIX=/usr",
+    "-DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu",
+    "-DCMAKE_INSTALL_LIBEXECDIR=lib/x86_64-linux-gnu",
+    "-DCMAKE_INSTALL_SYSCONFDIR=/etc",
+    "-DENABLE_MINIBROWSER=OFF",
+    "-DENABLE_DOCUMENTATION=OFF",
+    "-DENABLE_INTROSPECTION=OFF",
+    "-DENABLE_WEBDRIVER=OFF",
+    "-DUSE_FLITE=OFF",
+    "-DENABLE_SPEECH_SYNTHESIS=OFF",
+    "-DUSE_JPEGXL=OFF",
+    "-DUSE_AVIF=OFF",
+    "-DUSE_LIBBACKTRACE=OFF"
+  ],
+  "licence": "LGPL-2.1-or-later AND LGPL-2.0-or-later AND BSD-2-Clause AND BSD-3-Clause",
+  "checked": "2026-12-22"
+}

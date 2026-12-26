@@ -46,7 +46,10 @@ it('keeps the welcome short: privacy and downloads, no tour of the window', () =
 
 it('says where the launch check and the count can be turned off without a button for it', () => {
   render(WelcomeNotice, { anonymousUpdateCount: true, checkAtLaunch: true });
-  expect(screen.getByText(/You can turn either off in the .* menu/)).toBeTruthy();
+  expect(
+    screen.getByText(/You can turn either off in Settings → Privacy & updates\./),
+  ).toBeTruthy();
+  expect(screen.queryByText(/off in the .* menu/)).toBeNull();
   expect(screen.queryByRole('button', { name: /turn off/i })).toBeNull();
 });
 
@@ -80,4 +83,56 @@ it('does not mention the count where no update feed is configured', () => {
   updateState.set({ ...emptyUpdateStatus, configured: true, managed_by_store: true });
   render(WelcomeNotice, { anonymousUpdateCount: true });
   expect(screen.queryByText(/anonymous count/)).toBeNull();
+});
+
+it('no welcome while setup is pending or just finished', async () => {
+  const view = render(WelcomeNotice, {
+    anonymousUpdateCount: false,
+    checkAtLaunch: true,
+    setupPending: true,
+  });
+  expect(screen.queryByRole('region', { name: 'Welcome to LocalSR' })).toBeNull();
+
+  await view.rerender({
+    anonymousUpdateCount: false,
+    checkAtLaunch: true,
+    setupPending: false,
+    setupFinishedInSession: true,
+  });
+  expect(screen.queryByRole('region', { name: 'Welcome to LocalSR' })).toBeNull();
+  view.unmount();
+
+  render(WelcomeNotice, {
+    anonymousUpdateCount: false,
+    checkAtLaunch: true,
+    setupPending: false,
+    setupFinishedInSession: true,
+  });
+  expect(screen.queryByRole('region', { name: 'Welcome to LocalSR' })).toBeNull();
+});
+
+it('persists welcome seen during first-run setup so launch #2 shows no duplicate welcome card (C3-05)', async () => {
+  const view = render(WelcomeNotice, {
+    anonymousUpdateCount: false,
+    checkAtLaunch: true,
+    setupPending: true,
+  });
+  expect(screen.queryByRole('region', { name: 'Welcome to LocalSR' })).toBeNull();
+
+  await view.rerender({
+    anonymousUpdateCount: false,
+    checkAtLaunch: true,
+    setupPending: false,
+    setupFinishedInSession: true,
+  });
+  expect(screen.queryByRole('region', { name: 'Welcome to LocalSR' })).toBeNull();
+  view.unmount();
+
+  render(WelcomeNotice, {
+    anonymousUpdateCount: false,
+    checkAtLaunch: true,
+    setupPending: false,
+    setupFinishedInSession: false,
+  });
+  expect(screen.queryByRole('region', { name: 'Welcome to LocalSR' })).toBeNull();
 });

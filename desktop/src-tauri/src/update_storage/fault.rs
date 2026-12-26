@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mode {
@@ -20,6 +20,50 @@ struct Plan {
 
 thread_local! {
     static PLAN: RefCell<Plan> = RefCell::new(Plan::default());
+    static SKIP_OS_SYNC: Cell<bool> = const { Cell::new(false) };
+    #[cfg(unix)]
+    static IMMEDIATE_LOCK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Skip the kernel `fsync` syscall on the current thread while keeping file/directory opens,
+/// `note_sync` recording, and injected sync failures intact. Used inside exhaustive multi-hundred
+/// step fault-injection loops after the reference run has exercised real OS syncs.
+pub struct OsSyncGuard(bool);
+
+impl Drop for OsSyncGuard {
+    fn drop(&mut self) {
+        SKIP_OS_SYNC.with(|flag| flag.set(self.0));
+    }
+}
+
+pub fn skip_os_sync() -> OsSyncGuard {
+    OsSyncGuard(SKIP_OS_SYNC.with(|flag| flag.replace(true)))
+}
+
+pub fn os_sync_skipped() -> bool {
+    SKIP_OS_SYNC.with(Cell::get)
+}
+
+/// Try folder locks once (matching production) instead of retrying for 5 s while the current test
+/// intentionally holds the lock itself.
+#[cfg(unix)]
+pub struct LockCheckGuard(bool);
+
+#[cfg(unix)]
+impl Drop for LockCheckGuard {
+    fn drop(&mut self) {
+        IMMEDIATE_LOCK.with(|flag| flag.set(self.0));
+    }
+}
+
+#[cfg(unix)]
+pub fn immediate_lock_check() -> LockCheckGuard {
+    LockCheckGuard(IMMEDIATE_LOCK.with(|flag| flag.replace(true)))
+}
+
+#[cfg(unix)]
+pub fn is_immediate_lock_check() -> bool {
+    IMMEDIATE_LOCK.with(Cell::get)
 }
 
 /// Forget the previous run; with `at`, stop at the step with that position in the run

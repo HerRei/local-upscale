@@ -8,20 +8,27 @@
     { "$ref": "#/$defs/handshakeRequest" },
     { "$ref": "#/$defs/emptyRequest" },
     { "$ref": "#/$defs/pathRequest" },
+    { "$ref": "#/$defs/prepareRequest" },
     { "$ref": "#/$defs/regionRequest" },
     { "$ref": "#/$defs/diagnoseRequest" },
     { "$ref": "#/$defs/patchRequest" },
     { "$ref": "#/$defs/jobRequest" },
     { "$ref": "#/$defs/imageBatchRequest" },
     { "$ref": "#/$defs/editJobRequest" },
+    { "$ref": "#/$defs/editMemoryPreviewRequest" },
     { "$ref": "#/$defs/videoJobRequest" },
     { "$ref": "#/$defs/benchmarkRequest" },
     { "$ref": "#/$defs/cancelRequest" },
+    { "$ref": "#/$defs/clearDeviceCrashRequest" },
     { "$ref": "#/$defs/setLowPriorityRequest" },
     { "$ref": "#/$defs/modelSpeedsRequest" },
+    { "$ref": "#/$defs/photoPlanRequest" },
+    { "$ref": "#/$defs/speedProbeRequest" },
     { "$ref": "#/$defs/scanCheckRequest" },
     { "$ref": "#/$defs/dustFindRequest" },
     { "$ref": "#/$defs/textDetectRequest" },
+    { "$ref": "#/$defs/findStampsRequest" },
+    { "$ref": "#/$defs/sequenceProxyRequest" },
     { "$ref": "#/$defs/workerReady" },
     { "$ref": "#/$defs/engineInfo" },
     { "$ref": "#/$defs/workerResponse" }
@@ -44,6 +51,25 @@
         }}
       ]
     },
+    "editMemoryPreviewRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        { "properties": {
+          "type": { "const": "edit_memory_preview_request" },
+          "data": {
+            "type": "object",
+            "required": ["request_id", "device", "candidates"],
+            "properties": {
+              "request_id": { "type": "string", "minLength": 1 },
+              "device": { "type": "string", "minLength": 1 },
+              "runtime_path": { "type": ["string", "null"] },
+              "candidates": { "type": "array", "items": { "type": "object" } }
+            },
+            "additionalProperties": false
+          }
+        }}
+      ]
+    },
     "editJobRequest": {
       "allOf": [
         { "$ref": "#/$defs/envelope" },
@@ -59,7 +85,10 @@
               "model_id": { "type": "string", "minLength": 1 },
               "bundle_dir": { "type": "string" },
               "runtime_path": { "type": "string", "minLength": 1 },
-              "prompt": { "type": "string", "minLength": 1, "maxLength": 4000 },
+              "prompt": {
+                "type": "string", "maxLength": 4000,
+                "description": "The instruction. May be empty only with expand (the engine then uses its own)."
+              },
               "device": { "type": "string", "minLength": 1 },
               "max_dimension": { "enum": [512, 768, 1024] },
               "steps": { "type": "integer", "minimum": 1, "maximum": 60 },
@@ -89,6 +118,7 @@
               "edit_vram_limit_mb": { "type": "integer", "minimum": 0, "default": 0 },
               "edit_allow_any_size": { "type": "boolean", "default": false },
               "edit_allow_over_minimum": { "type": "boolean", "default": false },
+              "edit_exact_size": { "type": "boolean", "default": false },
               "speed": {
                 "enum": ["full", "lightning"], "default": "full",
                 "description": "lightning applies the model family's 4-step LoRA with its own steps and guidance; sent only to engines that list the edit_lightning feature."
@@ -100,6 +130,26 @@
               "mask_path": {
                 "type": ["string", "null"], "minLength": 1,
                 "description": "An 8-bit grey mask at the photo's size: edit a window around the painted part and keep unpainted pixels identical to the photo."
+              },
+              "expand": {
+                "type": ["object", "null"],
+                "properties": {
+                  "left": { "type": "integer", "minimum": 0 },
+                  "top": { "type": "integer", "minimum": 0 },
+                  "right": { "type": "integer", "minimum": 0 },
+                  "bottom": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["left", "top", "right", "bottom"],
+                "additionalProperties": false,
+                "description": "Generative Expand (Labs): pixels to add on each side of the photo, in its own pixels; sent only to engines that list the edit_expand feature. At most half of the photo per side; cannot be combined with mask_path or reference_paths."
+              },
+              "expand_lora_path": {
+                "type": "string", "minLength": 1,
+                "description": "The installed Expand add-on file, resolved by the host when it sends the job. Required with expand."
+              },
+              "expand_upscale_model_path": {
+                "type": "string", "minLength": 1,
+                "description": "Expand (Labs): the installed photo model (LocalSR Photo S) that enlarges the new area, resolved by the host when it sends the job. Only with expand; without it the new area is enlarged bicubically."
               },
               "reference_paths": {
                 "type": ["array", "null"],
@@ -155,6 +205,25 @@
         }
       ]
     },
+    "clearDeviceCrashRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "type": { "const": "clear_device_crash_request" },
+            "data": {
+              "type": "object",
+              "required": ["device_id"],
+              "properties": {
+                "device_id": { "type": "string", "minLength": 1 },
+                "family": { "type": ["string", "null"] }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
     "setLowPriorityRequest": {
       "allOf": [
         { "$ref": "#/$defs/envelope" },
@@ -166,6 +235,34 @@
               "required": ["low_priority"],
               "properties": {
                 "low_priority": { "type": "boolean" }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "prepareRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "type": { "const": "prepare_request" },
+            "data": {
+              "type": "object",
+              "required": ["model_path", "device", "precision", "tile_size", "halo", "neural_engine"],
+              "properties": {
+                "model_path": { "type": "string", "minLength": 1 },
+                "device": { "type": "string", "minLength": 1 },
+                "precision": { "enum": ["fp32", "fp16", "bf16", "auto"] },
+                "tile_size": { "type": "integer", "minimum": 32, "maximum": 2048 },
+                "halo": { "type": "integer", "minimum": 0, "maximum": 256 },
+                "neural_engine": { "type": "boolean" },
+                "approved_checkpoint_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+                "install_prepare": { "type": "boolean" },
+                "model_id": { "type": ["string", "null"] },
+                "model_kind": { "type": ["string", "null"] },
+                "bundle_dir": { "type": ["string", "null"] }
               },
               "additionalProperties": false
             }
@@ -187,6 +284,69 @@
                 "device": { "type": "string", "minLength": 1 },
                 "precision": { "enum": ["fp32", "fp16", "bf16", "auto"] },
                 "neural_engine": { "type": "boolean" }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "photoPlanRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "type": { "const": "photo_plan_request" },
+            "data": {
+              "type": "object",
+              "required": ["request_id", "device", "precision"],
+              "properties": {
+                "request_id": { "type": "integer", "minimum": 1 },
+                "device": { "type": "string", "minLength": 1 },
+                "precision": { "enum": ["fp32", "fp16", "bf16", "auto"] },
+                "output_width": { "type": "integer", "minimum": 1, "maximum": 65536 },
+                "output_height": { "type": "integer", "minimum": 1, "maximum": 65536 }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "speedProbeRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "type": { "const": "speed_probe_request" },
+            "data": {
+              "type": "object",
+              "required": ["job_id", "items"],
+              "description": "Times installed models (engine feature speed_probe_v1) and downloads nothing. Each item answers with one speed_probe_item, then speed_probe_done ends the request.",
+              "properties": {
+                "job_id": { "type": "string", "minLength": 1 },
+                "items": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "items": {
+                    "type": "object",
+                    "required": ["model_id", "kind", "device", "precision"],
+                    "properties": {
+                      "model_id": { "type": "string", "minLength": 1 },
+                      "path": { "type": "string", "minLength": 1 },
+                      "bundle": { "type": "string", "minLength": 1 },
+                      "kind": { "enum": ["tiled", "fixed", "kandinsky"] },
+                      "device": { "type": "string", "minLength": 1 },
+                      "precision": { "enum": ["fp32", "fp16", "bf16", "auto"] },
+                      "tile": { "type": "integer", "minimum": 64, "maximum": 1024 },
+                      "halo": { "type": "integer", "minimum": 0, "maximum": 128 },
+                      "neural_engine": { "type": "boolean" },
+                      "factor": { "enum": [1, 2, 4] }
+                    },
+                    "additionalProperties": false
+                  }
+                }
               },
               "additionalProperties": false
             }
@@ -255,6 +415,57 @@
         }
       ]
     },
+    "findStampsRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "type": { "const": "find_stamps_request" },
+            "data": {
+              "type": "object",
+              "required": ["request_id", "image_path", "kinds"],
+              "properties": {
+                "request_id": { "type": "integer", "minimum": 1 },
+                "image_path": { "type": "string", "minLength": 1 },
+                "kinds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 2,
+                  "items": { "enum": ["text", "date"] }
+                },
+                "sensitivity": { "type": "number", "minimum": 0, "maximum": 1 },
+                "media_id": { "type": ["string", "null"], "minLength": 1 }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "sequenceProxyRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "type": { "const": "sequence_proxy_request" },
+            "data": {
+              "type": "object",
+              "required": ["request_id", "media_path", "output_path"],
+              "properties": {
+                "request_id": { "type": "integer", "minimum": 1 },
+                "media_path": { "type": "string", "minLength": 1 },
+                "output_path": { "type": "string", "minLength": 1 },
+                "sequence_fps": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 1000 },
+                "max_dimension": { "type": "integer", "minimum": 64, "maximum": 2048 },
+                "external_ffmpeg": { "type": ["string", "null"] },
+                "media_id": { "type": ["string", "null"], "minLength": 1 }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
     "diagnoseRequest": {
       "allOf": [
         { "$ref": "#/$defs/envelope" },
@@ -298,7 +509,8 @@
               "width": { "type": "integer", "minimum": 1 },
               "height": { "type": "integer", "minimum": 1 },
               "target_width": { "type": "integer", "minimum": 1, "maximum": 2048 },
-              "target_height": { "type": "integer", "minimum": 1, "maximum": 2048 }
+              "target_height": { "type": "integer", "minimum": 1, "maximum": 2048 },
+              "fits_stretch": { "enum": ["auto", "none"], "default": "auto" }
             },
             "additionalProperties": false
           }
@@ -338,6 +550,7 @@
               },
               "output_scale": { "type": ["integer", "null"], "minimum": 1, "maximum": 8 },
               "output_bit_depth": { "enum": [8, 16], "default": 8 },
+              "fits_stretch": { "enum": ["auto", "none"], "default": "auto" },
               "device": { "type": "string", "minLength": 1 },
               "precision": { "enum": ["fp32", "fp16", "bf16", "auto"] },
               "tile_size": { "type": "integer", "minimum": 32, "maximum": 2048 },
@@ -376,6 +589,7 @@
                 "slot": { "enum": ["showing", "against", "slot1", "slot2", "slot3", "slot4"] },
                 "generation": { "type": "integer", "minimum": 0 },
                 "target_id": { "type": "string" },
+                "job_id": { "type": "string", "minLength": 1 },
                 "max_dimension": { "type": "integer", "minimum": 64, "maximum": 2048 },
                 "image_sequence": { "type": "boolean", "default": false },
                 "sequence_fps": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 1000 },
@@ -383,7 +597,8 @@
                   "type": ["object", "null"],
                   "additionalProperties": { "type": "integer", "minimum": 0 }
                 },
-                "external_ffmpeg": { "type": "string" }
+                "external_ffmpeg": { "type": "string" },
+                "fits_stretch": { "enum": ["auto", "none"], "default": "auto" }
               },
               "minProperties": 1,
               "additionalProperties": false
@@ -452,7 +667,13 @@
         "preview_enabled": { "type": "boolean" },
         "preview_max_fps": { "type": "number", "exclusiveMinimum": 0, "maximum": 5 },
         "preview_max_dimension": { "type": "integer", "minimum": 64, "maximum": 1600 },
-        "neural_engine": { "type": "boolean" }
+        "neural_engine": { "type": "boolean" },
+        "automatic_device": { "type": "boolean", "default": false },
+        "speed_mode": {
+          "enum": ["faster", "balanced", "finest"],
+          "default": "balanced",
+          "description": "What Auto picks for models that run in tiles: Faster also takes FP16 where the committed FP16 gate measured finite output at 45 dB or more and a 1.15x speedup; Finest keeps FP32 and leaves the Neural Engine out. Balanced (also when left out) is the behaviour without it. Sent only to engines that list the speed_modes feature."
+        }
       }
     },
     "pipelineStage": {
@@ -494,10 +715,16 @@
                   "properties": {
                     "image_path": { "type": "string", "minLength": 1 },
                     "output_path": { "type": "string", "minLength": 1 },
-                    "output_format": { "enum": ["png", "jpg", "tif", "webp", "heic", "dng"] },
+                    "output_format": { "enum": ["png", "jpg", "tif", "webp", "heic", "dng", "fits"] },
                     "output_bit_depth": { "enum": [8, 16], "default": 8 },
+                    "photo_bit_depth": { "type": ["string", "null"], "enum": ["auto", "8", "16"], "default": "auto" },
+                    "fits_stretch": { "enum": ["auto", "none"], "default": "auto" },
                     "jpeg_quality": { "type": "integer", "minimum": 1, "maximum": 100 },
                     "preserve_metadata": { "type": "boolean" },
+                    "composite_tag": {
+                      "type": "boolean", "default": false,
+                      "description": "Write the XMP marker 'composite with trained algorithmic media' into the finished file (PNG, JPEG, TIFF, WebP; other formats say in the job's notes that they cannot hold it). Set by the host for the picture of an Expand edit."
+                    },
                     "output_scale": { "type": ["integer", "null"], "minimum": 1, "maximum": 8 },
                     "target_size": {
                       "type": ["object", "null"],
@@ -572,7 +799,7 @@
                     "end_frame": { "type": ["integer", "null"], "minimum": 0 },
                     "deflicker": { "type": "boolean" },
                     "deflicker_window": { "type": "integer", "minimum": 1, "maximum": 9 },
-                    "model_kind": { "enum": ["spandrel_image", "seedvr2", "flashvsr"] },
+                    "model_kind": { "enum": ["spandrel_image", "seedvr2", "flashvsr", "kandinsky_vsr", "live_ane"] },
                     "bundle_dir": { "type": ["string", "null"] },
                     "temporal_window": { "type": "integer", "minimum": 0 },
                     "temporal_overlap": { "type": "integer", "minimum": 0 },
@@ -617,7 +844,12 @@
                 "model_id": { "type": "string", "minLength": 1 },
                 "model_name": { "type": "string", "minLength": 1 },
                 "device": { "type": "string", "minLength": 1 },
-                "workload": { "enum": ["v1", "v2", "v3"] },
+                "workload": { "enum": ["v1", "v2", "v3", "v4"] },
+                "estimate_all": { "type": "boolean", "description": "v4 only: after the score, time a stand-in of every model architecture LocalSR ships (synthetic weights, nothing downloaded), so every model gets an estimate. Not part of the score." },
+                "skip_model_speeds": { "type": "boolean", "description": "v3 only: leave out the unscored phase that times every installed model." },
+                "include_kandinsky": { "type": "boolean", "description": "v3 only: the model-speeds phase also times installed Kandinsky bundles (about a minute on an M1 Pro)." },
+                "precision": { "enum": ["fp32", "fp16", "bf16", "auto"], "description": "v3 only: the precision the model-speeds phase times at (the score's own phase stays fp32). Default auto." },
+                "tile": { "type": "integer", "minimum": 64, "maximum": 1024, "description": "v3 only: the tile size the model-speeds phase times at. Default 256." },
                 "models": {
                   "type": "array",
                   "items": {
@@ -674,7 +906,9 @@
                 "engine_version": { "type": "string", "minLength": 1 },
                 "features": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
                 "model_formats": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
-                "video_engines": { "type": "array", "items": { "type": "string" }, "uniqueItems": true }
+                "video_engines": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+                "timing_clock_received_ns": { "type": "integer", "minimum": 0 },
+                "timing_clock_sent_ns": { "type": "integer", "minimum": 0 }
               },
               "additionalProperties": false
             }
@@ -694,11 +928,21 @@
                 "preview_ready",
                 "preview_failed",
                 "model_speeds",
+                "photo_plan",
+                "edit_memory_preview",
+                "speed_probe_item",
+                "speed_probe_done",
                 "scan_check",
+                "plan_preview_info",
                 "dust_found",
                 "dust_find_failed",
                 "text_detected",
                 "text_detect_failed",
+                "stamps_found",
+                "find_stamps_failed",
+                "sequence_proxy_progress",
+                "sequence_proxy_ready",
+                "sequence_proxy_failed",
                 "region_ready",
                 "region_failed",
                 "patch_started",
@@ -718,9 +962,11 @@
                 "tile_update",
                 "live_preview_frame",
                 "live_preview_warning",
+                "result_picture_ready",
                 "log",
                 "warning",
                 "engine_status",
+                "model_prepare_progress",
                 "job_completed",
                 "job_cancelled",
                 "job_failed",
@@ -737,6 +983,7 @@
                 "benchmark_stage_completed",
                 "benchmark_preview",
                 "benchmark_tile",
+                "benchmark_model_speed",
                 "benchmark_completed",
                 "benchmark_cancelled",
                 "benchmark_failed",

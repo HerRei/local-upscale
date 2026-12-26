@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2024-2026 ModelScope / DiffSynth-Studio and OpenImagingLab FlashVSR authors.
 # Modified for LocalSR: pruned CUDA block_sparse_attn, flash_attn/sageattn, training forward,
-# and state-dict converters; routed sparse attention through sparse_attention (gather default).
+# and state-dict converters; routed sparse attention through sparse_attention (gather default);
+# added FlashVSR+ joint top-k, whole-window KV cache and Turbo sliding layers.
 
 import math
 from typing import Optional, Tuple
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from einops import rearrange
 
 from .rocm_attention import cpu_safe_sdpa, sparse_attention
@@ -89,6 +91,7 @@ def generate_draft_block_mask(
     topk=10,
     local_attn_mask=None,
     _force_grouped=False,
+    fast_mask: bool = False,
 ):
     assert batch_size == 1, "Only batch_size=1 supported for now"
     assert local_attn_mask is not None, "local_attn_mask must be provided"
@@ -120,20 +123,31 @@ def generate_draft_block_mask(
                         k_w[..., head * D : (head + 1) * D],
                         topk=topk,
                         local_attn_mask=local_attn_mask,
+                        fast_mask=fast_mask,
                     )
                 )
             masks.append(torch.cat(groups, dim=2))
         return torch.cat(masks, dim=1)
-    scores = torch.einsum("hld,hmd->hlm", q_heads, k_heads) / math.sqrt(D)
+    if fast_mask:
+        scores = torch.bmm(q_heads, k_heads.transpose(1, 2)) * (1.0 / math.sqrt(D))
+        repeat_head = scores.shape[0]
+        repeat_len = scores.shape[1] // local_attn_mask.shape[0]
+        repeat_num = scores.shape[2] // local_attn_mask.shape[1]
+        tiled = local_attn_mask.repeat(repeat_len, repeat_num)
+        scores.masked_fill_(~tiled.unsqueeze(0), float("-inf"))
+    else:
+        scores = torch.einsum("hld,hmd->hlm", q_heads, k_heads) / math.sqrt(D)
 
-    repeat_head = scores.shape[0]
-    repeat_len = scores.shape[1] // local_attn_mask.shape[0]
-    repeat_num = scores.shape[2] // local_attn_mask.shape[1]
-    local_attn_mask = local_attn_mask.unsqueeze(1).unsqueeze(0).repeat(repeat_len, 1, repeat_num, 1)
-    local_attn_mask = rearrange(local_attn_mask, "x a y b -> (x a) (y b)")
-    local_attn_mask = local_attn_mask.unsqueeze(0).repeat(repeat_head, 1, 1)
-    local_attn_mask = torch.where(local_attn_mask, 0.0, -float("inf"))
-    scores = scores + local_attn_mask
+        repeat_head = scores.shape[0]
+        repeat_len = scores.shape[1] // local_attn_mask.shape[0]
+        repeat_num = scores.shape[2] // local_attn_mask.shape[1]
+        local_attn_mask = (
+            local_attn_mask.unsqueeze(1).unsqueeze(0).repeat(repeat_len, 1, repeat_num, 1)
+        )
+        local_attn_mask = rearrange(local_attn_mask, "x a y b -> (x a) (y b)")
+        local_attn_mask = local_attn_mask.unsqueeze(0).repeat(repeat_head, 1, 1)
+        local_attn_mask = torch.where(local_attn_mask, 0.0, -float("inf"))
+        scores = scores + local_attn_mask
 
     attn_map = torch.softmax(scores, dim=-1)
     attn_map = rearrange(attn_map, "h (it s1) s2 -> (h it) s1 s2", it=seqlen)
@@ -197,6 +211,18 @@ def precompute_freqs_cis(dim: int, end: int = 1024, theta: float = 10000.0):
 
 
 def rope_apply(x, freqs, num_heads):
+    if isinstance(freqs, tuple):
+        # Explicit float32 (cos, sin) fast path: avoids FP64 complex math on consumer GPUs
+        # and stays compatible with torch.compile / Inductor.
+        cos, sin = freqs
+        b, s, d_total = x.shape
+        head_dim = d_total // num_heads
+        x_f = x.float().view(b, s, num_heads, head_dim // 2, 2)
+        x_re = x_f[..., 0]
+        x_im = x_f[..., 1]
+        out_re = x_re * cos - x_im * sin
+        out_im = x_re * sin + x_im * cos
+        return torch.stack((out_re, out_im), dim=-1).reshape(b, s, d_total).to(x.dtype)
     x = rearrange(x, "b s (n d) -> b s n d", n=num_heads)
     x_out = torch.view_as_complex(
         x.to(torch.float64).reshape(x.shape[0], x.shape[1], x.shape[2], -1, 2)
@@ -210,11 +236,14 @@ class RMSNorm(nn.Module):
         super().__init__()
         self.eps = eps
         self.weight = nn.Parameter(torch.ones(dim))
+        self._fast_rmsnorm = False
 
     def norm(self, x):
         return x * torch.rsqrt(x.pow(2).mean(dim=-1, keepdim=True) + self.eps)
 
     def forward(self, x):
+        if self._fast_rmsnorm and hasattr(F, "rms_norm"):
+            return F.rms_norm(x, (x.shape[-1],), self.weight, self.eps)
         dtype = x.dtype
         return self.norm(x.float()).to(dtype) * self.weight
 
@@ -249,6 +278,27 @@ class SelfAttention(nn.Module):
         self.local_attn_mask_h = 0
         self.local_attn_mask_w = 0
         self.local_range = 0
+        self._fast_draft_mask = False
+        self._fused_qkv: Optional[nn.Linear] = None
+
+    @torch.no_grad()
+    def fuse_qkv(self) -> None:
+        """Fuse q, k, v Linear layers into one (3*D, D) projection without keeping duplicate weights."""
+        if self._fused_qkv is not None:
+            return
+        w = torch.cat([self.q.weight.data, self.k.weight.data, self.v.weight.data], dim=0)
+        has_bias = self.q.bias is not None and self.k.bias is not None and self.v.bias is not None
+        fused = nn.Linear(self.dim, self.dim * 3, bias=has_bias, device=w.device, dtype=w.dtype)
+        fused.weight.data.copy_(w)
+        if has_bias:
+            fused.bias.data.copy_(
+                torch.cat([self.q.bias.data, self.k.bias.data, self.v.bias.data], dim=0)
+            )
+        self._fused_qkv = fused
+        # Drop separate references so VRAM does not grow by 3x QKV weights.
+        self.q = nn.Identity()  # type: ignore[assignment]
+        self.k = nn.Identity()  # type: ignore[assignment]
+        self.v = nn.Identity()  # type: ignore[assignment]
 
     def forward(
         self,
@@ -267,18 +317,20 @@ class SelfAttention(nn.Module):
         pre_cache_k=None,
         pre_cache_v=None,
         local_range=9,
+        joint_topk=False,
     ):
         del local_num, train_img, block_id, is_full_block
         B, L, D = x.shape
-        if is_stream and pre_cache_k is not None and pre_cache_v is not None:
-            assert f == 2, "f must be 2"
-        if is_stream and (pre_cache_k is None or pre_cache_v is None):
-            assert f == 6, "start f must be 6"
         assert L == f * h * w, "Sequence length mismatch with provided (f,h,w)."
 
-        q = self.norm_q(self.q(x))
-        k = self.norm_k(self.k(x))
-        v = self.v(x)
+        if self._fused_qkv is not None:
+            q_raw, k_raw, v = self._fused_qkv(x).chunk(3, dim=-1)
+            q = self.norm_q(q_raw)
+            k = self.norm_k(k_raw)
+        else:
+            q = self.norm_q(self.q(x))
+            k = self.norm_k(self.k(x))
+            v = self.v(x)
         q = rope_apply(q, freqs, self.num_heads)
         k = rope_apply(k, freqs, self.num_heads)
 
@@ -290,6 +342,8 @@ class SelfAttention(nn.Module):
         q_w = WindowPartition3D.partition(q, win)
         k_w = WindowPartition3D.partition(k, win)
         v_w = WindowPartition3D.partition(v, win)
+        # Release unpartitioned Q/K/V before attention so peak VRAM does not double-count them.
+        del q, k, v
 
         seqlen = f // win[0]
         one_len = k_w.shape[0] // B // seqlen
@@ -340,20 +394,22 @@ class SelfAttention(nn.Module):
         attention_mask = generate_draft_block_mask(
             B,
             self.num_heads,
-            seqlen,
+            # FlashVSR+ ranks the blocks of all temporal windows of a chunk together.
+            1 if joint_topk else seqlen,
             q_w,
             k_w,
             topk=topk,
             local_attn_mask=self.local_attn_mask,
+            fast_mask=self._fast_draft_mask,
         )
 
         x = self.attn(reorder_q, reorder_k, reorder_v, attention_mask)
 
-        cur_block_n, _cur_block_s, _ = k_w.shape
-        cache_num = cur_block_n // one_len
-        if cache_num > kv_len:
-            cache_k = k_w[one_len:, :, :]
-            cache_v = v_w[one_len:, :, :]
+        cache_blocks = min(k_w.shape[0], kv_len * one_len)
+        if cache_blocks < k_w.shape[0]:
+            # Clone into compact storage: a slice view retains the entire un-truncated KV concat.
+            cache_k = k_w[-cache_blocks:].clone()
+            cache_v = v_w[-cache_blocks:].clone()
         else:
             cache_k = k_w
             cache_v = v_w
@@ -390,19 +446,39 @@ class CrossAttention(nn.Module):
 
         self.cache_k: Optional[torch.Tensor] = None
         self.cache_v: Optional[torch.Tensor] = None
+        self._pretranspose_kv = False
+        self._cache_k_h: Optional[torch.Tensor] = None
+        self._cache_v_h: Optional[torch.Tensor] = None
 
     @torch.no_grad()
     def init_cache(self, ctx: torch.Tensor):
         self.cache_k = self.norm_k(self.k(ctx))
         self.cache_v = self.v(ctx)
+        if self._pretranspose_kv:
+            self._cache_k_h = rearrange(
+                self.cache_k, "b s (n d) -> b n s d", n=self.num_heads
+            ).contiguous()
+            self._cache_v_h = rearrange(
+                self.cache_v, "b s (n d) -> b n s d", n=self.num_heads
+            ).contiguous()
+        else:
+            self._cache_k_h = None
+            self._cache_v_h = None
 
     def clear_cache(self):
         self.cache_k = None
         self.cache_v = None
+        self._cache_k_h = None
+        self._cache_v_h = None
 
     def forward(self, x: torch.Tensor, y: Optional[torch.Tensor] = None, is_stream: bool = False):
         del y, is_stream
         q = self.norm_q(self.q(x))
+        if self._pretranspose_kv and self._cache_k_h is not None and self._cache_v_h is not None:
+            q_h = q.view(q.shape[0], q.shape[1], self.num_heads, self.head_dim).transpose(1, 2)
+            out = cpu_safe_sdpa(q_h, self._cache_k_h, self._cache_v_h)
+            out = out.transpose(1, 2).reshape(q.shape[0], q.shape[1], self.dim)
+            return self.o(out)
         assert self.cache_k is not None and self.cache_v is not None
         x = self.attn(q, self.cache_k, self.cache_v)
         return self.o(x)
@@ -456,6 +532,7 @@ class DiTBlock(nn.Module):
         pre_cache_k=None,
         pre_cache_v=None,
         local_range=9,
+        joint_topk=False,
     ):
         shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = (
             self.modulation.to(dtype=t_mod.dtype, device=t_mod.device) + t_mod
@@ -477,6 +554,7 @@ class DiTBlock(nn.Module):
             pre_cache_k=pre_cache_k,
             pre_cache_v=pre_cache_v,
             local_range=local_range,
+            joint_topk=joint_topk,
         )
 
         x = self.gate(x, gate_msa, self_attn_output)
@@ -546,8 +624,60 @@ class WanModel(torch.nn.Module):
 
         head_dim = dim // num_heads
         self.freqs = precompute_freqs_cis_3d(head_dim)
+        self._freqs_fp32_cos_sin: Optional[tuple[tuple[torch.Tensor, torch.Tensor], ...]] = None
+        self._rope_fp32 = False
         self.LQ_proj_in: Optional[nn.Module] = None
         self._cross_kv_initialized = False
+
+    def set_fast_options(
+        self,
+        *,
+        rope_fp32: bool = False,
+        fast_rmsnorm: bool = False,
+        fast_draft_mask: bool = False,
+        pretranspose_cross_kv: bool = False,
+    ) -> None:
+        """Toggle opt-in PyTorch/ROCm/CUDA DiT optimizations for benchmarking or deployment."""
+        self._rope_fp32 = rope_fp32
+        self._freqs_fp32_cos_sin = None
+        for blk in self.blocks:
+            blk.self_attn.norm_q._fast_rmsnorm = fast_rmsnorm
+            blk.self_attn.norm_k._fast_rmsnorm = fast_rmsnorm
+            blk.self_attn._fast_draft_mask = fast_draft_mask
+            blk.cross_attn.norm_q._fast_rmsnorm = fast_rmsnorm
+            blk.cross_attn.norm_k._fast_rmsnorm = fast_rmsnorm
+            blk.cross_attn._pretranspose_kv = pretranspose_cross_kv
+            if (
+                pretranspose_cross_kv
+                and blk.cross_attn.cache_k is not None
+                and blk.cross_attn.cache_v is not None
+            ):
+                blk.cross_attn._cache_k_h = rearrange(
+                    blk.cross_attn.cache_k, "b s (n d) -> b n s d", n=blk.cross_attn.num_heads
+                ).contiguous()
+                blk.cross_attn._cache_v_h = rearrange(
+                    blk.cross_attn.cache_v, "b s (n d) -> b n s d", n=blk.cross_attn.num_heads
+                ).contiguous()
+            elif not pretranspose_cross_kv:
+                blk.cross_attn._cache_k_h = None
+                blk.cross_attn._cache_v_h = None
+
+    def get_freqs_fp32(self, device: torch.device) -> tuple[tuple[torch.Tensor, torch.Tensor], ...]:
+        """Return device-resident float32 (cos, sin) tables for 3-D RoPE."""
+        if self._freqs_fp32_cos_sin is None or self._freqs_fp32_cos_sin[0][0].device != device:
+            self._freqs_fp32_cos_sin = tuple(
+                (
+                    f_cis.real.to(device=device, dtype=torch.float32).contiguous(),
+                    f_cis.imag.to(device=device, dtype=torch.float32).contiguous(),
+                )
+                for f_cis in self.freqs
+            )
+        return self._freqs_fp32_cos_sin
+
+    def fuse_qkv_projections(self) -> None:
+        """Fuse Q, K, V linear projections in every SelfAttention block."""
+        for blk in self.blocks:
+            blk.self_attn.fuse_qkv()
 
     def clear_cross_kv(self):
         for blk in self.blocks:

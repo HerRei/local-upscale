@@ -3,8 +3,8 @@
 LocalSR bundles only royalty-free codecs. For H.264, HEVC, AAC and the other
 patent-licensed formats it can use, in this order:
 
-1. the codecs that ship with the operating system (macOS today), reached
-   through the ``localsr-media`` helper, and
+1. the codecs that ship with the operating system (macOS's AVFoundation and
+   Windows's Media Foundation), reached through the ``localsr-media`` helper, and
 2. an FFmpeg the user installed and selected.
 
 Both hand frames through lossless FFV1/FLAC intermediates, so the pipeline
@@ -15,6 +15,7 @@ whichever are available and picks one per file and per export.
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import tempfile
@@ -28,7 +29,6 @@ from typing import TYPE_CHECKING
 from . import external_ffmpeg as user_ffmpeg
 from .external_ffmpeg import ExternalFFmpeg, ExternalFFmpegError, ensure_free_space, plan_source
 from .image_formats import system_image_output_formats
-from .image_sequence import ImageSequence
 from .media_codecs import (
     EXTERNAL_FFMPEG_HINT,
     EXTERNAL_OUTPUT_CODECS,
@@ -38,9 +38,18 @@ from .media_codecs import (
     normalize_container,
     require_even_dimensions,
 )
-from .system_codecs import SystemCodecs, SystemCodecsError, detect_system_codecs
+from .media_route import note_route
+from .system_codecs import (
+    WAV_LAYOUT_CHANNELS,
+    SystemCodecs,
+    SystemCodecsError,
+    decoded_audio_languages,
+    detect_system_codecs,
+    downmix_note,
+)
 
 if TYPE_CHECKING:
+    from .image_sequence import ImageSequence
     from .video_io import StreamedVideo
 
 Provider = SystemCodecs | ExternalFFmpeg
@@ -83,6 +92,22 @@ class MediaBridge:
                     **({"video_bit_depth": 10} if video_bit_depth == 10 else {}),
                 )
                 if (
+                    getattr(self.system, "label", None) == "Windows"
+                    or (getattr(self.system, "version", 1) >= 3 and video_codec in {"h264", "hevc"})
+                ) and size is not None:
+                    if not self.system.can_encode(
+                        video_codec,
+                        *size,
+                        fps=fps,
+                        color=color,
+                        hdr=hdr,
+                        video_bit_depth=video_bit_depth,
+                    ):
+                        raise SystemCodecsError(
+                            f"{self.system.label} cannot encode {video_codec.upper()} at {size[0]}x{size[1]}. "
+                            "Choose AV1 or select an FFmpeg you installed."
+                        )
+                elif (
                     size is not None
                     and video_codec in SYSTEM_OUTPUT_CODECS
                     and not self.system.can_encode(video_codec, *size, fps=fps, color=color)
@@ -96,8 +121,13 @@ class MediaBridge:
                 reasons.append(str(error))
         # The user's FFmpeg also writes the high-bit-depth MOV delivery formats.
         if self.user is not None and (
-            video_codec == "prores_hq"
-            or (container == "mov" and video_codec == "hevc" and video_bit_depth == 10)
+            (
+                self.system is not None
+                and getattr(self.system, "label", None) == "Windows"
+                and video_codec in {"h264", "hevc"}
+            )
+            or video_codec == "prores_hq"
+            or (container == "mov" and video_codec == "hevc" and (hdr or video_bit_depth == 10))
             or (container != "mov" and video_codec not in SYSTEM_OUTPUT_CODECS)
         ):
             self.user.encoder_for(
@@ -108,6 +138,7 @@ class MediaBridge:
             self.system is None
             and (container == "mov" or video_codec in SYSTEM_OUTPUT_CODECS)
             and video_codec != "prores_hq"
+            and not hdr
             and video_bit_depth != 10
         ):
             raise ExternalFFmpegError(MACOS_ONLY_MESSAGE)
@@ -137,25 +168,39 @@ def as_bridge(value: MediaBridge | Provider | None) -> MediaBridge | None:
     return MediaBridge(user=value)
 
 
-_implicit: dict[str, ExternalFFmpeg | None] = {}
-_implicit_lock = threading.Lock()
+_media_probe_started = False
+_media_probe_lock = threading.Lock()
+
+
+def start_media_probe() -> None:
+    """Warm system-codec and external-FFmpeg probes in a daemon thread at worker startup.
+
+    Both probes spawn short external subprocesses (which release the GIL), so running them
+    early overlaps them with the host handshake and Torch import before capabilities_request.
+    """
+    global _media_probe_started
+    with _media_probe_lock:
+        if _media_probe_started:
+            return
+        _media_probe_started = True
+
+    def _probe() -> None:
+        try:
+            detect_system_codecs()
+        except Exception:  # noqa: BLE001 - capability report will retry on demand
+            pass
+        try:
+            implicit_user_ffmpeg()
+        except Exception:  # noqa: BLE001 - capability report will retry on demand
+            pass
+
+    threading.Thread(target=_probe, name="media-probe", daemon=True).start()
 
 
 def implicit_user_ffmpeg(*, refresh: bool = False) -> ExternalFFmpeg | None:
-    """An FFmpeg found on this computer without the user selecting it (cached)."""
-    with _implicit_lock:
-        if not refresh and "ffmpeg" in _implicit:
-            return _implicit["ffmpeg"]
-        found = None
-        for candidate in user_ffmpeg.discover_candidates():
-            try:
-                found = user_ffmpeg.load_external_ffmpeg(candidate)
-            except ExternalFFmpegError:
-                continue
-            if found is not None:
-                break
-        _implicit["ffmpeg"] = found
-        return found
+    """Implicit FFmpeg execution is disabled; candidates are suggested without running them."""
+    _ = refresh
+    return None
 
 
 def automatic_video_codec(
@@ -165,26 +210,34 @@ def automatic_video_codec(
 
     The system's hardware HEVC encoder (macOS, MP4/MOV, SDR) receives frames as
     they are restored; everywhere else LocalSR's own AV1 encoder is used.
+
+    Windows only picks a system codec it can also decode: many GPU drivers bring an HEVC
+    encoder, but HEVC decoding needs the paid HEVC Video Extensions, and without them
+    LocalSR could not preview, compare or reopen its own export, and WebView2 could not play
+    it (lane 464, P5c-1). There Automatic takes HEVC only with a HEVC decoder, then H.264.
     """
     system = bridge.system if bridge is not None else None
     if system is not None and hdr_mode != "preserve":
-        try:
-            system.encoder_for(
-                "hevc",
-                container=container,
-                **({"video_bit_depth": 10} if video_bit_depth == 10 else {}),
-            )
-        except SystemCodecsError:
-            pass
-        else:
-            return "hevc"
+        windows = str(getattr(system, "label", "")).lower() == "windows"
+        for codec in ("hevc", "h264") if windows else ("hevc",):
+            if windows and codec not in system.decoders:
+                continue
+            try:
+                system.encoder_for(
+                    codec,
+                    container=container,
+                    **({"video_bit_depth": 10} if video_bit_depth == 10 else {}),
+                )
+            except SystemCodecsError:
+                continue
+            return codec
     # MOV holds only HEVC or ProRes, so AV1 would be refused there.
     return "hevc" if container == "mov" else "av1"
 
 
 def load_media_bridge(user_path: str | None) -> MediaBridge | None:
-    """The available converters: the system codecs, then the user's or a found FFmpeg."""
-    user = user_ffmpeg.load_external_ffmpeg(user_path) or implicit_user_ffmpeg()
+    """The available converters: the system codecs, then the user's selected FFmpeg."""
+    user = user_ffmpeg.load_external_ffmpeg(user_path)
     system = detect_system_codecs()
     if user is None and system is None:
         return None
@@ -194,18 +247,17 @@ def load_media_bridge(user_path: str | None) -> MediaBridge | None:
 def media_capabilities() -> dict:
     """What the desktop app needs to know about the formats LocalSR's runtime omits."""
     system = detect_system_codecs()
-    found = implicit_user_ffmpeg()
     return {
         "system_codecs": (
             {
                 "label": system.label,
-                "decode": ["h264", "hevc", "aac"],
+                "decode": list(system.decoders),
                 "encode": [
                     codec
                     for codec in ("h264", "hevc", "prores", "prores_hq", "aac")
                     if system.can_encode(codec)
                 ],
-                "containers": ["mp4", "mov"],
+                "containers": ["mp4"] if system.label == "Windows" else ["mp4", "mov"],
             }
             if system is not None
             else None
@@ -213,7 +265,7 @@ def media_capabilities() -> dict:
         # The system encoders' formats (HEIC), then DNG, which LocalSR itself writes for RAW photos.
         "image_output": [*system_image_output_formats(), "dng"],
         "external_ffmpeg": {
-            "detected": [found.path] if found is not None else [],
+            "detected": [],
             "candidates": user_ffmpeg.discover_candidates(),
         },
     }
@@ -222,6 +274,11 @@ def media_capabilities() -> dict:
 def undecodable_message(bridge: MediaBridge | None) -> str:
     """Why a video cannot be opened, naming the codecs that were tried."""
     if bridge is not None and bridge.system is not None:
+        if bridge.system.label == "Windows":
+            return (
+                "Windows could not decode this video. For HEVC videos, install the HEVC Video "
+                "Extensions from the Microsoft Store, or select an FFmpeg you installed."
+            )
         return (
             f"This video uses a format that neither LocalSR nor {bridge.system.label} can decode "
             "(for example WMV, DivX, FLV or H.263). " + EXTERNAL_FFMPEG_HINT
@@ -231,6 +288,34 @@ def undecodable_message(bridge: MediaBridge | None) -> str:
 
 def system_codecs_available() -> bool:
     return detect_system_codecs() is not None
+
+
+def _validate_system_audio(provider: SystemCodecs, audio_source: str | Path) -> None:
+    """Verify before inference that the system AAC encoder accepts every decodable track."""
+    path = Path(audio_source)
+    if not path.is_file():
+        return
+    import av
+
+    from .media_codecs import stream_decodable
+
+    try:
+        with av.open(str(path), options={"protocol_whitelist": "file"}) as container:
+            tracks = [
+                (int(stream.rate or 48000), int(stream.codec_context.layout.nb_channels or 2))
+                for stream in container.streams
+                if stream.type == "audio" and stream_decodable(stream)
+            ]
+    except (av.AVError, OSError):
+        return
+    for rate, channels in tracks:
+        # Surround the encoder cannot take goes to it with fewer channels (wav_layout).
+        layout = provider.wav_layout(rate, channels)
+        if not provider.can_encode_audio(rate, WAV_LAYOUT_CHANNELS[layout]):
+            raise ValueError(
+                f"{'Windows' if provider.label == 'Windows' else 'This Mac'} cannot encode the video's {rate} Hz audio as AAC. "
+                "Choose AV1 under Output › Video format."
+            )
 
 
 def validate_export(
@@ -243,6 +328,7 @@ def validate_export(
     fps: float = 0.0,
     color: str = "",
     video_bit_depth: int = 8,
+    audio_source: str | Path | None = None,
 ) -> None:
     """Fail before inference when nothing can write an H.264/HEVC, MOV or ProRes export."""
     container = normalize_container(container)
@@ -256,6 +342,7 @@ def validate_export(
         system_only
         and (bridge is None or bridge.system is None)
         and video_codec != "prores_hq"
+        and not hdr
         and video_bit_depth != 10
     ):
         raise ValueError(MACOS_ONLY_MESSAGE)
@@ -265,7 +352,7 @@ def validate_export(
             "which is not selected. " + EXTERNAL_FFMPEG_HINT
         )
     try:
-        bridge.export_provider(
+        provider = bridge.export_provider(
             video_codec,
             hdr=hdr,
             container=container,
@@ -276,6 +363,8 @@ def validate_export(
         )
     except ExternalFFmpegError as error:
         raise ValueError(str(error)) from error
+    if isinstance(provider, SystemCodecs) and audio_source is not None:
+        _validate_system_audio(provider, audio_source)
 
 
 def platform_label() -> str:
@@ -294,6 +383,7 @@ def decodable_source(
     on_convert: Callable[[], None] | None = None,
     decode_audio: bool = False,
     stream_video: bool = False,
+    time_window: tuple[float, float] | None = None,
 ) -> Iterator[tuple[str | StreamedVideo | ImageSequence, str | None]]:
     """Yield ``(frame_source, audio_source)`` paths the bundled runtime can read.
 
@@ -304,7 +394,8 @@ def decodable_source(
     ``decode_timed_frames`` read as the helper decodes it, and the audio source a
     lossless file of the soundtrack and the first frame.
     """
-    if isinstance(path, ImageSequence):
+    image_sequence_mod = sys.modules.get("localsr.core.image_sequence")
+    if image_sequence_mod is not None and isinstance(path, image_sequence_mod.ImageSequence):
         yield path, None
         return
     bridge = as_bridge(ffmpeg)
@@ -329,6 +420,8 @@ def decodable_source(
         yield path, path
         return
     if isinstance(provider, ExternalFFmpeg):
+        if not plan.video_decodable:
+            note_route("convert", "your FFmpeg")
         with user_ffmpeg.decodable_source(
             path,
             ffmpeg=provider,
@@ -338,6 +431,7 @@ def decodable_source(
             output_container=output_container,
             on_convert=on_convert,
             decode_audio=decode_audio,
+            time_window=time_window,
         ) as sources:
             yield sources
         return
@@ -346,17 +440,19 @@ def decodable_source(
     directory = tempfile.mkdtemp(prefix="localsr-media-", dir=temporary_directory)
     try:
         intermediate = Path(directory) / "source.mkv"
-        if stream_video and not plan.video_decodable:
+        if stream_video and time_window is None and not plan.video_decodable:
             yield _streamed_source(provider, path, intermediate, cancel_event), str(intermediate)
             return
         if not plan.video_decodable:
             ensure_free_space(directory, 2_000_000_000, "a lossless copy of the source video")
+            note_route("convert", provider.name)
         provider.convert_source(
             path,
             intermediate,
             video=not plan.video_decodable,
             cancel_event=cancel_event,
             progress=progress,
+            **({"time_window": time_window} if time_window is not None else {}),
         )
         if plan.video_decodable:
             yield path, str(intermediate)
@@ -398,7 +494,9 @@ def _streamed_source(
     return StreamedVideo(
         path=path,
         reference=str(reference),
-        probe=replace(probe, frame_count=frames, duration_seconds=duration),
+        probe=replace(
+            probe, frame_count=frames, duration_seconds=duration, frame_count_estimated=True
+        ),
         decoder=provider,
     )
 
@@ -480,6 +578,7 @@ def transcode_output(
     progress: Callable[[int], None] | None = None,
     hdr_metadata=None,
     video_bit_depth: int = 8,
+    reencode_audio: bool = False,
     note_callback: Callable[[str], None] | None = None,
     warning_callback: Callable[[str], None] | None = None,
 ) -> None:
@@ -494,6 +593,11 @@ def transcode_output(
         video_bit_depth=video_bit_depth,
         size=(width, height),
         fps=fps,
+    )
+    note_route(
+        "encode",
+        f"{provider.name if isinstance(provider, SystemCodecs) else 'your FFmpeg'}, "
+        f"{video_codec} from a lossless master",
     )
     if isinstance(provider, ExternalFFmpeg):
         user_ffmpeg.transcode_output(
@@ -510,26 +614,131 @@ def transcode_output(
             cancel_event=cancel_event,
             progress=progress,
             hdr_metadata=hdr_metadata,
+            reencode_audio=reencode_audio,
             note_callback=note_callback,
             warning_callback=warning_callback,
             **({"video_bit_depth": video_bit_depth} if video_bit_depth != 8 else {}),
         )
         return
-    provider.transcode_output(
-        source,
-        destination,
-        video_codec=video_codec,
-        container=container,
-        crf=crf,
-        hdr_format=hdr_format,
-        width=width,
-        height=height,
-        fps=fps,
-        cancel_event=cancel_event,
-        progress=progress,
-        hdr_metadata=hdr_metadata,
-        **({"video_bit_depth": video_bit_depth} if video_bit_depth != 8 else {}),
+    import tempfile
+
+    from .media_codecs import normalize_container
+    from .mp4_language import set_audio_languages
+    from .video_io import (
+        _all_native_player_audio_copyable,
+        _copies_surround,
+        _has_subtitle_streams,
+        _helper_muxes_stream_audio,
+        _owned_output_temporary,
+        _remove_system_sidecars,
+        _remux_source_streams,
+        written_seconds,
     )
+
+    # The helper encodes the picture and any non-native sound; captions and compatible
+    # native tracks (24-bit PCM in MOV, ALAC, E-AC-3, MP3, AAC) are remuxed bit-exact.
+    source_path = Path(source)
+    copy_all_sound = (not reencode_audio) and (
+        _copies_surround(source_path, container)
+        or _all_native_player_audio_copyable(source_path, container)
+    )
+    mux_plan: list[tuple[set[int], set[int]]] = []
+    mixed_sound = (
+        not reencode_audio
+        and not copy_all_sound
+        and _helper_muxes_stream_audio(
+            source_path, provider, container, reencode_audio=False, plan_out=mux_plan
+        )
+        and bool(mux_plan[0][0])
+    )
+    copy_sound = copy_all_sound or mixed_sound
+    remux = copy_sound or _has_subtitle_streams(source_path)
+    encoded = _owned_output_temporary(Path(destination), "picture") if remux else Path(destination)
+    try:
+        provider.transcode_output(
+            source,
+            encoded,
+            video_codec=video_codec,
+            container=container,
+            crf=crf,
+            hdr_format=hdr_format,
+            width=width,
+            height=height,
+            fps=fps,
+            cancel_event=cancel_event,
+            progress=progress,
+            hdr_metadata=hdr_metadata,
+            **({"video_bit_depth": video_bit_depth} if video_bit_depth != 8 else {}),
+            **({"soundtrack": False} if copy_sound else {}),
+        )
+        if not copy_sound:
+            set_audio_languages(encoded, decoded_audio_languages(source_path))
+            if note_callback is not None and (note := downmix_note(source_path, provider)):
+                note_callback(note)
+        if mixed_sound:
+            _, helper_indices = mux_plan[0]
+            video_seconds = written_seconds(str(encoded))
+            with tempfile.TemporaryDirectory(
+                prefix="localsr-media-", dir=Path(destination).parent
+            ) as scratch:
+                decoded_tracks = provider._master_audios_with_languages(
+                    source_path,
+                    Path(scratch) / "audio.wav",
+                    cancel_event,
+                    windows=provider.label == "Windows",
+                    layout=provider.wav_layout,
+                    max_seconds=video_seconds if video_seconds > 0 else None,
+                    stream_indices=helper_indices,
+                )
+                wavs = [path for _, path, _ in decoded_tracks]
+                mux_languages = [language for _, _, language in decoded_tracks]
+                replaced_map: dict[int, int | None] = {idx: None for idx in helper_indices}
+                aac_temp: Path | None = None
+                if wavs:
+                    if note_callback is not None and (
+                        note := downmix_note(source_path, provider, stream_indices=helper_indices)
+                    ):
+                        note_callback(note)
+                    aac_temp = Path(scratch) / f"helper-aac{Path(destination).suffix}"
+                    provider.mux_soundtracks(
+                        encoded,
+                        wavs,
+                        aac_temp,
+                        container=container,
+                        cancel_event=cancel_event,
+                    )
+                    set_audio_languages(aac_temp, mux_languages)
+                    for ordinal, (src_idx, _, _) in enumerate(decoded_tracks):
+                        replaced_map[src_idx] = ordinal
+                if not _remux_source_streams(
+                    encoded,
+                    source_path,
+                    Path(destination),
+                    container_format=container,
+                    include_source_audio=True,
+                    keep_priming=normalize_container(container) in {"mp4", "mov"},
+                    replacement_audio=(aac_temp, replaced_map),
+                    cancel_event=cancel_event,
+                    note_callback=note_callback,
+                    warning_callback=warning_callback,
+                ):
+                    os.replace(encoded, destination)
+        elif remux and not _remux_source_streams(
+            encoded,
+            source_path,
+            Path(destination),
+            container_format=container,
+            include_source_audio=copy_all_sound,
+            keep_priming=normalize_container(container) in {"mp4", "mov"},
+            cancel_event=cancel_event,
+            note_callback=note_callback,
+            warning_callback=warning_callback,
+        ):
+            os.replace(encoded, destination)
+    finally:
+        if remux:
+            encoded.unlink(missing_ok=True)
+            _remove_system_sidecars(encoded)
 
 
 __all__ = [

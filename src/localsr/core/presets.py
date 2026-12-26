@@ -3,6 +3,7 @@ from enum import StrEnum
 
 from .model_catalog import (
     CatalogModel,
+    ModelAvailability,
     ModelPurpose,
 )
 
@@ -94,6 +95,22 @@ class HardwareTier(StrEnum):
     DGPU = "dgpu"
 
 
+def _npu_architecture_matches(architecture: str, supported: Set[str]) -> bool:
+    if architecture in supported:
+        return True
+    if architecture == "RealESRGAN" and "ESRGAN" in supported:
+        return True
+    if architecture == "ESRGAN" and "RealESRGAN" in supported:
+        return True
+    return False
+
+
+def _default_npu_architectures() -> frozenset[str]:
+    from .onnx_runtime import NPU_ARCHITECTURES
+
+    return NPU_ARCHITECTURES
+
+
 def rank_models_for_preset(
     models: Sequence[CatalogModel],
     mode: Preset | PresetMode | str,
@@ -103,6 +120,7 @@ def rank_models_for_preset(
     installed_model_ids: Set[str] = frozenset(),
     hardware_tier: HardwareTier | str | None = None,
     device_memory_bytes: int = 0,
+    npu_architectures: Set[str] | None = None,
 ) -> tuple[CatalogModel, ...]:
     if output_scale is not None and output_scale < 1:
         raise ValueError("Output scale must be at least 1.")
@@ -115,7 +133,8 @@ def rank_models_for_preset(
     eligible = [
         model
         for model in models
-        if model.native_scale >= target_scale
+        if model.availability == ModelAvailability.AVAILABLE
+        and model.native_scale >= target_scale
         and _purpose_match(model, purpose) > 0
         and _rights_allow_preset(model)
         and model.preset_eligible
@@ -131,6 +150,25 @@ def rank_models_for_preset(
         ]
         if within_memory:
             eligible = within_memory
+
+    # On a selected NPU, rank native architectures first (Quick by speed, Best by quality).
+    # Only fall back to the CPU-capped pool when no native candidate exists (SPEC §9).
+    npu_cpu_fallback = False
+    if tier == HardwareTier.NPU and eligible:
+        supported_npu = (
+            frozenset(npu_architectures)
+            if npu_architectures is not None
+            else _default_npu_architectures()
+        )
+        native = [
+            model
+            for model in eligible
+            if _npu_architecture_matches(model.architecture, supported_npu)
+        ]
+        if native:
+            eligible = native
+        else:
+            npu_cpu_fallback = True
 
     category = _mode_category(mode)
     if category == "fast":
@@ -182,10 +220,8 @@ def rank_models_for_preset(
             )
         )
     else:  # ultra / best
-        if (
-            tier in (HardwareTier.CPU, HardwareTier.NPU, HardwareTier.IGPU_SMALL)
-            and target_scale > 1
-        ):
+        cpu_capped = tier == HardwareTier.CPU or (tier == HardwareTier.NPU and npu_cpu_fallback)
+        if cpu_capped and target_scale > 1:
             best_match = max((_purpose_match(m, purpose) for m in eligible), default=0)
             responsive = [
                 m
@@ -195,7 +231,7 @@ def rank_models_for_preset(
             ]
             if responsive:
                 eligible = responsive
-        elif tier == HardwareTier.CPU and target_scale == 1:
+        elif cpu_capped and target_scale == 1:
             cpu_safe = [m for m in eligible if model_memory_safe_on_cpu(m)]
             if cpu_safe:
                 eligible = cpu_safe

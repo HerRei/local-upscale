@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "release": "0.7.4-beta",
+  "release": "0.8.0-beta",
   "beta_ready": true,
   "gates": [
     {
@@ -53,7 +53,7 @@
       "status": "manual-pass",
       "blocking": true,
       "scope": "models",
-      "summary": "Every catalog download names its author, source and license. NomosWebPhoto and HFA2k download under the author's CC BY 4.0 terms with attribution; the two HAT face checkpoints require a verified user import; no weights are bundled.",
+      "summary": "Every catalog download names its author, source and license. NomosWebPhoto and HFA2k download under the author's CC BY 4.0 terms with attribution; the two HAT face checkpoints were removed in 0.7.0 and are ignored by the application; no weights are bundled.",
       "next_action": "Keep the notices in sync with the catalog.",
       "evidence": "docs/model-licenses.md"
     },
@@ -106,7 +106,7 @@
       "status": "labs",
       "blocking": false,
       "scope": "cuda-xpu-other-directml",
-      "summary": "NVIDIA CUDA (published, labelled untested), Linux Intel XPU (withheld) and DirectML adapters other than the UHD 620 have not run on physical hardware. On the UHD 620 with its 2020 driver, DirectML matched the CPU (93.7 dB, source build, 9 November 2026), while OpenVINO crashes inside the driver and the GPU preflight refuses it.",
+      "summary": "NVIDIA CUDA (published, labelled untested), Linux Intel XPU (Labs, Tier B, untested), Windows ARM64 QNN (withheld) and DirectML adapters other than the UHD 620 have not run on physical hardware. On the UHD 620 with its 2020 driver, DirectML matched the CPU (93.7 dB, source build, 9 November 2026), while OpenVINO crashes inside the driver and the GPU preflight refuses it.",
       "next_action": "Collect volunteer hardware reports before describing these engines as tested."
     },
     {

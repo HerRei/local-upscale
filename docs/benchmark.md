@@ -1,54 +1,111 @@
 # LocalSR benchmark
 
-## CPU and GPU benchmarks (workload v2.1)
+## Benchmark v4 (`localsr-benchmark-v4`, the leaderboard's benchmark)
 
-**Run Benchmark** lets you select the CPU or one detected GPU. The worker runs exactly that device and rejects
-an unavailable selection. It does not automatically append a CPU phase. Each
-completed device score is retained locally, with its own confidence and timestamp;
-a CPU run preserves the previous GPU result and vice versa. JSON separates the
-current run's `device_results` from `device_history`, the most recent completed
-result for each device using the same workload version. Cancellation/failure
-preserves previous results. Older multi-device and v1 files remain readable.
+**Benchmark v4 is frozen.** The score's definition (the two synthetic-weight workloads, their
+shape manifests, the weight generator, its initialisation and calibration constants, the
+clean-up step, the scenes, tile and halo, FP32 precision with TF32 off, the warm-up and
+measurement rules, the accuracy thresholds, the part weights, the references and the rounding)
+is fixed by `localsr-benchmark-v4` and checked by `tests/test_benchmark_v4_frozen.py` and its
+golden values. A change to any of these makes a different benchmark: it needs a new version id,
+its own board section and the owner's decision. Architecture timing for estimates
+(`benchmark_profiles.json.gz`, `sweep_revision`) is not part of the score and may change in any
+release. Runtime upgrades (PyTorch, drivers, the OS) are not version changes; their effect on
+the reference Mac is listed in the drift log below.
 
-On a fresh installation, choose **Download & run benchmark** to download and
-verify the 4.3 MiB SPAN Quick checkpoint. The selected device starts once the
-download succeeds. Download progress, startup errors, and any work that must
-finish first are shown beside the button; failed or cancelled downloads do not
-start a benchmark. Subsequent runs reuse the installed checkpoint.
+### What runs
 
-The score is each device's geometric mean of output megapixels/second across the
-three fixed SPAN scenes. CPU and GPU never contribute to a combined score. GPU
-reference comparisons apply only to GPU results. Results above 5% timing spread
-remain visibly unstable. Workload `localsr-benchmark-v2.1` retains the model,
-scene dimensions and score formulas, but uses bounded sensor
-noise in its third image region. The earlier full-range RGB noise made SPAN
-produce extreme raw values that its descriptor hid by clipping. The revised
-scenes complete through the same stability checks as normal image processing.
+**Run benchmark** in Settings > Benchmark needs no download. LocalSR writes three fixed
+workloads into its cache and times them on every device it finds:
 
-Each scene normally collects at least six measurements over 20 seconds. After
-45 seconds it may finish with three complete measurements. The time budget is
-soft: slower hardware must still collect those three samples, even when one
-render exceeds 45 seconds. A single render cannot establish consistency. This
-means a full benchmark can take several minutes; cancellation remains available.
+| Part | Workload | Runs on | Weight | Reference (s per input MP) |
+|---|---|---|---|---|
+| Quick | `bench_v4_pulse_64x8`: the shapes of LocalSR Quick ×4 (PULSE 64×8) | CPU, GPU, NPU | 0.42 | 0.3591 |
+| Best | `bench_v4_realplksr_64x28`: the shapes of RealPLKSR NomosWebPhoto ×4 | CPU, GPU | 0.43 | 7.706 |
+| Clean-up | `bench_v4_cleanup`: a frozen copy of the dehalo and sharpen steps | CPU | 0.15 | 0.047743 |
 
-The changed input pixels require a new workload identity. Earlier results remain
-readable but are not merged with v2.1 CPU/GPU results or used as reference scores.
+- The weights are generated, not downloaded: SplitMix64 numbers, LeCun-scaled, and the output
+  layer calibrated so the picture keeps its brightness (`synthetic_weights.py`,
+  `benchmark_v4_workloads.json`). On an M1 Pro they take the real models' time on the GPU,
+  the Neural Engine and the CPU to within about 2 %; their output is not a useful picture.
+- Scenes: `s1` 256×256 and `s2` 512×384, both in 256 px tiles with a 16 px halo, all FP32;
+  the clean-up step runs on a 1024×768 scene for at least 3 s and four passes.
+- Devices: the CPU first, then each GPU (Metal, CUDA, ROCm, Intel XPU, DirectML, OpenVINO GPU),
+  then each NPU (Apple Neural Engine through Core ML, OpenVINO NPU, Snapdragon). A row counts only
+  if it ran where it says (a Core ML row on the Neural Engine, an ONNX row on its own provider,
+  a PyTorch row on its device in FP32) and its 8-bit output on `s1` and `s2` is within 50 dB
+  (GPU) or 45 dB (NPU) PSNR of the CPU's. Each accelerator row keeps that PSNR (200 dB stands
+  for a bit-identical output). A Core ML row proves that Core ML ran with the Neural Engine
+  allowed, not that every operation ran there: Core ML may still put some of them on the CPU.
+  That can only make the row slower, so a Neural Engine score is a lower bound.
+- Quick and Best start with at least two warm-up passes. Warm-up ends after 8 s or when
+  three consecutive rolling windows of four passes each have a robust CV below 5%.
+  Each scene then runs for at least four timed passes and 5 s, or two passes once 14 s
+  have gone by. The CPU parts use the thread count a short probe found fastest (physical
+  or logical cores), in PyTorch and in
+  OpenCV (the clean-up step), whatever else is running. A part that runs out of memory at the
+  frozen tile size fails as `memory`; it is never timed with smaller tiles.
+- Integrity: the workload files must hold the frozen tensors, and the CPU output must match the
+  frozen 8×8 block means within 0.25. Otherwise the result says `workload_check: failed` and
+  cannot be uploaded.
 
-The viewer renders actual model squares, with an outline on the active tile. It
-uses the same tile coordinates as HAT's production renderer, but the fixed model
-is **SPAN**. Each square contains that tile's model output. The three
-procedural scenes cover compute (512×512), tiled processing (3072×2048), and export
-(768×512). They measure processing speed, not restoration quality.
+### Stability
 
-Tile JPEGs come only from the unmeasured per-scene warm-up. Scored iterations have
-no tile-preview callback or JPEG work. The viewer retains the warm-up render during
-measurement and labels it accordingly. Preview canvases are bounded; the saved
-full-scene proxy is at most 640 pixels per side. There is no simulated progress or
-before/after slider in this benchmark viewer.
+For each scene, including clean-up, the engine computes the robust coefficient of variation
+(CV) from the timed passes as `0.7413 × (Q3 − Q1) / median`. The quartiles come from
+`statistics.quantiles(seconds, n=4, method="inclusive")`. The interquartile range (IQR)
+limits the effect of an isolated stall in a long run while still detecting a slowdown that
+affects 40% of passes.
 
-The separate [video benchmark](video-support.md#visual-local-benchmark) renders actual video files
-through the local production pipeline and produces a browsable report with playback and timing
-checks. It makes no hardware score or SeedVR2 inference claim.
+A run is stable when every scene in every verified row has an unrounded robust CV of at
+most 5%. Each row reports its worst scene and the run reports its worst verified row in
+`cv_percent`, rounded to two decimal places. A slow scene may time only two or three passes;
+for those the CV is the population CV (`pstdev / mean`), so a slow machine can still have a
+stable run. With fewer than two passes, or a nonpositive median or mean, the CV is infinite
+and reported as `null`.
+
+### Score
+
+Each part scores `max(1, round(1000 × reference ÷ seconds per input MP))`, from the seconds as
+reported (4 significant digits; halves round up). A bucket score (CPU, GPU, NPU) is the weighted
+geometric mean of one device's own parts (CPU: all three; GPU: Quick and Best; NPU: Quick), and
+the bucket shows its best device. Two devices are never mixed into one bucket score. The overall
+score takes the fastest verified row of each part and needs all three. 1000 is a fixed scale
+point (an M1 Pro's GPU and Neural Engine), not a target.
+
+### Estimates for every model (unscored)
+
+Every run then times a stand-in of each kind of model LocalSR ships (one profile per distinct
+set of layer shapes, generated like the score's workloads) on the device and route an Auto job
+would use, plus the Neural Engine where Core ML takes that kind of model. Each model in the
+library then gets a time from this computer, downloaded or not; the table marks such times
+**Estimate**, and a model's own measured times replace them. The phase stays within min(240 s,
+600 s − time already used). It first releases the score's models. Each profile carries its
+memory peak, measured on 256 px and 128 px tiles; it is timed on the larger tile whose peak plus
+a quarter stays within a quarter of the computer's memory and leaves 1.5 GB free, or not at all
+(the model keeps a rough estimate). It runs after the score and gets copies of its rows, so it
+cannot change a score.
+
+### Upload (schema 3)
+
+The leaderboard accepts only `localsr-benchmark-v4` results in upload schema 3, carrying the
+spec digest (a hash of every frozen constant and both workloads; the server refuses any other
+value, so a build that changed one cannot join the board), the hardware names (the processor by
+its brand as Windows, Linux or macOS reports it, without trademark marks or clock speed; on
+Linux on ARM, its cores), the scores, one row per scored part and device (`device_slot` tells
+two GPUs of one type apart), the integrity fields and, when the estimate phase ran, the
+model-type times (`arch_speeds`, at most 64 rows of profile id, device type, precision, unit,
+seconds and spread). The server recomputes every score from the rows and refuses anything else.
+"Show the exact data" shows the text that is sent.
+
+The frozen v4 `spec_digest` is
+`2b39c967d1904314b1d7cdf8112e58a5d679b47e029e3643df807c2bae4aee13`.
+
+### Drift log (reference Mac: M1 Pro, 16 GB)
+
+| Date | Runtime | Overall | CPU | GPU | NPU | Note |
+|---|---|---|---|---|---|---|
+| 2026-12-18 | PyTorch 2.13, macOS 27.2 | 1003 | 153 | 779 | 1003 | Reference timings of v3.1 (quiet Mac) on the v4 scale |
 
 ## Workload v1 (command line)
 

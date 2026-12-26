@@ -8,6 +8,7 @@ import os
 import re
 import tempfile
 import wave
+from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
 from itertools import pairwise
@@ -15,8 +16,9 @@ from pathlib import Path
 
 import av
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
+from .image_formats import needs_raw_grey_tiff_decode
 from .image_io_16bit import (
     apply_exif_orientation,
     read_png_16,
@@ -25,14 +27,15 @@ from .image_io_16bit import (
     write_tiff_16,
 )
 from .media_codecs import stream_decodable
+
+# Engine features (worker `engine_info`): a numbered PNG or TIFF sequence written as the result
+# of a video job (container "sequence"), and one opened as the input of a video job.
+from .media_features import SEQUENCE_INPUT_FEATURE as SEQUENCE_INPUT_FEATURE
+from .media_features import SEQUENCE_OUTPUT_FEATURE as SEQUENCE_OUTPUT_FEATURE
 from .output_publish import OutputExistsError, _rename_without_replacing
 from .pixel_budget import require_pixel_budget
 from .video_audio import OPUS_RATE, add_converted_audio_stream, opus_packets
 
-# Engine features (worker `engine_info`): a numbered PNG or TIFF sequence written as the result
-# of a video job (container "sequence"), and one opened as the input of a video job.
-SEQUENCE_OUTPUT_FEATURE = "video_sequence_output"
-SEQUENCE_INPUT_FEATURE = "video_sequence_input"
 SEQUENCE_CODECS = {"png16": "png", "tiff16": "tiff"}
 _EXTENSIONS = {".png", ".tif", ".tiff"}
 _NUMBERED = re.compile(r"(.*?)([0-9]+)$")
@@ -131,11 +134,11 @@ def open_sequence(path: str, sequence_fps: float | None = None) -> ImageSequence
     return ImageSequence(tuple(file for _, _, file in entries), rate, intervals)
 
 
-def read_frame(path: Path) -> np.ndarray:
+def read_frame(path: Path, *, note: Callable[[str], None] | None = None) -> np.ndarray:
     try:
         with Image.open(path) as image:
             require_pixel_budget(*image.size)
-            orientation = image.getexif().get(274, 1)
+            orientation = int(image.getexif().get(274, 1) or 1)
             pixels = None
             if image.format == "PNG":
                 decoded = read_png_16(path)
@@ -144,13 +147,18 @@ def read_frame(path: Path) -> np.ndarray:
             elif image.format == "TIFF":
                 bits = max(image.tag_v2.get(258, (8,)))
                 if bits == 16:
-                    pixels = read_tiff_16(path)
+                    pixels = read_tiff_16(path, note=note)
+                elif bits == 8 and needs_raw_grey_tiff_decode(image, orientation):
+                    pixels = (read_tiff_16(path) >> 8).astype(np.uint8)
                 elif bits != 8:
                     raise ValueError("TIFF frames must use 8- or 16-bit integer samples.")
             else:
                 raise ValueError("Expected a PNG or TIFF image.")
             if pixels is None:
-                pixels = np.asarray(image.convert("RGB"))
+                # Pillow's TIFF decoder applies tag 274 during load and clears it, so
+                # exif_transpose orients PNGs once without double-rotating 8-bit TIFFs.
+                oriented = ImageOps.exif_transpose(image)
+                return np.asarray(oriented.convert("RGB"))
             if pixels.ndim == 2:
                 pixels = np.repeat(pixels[..., None], 3, axis=2)
             elif pixels.shape[2] < 3:

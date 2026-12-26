@@ -147,6 +147,23 @@ def test_sixteen_bit_and_float_frames_match_eight_bit():
     np.testing.assert_allclose(convert(eight.astype(np.float32) / 255), reference, atol=1e-5)
 
 
+def test_uint16_falls_back_to_int32_when_torch_lacks_uint16(monkeypatch):
+    convert = s.SdrToHdr("hlg", strength=0.5)
+    rng = np.random.default_rng(0)
+    eight = rng.integers(0, 256, (8, 8, 3), dtype=np.uint8)
+    reference = convert(eight)
+    real_from_numpy = torch.from_numpy
+
+    def legacy_from_numpy(array: np.ndarray) -> torch.Tensor:
+        if array.dtype == np.uint16:
+            raise TypeError("can't convert np.ndarray of type numpy.uint16.")
+        return real_from_numpy(array)
+
+    monkeypatch.delattr(torch, "uint16", raising=False)
+    monkeypatch.setattr(torch, "from_numpy", legacy_from_numpy)
+    np.testing.assert_allclose(convert(eight.astype(np.uint16) * 257), reference, atol=1e-5)
+
+
 def test_bad_transfer_is_refused():
     with pytest.raises(ValueError):
         s.SdrToHdr("dolby")

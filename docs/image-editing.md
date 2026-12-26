@@ -55,23 +55,33 @@ the **Edit with a prompt** group, which groups the bundles by model family and
 lists the sizes that fit this computer, with the memory each needs and the
 largest edit size it starts with. Heavier sizes stay behind **Show … more that
 need more memory than this computer has**.
-**Advanced** holds the edit size (512, 768 or 1024 px; sizes above this
-computer's profile are disabled, and the photo is scaled down to that longest edge
-before editing), the step count, the seed, the output folder and the GPU. When Edit is chosen for the first
-time, LocalSR defaults to **Quick** (unless a Qwen bundle is already installed without its
-Lightning add-on, which keeps **Best**). On a Mac, it starts with the preferred family's largest
-bundle (excluding Qwen at 2 bits) whose estimated peak stays within 35% of unified memory, so
-macOS and open apps keep the rest, counting the Lightning add-on when Quick is active: with
-**Quick**, FLUX.2 klein Q4_0 on 16 GB, Q8_0 on 24–36 GB, then Qwen Image Edit 2511 Q3_K_S (48 GB),
-Q6_K (64 GB) and Q8_0 (96 GB); with **Best**, FLUX.2 klein Q4_0 on 16 GB, Q8_0 on 24–32 GB, then
-Qwen Q3_K_S (36 GB), Q4_K_M (48 GB), Q6_K (64 GB) and Q8_0 (96 GB). Qwen at 2 bits (`Q2_K` and
-`Small`) is never chosen automatically on a Mac. On a dedicated GPU (or on a Mac if nothing fits
-that 35% share), it walks the families in order (Qwen Image Edit 2511, FLUX.2 klein 4B,
-Mage-Flow-Edit-Turbo) and picks the largest fitting bundle in the first family that has one
-(excluding `Small`): the largest Qwen bundle the card's memory holds, or Mage-Flow-Edit-Turbo Q6_K
-from system memory when the card holds no Qwen or FLUX.2 klein bundle. A saved choice is kept as
-long as it fits (or when nothing else fits); if nothing fits anywhere, the smallest bundle by
-download size (FLUX.2 klein Q4_0) is shown with the reason it cannot start.
+**Advanced** has **Automatic** and fixed 512, 768 and 1024 px choices.
+The worker checks free memory before the app offers a model or size. Automatic starts at
+the machine's size ceiling and steps down within the selected model as needed. A fixed
+size stays selected if memory gets tight, and the app shows a fitting size or model when
+available. **Use recommended** returns to automatic selection.
+
+A Mac prefers models whose 512 px peak uses at most 35% of installed unified memory,
+including Lightning when Quick is active. Qwen Q2_K is excluded from that preference.
+On dedicated cards, the app prefers FLUX.2 klein below 10 GB and the largest admitted
+Qwen variant from 10 GB. Qwen Small remains a manual alternative. On Windows and Linux
+x86-64 PCs without an editing GPU (CPU-only builds, DirectML, Intel graphics or a card
+below the GPU editing minimums), FLUX.2 klein 4B runs at 512 px on the CPU when free
+system RAM meets its CPU requirement (about 9 GB free for Q4_0, fitting ~16 GB+ PCs,
+and 32 GB+ PCs for Q8_0). Mage-Flow-Edit-Turbo (Labs) is never chosen automatically on
+any PC or Mac: when it is chosen in the Model library after turning it on in Labs, it
+runs on the CPU when its free system RAM check passes, including when the selected
+accelerator is DirectML, Intel or a Snapdragon NPU. The selected accelerator setting
+stays saved. When nothing is chosen and no default model fits on the computer (an Intel
+Mac, which ships no editing runtime, or a PC below FLUX.2 klein 4B's CPU RAM floor),
+Edit says "No default editing model runs on this computer. Use Upscale & restore."
+
+Settings › Labs also offers two optional Edit modes: **Expand** (outpainting a single
+photo by up to half its width or height per side with FLUX.2 klein 4B and a 76 MB
+outpaint LoRA while keeping the original interior pixels byte-exact and marking the file
+as an AI composite) and **Kandinsky 5.0 I2I Lite (INT8)** for prompt editing on
+supported GPUs. The Windows AMD ROCm Labs edition runs GPU edits through upstream
+stable-diffusion.cpp's Vulkan build (`sd-cli.exe`).
 
 **Expert** is a card under **Run at low priority**. Closed, it lists the settings that differ
 from automatic; open, it holds **Text encoder** and **VAE** (**Automatic · GPU · CPU** each;
@@ -94,8 +104,9 @@ encoder and the FLUX.2 autoencoder); it is the default family on 16–36 GB Macs
 (16–32 GB with Best), where Qwen Image Edit 2511 needs more than 35% of unified memory.
 Mage-Flow-Edit-Turbo is a four-step, 4B editor (MIT via Comfy-Org's repack and
 johnsor's Q6_K GGUF, with Qwen3-VL-4B-Instruct under Apache-2.0 for text and
-reference vision); it runs on the CPU on every computer and is chosen automatically only beside a
-card too small for Qwen and FLUX.2 klein when system memory holds it. FLUX.3 Image
+reference vision); it runs on the CPU on every computer. It is a Labs model and never chosen
+automatically (Microsoft released it for research only, and LocalSR runs it without Microsoft's
+own content filter; [model licences](model-licenses.md)). FLUX.3 Image
 Klein (5.6B, 16-step distilled editor, Qwen3-VL-4B-Instruct text encoder and FLUX.2
 autoencoder) is offered as an opt-in family under FLUX Kommunity License v1.0
 (`terms_acceptance_required: true`, never chosen automatically as a default). The
@@ -134,10 +145,10 @@ message is unchanged. Beside a dedicated GPU admission does not depend on the tr
 once the card holds its tier, so there is no such gap there.
 
 The file is hosted in the `qwen-image-edit-2511/` folder of
-[HerRei/localsr-models](https://huggingface.co/HerRei/localsr-models) as one file (Hugging Face
-has no per-file size limit), at the revision named by `QWEN_SMALL_REVISION` in
-`scripts/refresh_edit_catalog.py`; until that is set the catalog's URL names
-`revision-not-set` and the release check reports a blocking item.
+[HerRei/localsr-models](https://huggingface.co/HerRei/localsr-models/tree/ca81970eeeff526414a127e1c9be4668ee9c9237/qwen-image-edit-2511)
+as a single unsplit GGUF file (Hugging Face has no per-file size limit) alongside its Apache-2.0
+`LICENSE` and `NOTICE.md`, pinned at revision `ca81970eeeff526414a127e1c9be4668ee9c9237`
+(`QWEN_SMALL_REVISION` in `scripts/refresh_edit_catalog.py`).
 
 ## Lightning (4 steps) for Qwen Image Edit 2511
 
@@ -218,16 +229,15 @@ fails until it has been run, and the Rust (`editing.rs`) and TypeScript
 | FLUX.2 klein 4B | Q8_0 | 8.3 GiB | 4.0 GiB | 16 GiB | 8 GiB |
 | Mage-Flow-Edit-Turbo | Q6_K | 6.2 GiB | 3.2 GiB | 16 GiB | 8 GiB |
 
-Default maximum edit size: on a Mac, 512 px below 36 GiB of unified memory, 768 px below
-48 GiB, 1024 px above; on dedicated GPUs, calculated from total VRAM (or the expert GPU memory
-limit), free VRAM, the chosen bundle (including the Lightning add-on when active) and VAE/text
-encoder placement; for CPU-only Mage-Flow-Edit-Turbo beside a dedicated GPU, 512 px below 20 GiB
-of system memory, 768 px at 20 GiB and 1024 px at 32 GiB or more (requiring 10 GiB of system memory
-to fit). The app always defaults to a 512 px edit, even on larger hardware; larger sizes
-are explicit choices. A 16 GB Mac starts on FLUX.2 klein 4B; Mage-Flow-Edit-Turbo
-and Qwen Image Edit 2511 Q2_K are extra options for 16 GB Macs, and Mage-Flow-Edit-Turbo runs on
-the CPU from system memory beside a dedicated GPU as well. Below 16 GiB on a Mac, the app shows
-the smallest bundle (FLUX.2 klein 4B Q4_0), says why it cannot start, and the worker refuses to load it.
+Automatic Edit starts at 512 px on discrete GPUs. On Macs it starts at 512 px below
+36 GB, 768 px from 36 GB, and 1024 px from 48 GB. On a CPU-only PC with sufficient free
+memory, LocalSR offers FLUX.2 klein 4B Q4_0 at 512 px (a 32 GB machine can also run Q8_0,
+and the worker checks current free memory and steps down as needed). Mage-Flow-Edit-Turbo is
+available separately in Labs and must be selected manually. Edit leaves at least 4 GB or 10%
+of installed system RAM on PCs,
+and at least 2 GB or 10% of unified memory on Macs, whichever is greater. When no
+editor fits, the app leaves Edit unselected and keeps Fix available.
+
 Each model carries its own step count (40 for the Qwen editors, 4 for FLUX.2
 klein and Mage-Flow-Edit-Turbo) and guidance; **Steps** under Advanced overrides it for the chosen model
 only. Dimensions are aligned to 32 pixels and the source is resized to the chosen
@@ -353,12 +363,17 @@ models until the system runs out of memory.
 
 `scripts/build_tauri_preview.py` prepares the editing runtime automatically and
 `packaging/tauri_worker.spec` includes it with the engine. Models remain optional
-downloads. Apple Silicon uses a pinned source build with Metal; Windows CUDA uses
-upstream's SHA-256-pinned native release and CUDA runtime archives. Linux CUDA/ROCm
-editions use the same pinned native Vulkan release, requiring a working Vulkan
-driver on the selected GPU. CPU and DirectML editions do not advertise editing
-on an unsupported device. Inference on XPU/DirectML is not implemented in this
-editing workflow.
+downloads. Apple Silicon uses a pinned source build with Metal. The Windows
+editions use upstream's SHA-256-pinned prebuilt archives (the CPU archive for the
+CPU and DirectML editions; the CUDA 12 archive and its CUDA runtime archive for the
+CUDA edition), with the archives' licence files kept beside them. Linux editions
+build the pinned source with LocalSR's patch: a CPU runtime for the CPU and XPU
+editions and a Vulkan runtime for the CUDA and ROCm editions, which needs a
+working Vulkan driver on the selected GPU. GPU editing runs on Apple silicon and
+on CUDA or ROCm graphics cards that are not integrated, so AMD APUs under ROCm get
+only the editing models that run on the CPU. CPU and DirectML editions do not
+advertise editing on an unsupported device. Inference on XPU/DirectML is not
+implemented in this editing workflow.
 
 Vulkan GPUs are matched by card name, not by PyTorch's device index. Ambiguous
 identical GPUs are refused unless a single device is exposed to Vulkan using
@@ -407,8 +422,31 @@ Upstream references:
 - https://github.com/leejet/stable-diffusion.cpp/blob/f036d778c08c8dc7173adda072848cd89f22e47f/docs/models/flux3.md
 
 Automated tests use simulated memory profiles and small fixtures, not real
-weights. On real hardware FLUX.2 klein 4B Q4_0, Mage-Flow-Edit-Turbo Q6_K (CPU on Mac)
+weights. On our machines FLUX.2 klein 4B Q4_0, Mage-Flow-Edit-Turbo Q6_K (CPU on Mac)
 and Qwen Image Edit 2511 Q2_K with and without Lightning have run at 512 px on a 16 GB
-M1 Pro, and Q4_K_M with and without Lightning on a 16 GB graphics card; the other Qwen
-bundles and larger sizes are estimates. See
-[Known limitations](../KNOWN_LIMITATIONS.md#image-editing).
+M1 Pro, and Q4_K_M with and without Lightning on a 16 GB graphics card; memory profiles of
+the other Qwen bundles and sizes are estimated from their files. People run Edit on NVIDIA
+cards with CUDA: FLUX.2 klein 4B at 1024 px and Qwen Image Edit on an RTX 4070 (#194), and
+FLUX.2 klein 4B Q4_0 at 768 px in one to two minutes on a 4 GB RTX 3050 Laptop (#219).
+
+### Limits in detail
+
+These came from [Known limitations](../KNOWN_LIMITATIONS.md#edit-with-a-prompt).
+
+- Mage-Flow-Edit-Turbo runs on the CPU on every system: on Metal its diffusion transformer gave
+  blank white output, and under Vulkan on an AMD RX 9060 XT a collage of faces and noise. It then
+  needs system memory instead of graphics memory and takes longer than a GPU edit (about 96 s at
+  512 px on the M1 Pro, and about a minute on a 24-core Intel Core Ultra 7 270K Plus).
+- A 16 GB Mac uses FLUX.2 klein 4B or Mage-Flow-Edit-Turbo by default. Qwen Image Edit 2511
+  Compact (Q2_K) is listed there too, with the note "Needs most of the memory": a 512 px edit
+  needs about 11 GB free with Quick and about 9.5 GB with Best, so it is refused while other apps
+  hold the memory. Quick (Lightning, 4 steps) is about nine times faster than Best (40 steps) and
+  follows the instruction less reliably when it removes an object or replaces a background.
+- A batch edits its photos one after another and loads the model again for each one; its time is
+  known before it starts only once two edits of every photo size in it were measured, so a folder
+  of mixed shapes often shows no time until it runs. Photos cannot be added to a running Edit
+  batch.
+- The editing models are separate downloads of 5 to 28 GB. Qwen Image 2.1 is not offered for
+  download because its licence allows research and evaluation only; **Use your own edit model…**
+  takes your own files for Qwen Image Edit 2511, Qwen Image 2.1, FLUX.2 klein or
+  Mage-Flow-Edit-Turbo.

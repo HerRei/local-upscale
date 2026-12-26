@@ -60,7 +60,7 @@ test('a result twice as long as its original opens in Enhanced and the other two
     task: 'video',
   });
   const views = page.getByRole('radiogroup', { name: 'Comparison view' });
-  await expect(views.getByRole('radio', { name: 'Enhanced' })).toHaveAttribute(
+  await expect(views.getByRole('radio', { name: 'Result' })).toHaveAttribute(
     'aria-checked',
     'true',
   );

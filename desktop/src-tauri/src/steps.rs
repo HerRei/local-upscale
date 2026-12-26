@@ -773,7 +773,7 @@ mod tests {
         ] {
             assert!(reg.step_stage(id).is_none(), "{id} is not a step stage");
         }
-        assert_eq!(reg.limits().max_step_stages, 14);
+        assert_eq!(reg.limits().max_step_stages, 15);
         assert!(reg.steps.iter().all(|step| !step.dev_only));
         // Temporal denoise runs on video before the fixes.
         let temporal = reg.step("temporal_denoise").unwrap();
@@ -875,6 +875,17 @@ mod tests {
         assert!(
             order("repair") < order("lowlight") && order("lowlight") < order("remove_background")
         );
+
+        // RAW denoise brings its own ONNX models and runs before every other step stage.
+        let (raw, placement) = registry().step_stage("raw_denoise").unwrap();
+        assert_eq!(placement, StepPlacement::BeforeFixes);
+        assert!(raw.needs_model && !raw.dev_only && !raw.output_alpha);
+        assert_eq!(raw.model_task.as_deref(), Some("rawdenoise"));
+        assert_eq!(raw.media, ["image"]);
+        assert_eq!(raw.required_feature.as_deref(), Some("image_raw_denoise"));
+        assert!(order("raw_denoise") < order("remove") && order("remove") < order("repair"));
+        let iso = raw.parameters.iter().find(|p| p.name == "iso").unwrap();
+        assert!(iso.nullable && iso.minimum == Some(1.0) && iso.maximum == Some(1_000_000.0));
     }
 
     #[test]

@@ -18,7 +18,12 @@ from einops import rearrange
 from torch import nn
 
 from ...common.cache import Cache
+from ...common.distributed.advanced import get_sequence_parallel_group
 from ...common.distributed.ops import slice_inputs
+
+# Modified for LocalSR: broadcast single-clip modulation instead of repeating
+# [1, D, 3] across all L tokens (~150 MB allocation + ~6 GB DRAM traffic saved).
+FAST_ADA_BROADCAST = True
 
 # (dim: int, emb_dim: int)
 ada_layer_type = Callable[[int, int], nn.Module]
@@ -73,17 +78,24 @@ class AdaSingle(nn.Module):
         hid_len: Optional[torch.LongTensor] = None,  # b
     ) -> torch.FloatTensor:
         idx = self.layers.index(layer)
-        emb = rearrange(emb, "b (d l g) -> b d l g", l=len(self.layers), g=3)[..., idx, :]
+        # Note: vid_out_ada has layers=["out"] (len 1) while emb has 6*dim channels
+        # (2*3*dim). Reshaping by self.dim selects the exact same idx=0 slice that
+        # upstream obtained via cache("emb_repeat_0_vid").
+        emb = emb.view(emb.shape[0], self.dim, -1, 3)[..., idx, :]
         emb = expand_dims(emb, 1, hid.ndim + 1)
 
         if hid_len is not None:
-            emb = cache(
-                f"emb_repeat_{idx}_{branch_tag}",
-                lambda: slice_inputs(
-                    torch.repeat_interleave(emb, hid_len, dim=0),
-                    dim=0,
-                ),
-            )
+            if FAST_ADA_BROADCAST and emb.shape[0] == 1 and get_sequence_parallel_group() is None:
+                # Single batch item: [1, ..., D, 3] broadcasts identically over [L, ..., D].
+                pass
+            else:
+                emb = cache(
+                    f"emb_repeat_{idx}_{branch_tag}",
+                    lambda: slice_inputs(
+                        torch.repeat_interleave(emb, hid_len, dim=0),
+                        dim=0,
+                    ),
+                )
 
         shiftA, scaleA, gateA = emb.unbind(-1)
         shiftB, scaleB, gateB = (

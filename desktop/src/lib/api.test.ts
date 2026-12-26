@@ -11,7 +11,13 @@ vi.mock('@tauri-apps/api/path', () => ({
 }));
 
 import {
+  addFolder,
+  addFolderAs,
+  bootstrap,
   cancelEngineInstall,
+  cancelFindStamps,
+  cancelMlxComponentInstall,
+  cancelSequenceProxy,
   chooseCustomModel,
   chooseEditModelFile,
   chooseEditRuntime,
@@ -24,6 +30,8 @@ import {
   dismissGpuDownloadNotice,
   dismissLinuxMenuPrompt,
   exportBenchmark,
+  findStamps,
+  hideResult,
   importEngine,
   cancelFindMarks,
   cancelTextDetect,
@@ -35,28 +43,173 @@ import {
   getRepairStrokes,
   getStepStrokes,
   importImageSequence,
+  makeSequenceProxy,
+  resolveSequenceProxyUrl,
   setRepairStrokes,
+  setMediaSettings,
+  setPreference,
   setStepStrokes,
+  startJobs,
+  suggestionCost,
   setImageSequenceFps,
   installEngine,
   installLinuxMenu,
+  installMlxComponent,
   listenForEngineStatus,
   listenForModelMove,
   listenForWorker,
   planJob,
   refreshEngineCatalog,
+  refreshSnapshot,
+  removeQueued,
+  reorderQueue,
   removeEngine,
+  removeMlxComponent,
+  retryJob,
+  retryJobWith,
   saveCustomEditModel,
   resetModelDirectory,
   setModelDirectory,
+  trashAllResults,
+  trashResult,
   uninstallLinuxMenu,
   useEngine,
+  useSuggestion,
 } from './api';
 import { demoSnapshot } from './demo';
+import type { FeedUnreachableError, OpenTargetError, StartBatchInput } from './types';
 
 afterEach(() => {
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   listen.mockReset();
+});
+
+it('sends the Start press only as elapsed monotonic time when timings are enabled', async () => {
+  const input = { media_ids: ['selected-photo'], task: 'upscale' } as StartBatchInput;
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(150);
+  try {
+    await startJobs(input);
+    expect(invoke).toHaveBeenLastCalledWith('start_jobs', { input });
+
+    await startJobs(input, 100);
+    expect(invoke).toHaveBeenLastCalledWith('start_jobs', { input, timingPressAgeMs: 50 });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('passes waiting job IDs and single-job retry options to the host', async () => {
+  invoke.mockReset();
+  invoke.mockResolvedValueOnce(['second', 'first']);
+  expect(await reorderQueue(['second', 'first'])).toEqual(['second', 'first']);
+  await removeQueued('first');
+  await retryJob('old');
+  await retryJobWith('failed', { safe_memory: true, scale: 2 });
+  expect(invoke.mock.calls).toEqual([
+    ['reorder_queue', { jobIds: ['second', 'first'] }],
+    ['remove_queued', { jobId: 'first' }],
+    ['retry_job', { jobId: 'old' }],
+    ['retry_job_with', { jobId: 'failed', options: { safe_memory: true, scale: 2 } }],
+  ]);
+});
+
+describe('the host state', () => {
+  it('crosses whole once, then as the changes since the revision the window holds', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const { media, jobs, ...sections } = demoSnapshot();
+    invoke.mockReset();
+    invoke.mockResolvedValueOnce({
+      revision: 4,
+      since: 0,
+      full: true,
+      sections,
+      media: { order: media.map((item) => item.id), items: media },
+      jobs: { order: jobs.map((job) => job.id), items: jobs },
+    });
+    const first = await bootstrap();
+    expect(invoke).toHaveBeenLastCalledWith('get_snapshot_changes', { since: 0 });
+    expect(first.media).toEqual(media);
+
+    const runtime = { ...first.runtime, progress: 50 };
+    invoke.mockResolvedValueOnce({ revision: 5, since: 4, full: false, sections: { runtime } });
+    const second = await refreshSnapshot();
+    expect(invoke).toHaveBeenLastCalledWith('get_snapshot_changes', { since: 4 });
+    expect(second.runtime.progress).toBe(50);
+    expect(second.media).toBe(first.media);
+    expect(second.settings).toBe(first.settings);
+    // The caller may replace a part of its copy without changing the next answer's base.
+    second.settings = { ...second.settings, task: 'denoise' };
+
+    invoke.mockResolvedValueOnce({ revision: 5, since: 5, full: false, sections: {} });
+    const third = await refreshSnapshot();
+    expect(third.settings).toBe(first.settings);
+    expect(third.runtime).toBe(second.runtime);
+  });
+
+  it('hands the host awake clock of each answer to the window without new parts', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const { media, jobs, ...sections } = demoSnapshot();
+    invoke.mockReset();
+    invoke.mockResolvedValueOnce({
+      revision: 7,
+      since: 0,
+      full: true,
+      sections,
+      media: { order: media.map((item) => item.id), items: media },
+      jobs: { order: jobs.map((job) => job.id), items: jobs },
+      awake_seconds: 1000.5,
+    });
+    const first = await bootstrap();
+    expect(first.host_awake_seconds).toBe(1000.5);
+
+    // Nothing changed on the host: the same revision, a newer awake reading.
+    invoke.mockResolvedValueOnce({
+      revision: 7,
+      since: 7,
+      full: false,
+      sections: {},
+      awake_seconds: 1060.25,
+    });
+    const second = await refreshSnapshot();
+    expect(second.host_awake_seconds).toBe(1060.25);
+    expect(second.runtime).toBe(first.runtime);
+    expect(second.jobs).toBe(first.jobs);
+
+    // An older host sends none.
+    invoke.mockResolvedValueOnce({ revision: 7, since: 7, full: false, sections: {} });
+    expect((await refreshSnapshot()).host_awake_seconds).toBeUndefined();
+  });
+
+  it('asks for the whole state when an answer does not fit the copy the window holds', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const { media, jobs, ...sections } = demoSnapshot();
+    const full = (revision: number) => ({
+      revision,
+      since: 0,
+      full: true,
+      sections,
+      media: { order: media.map((item) => item.id), items: media },
+      jobs: { order: jobs.map((job) => job.id), items: jobs },
+    });
+    invoke.mockReset();
+    invoke.mockResolvedValueOnce(full(1));
+    await bootstrap();
+    invoke
+      .mockResolvedValueOnce({
+        revision: 3,
+        since: 2,
+        full: false,
+        sections: {},
+        media: { order: ['not-held'], items: [] },
+      })
+      .mockResolvedValueOnce(full(3));
+    const state = await refreshSnapshot();
+    expect(invoke.mock.calls.slice(-2)).toEqual([
+      ['get_snapshot_changes', { since: 1 }],
+      ['get_snapshot_changes', { since: 0 }],
+    ]);
+    expect(state.media).toEqual(media);
+  });
 });
 
 describe('worker messages from the host', () => {
@@ -138,7 +291,9 @@ it('asks the host to pick and grant media, output folders, checkpoints, and expo
     outputDirectory: '/chosen/folder/LocalSR Results',
   });
   expect(invoke).toHaveBeenCalledWith('choose_media_folder');
-  expect(invoke).toHaveBeenCalledWith('scan_media_folder', { path: '/chosen/folder' });
+  expect(invoke).toHaveBeenCalledWith('add_folder', {
+    folder: '/chosen/folder',
+  });
 
   invoke.mockResolvedValueOnce('/chosen/out');
   expect(await chooseOutputDirectory('/old/out')).toBe('/chosen/out');
@@ -202,6 +357,7 @@ it('resolves a combined Compare video descriptor by generation', async () => {
     requestId: 'request',
     forceCompatible: true,
     deferConversion: true,
+    playhead: 0,
   });
 });
 
@@ -285,6 +441,18 @@ it('forwards engine manager commands and status events', async () => {
   await importEngine('/tmp/win.engine-payload.json');
   expect(invoke).toHaveBeenCalledWith('import_engine', { path: '/tmp/win.engine-payload.json' });
 
+  invoke.mockResolvedValueOnce(undefined);
+  await installMlxComponent();
+  expect(invoke).toHaveBeenCalledWith('install_mlx_component');
+
+  invoke.mockResolvedValueOnce(undefined);
+  await cancelMlxComponentInstall();
+  expect(invoke).toHaveBeenCalledWith('cancel_mlx_component_install');
+
+  invoke.mockResolvedValueOnce(undefined);
+  await removeMlxComponent();
+  expect(invoke).toHaveBeenCalledWith('remove_mlx_component');
+
   let deliver: (event: { payload: unknown }) => void = () => {};
   listen.mockImplementation(async (_name: string, handler: typeof deliver) => {
     deliver = handler;
@@ -366,6 +534,31 @@ it('reads and writes the strokes of a painted step by its id', async () => {
   });
 });
 
+it('gives a file its own settings, or takes them away with null', async () => {
+  const own = {
+    quality: 'best' as const,
+    content: 'photo' as const,
+    fixes: [],
+    preset_pins: {},
+    selected_model_id: 'hat_s_x4',
+    selected_video_model_id: '',
+    fix_stages: [],
+    output_scale: 2,
+  };
+  invoke.mockResolvedValueOnce(undefined);
+  await setMediaSettings('m1', own);
+  expect(invoke).toHaveBeenLastCalledWith('set_media_settings', {
+    mediaId: 'm1',
+    settings: own,
+  });
+  invoke.mockResolvedValueOnce(undefined);
+  await setMediaSettings('m1', null);
+  expect(invoke).toHaveBeenLastCalledWith('set_media_settings', {
+    mediaId: 'm1',
+    settings: null,
+  });
+});
+
 it('the repair wrappers are the step calls for repair', async () => {
   const strokes = [{ mode: 'erase' as const, size: 4, points: [1, 2, 3, 4] }];
   invoke.mockResolvedValueOnce(strokes);
@@ -410,4 +603,262 @@ it('finds lines of text with optional sensitivity and cancels the search', async
   invoke.mockResolvedValueOnce(undefined);
   await cancelTextDetect();
   expect(invoke).toHaveBeenLastCalledWith('cancel_text_detect');
+});
+
+it('reads detailed folder scans and asks the host for a start picker', async () => {
+  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+  invoke.mockReset();
+  invoke.mockResolvedValueOnce('/photos');
+  invoke.mockResolvedValueOnce({ paths: ['/photos/a.jpg'], results_left_out: 2 });
+  expect(await chooseMediaFolder()).toEqual({
+    paths: ['/photos/a.jpg'],
+    outputDirectory: undefined,
+    resultsLeftOut: 2,
+  });
+  invoke.mockResolvedValueOnce('/frames');
+  invoke.mockResolvedValueOnce({
+    question: 'sequence',
+    count: 240,
+    first: 'shot_0001.png',
+    last: 'shot_0240.png',
+    folder: '/frames',
+  });
+  expect(await chooseMediaFolder()).toEqual({
+    question: {
+      question: 'sequence',
+      count: 240,
+      first: 'shot_0001.png',
+      last: 'shot_0240.png',
+      folder: '/frames',
+    },
+  });
+  invoke.mockResolvedValueOnce('/chosen');
+  expect(await chooseOutputDirectory('/photos', true)).toBe('/chosen');
+  expect(invoke).toHaveBeenLastCalledWith('choose_output_directory', {
+    current: '/photos',
+    forStart: true,
+  });
+});
+
+it('finds and cancels date stamps and text lines on a photo', async () => {
+  invoke.mockReset();
+  const stamps = {
+    regions: [
+      { kind: 'date', corners: [10, 20, 90, 20, 90, 45, 10, 45] },
+      { kind: 'text', corners: [120, 140, 320, 140, 320, 175, 120, 175] },
+    ],
+    width: 1600,
+    height: 1067,
+  };
+  invoke.mockResolvedValueOnce(stamps);
+  expect(await findStamps('m1', ['date', 'text'])).toEqual(stamps);
+  expect(invoke).toHaveBeenLastCalledWith('find_stamps', {
+    mediaId: 'm1',
+    kinds: ['date', 'text'],
+  });
+
+  invoke.mockResolvedValueOnce(stamps);
+  expect(await findStamps('m1', ['text'], 0.7)).toEqual(stamps);
+  expect(invoke).toHaveBeenLastCalledWith('find_stamps', {
+    mediaId: 'm1',
+    kinds: ['text'],
+    sensitivity: 0.7,
+  });
+
+  invoke.mockResolvedValueOnce(undefined);
+  await cancelFindStamps();
+  expect(invoke).toHaveBeenLastCalledWith('cancel_find_stamps');
+});
+
+it('starts and cancels a sequence playback proxy', async () => {
+  invoke.mockReset();
+  const proxy = { state: 'making' as const, progress: 0 };
+  invoke.mockResolvedValueOnce(proxy);
+  expect(await makeSequenceProxy('seq-1')).toEqual(proxy);
+  expect(invoke).toHaveBeenLastCalledWith('make_sequence_proxy', { mediaId: 'seq-1' });
+
+  invoke.mockResolvedValueOnce(undefined);
+  await cancelSequenceProxy('seq-1');
+  expect(invoke).toHaveBeenLastCalledWith('cancel_sequence_proxy', { mediaId: 'seq-1' });
+});
+
+it('converts local sequence proxy paths through convertFileSrc and preserves HTTP and asset URLs', async () => {
+  const { convertFileSrc } = await import('@tauri-apps/api/core');
+  const mockConvert = vi.mocked(convertFileSrc);
+  mockConvert
+    .mockReset()
+    .mockImplementation((path) => `http://asset.localhost/${encodeURIComponent(path)}`);
+  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+
+  const winPath = 'C:\\Users\\alice\\AppData\\Local\\LocalSR\\sequence-proxies\\proxy.mp4';
+  expect(resolveSequenceProxyUrl(winPath)).toBe(
+    `http://asset.localhost/${encodeURIComponent(winPath)}`,
+  );
+  expect(mockConvert).toHaveBeenCalledTimes(1);
+  expect(mockConvert).toHaveBeenCalledWith(winPath);
+
+  mockConvert.mockClear();
+  expect(resolveSequenceProxyUrl('http://127.0.0.1:54321/proxy-id')).toBe(
+    'http://127.0.0.1:54321/proxy-id',
+  );
+  expect(resolveSequenceProxyUrl('https://127.0.0.1:54321/proxy-id')).toBe(
+    'https://127.0.0.1:54321/proxy-id',
+  );
+  expect(resolveSequenceProxyUrl('asset://localhost/proxy.mp4')).toBe(
+    'asset://localhost/proxy.mp4',
+  );
+  expect(resolveSequenceProxyUrl('')).toBe('');
+  expect(mockConvert).not.toHaveBeenCalled();
+
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+  expect(resolveSequenceProxyUrl(winPath)).toBe(winPath);
+  expect(mockConvert).not.toHaveBeenCalled();
+});
+
+it('adds a folder or answers the sequence question with addFolderAs', async () => {
+  invoke.mockReset();
+  const question = {
+    question: 'sequence' as const,
+    count: 12,
+    first: 'frame_0001.png',
+    last: 'frame_0012.png',
+    folder: '/renders/shot',
+  };
+  invoke.mockResolvedValueOnce(question);
+  expect(await addFolder('/renders/shot')).toEqual(question);
+  expect(invoke).toHaveBeenLastCalledWith('add_folder', { folder: '/renders/shot' });
+
+  const added = {
+    media_ids: ['seq-1'],
+    mode: 'sequence' as const,
+    results_left_out: 0,
+  };
+  invoke.mockResolvedValueOnce(added);
+  expect(await addFolderAs('/renders/shot', 'sequence', true)).toEqual(added);
+  expect(invoke).toHaveBeenLastCalledWith('add_folder_as', {
+    folder: '/renders/shot',
+    mode: 'sequence',
+    remember: true,
+  });
+
+  invoke.mockResolvedValueOnce({
+    media_ids: ['m-1'],
+    mode: 'photos',
+    results_left_out: 1,
+    output_directory: '/renders/shot/LocalSR Results',
+  });
+  await addFolderAs('/renders/shot', 'photos', false, true);
+  expect(invoke).toHaveBeenLastCalledWith('add_folder_as', {
+    folder: '/renders/shot',
+    mode: 'photos',
+    remember: false,
+    replace: true,
+  });
+});
+
+it('moves single or all outputs to Trash and hides missing results', async () => {
+  invoke.mockReset();
+  invoke.mockResolvedValueOnce({ code: 'moved' });
+  expect(await trashResult('job-1')).toEqual({ code: 'moved' });
+  expect(invoke).toHaveBeenLastCalledWith('trash_result', { jobId: 'job-1' });
+
+  invoke.mockResolvedValueOnce({ moved: 2, stayed: 1 });
+  expect(await trashAllResults(['job-1', 'job-2'])).toEqual({ moved: 2, stayed: 1 });
+  expect(invoke).toHaveBeenLastCalledWith('trash_all_results', { jobIds: ['job-1', 'job-2'] });
+
+  invoke.mockResolvedValueOnce(undefined);
+  await hideResult('job-missing');
+  expect(invoke).toHaveBeenLastCalledWith('hide_result', { jobId: 'job-missing' });
+});
+
+it('forwards optional offers in useSuggestion and suggestionCost, plus new preferences', async () => {
+  invoke.mockReset();
+  invoke.mockResolvedValueOnce(undefined);
+  await useSuggestion('ap-1');
+  expect(invoke).toHaveBeenLastCalledWith('use_suggestion', { planId: 'ap-1' });
+
+  invoke.mockResolvedValueOnce(undefined);
+  await useSuggestion('ap-1', ['colour', 'repair']);
+  expect(invoke).toHaveBeenLastCalledWith('use_suggestion', {
+    planId: 'ap-1',
+    offers: ['colour', 'repair'],
+  });
+
+  const cost = { added_cost: 12.5, download_bytes: 1024, estimate: null };
+  invoke.mockResolvedValueOnce(cost);
+  expect(await suggestionCost('ap-1', ['colour'])).toEqual(cost);
+  expect(invoke).toHaveBeenLastCalledWith('suggestion_cost', {
+    planId: 'ap-1',
+    offers: ['colour'],
+  });
+
+  invoke.mockResolvedValue(undefined);
+  await setPreference('interface_font', 'legible');
+  expect(invoke).toHaveBeenLastCalledWith('set_preference', {
+    name: 'interface_font',
+    value: 'legible',
+  });
+  await setPreference('folder_frames', 'sequence');
+  expect(invoke).toHaveBeenLastCalledWith('set_preference', {
+    name: 'folder_frames',
+    value: 'sequence',
+  });
+  await setPreference('language', 'zh-CN');
+  expect(invoke).toHaveBeenLastCalledWith('set_preference', {
+    name: 'language',
+    value: 'zh-CN',
+  });
+});
+
+it('builds optional demo scenarios without changing the default demo snapshot', () => {
+  const baseline = demoSnapshot();
+  expect(baseline.media).toEqual([]);
+  expect(baseline.jobs).toEqual([]);
+  expect(baseline.build).toBeUndefined();
+  expect(baseline.capabilities.npu_architectures).toBeUndefined();
+
+  const unreachable: FeedUnreachableError = {
+    code: 'unreachable',
+    hosts: ['updates.localsr.com'],
+    portable_url: 'https://localsr.com/download',
+  };
+  const noHandler: OpenTargetError = { code: 'no_handler', path_or_url: '/tmp/out.png' };
+  const populated = demoSnapshot({
+    fitsItem: true,
+    rawItem: true,
+    interlacedClip: true,
+    sequenceProxy: { state: 'ready', progress: 100, url: 'http://localhost/proxy.mp4' },
+    folderFrames: 'sequence',
+    offers: [{ step: 'colour', code: 'monochrome', args: {} }],
+    stamps: true,
+    trash: true,
+    armQnn: true,
+    unreachableHosts: unreachable,
+    openNoHandler: noHandler,
+    queueSummary: { done: 2, failed: 0, cancelled: 0, skipped: 1, seconds: 18 },
+    ownSettings: null,
+    skipReason: 'Already up to date.',
+  });
+
+  expect(populated.media.map((m) => m.id)).toEqual([
+    'demo-fits',
+    'demo-raw',
+    'demo-interlaced',
+    'demo-sequence',
+  ]);
+  expect(populated.media[0].fits).toEqual({ linear: true, mono: true });
+  expect(populated.media[0].own_settings).toBeNull();
+  expect(populated.media[0].skip_reason).toBe('Already up to date.');
+  expect(populated.media[1].raw_cfa).toBe('bayer');
+  expect(populated.media[2].scan).toBe('auto');
+  expect(populated.media[3].proxy?.state).toBe('ready');
+  expect(populated.settings.folder_frames).toBe('sequence');
+  expect(populated.runtime.autopilot?.offers).toHaveLength(1);
+  expect(populated.runtime.queue_summary?.done).toBe(2);
+  expect(populated.engine?.features).toContain('remove_find');
+  expect(populated.jobs).toHaveLength(1);
+  expect(populated.capabilities.devices.some((d) => d.name.endsWith(' (QNN)'))).toBe(true);
+  expect(populated.capabilities.npu_architectures).toEqual(['SPAN', 'PULSE', 'NAFNet']);
+  expect(populated.build).toEqual({ arch: 'arm64', labs: true, emulated: false });
+  expect(populated.engines?.catalog_error).toContain('updates.localsr.com');
 });

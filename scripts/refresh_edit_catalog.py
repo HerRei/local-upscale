@@ -22,12 +22,17 @@ sys.path.insert(0, str(ROOT / "src"))
 from localsr.core.edit_memory import (  # noqa: E402
     GIB,
     GPU_TIERS,
+    KANDINSKY_I2I_INT8_RESIDENT_BYTES,
+    KANDINSKY_I2I_MIN_VRAM_GB,
     MAC_TIERS,
+    MEASURED_UNIFIED_8GB_NEED,
     MEASURED_UNIFIED_PEAKS,
     activation_memory,
     estimate_edit_memory,
+    is_kandinsky_i2i,
     minimum_unified_memory_gb,
     minimum_vram_gb,
+    on_device,
     reserve_for,
     runs_on_cpu,
     unified_peak_bytes,
@@ -54,6 +59,17 @@ def unified_tier(model: dict, addon: dict | None = None) -> int:
     reserve; a bundle with a measured peak gets the worker's own Mac reserve, and
     must fit with its speed add-on as well.
     """
+    if is_kandinsky_i2i(model):
+        needed = estimate_edit_memory(model, True, 512)
+        sampling = KANDINSKY_I2I_INT8_RESIDENT_BYTES + activation_memory(True, 512)
+        for tier in MAC_TIERS:
+            reserve = reserve_for(tier * GIB, unified=False)
+            if needed + reserve <= 0.70 * tier * GIB and sampling <= 0.60 * tier * GIB:
+                return tier
+        raise ValueError(f"no Mac tier holds {model['model_id']}")
+    need_8gb = MEASURED_UNIFIED_8GB_NEED.get(model["model_id"])
+    if need_8gb is not None and need_8gb + reserve_for(8 * GIB, unified=True) <= 0.70 * 8 * GIB:
+        return 8
     diffusion = next(f["size_bytes"] for f in model["files"] if f["role"] == "diffusion")
     vae = next((f["size_bytes"] for f in model["files"] if f["role"] == "vae"), 0)
     measured = model["model_id"] in MEASURED_UNIFIED_PEAKS
@@ -123,6 +139,8 @@ def apply_memory(entries: list[dict]) -> None:
 
 def gpu_tier(model: dict) -> int:
     """Smallest card that holds the transformer with the usual driver overhead."""
+    if is_kandinsky_i2i(model):
+        return KANDINSKY_I2I_MIN_VRAM_GB
     diffusion = next(f["size_bytes"] for f in model["files"] if f["role"] == "diffusion")
     for tier in GPU_TIERS:
         if diffusion <= 0.87 * tier * GIB:
@@ -142,7 +160,48 @@ REVISIONS = {
     "Qwen/Qwen3-VL-4B-Instruct-GGUF": "1cd86afb9a95c410a6038ab3b40d8b578c892266",
     "Comfy-Org/Mage-Flow": "6ff68fbf3c667325e961d551691b246791d5eec0",
     "lightx2v/Qwen-Image-Edit-2511-Lightning": "107d238d68b8387e32843d0b4a2e24ceb0d3ad86",
+    "fal/flux-2-klein-4B-outpaint-lora": "b11770ac6a3cf9325dcf81742c12b1c4e257880f",
+    "kandinskylab/Kandinsky-5.0-I2I-Lite-sft-Diffusers": "e473205cc4b002a7daa5e43720966b0b0297ca05",
+    "Qwen/Qwen2.5-VL-7B-Instruct": "cc594898137f460bfe9f0759e9844b3ce807cfb5",
+    "openai/clip-vit-large-patch14": "32bd64288804d66eefd0ccbe215aa642df71cc41",
+    "kandinskylab/Kandinsky-ImageSR-2.0": "7b97cf49816622f60b1b5282dab0e1d24b553171",
 }
+
+# Non-LFS tokenizer files pinned by exact byte size and SHA-256 (verified from the revisions above).
+KANDINSKY_I2I_TOKENIZER_FILES = (
+    (
+        "qwen_vocab",
+        "Qwen/Qwen2.5-VL-7B-Instruct",
+        "vocab.json",
+        "qwen2_5_vl_vocab.json",
+        2_776_833,
+        "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+    ),
+    (
+        "qwen_merges",
+        "Qwen/Qwen2.5-VL-7B-Instruct",
+        "merges.txt",
+        "qwen2_5_vl_merges.txt",
+        1_671_839,
+        "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3",
+    ),
+    (
+        "clip_vocab",
+        "openai/clip-vit-large-patch14",
+        "vocab.json",
+        "clip_vit_large_patch14_vocab.json",
+        961_143,
+        "3f0c4f7d2086b61b38487075278ea9ed04edb53a03cbb045b86c27190fa8fb69",
+    ),
+    (
+        "clip_merges",
+        "openai/clip-vit-large-patch14",
+        "merges.txt",
+        "clip_vit_large_patch14_merges.txt",
+        524_619,
+        "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a",
+    ),
+)
 
 # LocalSR's own files on Hugging Face: WindowSeat (huawei-bayerlab, Apache-2.0) merged into
 # Qwen-Image-Edit-2509 (Qwen, Apache-2.0) and quantised by LocalSR, with the authors' text
@@ -201,7 +260,7 @@ WINDOWSEAT_SIZES = (("q4", "Q4_K_M mix", 16), ("q3", "Q3_K mix", 12), ("q2", "Q2
 # Face repository, as one file (Hugging Face has no per-file limit), at the revision of the
 # commit that added it. Until that is set the catalog's URL names UNSET_REVISION and
 # scripts/check_beta_readiness.py reports a BLOCKING item.
-QWEN_SMALL_REVISION = "655d5bbe0447ea272052ae5405c39d14b025ee93"
+QWEN_SMALL_REVISION = "ca81970eeeff526414a127e1c9be4668ee9c9237"
 QWEN_SMALL_FOLDER = "qwen-image-edit-2511"
 QWEN_SMALL_FILE = (
     "qwen16-M-imat.gguf",
@@ -317,9 +376,149 @@ def windowseat_entries(vae: dict) -> list[dict]:
     return entries
 
 
+def load_catalog_entries() -> list[dict]:
+    raw = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    return raw["models"] if isinstance(raw, dict) else raw
+
+
 def write_catalog(entries: list[dict]) -> None:
-    CATALOG_PATH.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+    existing = (
+        json.loads(CATALOG_PATH.read_text(encoding="utf-8")) if CATALOG_PATH.is_file() else {}
+    )
+    edit_kinds = existing.get("edit_kinds", []) if isinstance(existing, dict) else []
+    payload = {"models": entries, "edit_kinds": edit_kinds}
+    CATALOG_PATH.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     FIXTURE_PATH.write_text(fixture_text(memory_cases(entries)), encoding="utf-8")
+
+
+def live_edit_cases(models: list[dict]) -> list[dict]:
+    from localsr.core.edit_memory import EditMemory, plan_edit
+    from localsr.core.image_edit import preview_edits
+
+    def case(
+        name,
+        device,
+        host,
+        free,
+        gpu=0,
+        *,
+        free_bytes=None,
+        target="",
+        size=0,
+        quick=True,
+        pressure="low",
+        include_all=False,
+    ):
+        free_ram = int(free * GIB) if free_bytes is None else free_bytes
+        memory = EditMemory(
+            host * GIB,
+            free_ram,
+            gpu_total=gpu * GIB,
+            gpu_free=int(min(gpu - 0.5, gpu * 0.90) * GIB) if gpu else 0,
+            unified=device == "mps",
+            pressure=pressure,
+            obtainable_ram=free_ram if device == "mps" else None,
+        )
+        candidates = [
+            {
+                "model_id": model["model_id"],
+                "max_dimension": size,
+                "speed": "lightning"
+                if quick and model["family"] == "qwen-image-edit-2511"
+                else "full",
+            }
+            for model in models
+            if include_all or not target or model["model_id"] == target
+        ]
+        results = preview_edits(device, candidates, sampler=lambda _: memory)
+        selected = next(
+            (
+                row
+                for row in results
+                if row["plan"] and (row["model_id"] == target if target else row["automatic"])
+            ),
+            None,
+        )
+        details = [
+            row
+            for row in results
+            if include_all
+            or row["model_id"]
+            in {
+                target,
+                (selected or {}).get("model_id"),
+                "mage_flow_edit_turbo_q6_k" if not selected and device != "mps" else None,
+                "flux2_klein_4b_q4_0"
+                if not selected and (device.startswith("cuda") or device in {"mps", "cpu"})
+                else None,
+            }
+        ]
+        return {
+            "name": name,
+            "device": device,
+            "preferred": target,
+            "results": details,
+            "selected": selected["model_id"] if selected else None,
+        }
+
+    cases = [
+        case(f"GPU {gpu}", "cuda:0", 16, 11.2, gpu)
+        for gpu in (2, 3, 4, 6, 8, 10, 11, 12, 16, 20, 22, 24)
+    ]
+    cases += [case(f"Mac {host}", "mps", host, host * 0.70) for host in (8, 16, 24, 32, 36, 48, 64)]
+    cases += [case(f"CPU {host}", "cpu", host, host * 0.70) for host in (8, 16, 32)]
+    cases += [
+        case(device, device, 16, 11.2) for device in ("dml:0", "xpu:0", "openvino:0", "qnn:0")
+    ]
+    flux = next(model for model in models if model["model_id"] == "flux2_klein_4b_q4_0")
+    ample = EditMemory(8 * GIB, 8 * GIB, gpu_total=4 * GIB, gpu_free=int(3.5 * GIB))
+    plan = plan_edit(flux, ample)
+    exact = (plan.required_ram + plan.reserve_ram) / GIB
+    mac8_boundary = MEASURED_UNIFIED_8GB_NEED[flux["model_id"]] + reserve_for(8 * GIB, unified=True)
+    cases.extend(
+        [
+            case("Mac 8 exact boundary", "mps", 8, 0, free_bytes=mac8_boundary),
+            case("Mac 8 one byte short", "mps", 8, 0, free_bytes=mac8_boundary - 1),
+            case("PC 8 at 70 percent", "cuda:0", 8, 5.6, 4),
+            case("PC 8 one byte short", "cuda:0", 8, exact - 1 / GIB, 4, target=flux["model_id"]),
+            case("PC 8 exact reserve", "cuda:0", 8, exact, 4, target=flux["model_id"]),
+            case("Mac 16 Qwen Quick", "mps", 16, 11.2, target="qwen_edit_2511_q2_k"),
+            case(
+                "Mac 36 Qwen Balanced busy",
+                "mps",
+                36,
+                21,
+                target="qwen_edit_2511_q4_k_m",
+                size=768,
+                include_all=True,
+            ),
+            case("Mac 36 automatic", "mps", 36, 24, target="qwen_edit_2511_q6_k", quick=False),
+            case(
+                "Mac 36 explicit",
+                "mps",
+                36,
+                24,
+                target="qwen_edit_2511_q6_k",
+                quick=False,
+                size=768,
+            ),
+            case("Mac 48 step to 768", "mps", 48, 20, target="qwen_edit_2511_q3_k_s", quick=False),
+            case("Mac 48 step to 512", "mps", 48, 17, target="qwen_edit_2511_q3_k_s", quick=False),
+            case("CPU Qwen refusal", "cpu", 32, 22.4, target="qwen_edit_2511_q6_k"),
+            case(
+                "CPU pressure", "cpu", 32, 22.4, target="mage_flow_edit_turbo_q6_k", pressure="high"
+            ),
+            case("CPU readings missing", "cpu", 32, 0, target="mage_flow_edit_turbo_q6_k"),
+            case(
+                "Kandinsky stream 4 GB", "cuda:0", 16, 11.2, 4, target="kandinsky_5_i2i_lite_int8"
+            ),
+            case(
+                "Kandinsky stream 8 GB", "cuda:0", 16, 11.2, 8, target="kandinsky_5_i2i_lite_int8"
+            ),
+            case("Kandinsky unified descent", "mps", 48, 18, target="kandinsky_5_i2i_lite_int8"),
+        ]
+    )
+    return cases
 
 
 def memory_cases(entries: list[dict]) -> dict:
@@ -381,11 +580,13 @@ def memory_cases(entries: list[dict]) -> dict:
                 }
             )
 
-    # A CPU-only bundle beside a dedicated GPU: the engine admits it in system memory
-    # (``edit_memory._plan_on_host``: the same estimate as on a Mac, with the host's reserve).
+    # A CPU-only bundle beside a dedicated GPU, and a CPU-route bundle on a computer with no GPU
+    # that can edit: the engine admits it in system memory (``edit_memory._plan_on_host``: the
+    # same estimate as on a Mac, with the host's reserve).
     host_fits = []
     host_needs_gb = {}
     for model in models:
+        model = on_device(model, "cpu")
         if not runs_on_cpu(model):
             continue
         required = estimate_edit_memory(model, True, 512)
@@ -418,6 +619,8 @@ def memory_cases(entries: list[dict]) -> dict:
     # the largest tiers.
     custom = []
     for model in models:
+        if is_kandinsky_i2i(model):
+            continue
         roles: dict[str, int] = {}
         for entry in model["files"]:
             roles[entry["role"]] = roles.get(entry["role"], 0) + entry["size_bytes"]
@@ -439,6 +642,7 @@ def memory_cases(entries: list[dict]) -> dict:
         "fits": fits,
         "host_needs_gb": host_needs_gb,
         "host_fits": host_fits,
+        "live": live_edit_cases(models),
     }
 
 
@@ -460,7 +664,7 @@ def fixture_text(cases: dict) -> str:
 def refresh_memory() -> None:
     """Offline: recompute the memory numbers of the pinned catalog and the parity cases from
     the engine's constants (core/edit_memory.py, core/dereflect.py)."""
-    entries = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    entries = load_catalog_entries()
     apply_memory(entries)
     write_catalog(entries)
     print(f"Memory numbers of {len(entries)} catalog entries and {FIXTURE_PATH.name} refreshed.")
@@ -530,7 +734,7 @@ def main():
                 "cfg_scale": 2.5,
                 "author": "Qwen",
                 "license_name": "Apache-2.0",
-                "license_url": "https://huggingface.co/Qwen/Qwen-Image-Edit-2511/blob/main/LICENSE",
+                "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
                 "source_url": "https://huggingface.co/Qwen/Qwen-Image-Edit-2511",
                 "commercial_use_allowed": True,
                 "attribution_required": True,
@@ -555,34 +759,47 @@ def main():
                 "split_files/vae/flux2-vae.safetensors",
             ),
         ]
-        models.append(
-            {
-                "model_id": f"flux2_klein_4b_{quant.lower()}",
-                "name": f"FLUX.2 klein 4B · {quant}",
-                "family": "flux2-klein-4b",
-                "quantization": quant,
-                "files": files,
-                "default_steps": 4,
-                "cfg_scale": 1.0,
-                "author": "Black Forest Labs",
-                "license_name": "Apache-2.0",
-                "license_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/blob/main/LICENSE.md",
-                "source_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
-                "commercial_use_allowed": True,
-                "attribution_required": True,
-                "terms_acceptance_required": False,
-                "automated_download_allowed": True,
-            }
-        )
+        entry = {
+            "model_id": f"flux2_klein_4b_{quant.lower()}",
+            "name": f"FLUX.2 klein 4B · {quant}",
+            "family": "flux2-klein-4b",
+            "quantization": quant,
+            "files": files,
+            "default_steps": 4,
+            "cfg_scale": 1.0,
+            # The editor of a computer with no GPU that can edit: an edit asked for the CPU
+            # runs the whole bundle there (edit_memory.on_device).
+            "cpu_fallback": True,
+            "author": "Black Forest Labs",
+            "license_name": "Apache-2.0",
+            "license_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/blob/main/LICENSE.md",
+            "source_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
+            "commercial_use_allowed": True,
+            "attribution_required": True,
+            "terms_acceptance_required": False,
+            "automated_download_allowed": True,
+        }
+        if quant == "Q4_0":
+            entry["description"] = "8 GB Mac: 512 px when about 5.5 GB is free."
+        models.append(entry)
     # Mage-Flow-Edit-Turbo: 4B, 4-step editor (MIT via Comfy-Org repack and community
     # Q6_K GGUF; Q5_K and lower produce lattice artifacts). Uses Qwen3-VL-4B-Instruct
-    # (Apache-2.0) for text and reference image conditioning.
+    # (Apache-2.0) for text and reference image conditioning. Labs since 24 Dec 2026 (the
+    # owner's decision): Microsoft calls it research-only and LocalSR runs it without
+    # Microsoft's content screen, so it is never a default and its description says so.
     models.append(
         {
             "model_id": "mage_flow_edit_turbo_q6_k",
             "name": "Mage-Flow-Edit-Turbo · Q6_K",
             "family": "mage-flow-edit-turbo",
             "quantization": "Q6_K",
+            "support_tier": "labs",
+            # Microsoft's README, line 163 (https://github.com/microsoft/Mage).
+            "description": (
+                "Microsoft says its Mage models are “released for research purposes only and"
+                " are not intended for product or service deployment”. LocalSR runs this model"
+                " without Microsoft’s own content filter. LocalSR is not endorsed by Microsoft."
+            ),
             "files": [
                 file(
                     "diffusion",
@@ -614,8 +831,9 @@ def main():
             "license_name": "MIT",
             "license_url": "https://github.com/microsoft/Mage/blob/main/LICENSE",
             "source_url": "https://github.com/microsoft/Mage",
-            "commercial_use_allowed": True,
-            "attribution_required": False,
+            "commercial_use_allowed": False,
+            # MIT: the Model Library keeps the copyright and permission notice with it.
+            "attribution_required": True,
             "terms_acceptance_required": False,
             "automated_download_allowed": True,
         }
@@ -655,8 +873,8 @@ def main():
                 "default_steps": 16,
                 "cfg_scale": 1.0,
                 "author": "Black Forest Labs (GGUF by Unsloth)",
-                "license_name": "FLUX Kommunity v1.0",
-                "license_url": "https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/main/LICENSE.md",
+                "license_name": "FLUX Kommunity License v1.0",
+                "license_url": "https://huggingface.co/unsloth/flux-3-image-klein-GGUF/blob/12ef13ce920d53f45fe805093910c899668b9e76/LICENSE.md",
                 "source_url": "https://huggingface.co/black-forest-labs/flux-3-image-klein",
                 "commercial_use_allowed": False,
                 "attribution_required": True,
@@ -664,6 +882,106 @@ def main():
                 "automated_download_allowed": True,
             }
         )
+    # Kandinsky 5.0 Image Lite SFT (Labs, two-phase PyTorch/Diffusers worker): 6B DiT
+    # quantised in-process to INT8 blocks (the only shipped quantisation; int4 drifted 19-21 dB),
+    # Qwen2.5-VL-7B-Instruct shards 1-4 (Apache-2.0; shard 5 is unused lm_head), CLIP ViT-L/14
+    # text tower (MIT), and FLUX.1-schnell VAE (Apache-2.0, identical to ImageSR's VAE; never
+    # the I2I repo's vae/ whose config names FLUX.1-dev).
+    kandinsky_files = [
+        {
+            **file(
+                "diffusion",
+                "kandinskylab/Kandinsky-5.0-I2I-Lite-sft-Diffusers",
+                "transformer/diffusion_pytorch_model.safetensors",
+            ),
+            "filename": "kandinsky_5_i2i_lite_transformer_bf16.safetensors",
+        },
+        *[
+            {
+                **file(
+                    f"text_encoder_{idx}",
+                    "Qwen/Qwen2.5-VL-7B-Instruct",
+                    f"model-0000{idx}-of-00005.safetensors",
+                ),
+                "filename": f"qwen2_5_vl_7b_model-0000{idx}-of-00005.safetensors",
+            }
+            for idx in range(1, 5)
+        ],
+        *[
+            {
+                "role": role,
+                "filename": local_name,
+                "size_bytes": size,
+                "sha256": sha256,
+                "download_url": f"https://huggingface.co/{repo}/resolve/{REVISIONS[repo]}/{remote}",
+            }
+            for role, repo, remote, local_name, size, sha256 in KANDINSKY_I2I_TOKENIZER_FILES
+        ],
+        {
+            **file("clip_text_encoder", "openai/clip-vit-large-patch14", "model.safetensors"),
+            "filename": "clip_vit_large_patch14.safetensors",
+        },
+        {
+            **file(
+                "vae",
+                "kandinskylab/Kandinsky-ImageSR-2.0",
+                "vae/diffusion_pytorch_model.safetensors",
+            ),
+            "filename": "flux1_schnell_vae.safetensors",
+        },
+    ]
+    models.append(
+        {
+            "model_id": "kandinsky_5_i2i_lite_int8",
+            "name": "Kandinsky 5.0 I2I Lite · INT8",
+            "family": "kandinsky-5-i2i-lite",
+            "quantization": "INT8",
+            "runtime": "kandinsky5_i2i",
+            "support_tier": "labs",
+            "files": kandinsky_files,
+            "default_steps": 28,
+            "fast_steps": 20,
+            "cfg_scale": 3.5,
+            "use_flash_attention": True,
+            "author": (
+                "Kandinsky Lab; Qwen (Qwen2.5-VL-7B); OpenAI (CLIP ViT-L/14); "
+                "Black Forest Labs (FLUX.1-schnell VAE)"
+            ),
+            "license_name": "MIT AND Apache-2.0",
+            "license_url": "https://huggingface.co/kandinskylab/Kandinsky-5.0-I2I-Lite-sft-Diffusers",
+            "source_url": "https://huggingface.co/kandinskylab/Kandinsky-5.0-I2I-Lite-sft-Diffusers",
+            "licenses": [
+                {
+                    "part": "transformer",
+                    "license_name": "MIT",
+                    "holder": "Kandinsky Lab",
+                    "url": "https://huggingface.co/kandinskylab/Kandinsky-5.0-I2I-Lite-sft-Diffusers",
+                },
+                {
+                    "part": "text_encoder",
+                    "license_name": "Apache-2.0",
+                    "holder": "Qwen (Qwen2.5-VL-7B-Instruct)",
+                    "url": "https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct",
+                },
+                {
+                    "part": "text_encoder_2",
+                    "license_name": "MIT",
+                    "holder": "OpenAI (CLIP ViT-L/14)",
+                    "url": "https://github.com/openai/CLIP/blob/main/LICENSE",
+                },
+                {
+                    "part": "vae",
+                    "license_name": "Apache-2.0",
+                    "holder": "Black Forest Labs (FLUX.1-schnell)",
+                    "url": "https://huggingface.co/black-forest-labs/FLUX.1-schnell",
+                },
+            ],
+            "commercial_use_allowed": True,
+            "attribution_required": True,
+            "terms_acceptance_required": False,
+            "automated_download_allowed": True,
+        }
+    )
     # Qwen Image Edit 2511 Lightning: LightX2V's 4-step distilled LoRA for the 2511 editor,
     # Apache-2.0 (model card front matter `license: apache-2.0`; the companion repository
     # ModelTC/Qwen-Image-Lightning carries the Apache-2.0 text). It is a speed add-on of
@@ -694,7 +1012,37 @@ def main():
             "attribution_required": True,
             "terms_acceptance_required": False,
             "automated_download_allowed": True,
-        }
+        },
+        # Expand (Labs prototype, issue #270): fal's outpaint LoRA for FLUX.2 klein 4B, Apache-2.0
+        # (model card front matter). The Comfy-converted file is pinned because sd.cpp does not
+        # load the main file (its keys start with base_model.model.; Step A, 22 Dec 2026). It is a
+        # task add-on, never an edit model: an Expand job applies it at run time.
+        {
+            "model_id": "flux2_klein_4b_expand",
+            "kind": "task_addon",
+            "task": "expand",
+            "description": "Fills the new area when a photo is expanded (Labs)",
+            "name": "FLUX.2 klein 4B \u00b7 Expand",
+            "family": "flux2-klein-4b",
+            "quantization": "BF16",
+            "files": [
+                file(
+                    "lora",
+                    "fal/flux-2-klein-4B-outpaint-lora",
+                    "LyNiaZ53Tudg0J6sT8Xbx_pytorch_lora_weights_comfy_converted.safetensors",
+                )
+            ],
+            "default_steps": 4,
+            "cfg_scale": 1.0,
+            "author": "fal",
+            "license_name": "Apache-2.0",
+            "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+            "source_url": "https://huggingface.co/fal/flux-2-klein-4B-outpaint-lora",
+            "commercial_use_allowed": True,
+            "attribution_required": True,
+            "terms_acceptance_required": False,
+            "automated_download_allowed": True,
+        },
     ]
     apply_memory(models + addons)
     vae = next(f for f in models[0]["files"] if f["role"] == "vae")

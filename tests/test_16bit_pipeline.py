@@ -155,6 +155,7 @@ def _run_identity_job(
     bit_depth: int,
     *,
     preserve_metadata: bool = True,
+    photo_bit_depth: str | None = None,
 ):
     engine, adapter, _ = _identity_engine_and_adapter()
     scratch = tmp_path / "scratch"
@@ -189,6 +190,8 @@ def _run_identity_job(
         "preview_enabled": False,
         "output_scale": 1,
     }
+    if photo_bit_depth is not None:
+        data["photo_bit_depth"] = photo_bit_depth
     validate_image_job(data)
     runner.run(data["job_id"], data)
     return emitted
@@ -1307,3 +1310,465 @@ def test_16bit_tiff_with_associated_alpha_unpremultiplies_edge_pixels(tmp_path):
     # Semi-transparent right half should keep unpremultiplied foreground colour (~56000, 10000, 10000).
     edge_r = float(dec[:, 8:, 0].mean())
     assert 55000.0 <= edge_r <= 57000.0, f"expected ~56000 unpremultiplied R, got {edge_r}"
+
+
+def test_16bit_tiff_unspecified_extra_sample_is_dropped_not_alpha(tmp_path):
+    """A 16-bit RGB TIFF with ExtraSamples=0 (e.g. IR dust channel or saved selection)
+    must drop the extra sample instead of turning dark regions into transparent holes."""
+    from localsr.core.image_io import probe_image_preview
+    from localsr.core.image_io_16bit import read_png_16, read_tiff_16
+
+    pixels = np.empty((24, 32, 4), dtype=np.uint16)
+    pixels[..., 0] = 10000
+    pixels[..., 1] = 40000
+    pixels[..., 2] = 30000
+    pixels[..., 3] = 65535
+    # Distinct 16-bit colour inside the zero patch of the unspecified 4th channel.
+    pixels[4:14, 6:18, 0] = 51234
+    pixels[4:14, 6:18, 1] = 12345
+    pixels[4:14, 6:18, 2] = 23456
+    pixels[4:14, 6:18, 3] = 0
+
+    src_contig = tmp_path / "rgbi16_contig.tif"
+    tifffile.imwrite(src_contig, pixels, photometric="rgb", extrasamples=[0])
+
+    loaded16 = ImageManager().load(str(src_contig), bit_depth=16)
+    assert loaded16["alpha_image"] is None
+    assert loaded16["original_mode"] == "RGB"
+    tensor_u16 = np.rint(loaded16["tensor"].numpy() * 65535.0).astype(np.int32)
+    assert tensor_u16.shape == (3, 24, 32)
+    assert abs(int(tensor_u16[0, 8, 10]) - 51234) <= 1
+    assert abs(int(tensor_u16[1, 8, 10]) - 12345) <= 1
+    assert abs(int(tensor_u16[2, 8, 10]) - 23456) <= 1
+
+    out_png = tmp_path / "rgbi16_out.png"
+    _run_identity_job(tmp_path, src_contig, out_png, "png", 16)
+    decoded_png, colour = read_png_16(out_png)
+    assert colour == 2
+    assert decoded_png.shape == (24, 32, 3)
+    assert np.abs(decoded_png.astype(np.int32) - pixels[..., :3].astype(np.int32)).max() <= 1
+
+    # Planar-separate 16-bit TIFF hits the tifffile bypass (_uint16_array_to_pillow) on 8-bit load.
+    src_sep = tmp_path / "rgbi16_sep.tif"
+    tifffile.imwrite(
+        src_sep,
+        np.ascontiguousarray(np.moveaxis(pixels, -1, 0)),
+        photometric="rgb",
+        planarconfig="separate",
+        extrasamples=[0],
+    )
+    for bit_depth in (8, 16):
+        loaded_sep = ImageManager().load(str(src_sep), bit_depth=bit_depth)
+        assert loaded_sep["alpha_image"] is None
+        assert loaded_sep["original_mode"] == "RGB"
+    probed_sep = probe_image_preview(str(src_sep), 256)
+    assert probed_sep["alpha"] is None
+
+    # Extra samples beyond the first are dropped, keeping alpha only when the first extra is 1 or 2.
+    extra5 = np.dstack([pixels, np.full((24, 32), 1234, dtype=np.uint16)])
+    src_extra00 = tmp_path / "rgb16_extra00.tif"
+    tifffile.imwrite(
+        src_extra00,
+        np.ascontiguousarray(np.moveaxis(extra5, -1, 0)),
+        photometric="rgb",
+        planarconfig="separate",
+        extrasamples=[0, 0],
+    )
+    assert read_tiff_16(src_extra00).shape == (24, 32, 3)
+    assert ImageManager().load(str(src_extra00), bit_depth=16)["alpha_image"] is None
+    assert ImageManager().load(str(src_extra00), bit_depth=8)["alpha_image"] is None
+
+    src_extra20 = tmp_path / "rgb16_extra20.tif"
+    tifffile.imwrite(
+        src_extra20, extra5, photometric="rgb", planarconfig="contig", extrasamples=[2, 0]
+    )
+    dec20 = read_tiff_16(src_extra20)
+    assert dec20.shape == (24, 32, 4)
+    assert np.array_equal(dec20, pixels)
+
+
+def test_16bit_tiff_alpha_extrasamples_2_and_1_keep_alpha_and_unpremultiply(tmp_path):
+    """ExtraSamples=2 (unassociated) still loads 16-bit alpha; ExtraSamples=1 still un-premultiplies."""
+    from localsr.core.image_io_16bit import read_png_16
+
+    rgba = np.empty((16, 16, 4), dtype=np.uint16)
+    rgba[..., :3] = (42000, 21000, 10500)
+    rgba[..., 3] = 65535
+    rgba[4:12, 4:12, 3] = 20000
+
+    src_unassoc = tmp_path / "unassoc16.tif"
+    tifffile.imwrite(src_unassoc, rgba, photometric="rgb", extrasamples=[2])
+    loaded_unassoc = ImageManager().load(str(src_unassoc), bit_depth=16)
+    assert loaded_unassoc["alpha_image"] is not None
+    assert loaded_unassoc["original_mode"] == "RGBA"
+    assert np.array_equal(np.asarray(loaded_unassoc["alpha_image"]), rgba[..., 3])
+
+    out_unassoc = tmp_path / "unassoc16_out.png"
+    _run_identity_job(tmp_path, src_unassoc, out_unassoc, "png", 16)
+    dec_png, colour = read_png_16(out_unassoc)
+    assert colour == 6
+    assert np.array_equal(dec_png[..., 3], rgba[..., 3])
+
+    alpha = np.full((16, 16), 32768, dtype=np.uint16)
+    alpha[:, :8] = 65535
+    af = alpha.astype(np.float64) / 65535.0
+    premult = np.dstack(
+        [
+            np.rint(50000.0 * af),
+            np.rint(20000.0 * af),
+            np.rint(10000.0 * af),
+            alpha,
+        ]
+    ).astype(np.uint16)
+    src_assoc = tmp_path / "assoc16_load.tif"
+    tifffile.imwrite(src_assoc, premult, photometric="rgb", extrasamples=[1])
+    loaded_assoc = ImageManager().load(str(src_assoc), bit_depth=16)
+    assert loaded_assoc["alpha_image"] is not None
+    assert loaded_assoc["original_mode"] == "RGBA"
+    rgb_u16 = loaded_assoc["tensor"].numpy() * 65535.0
+    assert 49500.0 <= float(rgb_u16[0, :, 8:].mean()) <= 50500.0
+    assert 19500.0 <= float(rgb_u16[1, :, 8:].mean()) <= 20500.0
+
+
+def test_16bit_gray_tiff_unspecified_extra_sample_loads_gray_without_alpha(tmp_path):
+    """A 2-channel 16-bit gray TIFF with ExtraSamples=0 drops the extra sample and loads gray."""
+    from localsr.core.image_io_16bit import read_png_16, read_tiff_16
+
+    gray_extra = np.empty((16, 20, 2), dtype=np.uint16)
+    gray_extra[..., 0] = 31000
+    gray_extra[4:10, 4:12, 0] = 48765
+    gray_extra[..., 1] = 65535
+    gray_extra[4:10, 4:12, 1] = 0
+
+    src_contig = tmp_path / "gray16_extra0_contig.tif"
+    tifffile.imwrite(
+        src_contig, gray_extra, photometric="minisblack", planarconfig="contig", extrasamples=[0]
+    )
+    dec_contig = read_tiff_16(src_contig)
+    assert dec_contig.shape == (16, 20)
+    assert np.array_equal(dec_contig, gray_extra[..., 0])
+
+    # MINISWHITE with ExtraSamples=0 drops the extra sample and inverts the luma plane.
+    src_white = tmp_path / "gray16_white_extra0.tif"
+    tifffile.imwrite(
+        src_white, gray_extra, photometric="miniswhite", planarconfig="contig", extrasamples=[0]
+    )
+    dec_white = read_tiff_16(src_white)
+    assert dec_white.shape == (16, 20)
+    assert np.array_equal(dec_white, np.uint16(65535) - gray_extra[..., 0])
+
+    # Gray + real alpha (2 and 1) still keep the alpha plane (and un-premultiply for 1).
+    src_la2 = tmp_path / "gray16_extra2.tif"
+    tifffile.imwrite(
+        src_la2, gray_extra, photometric="minisblack", planarconfig="contig", extrasamples=[2]
+    )
+    assert np.array_equal(read_tiff_16(src_la2), gray_extra)
+
+    la1 = np.empty((16, 16, 2), dtype=np.uint16)
+    la1[..., 0] = 20000
+    la1[..., 1] = 32768
+    src_la1 = tmp_path / "gray16_extra1.tif"
+    tifffile.imwrite(
+        src_la1, la1, photometric="minisblack", planarconfig="contig", extrasamples=[1]
+    )
+    dec_la1 = read_tiff_16(src_la1)
+    assert dec_la1.shape == (16, 16, 2)
+    assert 39500.0 <= float(dec_la1[..., 0].mean()) <= 40500.0
+    assert int(dec_la1[0, 0, 1]) == 32768
+
+    # Planar-separate 2-channel gray+extra(0) opens through ImageManager at both 8 and 16 bits.
+    src_sep = tmp_path / "gray16_extra0_sep.tif"
+    tifffile.imwrite(
+        src_sep,
+        np.ascontiguousarray(np.moveaxis(gray_extra, -1, 0)),
+        photometric="minisblack",
+        planarconfig="separate",
+        extrasamples=[0],
+    )
+    for bit_depth in (8, 16):
+        loaded = ImageManager().load(str(src_sep), bit_depth=bit_depth)
+        assert loaded["alpha_image"] is None
+        assert loaded["grayscale"] is True
+        assert loaded["original_mode"] == "I;16"
+    loaded16 = ImageManager().load(str(src_sep), bit_depth=16)
+    patch_u16 = float(loaded16["tensor"].numpy()[0, 6, 6] * 65535.0)
+    assert abs(patch_u16 - 48765.0) <= 1.0
+
+    out_png = tmp_path / "gray16_extra0_out.png"
+    _run_identity_job(tmp_path, src_sep, out_png, "png", 16)
+    dec_png, colour = read_png_16(out_png)
+    assert colour in (0, 2)
+    if colour == 0:
+        assert np.abs(dec_png.astype(np.int32) - gray_extra[..., 0].astype(np.int32)).max() <= 1
+    else:
+        assert (
+            np.abs(dec_png[..., 0].astype(np.int32) - gray_extra[..., 0].astype(np.int32)).max()
+            <= 1
+        )
+
+
+def _write_avif_10bit(
+    path: Path,
+    height: int = 64,
+    width: int = 96,
+    *,
+    rgb: np.ndarray | None = None,
+    nclx: tuple[int, int] | None = None,
+    pix_fmt: str = "yuv420p10le",
+) -> np.ndarray:
+    """A 10-bit AVIF of smooth ramps (the low bits carry the gradient) and its 16-bit source.
+
+    ``rgb`` (0..1) replaces the ramps; ``nclx`` = (primaries, transfer) names the colours in
+    the file's nclx box, with no ICC profile; ``pix_fmt`` "yuv420p" writes 8 bits."""
+    import av
+
+    if "libsvtav1" not in av.codecs_available or "avif" not in av.formats_available:
+        pytest.skip("this PyAV build cannot write AVIF")
+    if rgb is None:
+        ramp_x = np.linspace(0.05, 0.95, width)[None, :] * np.ones((height, 1))
+        ramp_y = np.linspace(0.05, 0.95, height)[:, None] * np.ones((1, width))
+        rgb = np.stack([ramp_x, 1.0 - ramp_x, ramp_y], axis=2)
+    height, width = rgb.shape[:2]
+    source = np.round(rgb * 65535).astype(np.uint16)
+    with av.open(str(path), "w", format="avif") as container:
+        stream = container.add_stream("libsvtav1", rate=1)
+        stream.width, stream.height, stream.pix_fmt = width, height, pix_fmt
+        stream.options = {"crf": "4"}
+        if nclx is not None:
+            context = stream.codec_context
+            context.color_primaries, context.color_trc, context.colorspace = (*nclx, 1)
+        frame = av.VideoFrame.from_ndarray(source, format="rgb48le").reformat(
+            format=pix_fmt, dst_colorspace="ITU709" if nclx is not None else None
+        )
+        frame.pts = 0
+        for packet in stream.encode(frame):
+            container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return source
+
+
+def test_a_10bit_avif_keeps_its_high_bits(tmp_path):
+    """R1-03: a 10-bit AVIF was read as 8-bit ("AVIF · 8-bit", an 8-bit PNG out). It counts as
+    high bit depth, as a 16-bit PNG or TIFF does, and loads without dropping the low bits."""
+    from localsr.core.image_io import probe_source_bits, resolve_output_bit_depth
+
+    path = tmp_path / "avif_10bit.avif"
+    _write_avif_10bit(path)
+    assert probe_source_bits(path) == 10
+    assert resolve_output_bit_depth("png", photo_bit_depth="auto", source_path=path) == 16
+
+    manager = ImageManager()
+    wide = manager.load(str(path), bit_depth=16)["tensor"].permute(1, 2, 0).numpy()
+    # More than 256 levels survive in each channel.
+    assert len(np.unique(np.round(wide[..., 0] * 65535))) > 256
+    # The colours are those of the 8-bit decode, to a few 8-bit steps.
+    narrow = ImageManager().load(str(path), bit_depth=8)["tensor"].permute(1, 2, 0).numpy()
+    assert wide.shape == narrow.shape == (64, 96, 3)
+    assert np.abs(wide - narrow).max() <= 5 / 255
+    preview = ImageManager()._load(str(path), preview_dimension=64)
+    assert (preview["source_format"], preview["bits"]) == ("avif", 10)
+
+
+def _packaged_demuxers_only(monkeypatch) -> None:
+    """``av.open`` as the bundled FFmpeg answers it: a format name outside codec-policy.json's
+    demuxers does not exist there and PyAV raises ValueError (PA-05). The PyPI wheel also has
+    an output-only ``avif`` format, so without this the tests read the bytes branch fine."""
+    import json
+
+    import av
+
+    policy = json.loads(
+        (Path(__file__).parents[1] / "packaging" / "ffmpeg" / "codec-policy.json").read_text()
+    )
+    demuxers = set(policy["demuxers"])
+    real_open = av.open
+
+    def packaged_open(file, mode="r", format=None, **kwargs):
+        if mode == "r" and format is not None and format not in demuxers:
+            raise ValueError(f"no container format {format!r}")
+        return real_open(file, mode, format=format, **kwargs)
+
+    monkeypatch.setattr(av, "open", packaged_open)
+
+
+def test_a_10bit_avif_opened_from_verified_bytes_keeps_its_high_bits_in_the_packaged_build(
+    tmp_path, monkeypatch
+):
+    """PA-05: the app always loads a photo from the bytes it verified against the approved file
+    identity, and that branch opened them with ``format="avif"``, a name the bundled FFmpeg
+    lacks (codec-policy.json lists only the mov/mp4 demuxer for ISO-BMFF). The read failed and
+    the photo came out at 8 bits under an "AVIF · 10-bit" probe."""
+    from localsr.core.output_publish import file_identity_of_open_file
+
+    path = tmp_path / "avif_10bit.avif"
+    _write_avif_10bit(path)
+    with open(path, "rb") as handle:
+        identity = file_identity_of_open_file(handle)
+    assert identity is not None
+    _packaged_demuxers_only(monkeypatch)
+
+    wide = (
+        ImageManager()
+        .load(str(path), bit_depth=16, expected_source_file_identity=identity)["tensor"]
+        .permute(1, 2, 0)
+        .numpy()
+    )
+    assert wide.shape == (64, 96, 3)
+    assert len(np.unique(np.round(wide[..., 0] * 65535))) > 256
+
+
+# avifenc's (irot, imir) for each EXIF orientation: irot turns anti-clockwise, imir 0 flips
+# top to bottom and 1 left to right, and the mirror is applied after the turn.
+_AVIF_ORIENTATION_BOXES = {
+    1: (None, None),
+    2: (None, 1),
+    3: (2, None),
+    4: (None, 0),
+    5: (1, 0),
+    6: (3, None),
+    7: (3, 0),
+    8: (1, None),
+}
+
+
+@pytest.mark.parametrize("orientation", sorted(_AVIF_ORIENTATION_BOXES))
+def test_a_turned_or_mirrored_10bit_avif_keeps_its_high_bits(tmp_path, orientation):
+    """A 10-bit AVIF shot in portrait (an irot box) fell back to the 8-bit decode at 16 bits:
+    FFmpeg turned the frame by the box, so it no longer matched Pillow's stored size. Every
+    irot/imir pair loads upright, in the 8-bit decode's orientation, with its low bits."""
+    import shutil
+    import subprocess
+
+    from localsr.core.image_io_16bit import write_png_16
+
+    if shutil.which("avifenc") is None:
+        pytest.skip("needs avifenc")
+    height, width = 40, 60
+    y, x = np.mgrid[0:height, 0:width]
+    pixels = np.zeros((height, width, 3), np.uint16)
+    pixels[..., 0] = x * 1000
+    pixels[..., 1] = y * 1500
+    pixels[..., 2] = (x + y) * 600
+    source = tmp_path / "source16.png"
+    with open(source, "wb") as handle:
+        write_png_16(handle, pixels)
+    path = tmp_path / f"orientation{orientation}.avif"
+    command = ["avifenc", "-d", "10", "-l"]
+    irot, imir = _AVIF_ORIENTATION_BOXES[orientation]
+    if irot is not None:
+        command += ["--irot", str(irot)]
+    if imir is not None:
+        command += ["--imir", str(imir)]
+    subprocess.run([*command, str(source), str(path)], check=True, capture_output=True)
+    with Image.open(path) as image:
+        assert image.getexif().get(274, 1) == orientation
+
+    wide = ImageManager().load(str(path), bit_depth=16)["tensor"].permute(1, 2, 0).numpy()
+    narrow = ImageManager().load(str(path), bit_depth=8)["tensor"].permute(1, 2, 0).numpy()
+    upright = (width, height) if orientation >= 5 else (height, width)
+    assert wide.shape[:2] == narrow.shape[:2] == upright
+    levels = np.unique(np.rint(wide * 65535).astype(np.int64))
+    assert not np.all(levels % 257 == 0), "the 10-bit AVIF was read through the 8-bit decoder"
+    assert np.abs(wide - narrow).max() <= 5 / 255
+
+
+def _p3_to_srgb(p3: np.ndarray) -> np.ndarray:
+    """Display P3 code values to sRGB ones (both on the sRGB curve), unclipped, from the
+    H.273 primaries: an independent check of the profile LocalSR builds."""
+    linear = np.where(p3 <= 0.04045, p3 / 12.92, ((p3 + 0.055) / 1.055) ** 2.4)
+    matrix = np.array(
+        [
+            [1.2249401, -0.2249404, 0.0],
+            [-0.0420569, 1.0420571, 0.0],
+            [-0.0196376, -0.0786361, 1.0982735],
+        ]
+    )
+    out = np.clip(linear @ matrix.T, 0.0, 1.0)
+    return np.where(out <= 0.0031308, out * 12.92, 1.055 * out ** (1 / 2.4) - 0.055)
+
+
+@pytest.mark.parametrize("pix_fmt", ["yuv420p", "yuv420p10le"])
+def test_a_display_p3_avif_named_only_by_nclx_keeps_its_colours(tmp_path, pix_fmt):
+    """An AVIF whose colours are named only in its nclx box (primaries 12 = P3-D65, transfer
+    13 = the sRGB curve, no ICC) was read as sRGB: the output had the same numbers and no
+    profile, so viewers showed duller colours. The 8-bit load now converts it to sRGB and
+    the 16-bit load keeps a Display P3 profile, as for an embedded profile."""
+    p3 = np.array([0.8, 0.4, 0.2])
+    path = tmp_path / "p3.avif"
+    _write_avif_10bit(path, rgb=np.broadcast_to(p3, (32, 48, 3)), nclx=(12, 13), pix_fmt=pix_fmt)
+    with Image.open(path) as image:
+        assert not image.info.get("icc_profile")
+        # Pillow's own YUV decode, before any colour handling (a few levels off ``p3``).
+        decoded = np.asarray(image.convert("RGB"), dtype=np.float64)[16, 24] / 255
+
+    narrow = ImageManager().load(str(path), bit_depth=8)
+    profile = ImageCms.ImageCmsProfile(io.BytesIO(narrow["icc_profile"]))
+    assert "sRGB" in ImageCms.getProfileDescription(profile)
+    pixel = narrow["tensor"].numpy()[:, 16, 24]
+    assert np.abs(pixel - _p3_to_srgb(decoded)).max() <= 2 / 255, (pixel, decoded)
+    assert np.abs(pixel - decoded).max() >= 10 / 255  # converted, not the P3 numbers
+
+    if pix_fmt == "yuv420p":
+        return
+    wide = ImageManager().load(str(path), bit_depth=16)
+    profile = ImageCms.ImageCmsProfile(io.BytesIO(wide["icc_profile"]))
+    assert ImageCms.getProfileDescription(profile).strip() == "Display P3"
+    wide_pixel = wide["tensor"].numpy()[:, 16, 24].astype(np.float64)
+    assert np.abs(wide_pixel - p3).max() <= 3 / 255
+
+    # The 16-bit PNG carries the profile, and LocalSR's own 8-bit reading of it gives back
+    # the same sRGB colour as the source's.
+    out = tmp_path / "p3_out.png"
+    _run_identity_job(tmp_path, path, out, "png", 16)
+    with Image.open(out) as saved:
+        assert saved.info.get("icc_profile") == wide["icc_profile"]
+    again = ImageManager().load(str(out), bit_depth=8)["tensor"].numpy()[:, 16, 24]
+    assert np.abs(again - _p3_to_srgb(wide_pixel)).max() <= 2 / 255
+
+
+def test_a_ramped_10bit_display_p3_avif_still_keeps_its_high_bits(tmp_path):
+    path = tmp_path / "p3_ramp.avif"
+    _write_avif_10bit(path, nclx=(12, 13))
+    wide = ImageManager().load(str(path), bit_depth=16)
+    assert wide["icc_profile"] is not None
+    assert len(np.unique(np.round(wide["tensor"].numpy()[0] * 65535))) > 256
+
+
+def test_an_srgb_named_avif_gets_no_made_up_profile(tmp_path):
+    """BT.709 primaries with the sRGB curve are sRGB already: nothing changes for them."""
+    path = tmp_path / "srgb.avif"
+    _write_avif_10bit(path, nclx=(1, 13))
+    assert ImageManager().load(str(path), bit_depth=16)["icc_profile"] is None
+    loaded = ImageManager().load(str(path), bit_depth=8)
+    assert loaded["icc_profile"] is None
+
+
+@pytest.mark.parametrize(
+    ("primaries", "transfer", "expected"),
+    [(12, 13, "Display P3"), (9, 1, "BT.2020 (BT.709 curve)"), (9, 13, "BT.2020 (sRGB curve)")],
+)
+def test_nclx_profiles_match_their_code_points(primaries, transfer, expected):
+    from localsr.core.nclx_profile import nclx_profile
+
+    profile = ImageCms.ImageCmsProfile(io.BytesIO(nclx_profile(primaries, transfer)))
+    assert ImageCms.getProfileDescription(profile).strip() == expected
+    to_srgb = ImageCms.buildTransform(profile, ImageCms.createProfile("sRGB"), "RGB", "RGB")
+    grey = ImageCms.applyTransform(Image.new("RGB", (1, 1), (128, 128, 128)), to_srgb)
+    assert abs(grey.getpixel((0, 0))[1] - (128 if transfer == 13 else 140)) <= 1
+    if primaries == 12:
+        colour = np.array([204, 102, 51]) / 255
+        converted = ImageCms.applyTransform(Image.new("RGB", (1, 1), (204, 102, 51)), to_srgb)
+        assert (
+            np.abs(np.array(converted.getpixel((0, 0))) / 255 - _p3_to_srgb(colour)).max()
+            <= 2 / 255
+        )
+
+
+@pytest.mark.parametrize(
+    ("primaries", "transfer"), [(1, 13), (2, 2), (11, 17), (12, 16), (9, 18), (13, 13)]
+)
+def test_nclx_pairs_without_a_mapping_stay_unprofiled(primaries, transfer):
+    from localsr.core.nclx_profile import nclx_profile
+
+    assert nclx_profile(primaries, transfer) is None

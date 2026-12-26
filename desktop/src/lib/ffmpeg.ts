@@ -23,6 +23,25 @@ export function systemCodecs(capabilities?: CapabilityInfo | null) {
   return capabilities?.media?.system_codecs ?? null;
 }
 
+/**
+ * The system codec the "Automatic" video format exports with, as automatic_video_codec in
+ * the worker picks it: the system's HEVC encoder, or `null` for LocalSR's own AV1. Windows
+ * only takes a codec it can also decode (HEVC needs the HEVC Video Extensions for that),
+ * then H.264, so LocalSR can still preview and reopen its export.
+ */
+export function automaticSystemCodec(
+  system: { label: string; decode?: string[]; encode?: string[] } | null | undefined,
+): 'hevc' | 'h264' | null {
+  if (!system) return null;
+  const windows = system.label.toLowerCase() === 'windows';
+  for (const codec of windows ? (['hevc', 'h264'] as const) : (['hevc'] as const)) {
+    if (!system.encode?.includes(codec)) continue;
+    if (windows && !system.decode?.includes(codec)) continue;
+    return codec;
+  }
+  return null;
+}
+
 /** FFmpeg programs the worker found on this computer and uses automatically. */
 export function detectedFfmpeg(capabilities?: CapabilityInfo | null): string[] {
   return capabilities?.media?.external_ffmpeg?.detected ?? [];

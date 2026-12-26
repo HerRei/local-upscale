@@ -5,7 +5,8 @@ import { qwenCard, qwenMac16 } from './fixtures';
 
 const MODEL = 'qwen_edit_2511_q2_k';
 const FILE = 'qwen_edit_2511_lightning_4step';
-const NOTE = 'Compact · Needs most of the memory';
+// Qwen has several sizes: the Size row names Compact, the note under Model only the fit.
+const NOTE = 'Needs most of the memory';
 
 const tabKey = (browserName: string) =>
   browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
@@ -49,7 +50,7 @@ test.describe('Edit quality', () => {
     await other.close();
 
     await openPanel(page, qwenMac16);
-    const task = await box(page.getByRole('group', { name: 'Task' }));
+    const task = await box(page.getByRole('radiogroup', { name: 'Task' }));
     const promptBox = await box(page.locator('.composer'));
     const row = await box(lightningRow(page));
     expect(promptBox.y).toBeGreaterThan(task.y);
@@ -61,6 +62,7 @@ test.describe('Edit quality', () => {
     const advancedRow = await box(page.getByRole('button', { name: /^Advanced/ }));
     expect(advancedRow.y).toBeGreaterThan(modelRow.y + modelRow.height - 0.5);
     await expect(page.getByText(NOTE)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Size, Compact · Q2_K' })).toBeVisible();
     await expect(lightning(page)).toBeChecked();
     // The note stays on one line at the wide and at the narrow panel.
     expect((await box(page.getByText(NOTE))).height).toBeLessThan(20);
@@ -89,17 +91,19 @@ test.describe('Edit quality', () => {
     await expect(page.getByText(/FLUX\.2 klein 4B.*is tuned for 4 steps\./)).toBeVisible();
   });
 
-  test('Tab reaches About Lightning then the switch with a focus ring, and Space toggles speed', async ({
+  test('Tab skips About Lightning straight to the switch with a focus ring, ? opens its tip, and Space toggles speed', async ({
     page,
     browserName,
   }) => {
     await openPanel(page, qwenMac16);
     await page.getByLabel('What to change', { exact: true }).focus();
     await page.keyboard.press(tabKey(browserName));
-    // The row follows What to change; its tip comes first, then the switch.
-    await expect(page.getByRole('button', { name: 'About Lightning' })).toBeFocused();
-    await page.keyboard.press(tabKey(browserName));
+    // Tips are out of Tab order; Tab goes straight from What to change to the switch.
     await expect(lightning(page)).toBeFocused();
+    await expect(lightning(page)).toHaveAttribute('aria-describedby', /help-lightning/);
+    await page.keyboard.press('?');
+    await expect(page.getByRole('tooltip')).toBeVisible();
+    await page.keyboard.press('Escape');
     expect(await hasFocusRing(lightning(page))).toBe(true);
     await expect(lightning(page)).toBeChecked();
     await page.keyboard.press('Space');
@@ -159,7 +163,7 @@ test.describe('Edit quality', () => {
     await tip.click();
     const text = page.getByRole('tooltip').filter({ visible: true });
     await expect(text).toHaveCount(1);
-    await expect(text).toContainText('On a 16 GB M1 Pro Mac at 512 px');
+    await expect(text).toContainText('Turn it off to remove objects or replace a background.');
     const [scroll, client] = await text.evaluate((node) => [node.scrollWidth, node.clientWidth]);
     expect(scroll).toBeLessThanOrEqual(client);
     const shown = await box(text);
@@ -198,7 +202,7 @@ test.describe('Edit quality', () => {
     await page.getByLabel('What to change', { exact: true }).fill('Add snow');
     await lightning(page).click();
     await expect(page.locator('.foot-cost')).toHaveCount(0);
-    await page.getByRole('button', { name: 'Edit selected' }).click();
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
     await expect.poll(() => startsEdits(page)).toBe(1);
     expect(await lastEdit(page)).toMatchObject({
       model_id: 'qwen_edit_2511_q4_k_m',
@@ -236,7 +240,7 @@ test.describe('Edit quality', () => {
   test('the cost line shows a time once two edits of the same kind have run', async ({ page }) => {
     await openPanel(page, { ...qwenCard, estimateEditSeconds: 140 });
     await page.getByLabel('What to change', { exact: true }).fill('Add snow');
-    const start = page.getByRole('button', { name: 'Edit selected' });
+    const start = page.getByRole('button', { name: 'Edit', exact: true });
     await start.click();
     await expect.poll(() => startsEdits(page)).toBe(1);
     // A start shows the viewer when the panes are pages; come back to the panel.
@@ -245,7 +249,7 @@ test.describe('Edit quality', () => {
     await start.click();
     await expect.poll(() => startsEdits(page)).toBe(2);
     await showPane(page, 'enhance');
-    await expect(page.locator('.foot-cost')).toContainText('about 2:20');
+    await expect(page.locator('.foot-cost-time [aria-hidden="true"]')).toHaveText('2 min measured');
     // Turning Lightning off is other work: no time until it has run twice.
     await lightning(page).click();
     await expect(page.locator('.foot-cost')).toHaveCount(0);

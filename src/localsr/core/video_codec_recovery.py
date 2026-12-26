@@ -19,14 +19,16 @@ def system_export_failure(error: BaseException) -> bool:
     """Only an encoder failure qualifies, never inference, source decoding or publication
     errors. A streamed source that stops decoding ends the frames early; another encoder
     would publish that shorter video as complete."""
-    from .video_io import SourceDecodeError
+    from .video_io import ClipStageFallback, SourceDecodeError
 
     current = error
     found = False
     seen: set[int] = set()
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        if isinstance(current, (InterruptedError, DiskFullError, SourceDecodeError)):
+        if isinstance(
+            current, (InterruptedError, DiskFullError, SourceDecodeError, ClipStageFallback)
+        ):
             return False
         if isinstance(current, OSError) and current.errno in (
             errno.ENOSPC,
@@ -64,6 +66,7 @@ def automatic_export(
     temporary_directory,
     note_callback,
     warning_callback,
+    system_name: str = "this Mac",
 ):
     """Try HEVC, retaining only a bounded, complete prefix for AV1 recovery."""
     from .video_io import TimedVideoFrame
@@ -126,12 +129,11 @@ def automatic_export(
                 raise
             if cache is None:
                 raise SystemCodecsError(
-                    f"{error}. Choose Automatic or AV1 under Advanced > Video format. "
-                    "The video encoder stopped part-way; run the job again with "
-                    "AV1 under Advanced > Video format."
+                    f"{error}. The video encoder stopped part-way; run the job again with "
+                    "AV1 under Output › Video format."
                 ) from error
             if warning_callback:
-                warning_callback(f"HEVC export failed on this Mac; retrying with AV1. {error}")
+                warning_callback(f"HEVC export failed on {system_name}; retrying with AV1. {error}")
         cache.seek(0)
 
         def replay():
@@ -153,7 +155,9 @@ def automatic_export(
 
         result = export(replay(), "av1")
         if note_callback:
-            note_callback("HEVC export failed on this Mac; the video was written as AV1 instead.")
+            note_callback(
+                f"HEVC export failed on {system_name}; the video was written as AV1 instead."
+            )
         return result
     finally:
         if cache is not None:

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import rawCatalog from '../../../src/localsr/core/edit_catalog.json';
-import { dereflectSizeFit } from './dereflect';
+import { dereflectDefault, dereflectSizeFit } from './dereflect';
 import { demoSnapshot } from './demo';
 import {
   EDIT_GIB,
@@ -10,6 +10,8 @@ import {
   editFitFor,
   editHostMemoryGb,
   editPeakEstimate,
+  editPreviewChoice,
+  type EditMemoryPreview,
   editReserve,
 } from './editing';
 import type { Fit } from './plan';
@@ -21,6 +23,13 @@ import type { DeviceInfo, EditModel } from './types';
  * and peaks the window must show, worked out by core/edit_memory.py and core/dereflect.py.
  */
 interface Cases {
+  live: {
+    name: string;
+    device: string;
+    preferred: string;
+    selected: string | null;
+    results: EditMemoryPreview[];
+  }[];
   reserves: { total: number; unified: boolean; reserve: number }[];
   peaks: Record<string, { unified: number | null; quick: number | null }>;
   fits: { model_id: string; ram_gb: number; quick: boolean; fit: Fit }[];
@@ -37,12 +46,41 @@ interface Cases {
 
 const FIXTURE_PATH = path.resolve(__dirname, '../../../tests/fixtures/edit_memory_cases.json');
 const cases = JSON.parse(fs.readFileSync(FIXTURE_PATH, 'utf-8')) as Cases;
-const catalog = (rawCatalog as unknown as EditModel[]).map((model) => ({
+const catalog = (
+  (Array.isArray(rawCatalog) ? rawCatalog : rawCatalog.models) as unknown as EditModel[]
+).map((model) => ({
   ...model,
   installed: false,
   total_size_bytes: 0,
 }));
 const byId = new Map(catalog.map((model) => [model.model_id, model]));
+
+describe('the desktop selects the worker’s live plan', () => {
+  it('does not let the CPU pass as a Reflections device', () => {
+    const capabilities = demoSnapshot().capabilities;
+    capabilities.system_ram_total = 32 * EDIT_GIB;
+    const device = { ...nvidia(32), id: 'cpu', type: 'cpu' };
+    const models = catalog.filter((model) => model.task === 'dereflect');
+    expect(models.length).toBeGreaterThan(0);
+    expect(
+      models.every((model) => dereflectSizeFit(model, capabilities, device) === 'too_heavy'),
+    ).toBe(true);
+    expect(dereflectDefault(models, capabilities, device)).toBeUndefined();
+  });
+
+  it.each(cases.live)('$name', ({ preferred, selected, results }) => {
+    const choice = editPreviewChoice(results, preferred);
+    expect(choice?.model_id ?? null).toBe(selected);
+    if (choice?.plan) {
+      expect(choice.sizes).toContain(choice.plan.max_dimension);
+      expect(choice.available_ram).toBeGreaterThanOrEqual(choice.required_bytes);
+    }
+    if (choice?.device === 'cpu') {
+      const model = byId.get(choice.model_id);
+      expect(model?.cpu_only || model?.cpu_fallback).toBe(true);
+    }
+  });
+});
 
 const mac = (gb: number): DeviceInfo => ({
   id: 'mps',
@@ -70,7 +108,7 @@ describe("the window reads the engine's edit memory numbers", () => {
   it("has a peak for every model the engine works out, and the engine's number", () => {
     expect(Object.keys(cases.peaks).sort()).toEqual(
       catalog
-        .filter((model) => model.kind !== 'speed_addon')
+        .filter((model) => model.kind !== 'speed_addon' && model.kind !== 'task_addon')
         .map((model) => model.model_id)
         .sort(),
     );
@@ -96,12 +134,20 @@ describe("the window reads the engine's edit memory numbers", () => {
   });
 
   it("judges a CPU-only model by system memory as the engine's host admission does", () => {
-    expect(Object.keys(cases.host_needs_gb)).toEqual(
-      catalog.filter((model) => model.cpu_only).map((model) => model.model_id),
+    // FLUX.2 klein 4B on a computer with no GPU that can edit: the host marks it `cpu_only`.
+    const onCpu = (id: string): EditModel => {
+      const model = byId.get(id)!;
+      return model.cpu_fallback ? { ...model, cpu_only: true } : model;
+    };
+    expect(Object.keys(cases.host_needs_gb).sort()).toEqual(
+      catalog
+        .filter((model) => model.cpu_only || model.cpu_fallback)
+        .map((model) => model.model_id)
+        .sort(),
     );
     expect(cases.host_fits.length).toBeGreaterThan(5);
     for (const [id, gb] of Object.entries(cases.host_needs_gb)) {
-      expect(editHostMemoryGb(byId.get(id)!), id).toBe(gb);
+      expect(editHostMemoryGb(onCpu(id)), id).toBe(gb);
     }
     for (const entry of cases.host_fits) {
       const capabilities = demoSnapshot().capabilities;
@@ -109,7 +155,7 @@ describe("the window reads the engine's edit memory numbers", () => {
       // Whatever card the computer has: the card's memory plays no part.
       for (const card of [nvidia(4), nvidia(24)]) {
         expect(
-          editFitFor(byId.get(entry.model_id)!, capabilities, card),
+          editFitFor(onCpu(entry.model_id), capabilities, card),
           `${entry.model_id} on ${entry.ram_gb} GB with a ${card.total_memory / EDIT_GIB} GB card`,
         ).toBe(entry.fit);
       }

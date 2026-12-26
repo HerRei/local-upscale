@@ -158,6 +158,9 @@ def test_resolve_video_engine_flashvsr_with_and_without_mlx(monkeypatch):
     monkeypatch.setattr(video_engines.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(video_engines, "mlx_installed", lambda: True)
     monkeypatch.delitem(sys.modules, "mlx.core", raising=False)
+    # A Mac where MLX once worked keeps a "usable" probe cache on disk; skip it so the
+    # failing child decides.
+    monkeypatch.setattr(video_engines, "mlx_probe_cache_path", lambda: None)
     video_engines._mlx_child_check.cache_clear()
     try:
         monkeypatch.setattr(
@@ -216,6 +219,31 @@ def test_padded_frame_count_is_8n_plus_1_and_covers_input(n_in: int):
     assert n_pad - 4 >= n_in
     if n_pad > 25:
         assert (n_pad - 8) - 4 < n_in
+
+
+@pytest.mark.parametrize("n_in", [1, 13, 14, 29, 30, 45, 46, 61])
+def test_plus_padded_frame_count_is_16n_plus_1_and_covers_input(n_in: int):
+    n_pad = padded_frame_count(n_in, "plus_turbo")
+    assert (n_pad - 1) % 16 == 0
+    assert n_pad - 4 >= n_in > n_pad - 16 - 4
+
+
+def test_flashvsr_plus_is_refused_on_apple_gpu():
+    with pytest.raises(ValueError, match="FlashVSR\\+ runs on NVIDIA CUDA or AMD ROCm"):
+        FlashVSREngine("/nonexistent", "mps", "bf16", model_id="flashvsr_plus_base")
+
+
+def test_plan_tiles_scales_budget_with_flashvsr_plus_padded_frame_count():
+    v11_plan = plan_tiles(
+        1920, 1080, n_frames=30, backend="cuda", budget_bytes=12_000_000_000, layout="v11"
+    )
+    plus_plan = plan_tiles(
+        1920, 1080, n_frames=30, backend="cuda", budget_bytes=12_000_000_000, layout="plus_turbo"
+    )
+    # 30 frames pads to 41 for v11 vs 49 for FlashVSR+ (16n+1), so FlashVSR+ has less area budget.
+    assert padded_frame_count(30, "v11") == 41
+    assert padded_frame_count(30, "plus_turbo") == 49
+    assert plus_plan.max_tile_area < v11_plan.max_tile_area
 
 
 def test_odd_size_padding_to_128_multiples_and_crop_back_is_exact():

@@ -1,4 +1,5 @@
 import json
+import re
 import tomllib
 from pathlib import Path
 
@@ -236,6 +237,7 @@ def test_the_engine_answers_a_capabilities_request_with_its_hardware():
     assert answer["type"] == "capabilities_info", answer
     assert any(device["id"] == "cpu" for device in answer["data"]["devices"])
     assert "gpu_suggestion" in answer["data"]
+    assert answer["data"]["device_choice"]["code"] in {"picked", "only_device", "cpu_faster"}
 
 
 def test_batch_request_is_additive_and_carries_individual_job_payloads():
@@ -396,7 +398,7 @@ def test_photo_check_messages_carry_the_fields_the_host_reads():
 def test_job_schemas_carry_heic_images_and_mov_prores_videos():
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     text = json.dumps(schema)
-    assert '"output_format": {"enum": ["png", "jpg", "tif", "webp", "heic", "dng"]}' in text
+    assert '"output_format": {"enum": ["png", "jpg", "tif", "webp", "heic", "dng", "fits"]}' in text
     assert '"container": {"enum": ["mp4", "mkv", "mov", "sequence"]}' in text
     assert (
         '"enum": ["auto", "av1", "vp9", "ffv1", "h264", "hevc", "prores", "prores_hq", '
@@ -472,6 +474,7 @@ REQUEST_SCHEMAS = {
     "RegionRequest": "regionRequest",
     "PatchRequest": "patchRequest",
     "ModelSpeedsRequest": "modelSpeedsRequest",
+    "PhotoPlanRequest": "photoPlanRequest",
     "DiagnoseRequest": "diagnoseRequest",
     # preview_request and media_probe_request share one property bag, so the
     # dataclass may use a subset of it (see test below).
@@ -480,7 +483,8 @@ REQUEST_SCHEMAS = {
 # Dataclass fields that stay out of the schema on purpose: none today.
 DATACLASS_ONLY_FIELDS: dict[str, set[str]] = {}
 # Schema properties without a dataclass field: the pathRequest bag also serves
-# preview_request, and the host sends the external ffmpeg path with probes.
+# preview_request (job_id: a photo job's finished picture, before its file is saved), and
+# the host sends the external ffmpeg path with probes.
 SCHEMA_ONLY_FIELDS = {
     "MediaProbeRequest": {
         "image_path",
@@ -488,6 +492,7 @@ SCHEMA_ONLY_FIELDS = {
         "slot",
         "generation",
         "target_id",
+        "job_id",
         "external_ffmpeg",
     },
 }
@@ -542,17 +547,34 @@ PATCH_MESSAGES = {
     "patch_failed",
     "patch_cancelled",
 }
+# The speed probe's messages (engine feature speed_probe_v1), which the engine sends before the
+# host side (host task H3, Improve estimate) reads them.
+SPEED_PROBE_MESSAGES = {"speed_probe_item", "speed_probe_done"}
+# The find_stamps (C13) and sequence playback proxy (C16) messages, which the engine sends before
+# the host lane reads them; the check holds the same once the host handles them.
+STAMPS_AND_PROXY_MESSAGES = {
+    "stamps_found",
+    "find_stamps_failed",
+    "sequence_proxy_progress",
+    "sequence_proxy_ready",
+    "sequence_proxy_failed",
+}
 
 
 def test_every_response_type_has_a_host_or_ui_handler_except_the_listed_ones():
     schema = _schema()
     response = _schema_properties(schema, schema["$defs"]["workerResponse"])["type"]["enum"]
     host = (ROOT / "desktop" / "src-tauri" / "src" / "worker.rs").read_text(encoding="utf-8")
+    # The event gate's ordering rule names types it orders, not types it handles.
+    host = re.sub(r"\nfn keeps_held\(.*?\n\}\n", "\n", host, flags=re.S)
     reducer = (ROOT / "desktop" / "src" / "lib" / "workerEvents.ts").read_text(encoding="utf-8")
     unhandled = {
         name for name in response if f'"{name}"' not in host and f"'{name}'" not in reducer
     }
-    assert unhandled - PATCH_MESSAGES == RESPONSES_NOBODY_HANDLES
+    assert (
+        unhandled - PATCH_MESSAGES - SPEED_PROBE_MESSAGES - STAMPS_AND_PROXY_MESSAGES
+        == RESPONSES_NOBODY_HANDLES
+    )
 
 
 def _rust_struct_fields(source: str) -> dict[str, set[str]]:
@@ -591,6 +613,8 @@ def _ts_interface_fields(source: str) -> dict[str, set[str]]:
 # MediaItem: the two probe fields only the webview tracks while a probe runs.
 # VideoComparisonSources: the host sends file paths, api.ts turns them into URLs.
 RUST_TS_DIFFERENCES = {
+    # The window puts the host's awake clock from each change answer on its copy (api.ts).
+    "AppSnapshot": (set(), {"host_awake_seconds"}),
     "MediaItem": (set(), {"probe_stage", "probe_started_at"}),
     "VideoComparisonSources": ({"original_path", "enhanced_path"}, set()),
     "CompareVideoSlot": ({"audio_path"}, set()),
@@ -612,3 +636,51 @@ def test_rust_and_typescript_contract_types_have_the_same_field_names():
         rust_only, ts_only = RUST_TS_DIFFERENCES.get(name, (set(), set()))
         assert rust[name] - typescript[name] == rust_only, name
         assert typescript[name] - rust[name] == ts_only, name
+
+
+def test_worker_failure_messages_carry_optional_error_code_without_breaking_legacy_wire_format():
+    from localsr.protocol.messages import (
+        BenchmarkFailed,
+        JobFailed,
+        MediaProbeFailed,
+        PatchFailed,
+        PreviewFailed,
+    )
+
+    # Without error_code, legacy payloads omit the new optional fields.
+    plain_job = _message(JobFailed(job_id="j1", error_message="boom"))
+    assert "error_code" not in plain_job["data"]
+    assert "error_params" not in plain_job["data"]
+
+    coded_job = _message(
+        JobFailed(
+            job_id="j2",
+            error_message="A job is already running.",
+            error_code="errors.worker.jobAlreadyRunning",
+        )
+    )
+    assert coded_job["data"]["error_code"] == "errors.worker.jobAlreadyRunning"
+    assert "error_params" not in coded_job["data"]
+
+    coded_probe = _message(
+        MediaProbeFailed(
+            media_path="/tmp/a.mp4",
+            error_message="No video",
+            error_code="errors.probe.noVideo",
+            error_params={"name": "a.mp4"},
+        )
+    )
+    assert coded_probe["data"]["error_code"] == "errors.probe.noVideo"
+    assert coded_probe["data"]["error_params"] == {"name": "a.mp4"}
+
+    for msg in (
+        BenchmarkFailed(job_id="b1", error_message="busy", error_code="errors.worker.busy"),
+        PatchFailed(
+            patch_id="p1", error_message="busy", error_code="errors.worker.jobAlreadyRunning"
+        ),
+        PreviewFailed(
+            image_path="/tmp/a.png", error_message="slow", error_code="errors.worker.previewTimeout"
+        ),
+    ):
+        payload = _message(msg)
+        assert payload["data"]["error_code"].startswith("errors.worker.")

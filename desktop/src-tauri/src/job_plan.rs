@@ -215,7 +215,7 @@ pub fn remembered_fix_model<'a>(
 ) -> Option<&'a CatalogModel> {
     let id = pins.get(&fix_slot(fix, quality))?;
     let model = catalog.models.iter().find(|entry| &entry.model_id == id)?;
-    (fits_fix(model, fix) && rights_allow_preset(model)).then_some(model)
+    (!model.is_coming_soon() && fits_fix(model, fix) && rights_allow_preset(model)).then_some(model)
 }
 
 pub fn resolve_audio_model<'a>(
@@ -226,11 +226,14 @@ pub fn resolve_audio_model<'a>(
         return None;
     }
     if !model_id.is_empty() {
-        if let Some(found) = audio_models.iter().find(|model| model.model_id == model_id) {
+        if let Some(found) = audio_models
+            .iter()
+            .find(|model| !model.is_coming_soon() && model.model_id == model_id)
+        {
             return Some(found);
         }
     }
-    audio_models.first()
+    audio_models.iter().find(|model| !model.is_coming_soon())
 }
 
 pub fn interpolation_label(target: &str) -> Option<String> {
@@ -305,9 +308,11 @@ pub fn active_step_stages<'a>(
 
 /// Whether a catalog model is one of the models a step stage takes (its `model_task`).
 pub fn serves_step(model: &CatalogModel, step: &StepDefinition) -> bool {
-    step.model_task
-        .as_deref()
-        .is_some_and(|task| model.purposes.iter().any(|purpose| purpose == task))
+    !model.is_coming_soon()
+        && step
+            .model_task
+            .as_deref()
+            .is_some_and(|task| model.purposes.iter().any(|purpose| purpose == task))
 }
 
 /// The catalog model a step that runs without a model may use (Dust & scratches fills wider
@@ -345,6 +350,9 @@ pub fn step_stage_model<'a>(
 /// holds the camera's colours, which only a RAW photo has. Mirrors `NOT_RAW_FORMAT` in plan.ts.
 pub const NOT_RAW_FORMAT: &str = "tif";
 
+/// The format a photo that is not a FITS file saves in when the chosen format is FITS (W-04).
+pub const NOT_FITS_FORMAT: &str = "tif";
+
 /// The bit depth a job saves at: a DNG is always 16-bit, and so is the PNG a DNG job becomes when
 /// a step sets alpha (the photo is 16-bit data; dropping to 8 bits would throw away precision the
 /// user chose a DNG to keep); any other format keeps the chosen depth. Mirrors `outputBitDepthFor`
@@ -354,6 +362,33 @@ pub fn output_bit_depth_for(chosen: &str, saved: &str, setting: u8) -> u8 {
         16
     } else {
         setting
+    }
+}
+
+/// Resolves a photo job's `output_bit_depth` from `photo_bit_depth` (`auto` | `8` | `16`),
+/// the chosen `output_format`, legacy `output_bit_depth`, and the source photo's `bits` (C6 / W-07).
+pub fn resolve_photo_bit_depth(
+    output_format: &str,
+    photo_bit_depth: Option<&str>,
+    legacy_output_bit_depth: u8,
+    source_bits: Option<u8>,
+) -> u8 {
+    match output_format {
+        "dng" => 16,
+        "fits" => 16,
+        "png" | "tif" => match photo_bit_depth {
+            Some("16") => 16,
+            Some("8") => 8,
+            Some("auto") | None => {
+                if legacy_output_bit_depth == 16 || source_bits.is_some_and(|bits| bits > 8) {
+                    16
+                } else {
+                    8
+                }
+            }
+            _ => legacy_output_bit_depth,
+        },
+        _ => 8,
     }
 }
 
@@ -407,6 +442,9 @@ fn attach_step_downloads(
             .step_downloads
             .iter()
             .find(|entry| entry.model_id == download.id);
+        if catalog_entry.is_some_and(|entry| entry.is_coming_soon()) {
+            continue;
+        }
         let installed = catalog_entry.is_some_and(|entry| entry.installed);
         if installed {
             continue;
@@ -526,6 +564,20 @@ fn step_stage_row(
             }
         }
     };
+    if stage.model_id.as_deref() == Some("rawdenoise_treenet") {
+        // The worker reads the sensor layout from the RAW data. Both graphs must be available.
+        if let Some(model) = catalog
+            .models
+            .iter()
+            .find(|model| model.model_id == "rawdenoise_treenet_xtrans" && !model.installed)
+        {
+            stage.download_ids.push(model.model_id.clone());
+            stage.size_bytes += model.size_bytes;
+            stage.installed = false;
+            stage.can_download |= model.automated_download_allowed;
+            stage.needs_file |= !model.automated_download_allowed;
+        }
+    }
     attach_step_downloads(&mut stage, catalog, step, seen_downloads);
     stage
 }
@@ -652,7 +704,7 @@ pub fn resolve_plan(
     let mut stages = Vec::new();
     let mut seen_downloads = HashSet::new();
     if settings.task == "edit" {
-        if let Some(model) = options.edit_model {
+        if let Some(model) = options.edit_model.filter(|model| !model.is_coming_soon()) {
             stages.push(PlanStage {
                 kind: "edit".into(),
                 role: "primary".into(),
@@ -679,10 +731,9 @@ pub fn resolve_plan(
             });
             // Quick runs the add-on as well: a stage only the download code reads, so a
             // missing file is fetched with the model (`edit_addon` in lib/plan.ts).
-            if let Some(addon) = options
-                .edit_addon
-                .filter(|addon| edit_speed(settings, model, addon) == LIGHTNING_SPEED)
-            {
+            if let Some(addon) = options.edit_addon.filter(|addon| {
+                !addon.is_coming_soon() && edit_speed(settings, model, addon) == LIGHTNING_SPEED
+            }) {
                 stages.push(PlanStage {
                     kind: "edit_addon".into(),
                     role: "step".into(),
@@ -712,8 +763,12 @@ pub fn resolve_plan(
         return stages;
     }
 
-    let by_id =
-        |id: &str| -> Option<&CatalogModel> { catalog.models.iter().find(|m| m.model_id == id) };
+    let by_id = |id: &str| -> Option<&CatalogModel> {
+        catalog
+            .models
+            .iter()
+            .find(|m| !m.is_coming_soon() && m.model_id == id)
+    };
     let step_stages = active_step_stages(
         steps,
         settings,
@@ -775,8 +830,12 @@ pub fn resolve_plan(
 
     if no_restore_model {
         // Same size with no chip selected runs only video options.
-    } else if let (true, Some(video)) = (options.using_temporal_video, options.selected_video_model)
-    {
+    } else if let (true, Some(video)) = (
+        options.using_temporal_video,
+        options
+            .selected_video_model
+            .filter(|video| !video.is_coming_soon()),
+    ) {
         let label = if settings.video_target_resolution > 0 {
             "Upscale".into()
         } else {
@@ -803,7 +862,7 @@ pub fn resolve_plan(
             size_bytes: if video.installed {
                 0
             } else {
-                video.total_size_bytes
+                video.missing_size_bytes.unwrap_or(video.total_size_bytes)
             },
         });
     } else if target_only_resizes(settings, options) {
@@ -856,7 +915,8 @@ pub fn resolve_plan(
         });
     } else if let (false, Some(bundle)) = (
         restoring,
-        crate::catalog::photo_model(catalog, &settings.selected_model_id),
+        crate::catalog::photo_model(catalog, &settings.selected_model_id)
+            .filter(|bundle| !bundle.is_coming_soon()),
     ) {
         // Kandinsky ImageSR: the bundle's row, downloaded with all its files.
         stages.push(PlanStage {
@@ -880,7 +940,7 @@ pub fn resolve_plan(
             size_bytes: if bundle.installed {
                 0
             } else {
-                bundle.total_size_bytes
+                bundle.missing_size_bytes.unwrap_or(bundle.total_size_bytes)
             },
         });
     } else {
@@ -955,7 +1015,10 @@ pub fn resolve_plan(
     };
     if settings.task == "video" && !options.using_temporal_video && target != "off" {
         if let (Some(interpolation), Some(label)) = (
-            catalog.interpolation_models.first(),
+            catalog
+                .interpolation_models
+                .iter()
+                .find(|model| !model.is_coming_soon()),
             interpolation_label(target),
         ) {
             let stage = PlanStage {
@@ -979,7 +1042,9 @@ pub fn resolve_plan(
                 size_bytes: if interpolation.installed {
                     0
                 } else {
-                    interpolation.total_size_bytes
+                    interpolation
+                        .missing_size_bytes
+                        .unwrap_or(interpolation.total_size_bytes)
                 },
             };
             if settings.video_interpolation_order == "before_upscale" {
@@ -1033,7 +1098,7 @@ pub fn resolve_plan(
                     size_bytes: if audio.installed {
                         0
                     } else {
-                        audio.total_size_bytes
+                        audio.missing_size_bytes.unwrap_or(audio.total_size_bytes)
                     },
                 },
             );
@@ -1041,6 +1106,16 @@ pub fn resolve_plan(
     }
 
     stages
+}
+
+/// Total missing download bytes across a planned stage list (including step detectors such as
+/// the 3.8 MB face detector and 4.7 MB text detector attached via `attach_step_downloads`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn total_download_bytes(stages: &[PlanStage]) -> u64 {
+    stages
+        .iter()
+        .filter(|stage| !stage.installed)
+        .fold(0u64, |acc, stage| acc.saturating_add(stage.size_bytes))
 }
 
 /// Pure `StartBatchInput` builder matching `startInput.ts::buildStartInput`.
@@ -1078,6 +1153,7 @@ pub fn build_start_input(
         && settings.video_av1_film_grain
         && step_stages.iter().any(|stage| stage.step == "grain");
     StartBatchInput {
+        append: false,
         name_by_model: false,
         ui: Some(ResultUi {
             quality: settings.quality.clone(),
@@ -1085,6 +1161,8 @@ pub fn build_start_input(
             recipe_name: request.recipe_name.to_owned(),
             fixes: settings.fixes.clone(),
             launch_folder: false,
+            trial: false,
+            ..ResultUi::default()
         }),
         media_ids: request.media_ids.clone(),
         launch_ids: Vec::new(),
@@ -1116,6 +1194,7 @@ pub fn build_start_input(
         },
         custom_model_path: settings.custom_model_path.clone(),
         output_directory: settings.output_directory.clone(),
+        ask_output_directory: None,
         output_scale: settings.output_scale,
         target_size: settings
             .target_size
@@ -1124,11 +1203,13 @@ pub fn build_start_input(
         preserve_metadata: settings.preserve_metadata,
         jpeg_quality: settings.jpeg_quality,
         device: settings.device_id.clone(),
+        automatic_device: settings.automatic_device,
         tile_size: settings.tile_size,
         halo: settings.halo,
         precision: settings.precision.clone(),
         safe_memory: settings.safe_memory,
         neural_engine: settings.neural_engine,
+        speed_mode: crate::speed_modes::job_mode(settings.speed_mode.as_deref()),
         deflicker: if using_temporal_video {
             false
         } else {
@@ -1180,6 +1261,10 @@ pub fn build_start_input(
             &output_format,
             settings.output_bit_depth,
         ),
+        photo_bit_depth: (settings.photo_bit_depth != "auto"
+            && !settings.photo_bit_depth.is_empty())
+        .then(|| settings.photo_bit_depth.clone()),
+        fits_stretch: settings.fits_stretch.clone(),
     }
 }
 
@@ -1202,6 +1287,7 @@ pub fn plan_job(
 
 #[cfg(test)]
 mod tests {
+    use crate::test_sparse::SparseLen;
     use std::collections::HashSet;
 
     use super::*;
@@ -1267,7 +1353,12 @@ mod tests {
         );
 
         let base_catalog = crate::catalog::bundled_catalog().unwrap();
-        let base_edit_models: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG_JSON).unwrap();
+        let base_edit_doc: serde_json::Value = serde_json::from_str(EDIT_CATALOG_JSON).unwrap();
+        let base_edit_models: Vec<EditModel> = if base_edit_doc.is_array() {
+            serde_json::from_value(base_edit_doc).unwrap()
+        } else {
+            serde_json::from_value(base_edit_doc["models"].clone()).unwrap()
+        };
         let steps = crate::steps::registry();
 
         for case in &fixture.cases {
@@ -1848,6 +1939,102 @@ mod tests {
     }
 
     #[test]
+    fn raw_denoise_runs_first_and_waits_for_its_model_like_a_fix() {
+        use crate::types::StepStageSelection;
+
+        let steps = crate::steps::registry();
+        let mut catalog = crate::catalog::bundled_catalog().unwrap();
+        for model in &mut catalog.models {
+            if ["span_photo_x4", "cidnet_lowlight"].contains(&model.model_id.as_str()) {
+                model.installed = true;
+            }
+        }
+        let request = StartRequest {
+            media_ids: vec!["m".into()],
+            task: "upscale",
+            batch_mode: false,
+            recipe_name: "",
+        };
+        let raw = |model: &str| StepStageSelection {
+            step: "raw_denoise".into(),
+            model_id: Some(model.into()),
+            params: serde_json::json!({"iso": 6400}).as_object().cloned(),
+            mask_path: None,
+        };
+        let settings = |task: &str, model: &str| UiSettings {
+            task: task.into(),
+            selected_model_id: "span_photo_x4".into(),
+            output_scale: 4,
+            // Ticked in another order than they run.
+            step_stages: vec![
+                StepStageSelection {
+                    step: "lowlight".into(),
+                    model_id: Some("cidnet_lowlight".into()),
+                    ..StepStageSelection::default()
+                },
+                raw(model),
+            ],
+            ..UiSettings::default()
+        };
+        let plan = |settings: &UiSettings, catalog: &CatalogManifest| {
+            plan_job(
+                catalog,
+                steps,
+                &CapabilityInfo::default(),
+                settings,
+                &PlanOptions::default(),
+                &request,
+            )
+        };
+        let treenet = plan(&settings("upscale", "rawdenoise_treenet"), &catalog);
+        assert_eq!(
+            treenet
+                .stages
+                .iter()
+                .map(|stage| stage.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec!["raw_denoise", "lowlight", "upscale"]
+        );
+        let row = &treenet.stages[0];
+        assert_eq!(
+            (row.role.as_str(), row.label.as_str()),
+            ("step", "RAW noise")
+        );
+        assert_eq!(row.model_id.as_deref(), Some("rawdenoise_treenet"));
+        assert_eq!(row.size_bytes, 10_073_980 + 9_996_092);
+        assert_eq!(row.download_ids, ["rawdenoise_treenet_xtrans"]);
+        assert!(!row.installed && row.can_download && !row.needs_file);
+        // The stage carries the model and the user's ISO to the engine.
+        let stage = treenet
+            .start_input
+            .step_stages
+            .iter()
+            .find(|stage| stage.step == "raw_denoise")
+            .unwrap();
+        assert_eq!(stage.model_id.as_deref(), Some("rawdenoise_treenet"));
+        assert_eq!(stage.params.as_ref().unwrap()["iso"], 6400);
+        // The X-Trans model named on the stage is the same row with its own download.
+        let xtrans = plan(&settings("upscale", "rawdenoise_treenet_xtrans"), &catalog);
+        assert_eq!(
+            xtrans.stages[0].model_id.as_deref(),
+            Some("rawdenoise_treenet_xtrans")
+        );
+        assert_eq!(xtrans.stages[0].size_bytes, 9_996_092);
+        for model in &mut catalog.models {
+            if ["rawdenoise_treenet", "rawdenoise_treenet_xtrans"]
+                .contains(&model.model_id.as_str())
+            {
+                model.installed = true;
+            }
+        }
+        let ready = plan(&settings("upscale", "rawdenoise_treenet"), &catalog);
+        assert!(ready.stages[0].installed && ready.stages[0].size_bytes == 0);
+        // A video never runs it.
+        let video = plan(&settings("video", "rawdenoise_treenet"), &catalog);
+        assert!(video.stages.iter().all(|stage| stage.kind != "raw_denoise"));
+    }
+
+    #[test]
     fn deinterlace_is_the_first_row_of_a_frame_by_frame_video_plan() {
         use crate::types::StepStageSelection;
 
@@ -2252,7 +2439,7 @@ mod tests {
         let model_root = tempfile::tempdir().unwrap();
         for model in &catalog.step_downloads {
             let file = std::fs::File::create(model_root.path().join(&model.filename)).unwrap();
-            file.set_len(model.size_bytes).unwrap();
+            file.set_sparse_len(model.size_bytes).unwrap();
         }
         crate::catalog::refresh_install_state_in(&mut catalog, model_root.path());
         assert!(catalog.step_downloads.iter().all(|m| m.installed));
@@ -2262,5 +2449,55 @@ mod tests {
         assert!(!clean_stage.can_download);
         assert_eq!(clean_stage.size_bytes, 0);
         assert!(clean_stage.download_ids.is_empty());
+    }
+
+    #[test]
+    fn resolve_plan_skips_coming_soon_models_across_primary_fix_step_and_video() {
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        let steps = crate::steps::registry();
+        let repair_step = steps.step("repair").unwrap();
+        assert_eq!(
+            optional_step_model(&catalog, repair_step, &["image_repair_model".into()])
+                .map(|m| m.model_id.as_str()),
+            Some("migan")
+        );
+        let mut without_migan = catalog.clone();
+        without_migan.models.retain(|m| m.model_id != "migan");
+        assert!(
+            optional_step_model(&without_migan, repair_step, &["image_repair_model".into()])
+                .is_none()
+        );
+
+        let stand_in_upscaler = catalog
+            .models
+            .iter()
+            .find(|m| m.is_coming_soon() && m.native_scale > 1)
+            .unwrap();
+        let stand_in_video = catalog
+            .video_models
+            .iter()
+            .find(|m| m.is_coming_soon())
+            .unwrap();
+        let settings = UiSettings {
+            task: "upscale".into(),
+            selected_model_id: stand_in_upscaler.model_id.clone(),
+            output_scale: 4,
+            ..UiSettings::default()
+        };
+        assert!(resolve_plan(&catalog, steps, &settings, &PlanOptions::default()).is_empty());
+
+        let video_settings = UiSettings {
+            task: "video".into(),
+            video_task: "upscale".into(),
+            selected_video_model_id: stand_in_video.model_id.clone(),
+            output_scale: 2,
+            ..UiSettings::default()
+        };
+        let video_options = PlanOptions {
+            using_temporal_video: true,
+            selected_video_model: Some(stand_in_video),
+            ..PlanOptions::default()
+        };
+        assert!(resolve_plan(&catalog, steps, &video_settings, &video_options).is_empty());
     }
 }

@@ -151,6 +151,7 @@ fn the_swap_survives_a_failure_or_a_crash_at_every_step() {
         );
         let accepted_at = steps.iter().position(|s| *s == "backup-remove");
         assert_eq!(accepted_at.is_some(), accept);
+        let _skip_sync = fault::skip_os_sync();
         for (index, step) in steps.iter().enumerate() {
             for mode in [fault::Mode::Fail, fault::Mode::Crash] {
                 let why = format!(
@@ -181,6 +182,30 @@ fn the_swap_survives_a_failure_or_a_crash_at_every_step() {
     NO_HARD_LINKS.with(|flag| flag.set(false));
 }
 
+/// A crash while the first journal is written leaves only its temporary file. The next
+/// start removes it even when the folder lock is taken for a moment, as it is when
+/// another test thread forked a child while it held the lock (the child keeps the
+/// descriptor until its exec).
+#[cfg(unix)]
+#[test]
+fn a_start_removes_a_torn_first_journal_while_the_lock_is_briefly_taken() {
+    let folder = Swap::new(false);
+    fault::arm(None);
+    swap(&folder.current, &folder.journal, true).unwrap();
+    let first_write = fault::seen()
+        .iter()
+        .position(|s| *s == "atomic-rename")
+        .unwrap();
+    let folder = crashed_swap(false, true, first_write);
+    assert!(!folder.journal.exists());
+    assert_eq!(folder.leftovers().len(), 1, "{:?}", folder.leftovers());
+    assert!(folder.leftovers()[0].starts_with("journal.new-"));
+    let rival = lock_folder(&folder.folders[0]).unwrap();
+    WHEN_LOCK_BUSY.with(|hook| *hook.borrow_mut() = Some(Box::new(move || drop(rival))));
+    assert_recovered(&folder, b"old", "torn first journal, lock briefly taken");
+    WHEN_LOCK_BUSY.with(|hook| assert!(hook.borrow().is_none(), "the lock was never taken"));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_crash_during_recovery_is_recovered_by_the_next_start() {
@@ -191,6 +216,7 @@ fn a_crash_during_recovery_is_recovered_by_the_next_start() {
         swap(&folder.current, &folder.journal, accept).ok();
         let swap_steps = fault::seen();
         let accepted_at = swap_steps.iter().position(|s| *s == "backup-remove");
+        let _skip_sync = fault::skip_os_sync();
         // The swap is killed at every step in turn; each of those states is recovered
         // by a start that is itself killed at every step of its recovery.
         for (base, base_step) in swap_steps.iter().enumerate() {
@@ -434,6 +460,8 @@ fn round4_starting_without_a_journal_needs_no_lock_and_no_error() {
     );
     // Another process may hold the folder lock (a swap about to write its journal).
     #[cfg(unix)]
+    let _immediate = fault::immediate_lock_check();
+    #[cfg(unix)]
     let _held = lock_folder(root.path()).unwrap();
     assert_eq!(recover_swap(&root.path().join("journal")).unwrap(), None);
 }
@@ -452,6 +480,7 @@ fn round2_torn_journal_is_quarantined_once() {
 #[cfg(unix)]
 #[test]
 fn round2_shared_journal_serializes_different_app_folders_and_recovery() {
+    let _immediate = fault::immediate_lock_check();
     let root = tempfile::tempdir().unwrap();
     let journal = root.path().join("journal");
     let a = root.path().join("a/app");
@@ -770,7 +799,7 @@ fn the_startup_check_accepts_success_refuses_failure_and_stops_a_hang() {
         "hang",
         &format!("echo $$ > '{}'\nexec sleep 60", pid_file.display()),
     );
-    let timeout = Duration::from_millis(700);
+    let timeout = Duration::from_millis(300);
     let (result, took) = smoke_retrying(&hang, timeout);
     let text = message(result);
     assert!(text.contains("timed out"), "{text}");
@@ -799,7 +828,7 @@ fn a_hung_startup_check_takes_the_helpers_it_started_with_it() {
         "hang",
         &format!("sleep 60 &\necho $! > '{}'\nwait", helper_pid.display()),
     );
-    let (result, _) = smoke_retrying(&hang, Duration::from_millis(700));
+    let (result, _) = smoke_retrying(&hang, Duration::from_millis(300));
     assert!(message(result).contains("timed out"));
     let pid = fs::read_to_string(&helper_pid).unwrap();
     // A process that ended but has not been reaped yet still answers `kill -0`.

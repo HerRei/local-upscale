@@ -5,7 +5,7 @@ use std::{
     collections::HashSet,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 use crate::update_storage;
@@ -86,7 +86,7 @@ pub fn parse_manifest(manifest: &[u8]) -> io::Result<ParsedManifest> {
         // scripts/prepare_engine_payload.py BACKENDS: one per edition's engine.
         || !matches!(
             manifest.backend.as_str(),
-            "CUDA" | "ROCM" | "CPU" | "MPS" | "DIRECTML"
+            "CUDA" | "CUDA12" | "ROCM" | "CPU" | "MPS" | "DIRECTML" | "XPU" | "QNN"
         )
         || manifest.parts.is_empty()
         || manifest.parts.len() > 64
@@ -252,15 +252,38 @@ fn parent_folder(destination: &Path) -> Option<&Path> {
 
 /// Whether `folder` holds the worker of a whole engine.
 fn has_worker(folder: &Path) -> bool {
-    folder.join("localsr-worker.exe").is_file() || folder.join("localsr-worker").is_file()
+    ["localsr-worker.exe", "localsr-worker"]
+        .iter()
+        .any(|name| fs::symlink_metadata(folder.join(name)).is_ok_and(|meta| meta.is_file()))
+}
+
+/// The installer-written id identifies newer engines; legacy payloads have only the
+/// distinctive frozen-worker executable. Require a real directory and a regular marker
+/// or worker file before treating a previous folder as a LocalSR engine.
+fn recognizable_engine(folder: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(folder) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    meta.is_dir() && (bundled_engine_id(folder).is_some() || has_worker(folder))
+}
+
+fn kept_engine_path(parent: &Path) -> PathBuf {
+    parent.join(format!("engine.kept-{}", uuid::Uuid::new_v4()))
 }
 
 /// Undo what a killed installation left in the engine's folder: a half-unpacked
 /// `engine.installing-*` and a half-deleted `engine.deleting-*` go, and an engine that
 /// was moved aside but not replaced (`engine.previous-*` with no `engine`) takes its
-/// place again. Only folders of those names are touched, and the old engine is deleted
-/// under the name `deleting`, so a `previous` is always a whole engine; one without its
-/// worker (left by an earlier version's removal) is never put in place.
+/// place again. Only folders of those names are touched. Older installers could move a
+/// foreign folder to `previous`, so keep it aside if it cannot be recognized as ours.
+/// A previous engine without its worker is never put in place.
 pub fn recover_install(destination: &Path) -> io::Result<()> {
     let Some(parent) = parent_folder(destination) else {
         return Ok(());
@@ -278,18 +301,23 @@ pub fn recover_install(destination: &Path) -> io::Result<()> {
             continue;
         };
         let path = entry.path();
-        // A plain file or a link under such a name is removed itself, never followed.
-        if !fs::symlink_metadata(&path)?.file_type().is_dir() {
-            fs::remove_file(&path)?;
-        } else if kind == "previous" {
+        // Previous entries might contain a user's files. A plain file or link under
+        // installing/deleting is removed itself, never followed.
+        if kind == "previous" {
             previous.push(path);
+        } else if !fs::symlink_metadata(&path)?.file_type().is_dir() {
+            fs::remove_file(&path)?;
         } else {
             fs::remove_dir_all(&path)?;
         }
     }
-    let mut restored = destination.exists();
+    let mut restored = fs::symlink_metadata(destination).is_ok();
     for path in previous {
-        if !restored && has_worker(&path) {
+        if !recognizable_engine(&path) {
+            let kept = kept_engine_path(parent);
+            crate::commands::rename_no_replace(&path, &kept)?;
+            eprintln!("Kept the existing engine folder at {}", kept.display());
+        } else if !restored && has_worker(&path) {
             fs::rename(path, destination)?;
             restored = true;
         } else {
@@ -443,7 +471,6 @@ fn install_parts(
     });
     recover_install(destination)?;
     let staging = parent.join(format!("engine.installing-{}", std::process::id()));
-    let backup = parent.join(format!("engine.previous-{}", std::process::id()));
     let deleting = parent.join(format!("engine.deleting-{}", std::process::id()));
     update_storage::fault("staging-create")?;
     fs::create_dir(&staging)?;
@@ -530,14 +557,27 @@ fn install_parts(
             update_storage::sync_dir(folder)
                 .map_err(|error| io::Error::other(error.to_string()))?;
         }
-        if destination.exists() {
+        let had_destination = fs::symlink_metadata(destination).is_ok();
+        // A manual install can target a directory chosen by the user. Move an unknown
+        // engine aside under a name recovery will never delete, even if the install crashes.
+        let preserve_backup = name_engine && had_destination && !recognizable_engine(destination);
+        let backup = if preserve_backup {
+            kept_engine_path(parent)
+        } else {
+            parent.join(format!("engine.previous-{}", std::process::id()))
+        };
+        if had_destination {
             update_storage::fault("backup-rename")?;
-            fs::rename(destination, &backup)?;
+            if preserve_backup {
+                crate::commands::rename_no_replace(destination, &backup)?;
+            } else {
+                fs::rename(destination, &backup)?;
+            }
         }
         let installed = update_storage::fault("install-rename")
             .and_then(|()| fs::rename(&staging, destination));
         if let Err(error) = installed {
-            if backup.exists() {
+            if had_destination {
                 fs::rename(&backup, destination)?;
             }
             return Err(error);
@@ -545,7 +585,9 @@ fn install_parts(
         // Both renames are durable before the old engine goes.
         update_storage::sync_dir(parent).map_err(|error| io::Error::other(error.to_string()))?;
         update_storage::fault("backup-remove")?;
-        if backup.exists() {
+        if preserve_backup {
+            eprintln!("Kept the existing engine folder at {}", backup.display());
+        } else if backup.exists() {
             // Deleting is not atomic: under its own name a half-deleted engine is never
             // mistaken for the engine that was moved aside.
             fs::rename(&backup, &deleting)?;

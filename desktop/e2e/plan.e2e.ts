@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, openUpscalerLibrary, showPane } from './app';
+import { chooseContent, openApp, openUpscalerLibrary, showPane } from './app';
 import { hostCalls, progressDownload } from './fake-host';
 import { ready, upscale } from './fixtures';
 
@@ -35,7 +35,7 @@ test.describe('plan card', () => {
   test.beforeEach(async ({ page }) => {
     await openApp(page, ready);
     await showPane(page, 'enhance');
-    await page.getByRole('combobox', { name: 'Content' }).selectOption('photo');
+    await chooseContent(page, /^Photo/);
   });
 
   test('the plan starts with the upscaler alone', async ({ page }) => {
@@ -64,27 +64,27 @@ test.describe('plan card', () => {
   });
 
   test('fixes keep the default order and can be moved earlier or later', async ({ page }) => {
-    // Pick them out of order; the plan still runs deblur first and noise last.
-    await fix(page, 'Noise').click();
+    // Pick them out of order; the plan still runs noise before blur.
     await fix(page, 'Blur').click();
+    await fix(page, 'Noise').click();
     await openPlanSheet(page);
     await expect(rows(page)).toHaveCount(3);
-    expect(await savedFixes(page)).toEqual(['blur', 'noise']);
-    await expect(page.getByRole('button', { name: 'Move the blur fix earlier' })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Move the noise fix later' })).toHaveCount(0);
-
-    await page.getByRole('button', { name: 'Move the blur fix later' }).click();
     expect(await savedFixes(page)).toEqual(['noise', 'blur']);
-    await expect(page.getByRole('button', { name: 'Move the blur fix later' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Move the noise fix earlier' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Move the blur fix later' })).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Move the noise fix later' }).click();
+    expect(await savedFixes(page)).toEqual(['blur', 'noise']);
+    await expect(page.getByRole('button', { name: 'Move the noise fix later' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Move the blur fix earlier' })).toHaveCount(0);
 
     // A moved order stays when another fix is added at its own place.
     await closePlanSheet(page);
     await fix(page, 'JPEG artifacts').click();
     await openPlanSheet(page);
-    expect(await savedFixes(page)).toEqual(['jpeg', 'noise', 'blur']);
-    await page.getByRole('button', { name: 'Move the noise fix later' }).click();
     expect(await savedFixes(page)).toEqual(['jpeg', 'blur', 'noise']);
+    await page.getByRole('button', { name: 'Move the noise fix earlier' }).click();
+    expect(await savedFixes(page)).toEqual(['jpeg', 'noise', 'blur']);
   });
 
   test('each model row keeps its name, Change… and arrows on one line', async ({ page }) => {
@@ -99,26 +99,23 @@ test.describe('plan card', () => {
     const line = await centre('.stage');
     for (const part of ['.name', '.plan-end'])
       expect(Math.abs((await centre(part)) - line)).toBeLessThan(4);
-    for (const label of ['Move the JPEG fix earlier', 'Move the JPEG fix later']) {
+    for (const label of ['Move the noise fix earlier', 'Move the noise fix later']) {
       const arrow = (await page.getByRole('button', { name: label }).boundingBox())!;
       expect(arrow.width).toBeGreaterThanOrEqual(24);
       expect(arrow.height).toBeGreaterThanOrEqual(24);
     }
     // The blur fix's warning stays within two lines under its name.
-    const notes = (await rows(page).first().locator('.plan-note').boundingBox())!;
+    const blurRow = rows(page).nth(2);
+    const notes = (await blurRow.locator('.plan-note').boundingBox())!;
     expect(notes.height).toBeLessThanOrEqual(2 * 18);
-    await expect(
-      rows(page)
-        .first()
-        .getByRole('button', { name: /^Change/ }),
-    ).toHaveCount(0);
+    await expect(blurRow.getByRole('button', { name: /^Change/ })).toHaveCount(0);
     const cut = await rows(page)
       .locator('.name')
       .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
     expect(cut).toBe(0);
     // The note spans the name column to the right edge.
-    const name = (await rows(page).first().locator('.name').boundingBox())!;
-    const rowBox = (await rows(page).first().boundingBox())!;
+    const name = (await blurRow.locator('.name').boundingBox())!;
+    const rowBox = (await blurRow.boundingBox())!;
     expect(Math.abs(notes.x - name.x)).toBeLessThan(1);
     expect(notes.x + notes.width).toBeGreaterThan(rowBox.x + rowBox.width - 4);
   });
@@ -157,17 +154,19 @@ test.describe('plan card', () => {
     await page.keyboard.press('Enter');
     const options = page.getByRole('group', { name: 'Noise options' });
     await expect(options).toBeVisible();
-    await expect(noise).toBeFocused();
-    await page.keyboard.press('Tab');
-    await expect(options.getByRole('combobox', { name: 'Model for Noise' })).toBeFocused();
     await expect(options).toContainText('Model');
-    await expect(options.getByRole('combobox', { name: 'Model for Noise' })).toBeVisible();
+    const menu = options.getByRole('menu', { name: 'Model for Noise' });
+    await expect(menu).toBeVisible();
+    await expect(menu.locator('[role="menuitemradio"][tabindex="0"]')).toBeFocused();
     await expect(
       options.getByRole('button', { name: /^(All \d+ models|Open in (?:the )?library)…$/ }),
     ).toBeVisible();
     await page.keyboard.press('Escape');
+    await expect(options).toHaveCount(0);
     await expect(noise).toBeFocused();
     await noise.click();
+    await expect(options).toBeVisible();
+    await page.keyboard.press('Escape');
     await blur.focus();
     await expect(blur).toBeFocused();
     await page.keyboard.press('Enter');
@@ -184,7 +183,7 @@ test.describe('plan card', () => {
 
   test('Try others… opens the library for trial runs', async ({ page }) => {
     await openPlanSheet(page);
-    await page.getByRole('button', { name: 'Try other upscalers on this photo' }).click();
+    await page.getByRole('button', { name: /^Try others on this photo/ }).click();
     await expect(page.getByRole('dialog', { name: 'Model library' })).toBeVisible();
   });
 });
@@ -193,9 +192,7 @@ test('Try others… waits for a ready worker', async ({ page }) => {
   await openApp(page, upscale);
   await showPane(page, 'enhance');
   await openPlanSheet(page);
-  await expect(
-    page.getByRole('button', { name: 'Try other upscalers on this photo' }),
-  ).toBeDisabled();
+  await expect(page.getByRole('button', { name: /^Try others on this photo/ })).toBeDisabled();
 });
 
 test('Plan sheet Stages show no percentage or Waiting while a model downloads', async ({
@@ -203,7 +200,7 @@ test('Plan sheet Stages show no percentage or Waiting while a model downloads', 
 }) => {
   await openApp(page, { ...ready, installed: [] });
   await showPane(page, 'enhance');
-  await page.getByRole('combobox', { name: 'Content' }).selectOption('photo');
+  await chooseContent(page, /^Photo/);
   await fix(page, 'Noise').check();
   await page.getByRole('button', { name: /^Download .*, then upscale$/ }).click();
   await progressDownload(page, 'localsr_quick_x4_v1', 42);
@@ -212,4 +209,92 @@ test('Plan sheet Stages show no percentage or Waiting while a model downloads', 
   await expect(stages).toContainText('LocalSR Photo S');
   await expect(stages).toContainText('RealPLKSR Denoise');
   await expect(stages).not.toContainText(/%|Waiting/);
+});
+
+test('Plan sheet uses the shared ModelPicker and blocks stand-ins by pointer and keyboard', async ({
+  page,
+}) => {
+  await openApp(page, ready);
+  await showPane(page, 'enhance');
+  const note = page.getByRole('button', { name: 'Not now' });
+  if (await note.isVisible()) await note.click();
+  await chooseContent(page, /^Illustration/);
+  await openPlanSheet(page);
+
+  const sheet = page.getByRole('group', { name: 'Advanced settings' });
+  await expect(sheet.locator('#advanced-upscale-model')).toHaveCount(0);
+  const trigger = sheet.getByRole('button', { name: /^Upscale model/ });
+  await trigger.click();
+
+  const pop = page.getByRole('group', { name: 'Upscale model options' });
+  await expect(pop).toBeVisible();
+  await expect(pop.getByRole('button', { name: /^All \d+ models…$/ })).toBeVisible();
+
+  const menu = pop.getByRole('menu', { name: 'Upscale model' });
+  const standIn = menu.getByRole('menuitemradio', { name: /LocalSR Illustration M · soon/ });
+  await expect(standIn).toBeVisible();
+  await expect(standIn).toBeDisabled();
+
+  const savesBefore = (await hostCalls(page, 'save_settings')).length;
+  await standIn.click({ force: true });
+  await expect(standIn).toHaveAttribute('aria-checked', 'false');
+
+  const enabled = menu.locator('[role="menuitemradio"]:not(:disabled)');
+  await enabled.first().focus();
+  await page.keyboard.press('End');
+  await expect(standIn).not.toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(standIn).not.toBeFocused();
+  expect((await hostCalls(page, 'save_settings')).length).toBe(savesBefore);
+
+  // Escape closes the nested picker before the sheet.
+  await page.keyboard.press('Escape');
+  await expect(pop).toHaveCount(0);
+  await expect(sheet).toBeVisible();
+});
+
+test('two photos, one at 4× with Noise of its own: both plans, one total', async ({ page }) => {
+  await openApp(page, {
+    ...ready,
+    photos: 2,
+    installed: ['localsr_quick_x4_v1'],
+    settings: {
+      ...ready.settings,
+      task: 'upscale',
+      quality: 'quick',
+      output_scale: 2,
+      fixes: [],
+      fix_stages: [],
+      selected_model_id: 'localsr_quick_x4_v1',
+    },
+  });
+  await showPane(page, 'enhance');
+  await chooseContent(page, /^Photo/);
+
+  // Switch photo 2 to its own settings: 4× with Noise (whose model is not installed).
+  await showPane(page, 'media');
+  await page.getByRole('button', { name: /^Alpine lake 2\.jpg/ }).click();
+  await showPane(page, 'enhance');
+  const scope = page.getByRole('radiogroup', { name: 'Applies to' });
+  await scope.getByRole('radio', { name: 'This photo' }).click();
+  await page.getByRole('radio', { name: '4×' }).click();
+  await fix(page, 'Noise').check();
+
+  // Photo 2's plan line shows Noise -> Upscale 4×.
+  await expect(page.locator('.foot-plan')).toHaveAttribute('title', /Noise.*Upscale 4×/);
+  // Start all carries the download total for the queue (Noise model) and notes 1 of 2 own settings.
+  const allBtn = page.locator('.status-actions button.primary.start');
+  await expect(allBtn).toContainText(/^Download .*, then upscale all 2$/);
+  const totalWithPhoto2Open = (await allBtn.textContent())?.trim() ?? '';
+  await expect(allBtn).toHaveAttribute('title', /1 of 2 have their own settings\./);
+
+  // Switch back to photo 1 (uses shared 2×, no Noise): its plan line is Upscale 2×,
+  // while Start all keeps the exact same queue download total, and photo 2's row title carries its plan line.
+  await showPane(page, 'media');
+  const row2 = page.locator('.media-row').nth(1);
+  await expect(row2).toHaveAttribute('title', /Noise.*Upscale 4×/);
+  await page.getByRole('button', { name: /^Alpine lake 1\.jpg/ }).click();
+  await showPane(page, 'enhance');
+  await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Upscale 2×$/);
+  await expect(allBtn).toHaveText(totalWithPhoto2Open);
 });

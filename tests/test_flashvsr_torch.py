@@ -412,6 +412,62 @@ def test_vendored_torch_from_pretrained_loads_safetensors_and_ckpt_without_promp
     assert pipe.dit is not None and pipe.dit._cross_kv_initialized
 
 
+def test_flashvsr_plus_turbo_streams_chunks_with_per_layer_kv_cache(tmp_path, monkeypatch):
+    _setup_tiny_pretrained_bundle(tmp_path, monkeypatch)
+    pipeline_mod = importlib.import_module("localsr.video_models.flashvsr.torch_flashvsr.pipeline")
+    cfg = {**pipeline_mod.WAN_1_3B_CONFIG, "num_layers": 2}
+    monkeypatch.setattr(pipeline_mod, "WAN_1_3B_CONFIG", cfg)
+    monkeypatch.setattr(pipeline_mod, "PLUS_TURBO_GLOBAL_LAYERS", frozenset({0}))
+    # FlashVSR+ checkpoint names: head.proj, LQ norm*.weight, safetensors files.
+    dit_sd = {
+        key.replace("head.head", "head.proj"): value
+        for key, value in WanModel(**cfg).state_dict().items()
+    }
+    save_safetensors_file(dit_sd, str(tmp_path / "dit.safetensors"))
+    lq_sd = torch.load(tmp_path / "LQ_proj_in.ckpt", weights_only=True)
+    save_safetensors_file(
+        {key.replace(".gamma", ".weight"): value.contiguous() for key, value in lq_sd.items()},
+        str(tmp_path / "lq_proj_in.safetensors"),
+    )
+
+    cache_blocks: list[list[int]] = []
+    real_model_fn = pipeline_mod.model_fn_wan_video
+
+    def spy_model_fn(*args, **kwargs):
+        out = real_model_fn(*args, **kwargs)
+        cache_blocks.append([k.shape[0] for k in out[1]])
+        return out
+
+    monkeypatch.setattr(pipeline_mod, "model_fn_wan_video", spy_model_fn)
+    pipe = VendoredTorchPipeline.from_pretrained(
+        tmp_path, device="cpu", dtype=torch.float32, layout="plus_turbo"
+    )
+    frames = 33
+    lq = torch.rand(1, 3, frames, 128, 256) * 2 - 1
+    out = pipe(height=128, width=256, num_frames=frames, seed=1, LQ_video=lq, local_range=11)
+
+    assert tuple(out.shape) == (3, frames - 4, 128, 256)
+    # 2 spatial blocks per temporal window, 2 windows per chunk. Layer 0 keeps 3 windows,
+    # sliding layer 1 keeps 1.
+    assert cache_blocks == [[4, 2], [6, 2]]
+
+    # Batched LQ projection (enabled on CUDA sm_80+) must also run and match serial output.
+    batched_calls: list[int] = []
+    orig_batched = pipe.dit.LQ_proj_in.stream_forward_batched
+
+    def spy_batched(video_clips):
+        batched_calls.append(int(video_clips.shape[2]))
+        return orig_batched(video_clips)
+
+    monkeypatch.setattr(pipe.dit.LQ_proj_in, "stream_forward_batched", spy_batched)
+    pipe.batched_lq_proj = True
+    out_batched = pipe(
+        height=128, width=256, num_frames=frames, seed=1, LQ_video=lq, local_range=11
+    )
+    assert batched_calls == [17, 16]
+    assert torch.allclose(out_batched, out, atol=1e-4, rtol=1e-4)
+
+
 def test_gather_attention_matches_reference_on_random_and_lcsa_masks(monkeypatch):
     monkeypatch.delenv("FLASHVSR_ATTENTION", raising=False)
     monkeypatch.delenv("FLASHVSR_ROCM_PRECISION", raising=False)
@@ -597,10 +653,11 @@ def test_engine_routing_mps_cuda_rocm_and_refusals(monkeypatch, tmp_path):
                 progress_callback(1, 1)
             return LQ_video[0, :, : num_frames - 4, :, :]
 
-    def fake_from_pretrained(cls, bundle_dir, *, device, dtype):
+    def fake_from_pretrained(cls, bundle_dir, *, device, dtype, layout):
         created["bundle_dir"] = Path(bundle_dir)
         created["device"] = device
         created["dtype"] = dtype
+        created["layout"] = layout
         return FakeTorchPipeline()
 
     monkeypatch.setattr(
@@ -614,6 +671,9 @@ def test_engine_routing_mps_cuda_rocm_and_refusals(monkeypatch, tmp_path):
     assert engine.device == "cuda:1"
     assert created["device"] == "cuda:1"
     assert created["dtype"] == torch.bfloat16
+    assert created["layout"] == "v11"
+    FlashVSREngine(str(tmp_path), device="cuda:1", precision="bf16", model_id="flashvsr_plus_turbo")
+    assert created["layout"] == "plus_turbo"
 
     orig_to = torch.Tensor.to
     seen_to_devices: list[object] = []
@@ -683,6 +743,31 @@ def test_engine_routing_mps_cuda_rocm_and_refusals(monkeypatch, tmp_path):
         mps_engine = FlashVSREngine(str(tmp_path), device="mps", precision="bf16")
         assert mps_engine._backend == "mps"
         assert mps_engine.device == "mps"
+
+
+def test_explicit_cuda_dtype_reaches_weights_and_tile_upload(monkeypatch, tmp_path):
+    from localsr.video_models.flashvsr import engine as flash
+    from localsr.video_models.flashvsr.torch_flashvsr.pipeline import FlashVSRTinyPipeline
+
+    staging = "mps" if torch.backends.mps.is_available() else "cpu"
+    monkeypatch.setattr(flash, "_resolve_device_and_backend", lambda _: (staging, "cuda"))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    seen = {}
+
+    def preload(_cls, _bundle, *, device, dtype, layout="v11"):
+        seen["weights"] = dtype
+
+        def infer(*, LQ_video, **_options):
+            seen["input"] = LQ_video.dtype
+            return LQ_video.squeeze(0)
+
+        return infer
+
+    monkeypatch.setattr(FlashVSRTinyPipeline, "from_pretrained", classmethod(preload))
+    engine = flash.FlashVSREngine(str(tmp_path), "cuda:0", cuda_dtype=torch.float16)
+    tile = SimpleNamespace(width=128, height=128)
+    engine._run_tile(np.zeros((1, 128, 128, 3), np.uint8), 1, 1, tile, 153, lambda *_: None)
+    assert seen == {"weights": torch.float16, "input": torch.float16}
 
 
 def test_cuda_and_rocm_tile_planner_and_budget_from_mem_get_info(monkeypatch):
@@ -787,7 +872,7 @@ def test_cuda_and_rocm_runtime_issue_and_server_device_guard(monkeypatch):
         fake_server = SimpleNamespace(
             _verify_temporal_bundle=lambda _data, _job_id: None,
             _run_temporal_video_job=lambda job_id, data, factory, out=reached: out.append(
-                (str(data["device"]), factory.__name__)
+                (str(data["device"]), factory.func.__name__)
             ),
         )
         WorkerServer._run_video_job(
@@ -903,3 +988,130 @@ def test_vendored_torch_from_pretrained_promotes_cpu_bfloat16_on_unsupported_cpu
     assert pipe.torch_dtype == torch.float32
     assert pipe.dit is not None
     assert next(pipe.dit.parameters()).dtype == torch.float32
+
+
+def test_tcdecoder_parallel_chunk_handles_compiled_memblock():
+    """Compiled MemBlock wrappers exposing _orig_mod must still receive past frames."""
+    from localsr.video_models.flashvsr.torch_flashvsr.tcdecoder import (
+        MemBlock,
+        _apply_parallel_chunk,
+    )
+
+    class _FakeOptimizedModule(nn.Module):
+        def __init__(self, orig: nn.Module):
+            super().__init__()
+            self._orig_mod = orig
+
+        def forward(self, *args, **kwargs):
+            return self._orig_mod(*args, **kwargs)
+
+    block = MemBlock(4, 4).eval()
+    compiled_seq = nn.Sequential(_FakeOptimizedModule(block))
+    x_chunk = torch.randn(1, 2, 4, 4, 4)
+    mem = [None]
+    with torch.inference_mode():
+        out = _apply_parallel_chunk(compiled_seq, x_chunk, mem)
+    assert out.shape == x_chunk.shape
+    assert mem[0] is not None
+
+
+def test_flashvsr_cuda_default_selects_flex_when_triton_usable_and_falls_back(tmp_path):
+    """CUDA sm_80+ with passing Triton probe + trial compile defaults to flex, with gather fallback."""
+    from localsr.core.triton_runtime import TritonCapability
+
+    resolve = rocm_attention.resolve_flashvsr_attention_backend
+    cap_l4 = TritonCapability(
+        usable=True,
+        reason="ok",
+        backend="cuda",
+        arch="sm_89",
+        triton_version="3.7.1",
+        compiler="/usr/bin/gcc",
+    )
+    cap_t4 = TritonCapability(
+        usable=False,
+        reason="unsupported_cuda_arch",
+        backend="cuda",
+        arch="sm_75",
+        triton_version="3.7.1",
+    )
+    cap_rocm = TritonCapability(
+        usable=True,
+        reason="ok",
+        backend="rocm",
+        arch="gfx1200",
+        triton_version="3.7.1",
+        compiler="/usr/bin/gcc",
+    )
+
+    # Eligible CUDA sm_89 with passing trial compile -> flex.
+    backend, reason = resolve(
+        torch.device("cpu"),
+        env={},
+        capability=cap_l4,
+        cache_root=tmp_path,
+        trial_fn=lambda: True,
+    )
+    assert backend == "flex"
+    assert reason == "triton_flex_verified"
+
+    # Coordinator switch flips CUDA flex default off cleanly.
+    backend_off, reason_off = resolve(
+        torch.device("cpu"),
+        env={"LOCALSR_FLASHVSR_CUDA_FLEX": "0"},
+        capability=cap_l4,
+        cache_root=tmp_path,
+        trial_fn=lambda: True,
+    )
+    assert backend_off == "gather"
+    assert "switch" in reason_off
+
+    # Explicit FLASHVSR_ATTENTION override always wins.
+    backend_ovr, _ = resolve(
+        torch.device("cpu"),
+        env={"FLASHVSR_ATTENTION": "gather_bucket"},
+        capability=cap_l4,
+        cache_root=tmp_path,
+        trial_fn=lambda: True,
+    )
+    assert backend_ovr == "gather_bucket"
+
+    # Turing sm_75 and ROCm stay on gather by default.
+    assert (
+        resolve(torch.device("cpu"), env={}, capability=cap_t4, cache_root=tmp_path)[0] == "gather"
+    )
+    assert (
+        resolve(torch.device("cpu"), env={}, capability=cap_rocm, cache_root=tmp_path)[0]
+        == "gather"
+    )
+
+    # Forced trial compile failure falls back to gather and caches the skip verdict.
+    attempts = 0
+
+    def broken_trial():
+        nonlocal attempts
+        attempts += 1
+        raise RuntimeError("Inductor flex_attention compile failed")
+
+    cache_fail = tmp_path / "fail_cache"
+    b1, r1 = resolve(
+        torch.device("cpu"),
+        env={},
+        capability=cap_l4,
+        cache_root=cache_fail,
+        trial_fn=broken_trial,
+    )
+    assert b1 == "gather"
+    assert "fallback" in r1
+    assert attempts == 1
+
+    b2, r2 = resolve(
+        torch.device("cpu"),
+        env={},
+        capability=cap_l4,
+        cache_root=cache_fail,
+        trial_fn=broken_trial,
+    )
+    assert b2 == "gather"
+    assert "cached" in r2
+    assert attempts == 1

@@ -250,3 +250,94 @@ def test_windows_path_search_accepts_extended_unc_root(monkeypatch):
         external_ffmpeg._windows_path_ffmpeg(r"\\?\UnC\server\share\bin", r"C:\current")
         == r"\\?\UnC\server\share\bin\ffmpeg.exe"
     )
+
+
+def test_windows_path_search_accepts_only_exe_and_com_and_drops_c_ffmpeg(monkeypatch):
+    import ntpath
+
+    assert not any(
+        loc.lower().startswith(r"c:\ffmpeg") for loc in external_ffmpeg._COMMON_LOCATIONS
+    )
+    monkeypatch.setattr(ntpath, "realpath", lambda path: path)
+
+    # Batch scripts on PATH must never be selected (BatBadBut).
+    batch_only = {r"c:\tools\ffmpeg.bat", r"c:\tools\ffmpeg.cmd"}
+    monkeypatch.setattr(ntpath, "isfile", lambda path: ntpath.normcase(path) in batch_only)
+    assert external_ffmpeg._windows_path_ffmpeg(r"C:\tools", r"C:\current") is None
+
+    # .com and .exe are accepted.
+    com_only = {r"c:\tools\ffmpeg.com"}
+    monkeypatch.setattr(ntpath, "isfile", lambda path: ntpath.normcase(path) in com_only)
+    assert (
+        external_ffmpeg._windows_path_ffmpeg(r"C:\tools", r"C:\current") == r"C:\tools\ffmpeg.com"
+    )
+
+
+def test_capabilities_request_never_spawns_implicit_ffmpeg(tmp_path, monkeypatch):
+    import io
+    import json
+    import os
+
+    from localsr.core import hardware, media_bridge, sequence_proxy, video_engines
+    from localsr.worker import server as worker_server
+
+    fake_ffmpeg = tmp_path / "ffmpeg"
+    fake_ffmpeg.write_text("#!/bin/sh\necho 'ffmpeg version 7.0'\n")
+    fake_ffmpeg.chmod(0o755)
+
+    monkeypatch.delenv(external_ffmpeg.ENVIRONMENT_VARIABLE, raising=False)
+    monkeypatch.setattr(external_ffmpeg, "discover_candidates", lambda: [str(fake_ffmpeg)])
+    monkeypatch.setattr(media_bridge, "detect_system_codecs", lambda: None)
+    monkeypatch.setattr(media_bridge, "system_image_output_formats", lambda: [])
+    monkeypatch.setattr(video_engines, "mlx_usable", lambda: False)
+    if hasattr(media_bridge, "_implicit"):
+        monkeypatch.setattr(media_bridge, "_implicit", {})
+
+    # Stub non-FFmpeg hardware probes so a capabilities_request only exercises media_capabilities().
+    monkeypatch.setattr(hardware, "_system_memory", lambda: (8 * 1024**3, 4 * 1024**3))
+    monkeypatch.setattr(hardware, "mps_usable", lambda: False)
+    monkeypatch.setattr(hardware.torch.cuda, "is_available", lambda: False)
+    if hasattr(hardware.torch, "xpu"):
+        monkeypatch.setattr(hardware.torch.xpu, "is_available", lambda: False)
+    monkeypatch.setattr(hardware, "cpu_brand", lambda: "Test CPU")
+    monkeypatch.setattr(hardware, "_system_pressure_snapshot", lambda _t, _a: {})
+    monkeypatch.setattr(hardware, "_gpu_suggestion", lambda _d: None)
+    monkeypatch.setattr(hardware, "_npu_hint", lambda: None)
+    monkeypatch.setattr(hardware, "_npu_architectures", lambda: None)
+    monkeypatch.setattr(hardware, "_device_choice", lambda _d: None)
+
+    spawned: list[object] = []
+
+    def forbid_spawn(*args, **kwargs):
+        spawned.append((args, kwargs))
+        raise AssertionError(f"unexpected subprocess spawn: {args!r}")
+
+    monkeypatch.setattr(subprocess, "run", forbid_spawn)
+    monkeypatch.setattr(subprocess, "Popen", forbid_spawn)
+    for name in ("spawnv", "spawnve", "spawnvp", "spawnvpe", "posix_spawn", "posix_spawnp"):
+        if hasattr(os, name):
+            monkeypatch.setattr(os, name, forbid_spawn)
+
+    sent: list[object] = []
+    monkeypatch.setattr(worker_server, "send_message", sent.append)
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({"type": "capabilities_request", "data": {}})
+            + "\n"
+            + json.dumps({"type": "shutdown_request", "data": {}})
+            + "\n"
+        ),
+    )
+    worker = worker_server.WorkerServer()
+    worker.run()
+
+    assert spawned == []
+    caps = [msg for msg in sent if isinstance(msg, worker_server.CapabilitiesInfo)]
+    assert len(caps) == 1
+    media = caps[0].media
+    assert media["external_ffmpeg"]["detected"] == []
+    assert media["external_ffmpeg"]["candidates"] == [str(fake_ffmpeg)]
+    assert media_bridge.load_media_bridge(None) is None
+    assert sequence_proxy._resolve_h264_ffmpeg(None) is None

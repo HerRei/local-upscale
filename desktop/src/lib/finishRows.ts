@@ -1,5 +1,7 @@
+import { available } from './comingSoon';
 import { formatBytes } from './format';
 import { STRENGTH_STOPS, strengthLabel, type MediaFacts, type RowChoice } from './fixRows';
+import { formatNumber, translate, type Translator } from './i18n';
 import { fitFor, servesStep, type Fit } from './plan';
 import { PHASES, STEPS, type StepDefinition } from './steps';
 import type { CatalogModel, DeviceInfo, StepStageSelection } from './types';
@@ -37,7 +39,7 @@ export const SHARPEN_STOPS = [
 /** An amount in percent with its limits: the popover shows a slider. */
 export interface FinishAmount {
   param: 'strength' | 'size';
-  name: 'Amount' | 'Strength' | 'Size';
+  name: string;
   min: number;
   max: number;
   step: number;
@@ -65,44 +67,83 @@ interface FinishCopy {
   tag: '' | 'Labs';
 }
 
-function finishCopy(step: FinishStep, media: 'image' | 'video'): FinishCopy {
+function dehaloStops(
+  tr: Translator = translate,
+): readonly { value: number; label: string; title: string }[] {
+  return [
+    { value: 0.4, label: tr('modelCatalog.variant.light'), title: '40 %' },
+    { value: 0.7, label: tr('modelCatalog.variant.medium'), title: '70 %' },
+    { value: 1, label: tr('enhance.fix.full'), title: '100 %' },
+  ];
+}
+
+function sharpenStops(
+  tr: Translator = translate,
+): readonly { value: number; label: string; title: string }[] {
+  return [
+    {
+      value: 0.25,
+      label: tr('modelCatalog.variant.light'),
+      title: tr('enhance.finish.sharpen.stopLightTitle'),
+    },
+    {
+      value: 0.5,
+      label: tr('modelCatalog.variant.medium'),
+      title: tr('enhance.finish.sharpen.stopMediumTitle'),
+    },
+    {
+      value: 1,
+      label: tr('enhance.fix.full'),
+      title: tr('enhance.finish.sharpen.stopFullTitle'),
+    },
+  ];
+}
+
+function finishCopy(
+  step: FinishStep,
+  media: 'image' | 'video',
+  tr: Translator = translate,
+): FinishCopy {
   switch (step) {
     case 'faces':
       return {
-        label: 'Faces',
-        title: 'Restores small or soft faces.',
-        tip: 'Restores small or soft faces at the final size, where a restored face can look different from the real person. Check the result.',
+        label: tr('benchmark.role.faces'),
+        title: tr('enhance.finish.faces.title'),
+        tip: tr('enhance.finish.faces.tip'),
         tag: 'Labs',
       };
     case 'text':
       return {
-        label: 'Text',
-        title: 'Keeps lettering readable when the photo is enlarged.',
-        tip: 'Finds lines of lettering and rebuilds them from the original photo instead of letting the upscaler redraw them, which needs an enlargement. Downloads 4.7 MB once.',
-        tag: 'Labs',
+        label: tr('modelCatalog.step.text'),
+        title: tr('enhance.finish.text.title'),
+        tip: tr('enhance.finish.text.tip', { model: 'HAT' }),
+        tag: '',
       };
     case 'dehalo':
       return {
-        label: 'Dehalo',
-        title: 'Removes the bright and dark rims beside edges.',
-        tip: 'Removes the bright and dark rims beside sharp edges that over-sharpened photos or some upscalers leave behind.',
+        label: tr('modelCatalog.step.dehalo'),
+        title: tr('enhance.finish.dehalo.title'),
+        tip: tr('enhance.finish.dehalo.tip'),
         tag: '',
       };
     case 'sharpen':
       return {
-        label: 'Natural sharpen',
-        title: 'Crisper edges without rims.',
-        tip: 'Makes edges crisper at the final size without bright rims and leaves flat noise alone, where Light or Medium is plenty after an upscaler.',
+        label: tr('modelCatalog.step.sharpen'),
+        title: tr('enhance.finish.sharpen.title'),
+        tip: tr('enhance.finish.sharpen.tip'),
         tag: '',
       };
     case 'grain':
       return {
-        label: 'Film grain',
-        title: `Adds grain to the finished ${media === 'video' ? 'video' : 'picture'}.`,
+        label: tr('modelCatalog.step.grain'),
+        title:
+          media === 'video'
+            ? tr('enhance.finish.grain.titleVideo')
+            : tr('enhance.finish.grain.titlePhoto'),
         tip:
           media === 'video'
-            ? 'Adds film grain at the final size to hide overly smooth areas, which makes video files much larger at high amounts.'
-            : 'Adds film grain at the final size, which hides the smooth look left by strong denoising.',
+            ? tr('enhance.finish.grain.tipVideo')
+            : tr('enhance.finish.grain.tipPhoto'),
         tag: '',
       };
   }
@@ -142,9 +183,15 @@ export function finishRows(
   modelled: readonly string[] = [],
   steps: readonly StepDefinition[] = STEPS,
   phases: readonly string[] = PHASES,
+  tr: Translator = translate,
 ): FinishRow[] {
   const order = finishOrder(steps, phases);
   const rank = new Map(order.map((id, index) => [id, index]));
+  const strengthName = tr('enhance.fix.strength');
+  const amountName = tr('enhance.finish.amount');
+  const sizeName = tr('modelLibrary.kv.size');
+  const localizedDehaloStops = dehaloStops(tr);
+  const localizedSharpenStops = sharpenStops(tr);
   return steps
     .filter(
       (step) =>
@@ -158,7 +205,7 @@ export function finishRows(
     .sort((left, right) => (rank.get(left.id) ?? 0) - (rank.get(right.id) ?? 0))
     .map((step) => {
       const id = step.id as FinishStep;
-      const copy = finishCopy(id, media);
+      const copy = finishCopy(id, media, tr);
       return {
         id,
         label: copy.label,
@@ -169,8 +216,8 @@ export function finishRows(
           ? {
               choice: {
                 param: 'strength' as const,
-                name: 'Strength' as const,
-                options: DEHALO_STOPS,
+                name: strengthName,
+                options: localizedDehaloStops,
                 fallback: 1,
               },
             }
@@ -179,8 +226,8 @@ export function finishRows(
           ? {
               choice: {
                 param: 'strength' as const,
-                name: 'Strength' as const,
-                options: SHARPEN_STOPS,
+                name: strengthName,
+                options: localizedSharpenStops,
                 fallback: SHARPEN_DEFAULT,
               },
             }
@@ -189,14 +236,14 @@ export function finishRows(
           ? {
               amount: {
                 param: 'strength' as const,
-                name: 'Amount' as const,
+                name: amountName,
                 min: 5,
                 max: 100,
                 step: 5,
               },
               size: {
                 param: 'size' as const,
-                name: 'Size' as const,
+                name: sizeName,
                 min: 1,
                 max: 8,
                 step: 0.5,
@@ -208,7 +255,7 @@ export function finishRows(
           ? {
               amount: {
                 param: 'strength' as const,
-                name: 'Strength' as const,
+                name: strengthName,
                 min: 10,
                 max: 100,
                 step: 5,
@@ -278,34 +325,42 @@ export function grainSizeLabel(size: number): string {
 }
 
 /** Natural sharpen's stop for a value, or `55%` for an amount more than 0.005 from every stop. */
-export function sharpenLabel(value: number): string {
-  const stop = SHARPEN_STOPS.find((entry) => Math.abs(entry.value - value) <= 0.005);
-  return stop ? stop.label : `${Math.round(value * 100)}%`;
+export function sharpenLabel(value: number, tr: Translator = translate): string {
+  const stop = sharpenStops(tr).find((entry) => Math.abs(entry.value - value) <= 0.005);
+  return stop ? stop.label : `${formatNumber(Math.round(value * 100), { useGrouping: false })}%`;
 }
 
 /** The Text row's value button label: `Check…` without strokes, `Edited` with them. */
-export function textValue(strokes: number): string {
-  return strokes > 0 ? 'Edited' : 'Check…';
+export function textValue(strokes: number, tr: Translator = translate): string {
+  return strokes > 0 ? tr('enhance.finish.edited') : tr('enhance.finish.checkEllipsis');
 }
 
 /** The Text row's value button `title`; with several photos it adds the queue sentence of `marksTitle`. */
-export function textValueTitle(facts: MediaFacts): string {
+export function textValueTitle(facts: MediaFacts, tr: Translator = translate): string {
   const own =
     facts.marks > 0
-      ? 'You corrected the text on this photo. Click to change it.'
-      : 'See the text LocalSR finds on this photo, and correct it';
+      ? tr('enhance.finish.text.valueTitleCorrected')
+      : tr('enhance.finish.text.valueTitleDefault');
   if (facts.photos < 2) return own;
-  const queue = `${facts.marked} of ${facts.photos} photos ${facts.marked === 1 ? 'has' : 'have'} marks.`;
+  const queue = tr('enhance.fix.queueMarks', {
+    count: facts.marked,
+    marked: formatNumber(facts.marked, { useGrouping: false }),
+    photos: formatNumber(facts.photos, { useGrouping: false }),
+  });
   return facts.marks > 0 ? `${own} ${queue}` : `${own}. ${queue}`;
 }
 
 /** What a ticked row's value button reads: the stop, `55%`, `25%`, `70%`; empty for Text. */
-export function finishValue(row: Pick<FinishRow, 'id'>, entry: Entry): string {
+export function finishValue(
+  row: Pick<FinishRow, 'id'>,
+  entry: Entry,
+  tr: Translator = translate,
+): string {
   switch (row.id) {
     case 'dehalo':
-      return strengthLabel(finishStrength('dehalo', entry));
+      return strengthLabel(finishStrength('dehalo', entry), tr);
     case 'sharpen':
-      return sharpenLabel(finishStrength('sharpen', entry));
+      return sharpenLabel(finishStrength('sharpen', entry), tr);
     case 'grain':
       return `${grainAmount(entry)}%`;
     case 'faces':
@@ -321,7 +376,7 @@ export function faceModel(
   steps: readonly StepDefinition[] = STEPS,
 ): CatalogModel | undefined {
   const step = steps.find((candidate) => candidate.id === FACES_STEP);
-  return step ? models.find((model) => servesStep(model, step)) : undefined;
+  return step ? available(models).find((model) => servesStep(model, step)) : undefined;
 }
 
 /**
@@ -330,22 +385,34 @@ export function faceModel(
  */
 export function faceFit(model: CatalogModel | undefined, device: DeviceInfo | undefined): Fit {
   if (!model || !device?.total_memory) return 'unknown';
+  if (device.free_memory > 0 && device.free_memory < model.vram_estimate_mb * 1024 ** 2) {
+    return 'too_heavy';
+  }
   const fit = fitFor(model, device);
   return fit === 'heavy' ? 'runs' : fit;
 }
 
-/** Where Faces cannot run and what it needs there, for the row's title: `this Mac`, `about 3.4 GB`. */
+/** Where Faces cannot run and what it needs there, for the row's title: `this Mac`, `about 1.6 GB`. */
 export function faceNeed(
   model: CatalogModel | undefined,
   device: DeviceInfo | undefined,
+  tr: Translator = translate,
 ): { where: string; need: string } {
-  const memory = model?.vram_estimate_mb
-    ? formatBytes(model.vram_estimate_mb * 1024 * 1024).replace(/^([\d.]+) /, 'about $1 ')
-    : 'more memory';
-  const kind = device?.type === 'cpu' || device?.type === 'mps' ? 'memory' : 'graphics memory';
+  const kind =
+    device?.type === 'cpu' || device?.type === 'mps'
+      ? tr('enhance.fix.memoryKindSystem')
+      : tr('enhance.fix.memoryKindGraphics');
   return {
-    where: device?.type === 'mps' ? 'this Mac' : 'this device',
-    need: `${memory} of ${kind}`,
+    where:
+      device?.type === 'mps'
+        ? tr('modelLibrary.dereflect.whereMac')
+        : tr('modelLibrary.device.thisDevice'),
+    need: model?.vram_estimate_mb
+      ? tr('enhance.finish.needAbout', {
+          size: formatBytes(model.vram_estimate_mb * 1024 * 1024),
+          kind,
+        })
+      : tr('enhance.finish.needMore', { kind }),
   };
 }
 
@@ -380,18 +447,26 @@ export interface FinishContext {
 }
 
 /** Why a row cannot be ticked, or `''`. A stored row stays tickable off whatever the reason. */
-export function finishBlock(row: Pick<FinishRow, 'id'>, context: FinishContext): string {
-  if (context.listed === false) return FINISH_ENGINE_REASON;
+export function finishBlock(
+  row: Pick<FinishRow, 'id'>,
+  context: FinishContext,
+  tr: Translator = translate,
+): string {
+  if (context.listed === false) return tr('enhance.finish.engineReason');
   switch (row.id) {
     case 'dehalo':
     case 'sharpen':
     case 'grain':
-      return context.media === 'video' && context.preservingHdr ? HDR_PRESERVED_REASON : '';
+      return context.media === 'video' && context.preservingHdr
+        ? tr('enhance.finish.hdrPreservedReason')
+        : '';
     case 'text':
-      return context.enlarges ? '' : TEXT_NEEDS_ENLARGEMENT;
+      return context.enlarges ? '' : tr('enhance.finish.text.needsEnlargement');
     case 'faces':
       if (context.faceHeavy) return context.faceHeavy;
-      return context.media === 'video' && context.hdrSource ? FACES_HDR_REASON : '';
+      return context.media === 'video' && context.hdrSource
+        ? tr('enhance.finish.faces.hdrReason')
+        : '';
   }
 }
 
@@ -409,43 +484,9 @@ export function splitFinishRows<T extends Pick<FinishRow, 'id'>>(
   return { shown: expanded ? [...rows] : rows.filter(isTicked), hiddenCount };
 }
 
-const TIP_SENTENCES: Record<FinishStep, (thing: string) => string> = {
-  faces: () =>
-    'Faces restores small or soft faces, and a restored face can look different from the person, so check it.',
-  text: () =>
-    'Text keeps lettering readable by finding lines of text and rebuilding them from the photo instead of letting the upscaler redraw them. It does nothing at Same size, and first use downloads 4.7 MB.',
-  dehalo: () =>
-    'Dehalo removes the bright and dark rims beside edges that over-sharpened photos and some upscalers leave.',
-  sharpen: () =>
-    'Natural sharpen makes edges crisper without rims and leaves noise alone. An upscaler already sharpens, so use less after one.',
-  grain: () => 'Film grain adds grain, which hides the smooth look of a strong noise fix.',
-};
-
-/** The Finish `?`: one sentence for each row that is offered, so it never names a missing step. */
-export function finishTip(
-  media: 'image' | 'video',
-  offered: readonly FinishStep[],
-  textMask = false,
-): string {
-  const thing = media === 'video' ? 'video' : 'picture';
-  const lines = FINISH_STEPS.filter((step) => offered.includes(step)).map((step) =>
-    step === TEXT_STEP && textMask
-      ? `${TIP_SENTENCES[step](thing)} Its value shows the lines found on the open photo and lets you add or take out text.`
-      : TIP_SENTENCES[step](thing),
-  );
-  const extra =
-    media === 'video'
-      ? [
-          ...(offered.includes('grain')
-            ? ['Grain makes the file larger: at strength 30 about four times.']
-            : []),
-          'They are not available while HDR is preserved.',
-        ]
-      : [];
-  return [
-    `What is done to the finished ${thing}, after the fixes and the enlargement, at its final size.`,
-    ...lines,
-    ...extra,
-    'None of them is saved in a recipe.',
-  ].join(' ');
+/** The Finish `?`: one sentence about the section; every row explains itself in its own `?`. */
+export function finishTip(media: 'image' | 'video', tr: Translator = translate): string {
+  return media === 'video'
+    ? tr('enhance.finish.sectionTipVideo')
+    : tr('enhance.finish.sectionTipPhoto');
 }

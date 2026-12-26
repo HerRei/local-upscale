@@ -13,6 +13,7 @@ import warnings
 from types import SimpleNamespace
 
 import numpy as np
+import numpy.testing  # noqa: F401  (load now: on x86 Linux its first import runs lscpu via subprocess.run, which the sips fakes replace)
 import pytest
 from PIL import Image, ImageCms, JpegImagePlugin
 from test_image_io import _grey_profile
@@ -410,7 +411,7 @@ def test_jpeg_and_webp_are_written_with_the_requested_quality(tmp_path, quality)
     pixels = _writer(32, 24)
     for fmt, name, options in (
         ("JPEG", "q.jpg", {"quality": quality, "subsampling": 0}),
-        ("WEBP", "q.webp", {"quality": quality, "method": 6}),
+        ("WEBP", "q.webp", {"quality": quality, "method": image_io._webp_method()}),
     ):
         out = tmp_path / name
         ImageManager().save(
@@ -574,6 +575,7 @@ def test_heic_output_is_refused_off_macos_and_everything_else_is_allowed(monkeyp
 
 def test_the_macos_encoder_writes_a_lossless_tiff_and_runs_sips(tmp_path, monkeypatch):
     monkeypatch.setattr(image_io.sys, "platform", "darwin")
+    monkeypatch.setenv("LOCALSR_HEIC_IMAGEIO", "0")
     destination = tmp_path / "out.heic"
     pixels = _writer(10, 8).transpose(1, 2, 0)
     exif = Image.new("RGB", (1, 1)).getexif()
@@ -614,6 +616,7 @@ def test_the_macos_encoder_writes_a_lossless_tiff_and_runs_sips(tmp_path, monkey
 )
 def test_the_macos_encoder_clamps_the_quality(tmp_path, monkeypatch, quality, expected):
     monkeypatch.setattr(image_io.sys, "platform", "darwin")
+    monkeypatch.setenv("LOCALSR_HEIC_IMAGEIO", "0")
 
     def handler(argv):
         open(argv[argv.index("--out") + 1], "wb").write(b"x")
@@ -638,6 +641,7 @@ def test_the_macos_encoder_clamps_the_quality(tmp_path, monkeypatch, quality, ex
 )
 def test_the_macos_encoder_refuses_a_failed_or_empty_result(tmp_path, monkeypatch, make, message):
     monkeypatch.setattr(image_io.sys, "platform", "darwin")
+    monkeypatch.setenv("LOCALSR_HEIC_IMAGEIO", "0")
     destination = tmp_path / "bad.heic"
     _fake_sips(monkeypatch, lambda argv: make(destination))
     with pytest.raises(OSError, match=message):
@@ -646,6 +650,7 @@ def test_the_macos_encoder_refuses_a_failed_or_empty_result(tmp_path, monkeypatc
 
 def test_the_macos_encoder_reports_a_timeout(tmp_path, monkeypatch):
     monkeypatch.setattr(image_io.sys, "platform", "darwin")
+    monkeypatch.setenv("LOCALSR_HEIC_IMAGEIO", "0")
 
     def run(*_a, **_k):
         raise subprocess.TimeoutExpired("sips", 300)

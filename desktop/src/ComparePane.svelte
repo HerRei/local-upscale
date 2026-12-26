@@ -14,21 +14,35 @@
   } from './lib/compareRegions';
   import * as api from './lib/api';
   import type { CompareVideoSlot } from './lib/types';
-  import { SingleVideoCompareSync } from './lib/compare-video-sync';
-  import { croppedBoxView, croppedSlotDraw, slotFrameSize } from './lib/compareVideoCrop';
   import {
-    createCompareWebglRenderer,
-    isAppleWebKit,
-    type CompareWebglRenderer,
-  } from './lib/compareVideoWebgl';
+    COMPARE_WINDOW_SECONDS,
+    SingleVideoCompareSync,
+    WindowedComparePlayer,
+    type ComparePlayer,
+  } from './lib/compare-video-sync';
+  import { croppedBoxView, croppedSlotDraw, slotFrameSize } from './lib/compareVideoCrop';
+  import { createCompareWebglRenderer, type CompareWebglRenderer } from './lib/compareVideoWebgl';
   import VideoTransport from './VideoTransport.svelte';
-  import BackgroundSwitch from './BackgroundSwitch.svelte';
+  import ViewerHud, { VIEWER_HEADER_ZOOM_MIN_WIDTH } from './ViewerHud.svelte';
+  import SplitHandle from './SplitHandle.svelte';
+  import CornerLabels from './CornerLabels.svelte';
+  import EmptyState from './EmptyState.svelte';
   import type { ViewerBackground } from './lib/viewerBackground';
   import FileName from './FileName.svelte';
   import HelpTip from './HelpTip.svelte';
   import UnfinishedTiles from './UnfinishedTiles.svelte';
   import { comparisonFromKey, comparisonFromPointer } from './lib/comparison';
-  import { boxColumns, detailLines, sliderBlock, type CompareItem } from './lib/compareOutputs';
+  import { formatNumber, t, type Translator } from './lib/i18n';
+  import { isShortcutBlockedTarget, radioGroupKeydown } from './lib/keyboard';
+  import {
+    boxColumns,
+    detailLines,
+    sliderBlock,
+    slotElapsedTime,
+    visibleSlots,
+    type CompareItem,
+    type CompareViewState,
+  } from './lib/compareOutputs';
   import { alignedFraming } from './lib/results';
   import { formatMediaTime } from './lib/video-sync';
   import {
@@ -38,10 +52,14 @@
     panBounds,
     pointerCenteredPan,
     unscroll,
+    zoomLimits,
   } from './lib/viewport';
 
   export let items: CompareItem[];
+  export let showOutputs: (() => void) | undefined = undefined;
   export let generation = 0;
+  export let generationPending = false;
+  export let onRetry: (() => void) | undefined = undefined;
   export let engineBusy = false;
   export let prepareVideo: typeof api.prepareCompareVideo = (...args) =>
     api.prepareCompareVideo(...args);
@@ -63,17 +81,27 @@
   export let viewerBackground: ViewerBackground = 'checker';
   export let setViewerBackground: (value: ViewerBackground) => void = () => {};
   export let useWebgl = true;
+  export let detailsFolded: boolean | undefined = undefined;
+  export let setDetailsFolded: ((folded: boolean) => void) | undefined = undefined;
+  export let showMediaToggle = false;
+  export let mediaHidden = false;
+  export let toggleMedia: (() => void) | undefined = undefined;
+  export let photoFocus = false;
+  export let onExitPhotoFocus: (() => void) | undefined = undefined;
+  export let savedState: CompareViewState | null = null;
+  export let onSaveState: ((state: CompareViewState) => void) | undefined = undefined;
 
   const BAR = 26;
   let well: HTMLDivElement | undefined;
   let canvasWidth = 1;
   let canvasHeight = 1;
-  let zoom = 1;
-  let panX = 0;
-  let panY = 0;
+  let zoom = savedState?.zoom ?? 1;
+  let panX = savedState?.panX ?? 0;
+  let panY = savedState?.panY ?? 0;
   let minZoom = 1;
   let maxZoom = 8;
-  let compare = 50;
+  let actualPixelZoom = 1;
+  let compare = savedState?.compare ?? 50;
   let dragging = false;
   let draggingLine = false;
   let dragStartX = 0;
@@ -96,6 +124,9 @@
     duration: number;
     slots: CompareVideoSlot[];
     loaded: boolean;
+    /** The playback copy is the 10 s window from here of a timeline this long (lane 437). */
+    windowStart?: number;
+    fullDuration?: number;
   };
   const emptyVideoState = (): VideoState => ({
     status: 'idle',
@@ -124,12 +155,23 @@
   let seekTimer: ReturnType<typeof setTimeout> | undefined;
   let preparedItemSet = '';
   let sync: SingleVideoCompareSync | undefined;
+  /** What the clock plays: the combined video, or the window of the timeline it holds. */
+  let clockVideo: ComparePlayer | undefined;
+  let windowAudio: WindowedComparePlayer | undefined;
+  /** The next window, made ahead of time while this one plays. */
+  let windowPrefetch: {
+    start: number;
+    force: boolean;
+    generation: number;
+    id: string;
+    descriptor: Promise<Awaited<ReturnType<typeof api.prepareCompareVideo>>>;
+  } | null = null;
   let playing = false;
-  let currentTime = 0;
-  let desiredTime = 0;
+  let currentTime = savedState?.desiredTime ?? 0;
+  let desiredTime = savedState?.desiredTime ?? 0;
   let wantedPlayback = false;
   let duration = 0;
-  let playbackRate = 1;
+  let playbackRate = savedState?.playbackRate ?? 1;
   // Frames of the clock's span and the one shown; an unfinished side can end the span early.
   let frames = 0;
   let frame = 0;
@@ -138,7 +180,7 @@
    * The side whose sound plays: a slot's key, or 'off'. Slot 1 at first; from then on the
    * choice belongs to that result and stays with it when the slots are swapped.
    */
-  let audioChoice = '';
+  let audioChoice = savedState?.audioChoice ?? '';
   let preparationKey = '';
   let lastMediaKey = '';
   let preparationRevision = 0;
@@ -168,7 +210,8 @@
     }
     playing = nextPlaying;
     currentTime = sync?.time ?? desiredTime;
-    duration = sync?.duration ?? 0;
+    // While the next window loads, the timeline keeps its length.
+    duration = sync?.duration ?? videoState.fullDuration ?? 0;
     frames = sync?.frames ?? 0;
     frame = sync?.frame ?? 0;
     limited = nextLimited;
@@ -234,12 +277,6 @@
       width: combinedVideo.videoWidth || videoState.width || 1,
       height: combinedVideo.videoHeight || videoState.height || 1,
     };
-    // On macOS WKWebView, `combinedVideo` is backed by a GPU IOSurface and synchronous
-    // `drawImage(combinedVideo, ...)` blits all boxes from the same frame in ~0.05 ms,
-    // avoiding a 1684x1280+ off-DOM staging canvas allocation and full-atlas copy.
-    if (isAppleWebKit()) {
-      return { source: combinedVideo, frame };
-    }
     // Copy the live video element once into an offscreen staging canvas so every side
     // crops from the exact same decoded frame even when WebKit updates AVPlayer async.
     if (!stagingCanvas && typeof document !== 'undefined') {
@@ -352,6 +389,7 @@
         sync?.tick();
         paintAll(false, metadata?.presentedFrames);
         updateTransport(false);
+        prefetchWindow();
         clock();
       });
       return;
@@ -361,8 +399,47 @@
       sync?.tick();
       paintAll(false);
       updateTransport(false);
+      prefetchWindow();
       clock();
     });
+  }
+  /** Five seconds before a playing window ends, the next one is made ahead of time. */
+  function prefetchWindow(): void {
+    const player = clockVideo;
+    if (!(player instanceof WindowedComparePlayer) || !player.continues || !sync?.playing) return;
+    const start = player.start + COMPARE_WINDOW_SECONDS;
+    // A running request is the host's active one; a prefetch would cancel it.
+    if (requestId || windowPrefetch?.start === start || sync.time < player.end - 5) return;
+    const id = crypto.randomUUID();
+    const descriptor = prepareVideo(generation, id, fallbackUsed, engineBusy, start);
+    // A prefetch that fails or is replaced costs nothing; the real request reports its own error.
+    descriptor.catch(() => {});
+    windowPrefetch = { start, force: fallbackUsed, generation, id, descriptor };
+  }
+  function dropWindowPrefetch(): void {
+    if (windowPrefetch) void cancelVideo(windowPrefetch.id).catch(() => {});
+    windowPrefetch = null;
+  }
+  /**
+   * The clock left the loaded window (a seek, or playback reached its end): load the window
+   * that holds `time` in place, then play on from there if it was playing.
+   */
+  function requestWindow(time: number, resume = sync?.requestedPlayback ?? wantedPlayback): void {
+    if (destroyed) return;
+    desiredTime = time;
+    wantedPlayback = resume;
+    // The old clock must not drive the element while it loads another window.
+    sync = undefined;
+    clockVideo = undefined;
+    combinedVideo?.pause();
+    audioElement?.pause();
+    stopClock();
+    stopSeekRepaint();
+    updateTransport();
+    const revision = preparationRevision;
+    preparationQueue = preparationQueue
+      .catch(() => {})
+      .then(() => prepareCompare(revision, fallbackUsed, false, time));
   }
   function applyAudioSelection(): void {
     if (!sync) return;
@@ -371,7 +448,18 @@
       sync.setAudio(null);
       return;
     }
-    sync.setAudio(audioElement, slot.duration || videoState.duration, slot.audio_url);
+    sync.setAudio(
+      windowedAudio(audioElement),
+      slot.duration || videoState.duration,
+      slot.audio_url,
+    );
+  }
+  /** A window's sound file starts where its window does. */
+  function windowedAudio(audio: HTMLAudioElement): ComparePlayer {
+    const start = videoState.windowStart;
+    if (start === undefined) return audio;
+    if (windowAudio?.start !== start) windowAudio = new WindowedComparePlayer(audio, start);
+    return windowAudio;
   }
   function rebuild(): void {
     const time = sync && sync.duration > 0 ? sync.time : desiredTime;
@@ -380,11 +468,21 @@
     stopClock();
     if (!combinedVideo || !videoState.loaded) {
       sync = undefined;
+      clockVideo = undefined;
       updateTransport();
       return;
     }
+    clockVideo =
+      videoState.windowStart !== undefined && videoState.fullDuration
+        ? new WindowedComparePlayer(
+            combinedVideo,
+            videoState.windowStart,
+            videoState.fullDuration,
+            requestWindow,
+          )
+        : combinedVideo;
     sync = new SingleVideoCompareSync(
-      combinedVideo,
+      clockVideo,
       items.map((item, index) => {
         const slot = videoState.slots[index];
         return {
@@ -540,14 +638,14 @@
   function combinedPlayer(video: HTMLVideoElement) {
     const stalled = () => {
       if (!videoState.loaded) return;
-      sync?.stall(video);
+      sync?.stall(clockVideo ?? video);
       updateTransport();
       clock();
     };
     const ready = (forcePaint: boolean) => {
       if (!videoState.loaded) return;
       paintAll(forcePaint);
-      const pending = sync?.ready(video);
+      const pending = sync?.ready(clockVideo ?? video);
       // Linux WebKit (GStreamer) hands drawImage the previous frame for a moment after
       // a seek completes; paint again once the final seek has landed.
       if (!video.seeking) repaintAfterSeek();
@@ -568,6 +666,16 @@
       rebuild();
     };
     const ended = () => {
+      const player = clockVideo;
+      if (
+        player instanceof WindowedComparePlayer &&
+        player.continues &&
+        (sync?.playing || sync?.requestedPlayback)
+      ) {
+        // The end of the window is not the end of the videos: play on in the next one.
+        requestWindow(player.start + COMPARE_WINDOW_SECONDS, true);
+        return;
+      }
       sync?.finish();
       paintAll();
       updateTransport();
@@ -608,12 +716,24 @@
     revision: number,
     force = fallbackUsed,
     keepVideo = false,
+    playhead = sync && sync.duration > 0 ? sync.time : desiredTime,
   ): Promise<void> {
     if (destroyed || revision !== preparationRevision) return;
-    const id = crypto.randomUUID();
+    const window = Math.floor(Math.max(0, playhead) / COMPARE_WINDOW_SECONDS);
+    const prefetched =
+      windowPrefetch &&
+      windowPrefetch.generation === generation &&
+      windowPrefetch.force === force &&
+      Math.floor(windowPrefetch.start / COMPARE_WINDOW_SECONDS) === window
+        ? windowPrefetch
+        : null;
+    if (!prefetched) dropWindowPrefetch();
+    windowPrefetch = null;
+    const id = prefetched?.id ?? crypto.randomUUID();
     requestId = id;
     try {
-      const descriptor = await prepareVideo(generation, id, force, engineBusy);
+      const descriptor = await (prefetched?.descriptor ??
+        prepareVideo(generation, id, force, engineBusy, playhead));
       if (destroyed || revision !== preparationRevision) return;
       if (
         keepVideo &&
@@ -630,6 +750,8 @@
           height: descriptor.height,
           duration: descriptor.duration,
           slots: descriptor.slots,
+          windowStart: descriptor.window_start,
+          fullDuration: descriptor.full_duration,
         };
         void tick().then(() => {
           applyAudioSelection();
@@ -649,6 +771,8 @@
         duration: descriptor.duration,
         slots: descriptor.slots,
         loaded: false,
+        windowStart: descriptor.window_start,
+        fullDuration: descriptor.full_duration,
       };
     } catch (error) {
       if (destroyed || revision !== preparationRevision) return;
@@ -666,6 +790,7 @@
     preparationKey = key;
     const revision = ++preparationRevision;
     if (requestId) void cancelVideo(requestId).catch(() => {});
+    dropWindowPrefetch();
     const readyCount = entries.filter((item) => item.status === 'ready').length;
     const nextItemSet =
       entries.length >= 2 && readyCount > 0
@@ -726,7 +851,7 @@
     videoState = {
       ...emptyVideoState(),
       status: compatible ? 'loading' : 'error',
-      error: 'Preview unavailable',
+      error: $t('viewer.deferred.title'),
     };
     rebuild();
     if (compatible) {
@@ -741,14 +866,15 @@
     item: CompareItem,
     index: number,
     current: VideoState,
+    tr: Translator,
   ): string | null {
-    if (item.status === 'loading') return 'Loading…';
-    if (item.status === 'missing') return 'File missing';
-    if (item.status !== 'ready') return item.error || 'Preview unavailable';
-    if (current.status === 'error') return current.error || 'Preview unavailable';
-    if (current.status !== 'ready' || !current.loaded) return 'Loading…';
+    if (item.status === 'loading') return tr('benchmark.leaderboard.loading');
+    if (item.status === 'missing') return tr('compare.slot.fileMissing');
+    if (item.status !== 'ready') return item.error || tr('viewer.deferred.title');
+    if (current.status === 'error') return current.error || tr('viewer.deferred.title');
+    if (current.status !== 'ready' || !current.loaded) return tr('benchmark.leaderboard.loading');
     const slot = current.slots[index];
-    if (!slot || slot.width <= 0 || slot.height <= 0) return 'Preview unavailable';
+    if (!slot || slot.width <= 0 || slot.height <= 0) return tr('viewer.deferred.title');
     return null;
   }
   $: videos = items[0]?.media_kind === 'video';
@@ -767,16 +893,18 @@
     void activeAudioUrl;
     void tick().then(() => applyAudioSelection());
   }
-  $: prepareVideos(
-    JSON.stringify([
-      videos,
-      compactHidden,
-      generation,
-      engineBusy,
-      items.map((item) => [item.key, item.status]),
-    ]),
-    videos && !compactHidden ? items : [],
-  );
+  $: if (!generationPending) {
+    prepareVideos(
+      JSON.stringify([
+        videos,
+        compactHidden,
+        generation,
+        engineBusy,
+        items.map((item) => [item.key, item.status]),
+      ]),
+      videos && !compactHidden ? items : [],
+    );
+  }
 
   function regionsFor(
     entries: CompareItem[],
@@ -867,12 +995,27 @@
     );
   }
 
+  function snapshotViewState(): CompareViewState {
+    return {
+      zoom,
+      panX,
+      panY,
+      compare,
+      hiddenKeys: [...hiddenKeys],
+      desiredTime: sync && sync.duration > 0 ? sync.time : desiredTime,
+      playbackRate,
+      audioChoice,
+    };
+  }
+
   onDestroy(() => {
+    onSaveState?.(snapshotViewState());
     destroyed = true;
     clearTimeout(detailsTimer);
     stopSeekRepaint();
     preparationRevision++;
     if (requestId) void cancelVideo(requestId).catch(() => {});
+    dropWindowPrefetch();
     sync?.pause();
     stopClock();
     desiredTime = 0;
@@ -886,25 +1029,42 @@
       .catch(() => {});
   });
 
-  let originalHidden = false;
+  let hiddenKeys = new Set<string>(savedState?.hiddenKeys ?? []);
   let holdingOriginal = false;
-  let lastOriginalKey = '';
+  let localDetailsFolded =
+    typeof window !== 'undefined' && window.innerHeight > 0 && window.innerHeight < 720;
+  $: isDetailsFolded = detailsFolded ?? localDetailsFolded;
+  function toggleDetails(): void {
+    const next = !isDetailsFolded;
+    if (setDetailsFolded) setDetailsFolded(next);
+    else localDetailsFolded = next;
+  }
   $: block = sliderBlock(
     items.map((item) => item.pick),
     videos ? 'video' : 'image',
+    $t,
+    items,
   );
   $: shownLayout =
     (videos && items.length > 2) || (layout === 'slider' && block) ? 'boxes' : layout;
   $: originalItems = items.filter((item) => item.pick.kind === 'original');
   $: originalItem = originalItems.length === 1 ? originalItems[0] : undefined;
   $: originalSlotIndex = originalItem ? items.indexOf(originalItem) : -1;
-  $: canHideOriginal = Boolean(originalItem) && items.length >= 2;
-  $: if (shownLayout !== 'boxes' || !canHideOriginal || originalItem?.key !== lastOriginalKey) {
-    lastOriginalKey = originalItem?.key ?? '';
-    originalHidden = false;
-    holdingOriginal = false;
+  $: canHideSlots = shownLayout === 'boxes' && items.length >= 2;
+  $: {
+    if (shownLayout !== 'boxes' || items.length < 2) {
+      if (hiddenKeys.size > 0) hiddenKeys = new Set();
+      holdingOriginal = false;
+    } else if (hiddenKeys.size > 0) {
+      const validKeys = new Set(items.map((item) => item.key));
+      const pruned = new Set([...hiddenKeys].filter((key) => validKeys.has(key)));
+      if (pruned.size >= items.length) {
+        hiddenKeys = new Set();
+      } else if (pruned.size !== hiddenKeys.size) {
+        hiddenKeys = pruned;
+      }
+    }
   }
-  $: if (!originalHidden || videos || compactHidden) holdingOriginal = false;
   $: canPeekBox = (item: CompareItem) =>
     Boolean(
       originalItem &&
@@ -913,29 +1073,54 @@
       alignedFraming(item, originalItem, item.framing_rounding ?? 1),
     );
   $: inputs = [...new Set(items.map((item) => item.media_name))];
-  $: boxes =
-    shownLayout === 'boxes'
-      ? originalHidden && originalItem
-        ? items.filter((item) => item.key !== originalItem.key)
-        : items
-      : items.slice(0, 2);
+  $: boxes = shownLayout === 'boxes' ? visibleSlots(items, hiddenKeys) : items.slice(0, 2);
+  $: isSlotHidden = (key: string) => shownLayout === 'boxes' && hiddenKeys.has(key);
+  $: isLastVisibleSlot = (key: string) =>
+    shownLayout === 'boxes' && !hiddenKeys.has(key) && boxes.length <= 1;
+  function toggleSlotVisibility(key: string): void {
+    if (!canHideSlots) return;
+    const next = new Set(hiddenKeys);
+    if (next.has(key)) {
+      next.delete(key);
+    } else {
+      if (boxes.length <= 1) return;
+      next.add(key);
+    }
+    hiddenKeys = next;
+  }
+  function slotEyeLabel(item: CompareItem, hidden: boolean, tr: Translator): string {
+    if (item.pick.kind === 'original') {
+      return hidden ? tr('compare.slot.showOriginalAria') : tr('compare.slot.hideOriginalAria');
+    }
+    return hidden
+      ? tr('compare.slot.showLabelAria', { label: item.label })
+      : tr('compare.slot.hideLabelAria', { label: item.label });
+  }
+  function slotEyeTitle(
+    item: CompareItem,
+    hidden: boolean,
+    lastVisible: boolean,
+    tr: Translator,
+  ): string {
+    if (lastVisible) return tr('compare.slot.lastVisibleTitle');
+    if (item.pick.kind === 'original') {
+      return hidden ? tr('compare.slot.showOriginalTitle') : tr('compare.slot.hideOriginalTitle');
+    }
+    return hidden ? tr('compare.slot.showResultTitle') : tr('compare.slot.hideResultTitle');
+  }
+  $: fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   $: canPeekAny =
     shownLayout === 'boxes' &&
-    originalHidden &&
     !videos &&
     Boolean(originalItem) &&
     boxes.some((item) => canPeekBox(item));
+  $: if (!canPeekAny || videos || compactHidden) holdingOriginal = false;
   $: main = boxes[0] ?? items[0];
   $: mainIndex = main ? Math.max(0, items.indexOf(main)) : 0;
   $: mainSize = slotSize(main, mainIndex, videoState.slots, videos);
   $: cols =
     shownLayout === 'boxes'
-      ? boxColumns(
-          boxes.length,
-          canvasWidth,
-          canvasHeight,
-          mainSize.width / Math.max(1, mainSize.height),
-        )
+      ? boxColumns(boxes, canvasWidth, canvasHeight, mainSize.width / Math.max(1, mainSize.height))
       : 1;
   $: rows = Math.max(1, Math.ceil(boxes.length / cols));
   $: cell =
@@ -955,6 +1140,20 @@
     return isVideo ? slotFrameSize(videoSlots[index], fallback) : fallback;
   }
   $: fitted = fitSize(cell, mainSize, shownLayout === 'boxes' ? 12 : 56);
+  $: {
+    const limits = zoomLimits(mainSize, fitted);
+    minZoom = limits.min;
+    maxZoom = Math.max(8, limits.max);
+    actualPixelZoom = Math.max(minZoom, Math.min(maxZoom, limits.actual));
+  }
+  export function fitView(): void {
+    zoom = 1;
+    panX = 0;
+    panY = 0;
+  }
+  export function actualSize(): void {
+    setZoom(actualPixelZoom);
+  }
   // Pan uses the first item's fitted coordinate system; each box clamps its own view.
   $: bounds =
     shownLayout === 'boxes'
@@ -990,7 +1189,7 @@
   $: desiredRegions = regionsFor(items, shownLayout, cell, fitted, zoom, panX, panY);
   $: desiredKey = JSON.stringify([generation, desiredRegions]);
   $: if (!videos) scheduleRegions(desiredKey, generation, desiredRegions);
-  $: (shownLayout, items.length, originalHidden, tick().then(measure));
+  $: (shownLayout, items.length, hiddenKeys, isDetailsFolded, mediaHidden, tick().then(measure));
 
   onMount(() => {
     const observer =
@@ -1094,8 +1293,9 @@
     const nextBounds =
       shownLayout === 'boxes'
         ? boxes.reduce(
-            (acc, entry, entryIndex) => {
-              const f = fitSize(cell, slotSize(entry, entryIndex, videoState.slots, videos), 12);
+            (acc, entry) => {
+              const slotIndex = items.indexOf(entry);
+              const f = fitSize(cell, slotSize(entry, slotIndex, videoState.slots, videos), 12);
               const b = panBounds(cell, f, bounded);
               return {
                 x: Math.max(acc.x, (b.x * fitted.width) / f.width),
@@ -1181,15 +1381,37 @@
   }
 
   function lineKey(event: KeyboardEvent): void {
-    const next = comparisonFromKey(100 - geometry.enhancedPercent, event.key);
+    const next = comparisonFromKey(100 - geometry.enhancedPercent, event.key, event.shiftKey);
     if (next === null) return;
     const x = geometry.left + ((geometry.right - geometry.left) * next) / 100;
     compare = (x / canvasWidth) * 100;
     event.preventDefault();
   }
 
+  $: headerZoom = items.length >= 2 && !videos && canvasWidth >= VIEWER_HEADER_ZOOM_MIN_WIDTH;
+
   function windowKey(event: KeyboardEvent): void {
     if (compactHidden) return;
+    if (
+      !event.defaultPrevented &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.repeat &&
+      !isShortcutBlockedTarget(event.target)
+    ) {
+      const lower = event.key.toLowerCase();
+      if (lower === 'd' && items.length >= 2) {
+        toggleDetails();
+        event.preventDefault();
+        return;
+      }
+      if (lower === 'l' && showMediaToggle && toggleMedia) {
+        toggleMedia();
+        event.preventDefault();
+        return;
+      }
+    }
     if (
       canPeekAny &&
       !event.defaultPrevented &&
@@ -1265,150 +1487,259 @@
 <section class="preview-pane compare-pane" class:compact-hidden={compactHidden}>
   <div class="preview-header compare-header" data-tauri-drag-region>
     <slot name="tabs" />
-    <span class="compare-names"
-      ><span class="names"
-        >{#if inputs.length > 2}{inputs.length}
-          {videos ? 'videos' : 'images'}{:else}{#each inputs as name, index (name)}{#if index}<span
-                class="names-and">and</span
-              >{/if}<FileName {name} />{/each}{/if}</span
-      ><HelpTip
-        label="Compare"
-        text="Slider compares slot 1 against slot 2, and Boxes shows every slot with shared zoom and pan. Hide the original with the eye on its slot; hold M to look at it."
-      /></span
-    >
+    <span class="compare-names">
+      <span class="names">
+        {#if inputs.length > 2}{videos
+            ? $t('compare.header.countVideos', {
+                count: inputs.length,
+                formatted: fmtInt(inputs.length),
+              })
+            : $t('compare.header.countImages', {
+                count: inputs.length,
+                formatted: fmtInt(inputs.length),
+              })}{:else}{#each inputs as name, index (name)}{#if index}<span class="names-and">
+                {$t('compare.header.and')}
+              </span>{/if}<FileName {name} />{/each}{/if}
+      </span><HelpTip label={$t('shell.mainTabs.compare')} text={$t('compare.header.helpTip')} />
+    </span>
     <div class="compare-tools">
-      <div class="view-switch" role="radiogroup" aria-label="Compare layout">
+      <div class="view-switch seg-inline" role="radiogroup" aria-label={$t('compare.layout.aria')}>
         <button
+          type="button"
           role="radio"
           aria-checked={shownLayout === 'slider'}
           class:active={shownLayout === 'slider'}
+          tabindex={shownLayout === 'slider' ? 0 : -1}
           disabled={Boolean(block) || (videos && items.length > 2)}
-          title={block || 'Slot 1 left, slot 2 right · drag the divider'}
-          on:click={() => setLayout('slider')}>Slider</button
+          title={block || $t('compare.layout.sliderTitle')}
+          on:keydown={radioGroupKeydown}
+          on:click={() => setLayout('slider')}
         >
+          {$t('compare.layout.slider')}
+        </button>
         <button
+          type="button"
           role="radio"
           aria-checked={shownLayout === 'boxes'}
           class:active={shownLayout === 'boxes'}
-          title="Every slot in its own box · one zoom and pan"
-          on:click={() => setLayout('boxes')}>Boxes</button
+          tabindex={shownLayout === 'boxes' ? 0 : -1}
+          title={$t('compare.layout.boxesTitle')}
+          on:keydown={radioGroupKeydown}
+          on:click={() => setLayout('boxes')}
         >
+          {$t('compare.layout.boxes')}
+        </button>
       </div>
-      {#if !asTab}<button
-          class="button ghost done"
-          on:click={close}
-          title="Back to the preview (Escape)">Done</button
-        >{/if}
-    </div>
-  </div>
-  <div
-    class="compare-slots"
-    class:two-up={items.length === 2 && !(block && layout === 'slider')}
-    role="list"
-    aria-label="Compared items"
-  >
-    {#each items as item, index (item.key)}
-      <span
-        class="compare-slot"
-        role="listitem"
-        class:resting={(shownLayout === 'slider' && index > 1) ||
-          (originalHidden && item.key === originalItem?.key)}
-      >
-        <b class="slot-number">{index + 1}</b>
-        <span class="slot-label">{item.label}</span>
-        {#if (items.length < 2 || (shownLayout === 'slider' && index > 1)) && item.status !== 'ready'}<span
-            class="slot-meta"
-            role="status"
-            >{item.status === 'loading'
-              ? 'Loading…'
-              : item.status === 'missing'
-                ? 'File missing'
-                : videos
-                  ? videoState.error || 'Loading…'
-                  : item.error || 'Preview unavailable'}</span
-          >{/if}
-        {#if shownLayout !== 'boxes'}<span class="slot-meta"
-            >{item.meta}{#if inputs.length > 1}{item.meta ? ' · ' : ''}<FileName
-                name={item.media_name}
-              />{/if}</span
-          >{/if}
-        {#if index > 1 && !videos}<button
-            class="slot-remove"
-            aria-label={`Move ${item.label} to slider slot 2`}
-            title="Move to slider slot 2"
-            on:click={() => swapItems(1, index)}>↥</button
-          >{/if}
-        {#if canHideOriginal && shownLayout === 'boxes' && item.key === originalItem?.key}<button
-            type="button"
-            class="slot-remove slot-rest"
-            aria-pressed={originalHidden}
-            aria-label={originalHidden
-              ? 'Show the original in the boxes'
-              : 'Hide the original from the boxes'}
-            title={originalHidden
-              ? 'Show the original · hold M to look at it'
-              : 'Hide the original, so the results get its room'}
-            on:click={() => (originalHidden = !originalHidden)}
-          >
-            {#if originalHidden}
-              <svg
-                viewBox="0 0 24 24"
-                width="13"
-                height="13"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path
-                  d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"
-                />
-                <path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
-                <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
-                <path d="M3 3l18 18" />
-              </svg>
-            {:else}
-              <svg
-                viewBox="0 0 24 24"
-                width="13"
-                height="13"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
-                <circle cx="12" cy="12" r="3" />
-              </svg>
-            {/if}
-          </button>{/if}
+      {#if items.length >= 2}
         <button
           type="button"
-          class="slot-remove"
-          aria-label={`Remove ${item.label} from the compare`}
-          on:click={async () => {
-            removeItem(item.key);
-            await tick();
-            (
-              document.querySelector<HTMLButtonElement>('.compare-slot .slot-remove') ||
-              document.querySelector<HTMLElement>(
-                '.compare-bar .button:not(:disabled), .outputs-list input:not(:disabled)',
-              )
-            )?.focus();
-          }}>×</button
+          class="compare-toggle"
+          aria-pressed={!isDetailsFolded}
+          aria-keyshortcuts="D"
+          title={$t('compare.toggle.detailsTitle')}
+          on:click={toggleDetails}
         >
-      </span>
-      {#if index === 0 && items.length > 1}<button
-          class="slot-remove compare-swap"
-          aria-label="Swap slots 1 and 2"
-          title="Swap slots 1 and 2"
-          on:click={() => swapItems(0, 1)}>⇄</button
-        >{/if}
-    {/each}
+          <svg
+            class="compare-toggle-chevron"
+            class:folded={isDetailsFolded}
+            viewBox="0 0 16 16"
+            width="12"
+            height="12"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M4 10l4-4 4 4" />
+          </svg>
+          {$t('common.details')}
+        </button>
+      {/if}
+      {#if showMediaToggle && toggleMedia}
+        <button
+          type="button"
+          class="compare-toggle"
+          aria-pressed={!mediaHidden}
+          aria-keyshortcuts="L"
+          title={$t('compare.toggle.mediaTitle')}
+          on:click={toggleMedia}
+        >
+          <svg
+            viewBox="0 0 16 16"
+            width="13"
+            height="13"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="2" y="3" width="12" height="10" rx="1.5" />
+            <path d="M6 3v10" />
+          </svg>
+          {$t('shell.toolbar.media')}
+        </button>
+      {/if}
+      {#if photoFocus && onExitPhotoFocus}
+        <button
+          type="button"
+          class="compare-toggle photo-focus-restore"
+          aria-keyshortcuts="F"
+          title={$t('viewer.focus.showPanelsTitle')}
+          on:click={onExitPhotoFocus}
+        >
+          {$t('viewer.focus.showPanels')}
+        </button>
+      {/if}
+      {#if headerZoom}
+        <ViewerHud
+          placement="header"
+          label={$t('compare.hud.zoomReadoutAria')}
+          showMaxTitle={false}
+          {zoom}
+          {minZoom}
+          {maxZoom}
+          {actualPixelZoom}
+          onZoomOut={() => setZoom(zoom / 1.25)}
+          onZoomIn={() => setZoom(zoom * 1.25)}
+          onFit={fitView}
+          onActualSize={actualSize}
+          {viewerBackground}
+          {setViewerBackground}
+        />
+      {/if}
+      {#if !asTab}<button
+          class="button compact done"
+          on:click={close}
+          title={$t('compare.doneTitle')}
+        >
+          {$t('settings.footer.done')}
+        </button>{/if}
+    </div>
+  </div>
+  <div class="compare-slots-bar">
+    <div
+      class="compare-slots"
+      class:two-up={items.length === 2 && !(block && layout === 'slider')}
+      role="list"
+      aria-label={$t('compare.slots.listAria')}
+    >
+      {#each items as item, index (item.key)}
+        {@const hidden = isSlotHidden(item.key)}
+        {@const lastVisible = isLastVisibleSlot(item.key)}
+        <span class="compare-slot-item" role="listitem">
+          <span
+            class="compare-slot"
+            class:resting={(shownLayout === 'slider' && index > 1) || hidden}
+          >
+            <b class="slot-number">{index + 1}</b>
+            <span class="slot-label">{item.label}</span>
+            {#if (items.length < 2 || (shownLayout === 'slider' && index > 1)) && item.status !== 'ready'}<span
+                class="slot-meta"
+                role="status"
+              >
+                {item.status === 'loading'
+                  ? $t('benchmark.leaderboard.loading')
+                  : item.status === 'missing'
+                    ? $t('compare.slot.fileMissing')
+                    : videos
+                      ? videoState.error || $t('benchmark.leaderboard.loading')
+                      : item.error || $t('viewer.deferred.title')}
+              </span>{/if}
+            {#if shownLayout !== 'boxes'}<span class="slot-meta">
+                {item.meta}{#if inputs.length > 1}{item.meta ? ' · ' : ''}<FileName
+                    name={item.media_name}
+                  />{/if}
+              </span>{/if}
+            {#if index > 1 && !videos}<button
+                class="slot-remove"
+                aria-label={$t('compare.slots.moveToSlot2Aria', { label: item.label })}
+                title={$t('compare.slots.moveToSlot2Title')}
+                on:click={() => swapItems(1, index)}
+              >
+                ↥
+              </button>{/if}
+            {#if canHideSlots}<button
+                type="button"
+                class="slot-remove slot-rest"
+                disabled={lastVisible}
+                aria-pressed={hidden}
+                aria-label={slotEyeLabel(item, hidden, $t)}
+                title={slotEyeTitle(item, hidden, lastVisible, $t)}
+                on:click={() => toggleSlotVisibility(item.key)}
+              >
+                {#if hidden}
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="13"
+                    height="13"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"
+                    />
+                    <path
+                      d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"
+                    />
+                    <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+                    <path d="M3 3l18 18" />
+                  </svg>
+                {:else}
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="13"
+                    height="13"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                {/if}
+              </button>{/if}
+            <button
+              type="button"
+              class="slot-remove"
+              aria-label={$t('compare.slots.removeAria', { label: item.label })}
+              on:click={async () => {
+                removeItem(item.key);
+                await tick();
+                (
+                  document.querySelector<HTMLButtonElement>(
+                    '.compare-slot .slot-remove:not(:disabled)',
+                  ) ||
+                  document.querySelector<HTMLElement>(
+                    '.compare-bar .button:not(:disabled), .outputs-list input:not(:disabled), .compare-pane .button.done:not(:disabled), .preview-pane button:not(:disabled)',
+                  )
+                )?.focus();
+              }}
+            >
+              ×
+            </button>
+          </span>
+          {#if index === 0 && items.length > 1}<button
+              class="slot-remove compare-swap"
+              aria-label={$t('compare.slots.swap12')}
+              title={$t('compare.slots.swap12')}
+              on:click={() => swapItems(0, 1)}
+            >
+              ⇄
+            </button>{/if}
+        </span>
+      {/each}
+    </div>
     {#if block && layout === 'slider'}<span class="compare-slots-note">{block}</span>{/if}
   </div>
 
@@ -1419,7 +1750,7 @@
       class:panning={dragging}
       class:comparing={draggingLine}
       role="region"
-      aria-label="Compare canvas"
+      aria-label={$t('compare.canvas.aria')}
       tabindex="-1"
       on:scroll={unscroll}
       on:wheel={onWheel}
@@ -1457,8 +1788,13 @@
       {/if}
       {#if items.length < 2}
         <div class="canvas-empty">
-          <h2>Pick two outputs</h2>
-          <p>Tick them under Outputs; the first two take the slider, up to four fill the boxes.</p>
+          <EmptyState
+            title={$t('compare.empty.title')}
+            line={$t('compare.empty.line')}
+            actions={showOutputs
+              ? [{ label: $t('compare.empty.showOutputs'), onClick: showOutputs }]
+              : []}
+          />
         </div>
       {:else if shownLayout === 'slider'}
         <div
@@ -1470,7 +1806,10 @@
             {#if !sliderGlFailed}
               <canvas
                 use:sliderWebglCanvas
-                aria-label={`1: ${items[0].label} vs 2: ${items[1].label}`}
+                aria-label={$t('compare.slider.canvasAria', {
+                  first: items[0].label,
+                  second: items[1].label,
+                })}
               ></canvas>
             {:else}
               {@const hasSlot0 = Boolean(
@@ -1559,42 +1898,49 @@
         {/if}
         {#each items.slice(0, 2) as item, index (item.key)}
           {@const overlay = videos
-            ? slotOverlayMessage(item, index, videoState)
+            ? slotOverlayMessage(item, index, videoState, $t)
             : item.status !== 'ready'
               ? item.status === 'loading'
-                ? 'Loading…'
+                ? $t('benchmark.leaderboard.loading')
                 : item.status === 'missing'
-                  ? 'File missing'
-                  : item.error || 'Preview unavailable'
+                  ? $t('compare.slot.fileMissing')
+                  : item.error || $t('viewer.deferred.title')
               : null}
           {#if overlay}<div class="slot-state" class:right-state={index === 1} role="status">
-              {item.label}: {overlay}
+              <span>{item.label}: {overlay}</span>
+              {#if !videos && item.status === 'error' && onRetry}<button
+                  type="button"
+                  class="button compact"
+                  on:click|stopPropagation={onRetry}
+                >
+                  {$t('common.tryAgain')}
+                </button>{/if}
             </div>{/if}
         {/each}
-        <div
-          class="compare-line"
-          role="slider"
-          tabindex="0"
-          aria-label="Divider between slot 1 and slot 2"
-          aria-valuemin="0"
-          aria-valuemax="100"
-          aria-valuenow={Math.round(100 - geometry.enhancedPercent)}
-          aria-valuetext={`${Math.round(100 - geometry.enhancedPercent)}% ${items[0].label}, rest ${items[1].label}`}
-          style={`left:${geometry.x}px;top:${geometry.top}px;height:${geometry.bottom - geometry.top}px;--handle-top:${geometry.handleY - geometry.top}px`}
-          on:keydown={lineKey}
-        >
-          <span aria-hidden="true">↔</span>
-        </div>
-        <span
-          class="original-chip side"
-          style={`left:${geometry.left + 10}px;${videos ? 'top:auto;bottom' : 'top'}:${videos ? canvasHeight - geometry.bottom + 10 : geometry.top + 10}px`}
-          ><b class="slot-number">1</b>{items[0].label}</span
-        >
-        <span
-          class="original-chip side right"
-          style={`right:${canvasWidth - geometry.right + 10}px;${videos ? 'top:auto;bottom' : 'top'}:${videos ? canvasHeight - geometry.bottom + 10 : geometry.top + 10}px`}
-          ><b class="slot-number">2</b>{items[1].label}</span
-        >
+        <SplitHandle
+          x={geometry.x}
+          top={geometry.top}
+          bottom={geometry.bottom}
+          handleY={geometry.handleY}
+          percent={Math.round(100 - geometry.enhancedPercent)}
+          ariaLabel={$t('compare.slider.dividerAria')}
+          ariaValuetext={$t('compare.slider.dividerValueText', {
+            percent: fmtInt(Math.round(100 - geometry.enhancedPercent)),
+            first: items[0].label,
+            second: items[1].label,
+          })}
+          onKeyDown={lineKey}
+        />
+        <CornerLabels
+          compare
+          left={items[0].label}
+          right={items[1].label}
+          leftBadge="1"
+          rightBadge="2"
+          top={geometry.top + 10}
+          leftOffset={geometry.left + 10}
+          rightOffset={canvasWidth - geometry.right + 10}
+        />
       {:else}
         <div class="boxes" style={`grid-template-columns: repeat(${cols}, minmax(0, 1fr));`}>
           {#each boxes as item (item.key)}
@@ -1610,15 +1956,24 @@
               </div>
               <div class="box-well" on:scroll={unscroll}>
                 {#if videos}
-                  {@const overlay = slotOverlayMessage(item, slotIndex, videoState)}
+                  {@const overlay = slotOverlayMessage(item, slotIndex, videoState, $t)}
                   {#if overlay}<div class="slot-state" role="status">{overlay}</div>{/if}
                 {:else if shown.status !== 'ready'}
                   <div class="slot-state" role="status">
-                    {shown.status === 'loading'
-                      ? 'Loading…'
-                      : shown.status === 'missing'
-                        ? 'File missing'
-                        : shown.error || 'Preview unavailable'}
+                    <span>
+                      {shown.status === 'loading'
+                        ? $t('benchmark.leaderboard.loading')
+                        : shown.status === 'missing'
+                          ? $t('compare.slot.fileMissing')
+                          : shown.error || $t('viewer.deferred.title')}
+                    </span>
+                    {#if shown.status === 'error' && onRetry}<button
+                        type="button"
+                        class="button compact"
+                        on:click|stopPropagation={onRetry}
+                      >
+                        {$t('common.tryAgain')}
+                      </button>{/if}
                   </div>
                 {/if}
                 <div
@@ -1675,32 +2030,27 @@
         </div>
       {/if}
       {#if items.length >= 2 && !videos}
-        <div
-          class="zoom-hud"
-          class:shown={hovering}
-          role="group"
-          aria-label="Compare zoom"
-          on:pointerdown|stopPropagation
-          on:wheel|stopPropagation
-        >
-          <button
-            aria-label="Zoom out"
-            disabled={zoom <= minZoom}
-            on:click={() => setZoom(zoom / 1.25)}>−</button
-          >
-          <span>{Math.round(zoom * 100)}%</span>
-          <button
-            aria-label="Zoom in"
-            disabled={zoom >= maxZoom}
-            on:click={() => setZoom(zoom * 1.25)}>+</button
-          >
-          <button class:active={Math.abs(zoom - 1) < 0.001} on:click={() => setZoom(1)}>Fit</button>
-          <BackgroundSwitch value={viewerBackground} set={setViewerBackground} />
-        </div>
+        <ViewerHud
+          placement="hud"
+          headerActive={headerZoom}
+          shown={hovering}
+          label={$t('compare.hud.zoomAria')}
+          showMaxTitle={false}
+          {zoom}
+          {minZoom}
+          {maxZoom}
+          {actualPixelZoom}
+          onZoomOut={() => setZoom(zoom / 1.25)}
+          onZoomIn={() => setZoom(zoom * 1.25)}
+          onFit={fitView}
+          onActualSize={actualSize}
+          {viewerBackground}
+          {setViewerBackground}
+        />
       {/if}
-      <span class="visually-hidden" role="status"
-        >{holdingOriginal && canPeekAny ? 'Showing the original' : ''}</span
-      >
+      <span class="visually-hidden" role="status">
+        {holdingOriginal && canPeekAny ? $t('compare.peekingOriginalStatus') : ''}
+      </span>
     </div>
     {#if videos}
       <div class="video-hud">
@@ -1718,8 +2068,12 @@
           {seekFrame}
         >
           {#if hasAudioTrack}
-            <div class="transport-audio" role="radiogroup" aria-label="Audio">
-              <span aria-hidden="true">Audio</span>
+            <div
+              class="transport-audio"
+              role="radiogroup"
+              aria-label={$t('modelLibrary.group.audio')}
+            >
+              <span aria-hidden="true">{$t('modelLibrary.group.audio')}</span>
               {#each boxes as item (item.key)}
                 {@const slotIndex = items.indexOf(item)}
                 <button
@@ -1727,124 +2081,158 @@
                   role="radio"
                   aria-checked={audioKey === item.key}
                   class:active={audioKey === item.key}
-                  aria-label={`Audio of slot ${slotIndex + 1}: ${item.label}`}
-                  title={`Play the audio of slot ${slotIndex + 1}: ${item.label}`}
-                  on:click={() => chooseAudio(item.key)}>{slotIndex + 1}</button
+                  aria-label={$t('compare.audio.slotAria', {
+                    slot: fmtInt(slotIndex + 1),
+                    label: item.label,
+                  })}
+                  title={$t('compare.audio.slotTitle', {
+                    slot: fmtInt(slotIndex + 1),
+                    label: item.label,
+                  })}
+                  on:click={() => chooseAudio(item.key)}
                 >
+                  {slotIndex + 1}
+                </button>
               {/each}
               <button
                 type="button"
                 role="radio"
                 aria-checked={!audioKey}
                 class:active={!audioKey}
-                aria-label="No audio"
-                title="No audio"
-                on:click={() => chooseAudio('off')}>Off</button
+                aria-label={$t('compare.audio.none')}
+                title={$t('compare.audio.none')}
+                on:click={() => chooseAudio('off')}
               >
+                {$t('common.off')}
+              </button>
             </div>
           {/if}
         </VideoTransport>
-        <div class="zoom-hud" role="group" aria-label="Compare zoom">
-          <button
-            aria-label="Zoom out"
-            disabled={zoom <= minZoom}
-            on:click={() => setZoom(zoom / 1.25)}>−</button
-          >
-          <span>{Math.round(zoom * 100)}%</span>
-          <button
-            aria-label="Zoom in"
-            disabled={zoom >= maxZoom}
-            on:click={() => setZoom(zoom * 1.25)}>+</button
-          >
-          <button class:active={Math.abs(zoom - 1) < 0.001} on:click={() => setZoom(1)}>Fit</button>
-          <BackgroundSwitch value={viewerBackground} set={setViewerBackground} />
-        </div>
+        <ViewerHud
+          placement="bar"
+          label={$t('compare.hud.zoomAria')}
+          showMaxTitle={false}
+          {zoom}
+          {minZoom}
+          {maxZoom}
+          {actualPixelZoom}
+          onZoomOut={() => setZoom(zoom / 1.25)}
+          onZoomIn={() => setZoom(zoom * 1.25)}
+          onFit={fitView}
+          onActualSize={actualSize}
+          {viewerBackground}
+          {setViewerBackground}
+          stopEvents={false}
+        />
       </div>
-      {#if limited}<span class="compare-slots-note" role="status"
-          >Playback ends where the unfinished result ends, after {duration < 1
-            ? `${frames} ${frames === 1 ? 'frame' : 'frames'}`
-            : formatMediaTime(duration)}.</span
-        >{/if}
+      {#if limited}<span class="compare-slots-note" role="status">
+          {$t('compare.limitedNote', {
+            duration:
+              duration < 1
+                ? $t('unfinished.frameCount', { count: frames, formatted: fmtInt(frames) })
+                : formatMediaTime(duration),
+          })}
+        </span>{/if}
       {#if videoState.note}<span class="compare-slots-note">{videoState.note}</span>{/if}
     {/if}
   </div>
   {#if items.length >= 2}
     <div
       class="compare-details"
-      style={`grid-template-columns: repeat(${boxes.length}, minmax(0, 1fr));`}
+      class:folded={isDetailsFolded}
+      aria-label={isDetailsFolded ? $t('compare.details.summaryAria') : undefined}
+      style={isDetailsFolded
+        ? undefined
+        : `grid-template-columns: repeat(${boxes.length}, minmax(0, 1fr));`}
     >
-      {#each boxes as item, boxIndex (item.key)}
-        {@const slotIndex = items.indexOf(item)}
-        {@const facts = item.details ?? []}
-        {@const mark = item.unfinished}
-        {@const open = clipped[item.key] && [detailsHovered, detailsPinned].includes(item.key)}
-        <!-- Hovering only opens what the More button opens too. -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div
-          class="details-column"
-          class:end={boxIndex > 0 && boxIndex >= boxes.length / 2}
-          use:clipWatch={{ key: item.key, facts, mark, label: item.label }}
-          on:pointerenter={() => hoverDetails(item.key)}
-          on:pointerleave={() => hoverDetails('')}
-        >
-          <div role="group" aria-label={`Slot ${slotIndex + 1} details`}>
-            <div class="details-title">
-              <b class="slot-number">{slotIndex + 1}</b>
-              <strong data-clip>{item.label}</strong>
-              {#if clipped[item.key]}<button
-                  type="button"
-                  class="link-button details-more"
-                  aria-expanded={open}
-                  aria-label={`All details of slot ${slotIndex + 1}`}
-                  on:focus={(event) => {
-                    if (event.currentTarget.matches(':focus-visible')) detailsHovered = item.key;
-                  }}
-                  on:blur={() => {
-                    detailsHovered = '';
-                    detailsPinned = '';
-                  }}
-                  on:click={() => (detailsPinned = detailsPinned === item.key ? '' : item.key)}
-                  >More</button
-                >{/if}
+      {#if isDetailsFolded}
+        {#each boxes as item (item.key)}
+          {@const slotIndex = items.indexOf(item)}
+          {@const elapsed = slotElapsedTime(item)}
+          <span class="details-folded-item">
+            <b class="slot-number">{slotIndex + 1}</b>
+            <strong>{item.label}</strong>{#if elapsed}<span>{' · '}{elapsed}</span>{/if}
+          </span>
+        {/each}
+      {:else}
+        {#each boxes as item, boxIndex (item.key)}
+          {@const slotIndex = items.indexOf(item)}
+          {@const facts = item.details ?? []}
+          {@const mark = item.unfinished}
+          {@const open = clipped[item.key] && [detailsHovered, detailsPinned].includes(item.key)}
+          <!-- Hovering only opens what the More button opens too. -->
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            class="details-column"
+            class:end={boxIndex > 0 && boxIndex >= boxes.length / 2}
+            use:clipWatch={{ key: item.key, facts, mark, label: item.label }}
+            on:pointerenter={() => hoverDetails(item.key)}
+            on:pointerleave={() => hoverDetails('')}
+          >
+            <div
+              role="group"
+              aria-label={$t('compare.details.slotAria', { slot: fmtInt(slotIndex + 1) })}
+            >
+              <div class="details-title">
+                <b class="slot-number">{slotIndex + 1}</b>
+                <strong data-clip>{item.label}</strong>
+                {#if clipped[item.key]}<button
+                    type="button"
+                    class="link-button details-more"
+                    aria-expanded={open}
+                    aria-label={$t('compare.details.moreAria', { slot: fmtInt(slotIndex + 1) })}
+                    on:focus={(event) => {
+                      if (event.currentTarget.matches(':focus-visible')) detailsHovered = item.key;
+                    }}
+                    on:blur={() => {
+                      detailsHovered = '';
+                      detailsPinned = '';
+                    }}
+                    on:click={() => (detailsPinned = detailsPinned === item.key ? '' : item.key)}
+                  >
+                    {$t('compare.details.more')}
+                  </button>{/if}
+              </div>
+              {#if mark}
+                {#if mark.tiles && !videos}<button
+                    type="button"
+                    class="unfinished-mark"
+                    data-clip
+                    aria-pressed={tilesPinned === item.key}
+                    aria-label={$t('viewer.unfinished.showTilesAria', { label: mark.label })}
+                    title={$t('viewer.unfinished.showTilesTitle')}
+                    on:pointerenter={() => {
+                      // The tiles show on the canvas, where the list of details would open.
+                      hoverDetails('');
+                      tilesHovered = item.key;
+                    }}
+                    on:pointerleave={() => {
+                      tilesHovered = '';
+                      hoverDetails(item.key);
+                    }}
+                    on:focus={(event) => {
+                      if (event.currentTarget.matches(':focus-visible')) tilesHovered = item.key;
+                    }}
+                    on:blur={() => (tilesHovered = '')}
+                    on:click={() => (tilesPinned = tilesPinned === item.key ? '' : item.key)}
+                  >
+                    {mark.label}
+                  </button>{:else}<span class="unfinished-mark" data-clip>{mark.label}</span>{/if}
+              {/if}
+              {#each detailLines(facts, mark ? 3 : 4) as line}<span class="details-line" data-clip>
+                  {#each line as fact}<span>{fact}</span>{/each}
+                </span>{/each}
             </div>
-            {#if mark}
-              {#if mark.tiles && !videos}<button
-                  type="button"
-                  class="unfinished-mark"
-                  data-clip
-                  aria-pressed={tilesPinned === item.key}
-                  aria-label={`${mark.label}. Show the finished tiles`}
-                  title="Show the finished tiles · click to keep them shown"
-                  on:pointerenter={() => {
-                    // The tiles show on the canvas, where the list of details would open.
-                    hoverDetails('');
-                    tilesHovered = item.key;
-                  }}
-                  on:pointerleave={() => {
-                    tilesHovered = '';
-                    hoverDetails(item.key);
-                  }}
-                  on:focus={(event) => {
-                    if (event.currentTarget.matches(':focus-visible')) tilesHovered = item.key;
-                  }}
-                  on:blur={() => (tilesHovered = '')}
-                  on:click={() => (tilesPinned = tilesPinned === item.key ? '' : item.key)}
-                  >{mark.label}</button
-                >{:else}<span class="unfinished-mark" data-clip>{mark.label}</span>{/if}
+            {#if open}
+              <div class="details-full">
+                <strong>{item.label}</strong>
+                {#if mark}<span>{mark.label}</span>{/if}
+                {#each facts as fact}<span>{fact}</span>{/each}
+              </div>
             {/if}
-            {#each detailLines(facts, mark ? 3 : 4) as line}<span class="details-line" data-clip
-                >{#each line as fact}<span>{fact}</span>{/each}</span
-              >{/each}
           </div>
-          {#if open}
-            <div class="details-full">
-              <strong>{item.label}</strong>
-              {#if mark}<span>{mark.label}</span>{/if}
-              {#each facts as fact}<span>{fact}</span>{/each}
-            </div>
-          {/if}
-        </div>
-      {/each}
+        {/each}
+      {/if}
     </div>
   {/if}
 </section>
@@ -1858,7 +2246,7 @@
     max-width: 38%;
     color: var(--text);
     background: var(--panel);
-    padding: 8px;
+    padding: var(--space-4);
   }
   .right-state {
     left: auto;
@@ -1889,25 +2277,86 @@
     min-height: 78px;
     border-top: 1px solid var(--hairline-faint);
     background: var(--header-bg);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
     line-height: 1.3;
+  }
+  .compare-details.folded {
+    display: flex;
+    align-items: center;
+    gap: var(--space-7);
+    min-height: 22px;
+    padding: var(--space-1) var(--space-6);
+    overflow: hidden;
+  }
+  .details-folded-item {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--secondary);
+  }
+  .details-folded-item .slot-number {
+    flex: none;
+  }
+  .details-folded-item strong {
+    color: var(--text);
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .compare-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex: none;
+    min-height: var(--control-h-compact);
+    padding: 0 var(--space-4);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius);
+    background: var(--recess);
+    color: var(--secondary);
+    font-size: var(--text-sm);
+    line-height: var(--leading-none);
+    white-space: nowrap;
+  }
+  .compare-toggle:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .compare-toggle[aria-pressed='true'] {
+    background: var(--raised);
+    color: var(--text);
+  }
+  .compare-toggle-chevron {
+    transition: transform var(--dur-1) var(--ease);
+  }
+  .compare-toggle-chevron.folded {
+    transform: rotate(180deg);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .compare-toggle-chevron {
+      transition: none;
+    }
   }
   .details-column {
     position: relative;
     min-width: 0;
-    padding: 6px 16px;
+    padding: var(--space-3) var(--space-6);
   }
   .details-column > [role='group'] {
     display: grid;
     grid-auto-rows: min-content;
-    gap: 2px;
+    gap: var(--space-1);
     justify-items: start;
     min-width: 0;
   }
   .details-title {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-3);
     width: 100%;
     min-width: 0;
   }
@@ -1933,7 +2382,7 @@
     color: var(--secondary);
   }
   .details-line > span + span {
-    margin-left: 12px;
+    margin-left: var(--space-5);
   }
   /* The same tag whether it is only a note (a video) or shows the finished tiles (a photo). */
   .unfinished-mark {
@@ -1962,7 +2411,7 @@
     gap: 3px;
     width: max-content;
     max-width: min(400px, calc(100vw - 48px));
-    padding: 8px 10px;
+    padding: var(--space-4) 10px;
     border: 1px solid var(--border);
     border-radius: var(--radius-surface);
     background: var(--raised);
@@ -1990,11 +2439,11 @@
     display: flex;
     align-items: center;
     min-width: 0;
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .compare-names .names {
     display: flex;
-    gap: 4px;
+    gap: var(--space-2);
     min-width: 0;
     white-space: nowrap;
   }
@@ -2010,27 +2459,38 @@
     flex: none;
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--space-4);
     margin-left: auto;
   }
-  .view-switch button:disabled {
-    color: var(--tertiary);
-    cursor: default;
-  }
   .done {
-    padding: 4px 10px;
+    padding: var(--space-2) 10px;
     min-height: 0;
   }
-  .compare-slots {
+  .compare-slots-bar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 8px;
+    gap: var(--space-3) var(--space-4);
     min-height: 36px;
-    padding: 5px 16px;
     border-bottom: 1px solid var(--hairline-faint);
     background: var(--header-bg);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
+  }
+  .compare-slots {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3) var(--space-4);
+    min-width: 0;
+    padding: 5px var(--space-6);
+  }
+  .compare-slot-item {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-4);
+    min-width: 0;
+    max-width: 100%;
   }
   .compare-slots.two-up {
     position: relative;
@@ -2039,11 +2499,15 @@
     gap: 0;
     padding: 5px 0;
   }
-  .compare-slots.two-up .compare-slot {
+  .compare-slots.two-up .compare-slot-item {
     justify-self: start;
-    margin-left: 16px;
+    margin-left: var(--space-6);
     min-width: 0;
     max-width: calc(100% - 44px);
+  }
+  .compare-slots.two-up .compare-slot {
+    min-width: 0;
+    max-width: 100%;
   }
   /* The result's name gives way first; its scale and time stay whole and clear of the ×. */
   .compare-slots.two-up .slot-meta {
@@ -2058,9 +2522,9 @@
   .compare-slot {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-3);
     max-width: 100%;
-    padding: 2px 2px 2px 3px;
+    padding: var(--space-1) var(--space-1) var(--space-1) 3px;
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--recess);
@@ -2081,7 +2545,7 @@
     display: inline-flex;
     min-width: 0;
     color: var(--secondary);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
     white-space: nowrap;
   }
   .slot-remove {
@@ -2093,55 +2557,35 @@
     border-radius: var(--radius);
     background: transparent;
     color: var(--secondary);
-    font-size: 14px;
+    font-size: calc(14px * var(--ui-scale));
     line-height: 1;
   }
-  .slot-remove:hover {
+  .slot-remove:hover:not(:disabled) {
     background: var(--hover);
     color: var(--text);
   }
+  .slot-remove:disabled {
+    cursor: default;
+    color: var(--tertiary);
+  }
   .compare-slots-note {
     color: var(--tertiary);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
   }
   /* Under the transport, in line with it. */
   .video-comparison > .compare-slots-note {
-    padding: 0 16px 6px;
-  }
-  .original-chip.side {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    max-width: calc(50% - 20px);
-    overflow: hidden;
-    white-space: nowrap;
-    pointer-events: none;
-  }
-  .original-chip.right {
-    left: auto;
-    right: 14px;
+    padding: 0 var(--space-6) var(--space-3);
   }
   .compare-well .canvas-empty {
-    max-width: 320px;
+    max-width: 360px;
     text-align: center;
-  }
-  .compare-well .canvas-empty h2 {
-    margin: 0 0 6px;
-    font-size: calc(14px * var(--ui-scale));
-    font-weight: 600;
-  }
-  .compare-well .canvas-empty p {
-    margin: 0;
-    color: var(--secondary);
-    font-size: calc(12px * var(--ui-scale));
-    line-height: 1.5;
   }
   .boxes {
     position: absolute;
     inset: 0;
     display: grid;
     grid-auto-rows: minmax(0, 1fr);
-    gap: 2px;
+    gap: var(--space-1);
     background: var(--border);
   }
   .box {
@@ -2155,11 +2599,11 @@
   .box-bar {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--space-4);
     min-width: 0;
     padding: 0 10px;
     background: var(--header-bg);
-    font-size: calc(11px * var(--ui-scale));
+    font-size: var(--text-sm);
   }
   .box-bar strong {
     overflow: hidden;

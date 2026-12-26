@@ -348,6 +348,10 @@ class _PeakMemorySampler:
                     return int(stats(device).get("allocated_bytes.all.peak", 0))
                 return None
             if device.type == "mps":
+                from .hardware import mps_usable
+
+                if not mps_usable():
+                    return None
                 current = getattr(torch.mps, "driver_allocated_memory", None)
                 return int(current()) if callable(current) else None
         except (RuntimeError, ValueError):
@@ -477,7 +481,11 @@ def run_device_phase(
         "privateuseone" if device_id.startswith("directml:") else device_id.split(":", 1)[0]
     )
     # ONNX Runtime GPU routes stage tiles on the CPU, so torch reports a CPU device.
-    onnx_provider = {"directml": "DmlExecutionProvider", "openvino": "OpenVINOExecutionProvider"}
+    onnx_provider = {
+        "directml": "DmlExecutionProvider",
+        "openvino": "OpenVINOExecutionProvider",
+        "qnn": "QNNExecutionProvider",
+    }
     onnx_gpu = (
         device_id.split(":", 1)[0] in onnx_provider
         and getattr(engine, "active_backend_id", None) == device_id

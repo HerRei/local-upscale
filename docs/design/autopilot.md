@@ -47,7 +47,7 @@ here, each with its reason:
 
 | # | Outline | Here | Why |
 | --- | --- | --- | --- |
-| C1 | The step order is fixed by the registry. | The phases are fixed. Inside `restore`, Blur, JPEG and Noise are an ordered list the user can change (`fix_stages`; `moveFixStage`, `desktop/src/lib/fixStages.ts`; `DEFAULT_FIX_ORDER`, `src/localsr/core/steps.py:495`). The default runs Blur first. The planner never emits an order. A measurement of the six orders belongs to the stage that first suggests two fixes together (stage B). | The 11-22 lens run saw an SR model that deblurs amplify sensor noise (`localsr-train` `docs/STAGE6.md`), and the literature disagrees about order. That is a reason to test LocalSR's own fix chain, not yet a reason to change it. |
+| C1 | The step order is fixed by the registry. | The phases are fixed. Inside `restore`, JPEG, Noise and Blur are an ordered list the user can change (`fix_stages`; `moveFixStage`, `desktop/src/lib/fixStages.ts`; `DEFAULT_FIX_ORDER`, `src/localsr/core/steps.py`). The default runs JPEG, then Noise, then Blur (Noise before Blur so deblurring models do not reject noisy photos). The planner never emits an order. | The 11-22 lens run saw an SR model that deblurs amplify sensor noise (`localsr-train` `docs/STAGE6.md`), and the 0.8.0 restoration benchmark showed NAFNet deblurring rejecting noisy photos when run before Noise (28/28 refused, LPIPS 0.378 vs 0.340 with Noise first; JPEG before Noise 0.157 vs 0.185 reversed). |
 | C2 | Labels are free and exact. | The recipe's parameters are exact. What can be seen, and whether a fix helps, are two further quantities with their own labels (5.1). | Noise of sigma 10 ruins a sky and is invisible in foliage. A JPEG save after noise removes noise. ISO can be high on a clean phone picture. |
 | C3 | One list of defects. | Three classes: **act** (a fix exists and can be measured), **route** (changes the choice of model or adds a warning) and **offer** (named with a reason, never ticked by the planner). The first release has two act defects and nothing else. | Colour cast, halos and earlier upscaling have no step. Dust & scratches needs paint (`requires_mask`). Reflections runs a 7.9 to 13.5 GB generative bundle. Colourising is a wish, not a defect. |
 | C4 | One small backbone. | Two views: crops at the photo's own pixels for noise, blur and JPEG; the whole picture reduced for content and light (later stages). The first release needs only the crops. | Noise and blocking disappear when a 24 MP photo is reduced to 224 px. Content and light cannot be seen in a 256 px crop. |
@@ -76,9 +76,10 @@ here, each with its reason:
 **Non-goals**
 
 - No language model and no agent loop on the user's computer (Prior art explains why).
-- No generative model in the search or in a suggestion: Kandinsky ImageSR, SeedVR2, FlashVSR,
-  Edit and Reflections stay a deliberate choice by the user ("Creative").
-- Never changes Size, Output, device, tile size or precision.
+- The main suggestion uses classical models. More detail can offer an evidence-gated Kandinsky
+  alternative that the user chooses explicitly.
+- Output, device, tile size and precision remain user settings. A measured More detail
+  alternative can carry a separate scale.
 - No automatic dust removal, colour-cast correction or de-halo: there is no step for them.
 - Not a quality score of the result. Autopilot plans before a job; it does not judge after it.
 - Not in the first release: blur, low light, Content, the upscaler, offers, faces, many photos
@@ -678,6 +679,35 @@ interface AutopilotPlan {
   applied?: { media_id: string; fields: Record<string, unknown> };
 }
 ```
+
+#### More detail
+
+`UiSettings.suggest_look` is a remembered preference and defaults to `natural`. The host
+sets `look_available` when a live rule can match the checked photo on this hardware.
+`more_detail` with Best can add an alternative in `AutopilotPlan.alternatives`. The
+alternative carries its own plan ID, scale, download size, estimate, bundle ID and creativity.
+The main suggestion retains its change and estimate. When the whole-job estimate exceeds
+1,200 seconds, the host supplies `more_detail_too_slow` with the estimate and withholds the row.
+Changing Look or the generative table invalidates the previous IDs.
+
+The rule table in `desktop/src-tauri/resources/generative.json` records the measured bundle,
+diagnosis inputs, scores and coordinator-approved blind comparison. It requires the sample
+and diversity bounds, both perceptual medians and win rates, the PSNR-Y bound, and the blind
+comparison with zero changed faces or letters. The shipped 4× Faithful and 1× Balanced
+candidates have `live: false`. The on-device 4× guard set included six eye-check pairs with
+changed letters. The same-size set included one. The 4× gate also requires scores against
+the best classical model per input for the inputs selected by the app's guards.
+
+The host checks the photo diagnosis, including the E4 detail ratio and long side, and requires
+DBNet and face detector readings. It withholds the alternative for faces, detected text,
+other content, old scans, film grain, monochrome photos, the measured bright and astro-like
+guards, and video. It uses the Q8 catalog RAM and VRAM floors and RC2's minimum free graphics
+memory for the CUDA/ROCm ladder. Start still checks the live runtime conditions.
+
+Preview resolves the alternative in slot B without saving settings. Use makes one Undo
+record, including the model, scale and creativity. For the same file with the applied bundle
+selected, the original Suggested card comes back as `matches` with `applied.kind = "more_detail"`.
+An independently selected Kandinsky bundle follows the `main_model` refusal.
 
 ### 8.4 Window
 

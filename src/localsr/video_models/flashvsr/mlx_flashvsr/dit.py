@@ -57,6 +57,20 @@ class DiTBlock(nn.Module):
         )
         self.modulation = mx.random.normal((1, 6, dim)) / (dim**0.5)
         self.gate = GateModule()
+        self._compiled_ffn = None
+
+    def _get_compiled_ffn(self):
+        if self._compiled_ffn is None:
+            norm2 = self.norm2
+            ffn = self.ffn
+            gate_mod = self.gate
+
+            @mx.compile
+            def _ffn_chunk(xs, shift, scale, gate):
+                return gate_mod(xs, gate, ffn(modulate(norm2(xs), shift, scale)))
+
+            self._compiled_ffn = _ffn_chunk
+        return self._compiled_ffn
 
     def __call__(
         self,
@@ -136,10 +150,11 @@ class DiTBlock(nn.Module):
         GEMM results bit-identical) only shortens each launch.
         """
         ranges = launches.chunk_ranges(x.shape[1], 2.0 * self.dim * self.ffn_dim, multiple=1024)
+        fn = self._get_compiled_ffn()
         parts = []
         for start, stop in ranges:
             xs = x if len(ranges) == 1 else x[:, start:stop]
-            ys = self.gate(xs, gate, self.ffn(modulate(self.norm2(xs), shift, scale)))
+            ys = fn(xs, shift, scale, gate)
             if len(ranges) > 1:
                 launches.submit_launch(ys)
             parts.append(ys)

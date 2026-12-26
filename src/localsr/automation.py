@@ -21,7 +21,13 @@ from localsr.core.image_formats import (
     is_video_input,
     require_dng_source,
 )
-from localsr.core.model_catalog import CATALOG_BY_ID, ModelStore
+from localsr.core.model_catalog import (
+    CATALOG_BY_ID,
+    ModelStore,
+    coming_soon_error_message,
+    coming_soon_model,
+    resolve_standin_checkpoint,
+)
 from localsr.core.output_writer import default_work_directory
 
 WORKLOAD_MODEL_ID = "span_photo_x4"
@@ -245,11 +251,15 @@ def _prepare_output_directory(path: Path) -> Path:
 def select_device(requested: str) -> str:
     if requested == "cpu":
         return "cpu"
-    from localsr.core.hardware import get_capability_report
+    from localsr.core.hardware import _device_choice, get_capability_report
 
-    devices = get_capability_report()["devices"]
+    report = get_capability_report()
+    devices = report["devices"]
     if requested == "auto":
-        return str(next((device["id"] for device in devices if device["id"] != "cpu"), "cpu"))
+        choice = report.get("device_choice")
+        if isinstance(choice, dict) and isinstance(choice.get("device_id"), str):
+            return choice["device_id"]
+        return str(_device_choice(devices)["device_id"])
     available = {str(device["id"]) for device in devices} | {"cpu"}
     if requested not in available:
         listed = ", ".join(sorted(available))
@@ -260,6 +270,15 @@ def select_device(requested: str) -> str:
 
 
 def _trusted_model(model_id: str) -> tuple[object, str]:
+    upcoming = coming_soon_model(model_id)
+    if upcoming is not None:
+        try:
+            standin = resolve_standin_checkpoint(model_id)
+        except (ValueError, FileNotFoundError) as error:
+            raise AutomationError(str(error)) from error
+        if standin is None:
+            raise AutomationError(coming_soon_error_message(upcoming))
+        return upcoming, str(standin)
     model = CATALOG_BY_ID.get(model_id)
     if model is None:
         raise AutomationError(f"Unknown catalog model: {model_id}")
@@ -313,6 +332,11 @@ class AutomationRunner:
         self.engine = InferenceEngine(self.adapter)
 
     def close(self) -> None:
+        from localsr.core.coreml_runtime import wait_for_background_compile
+
+        # A Core ML conversion a photo did not wait for (lane 395) finishes before the run
+        # ends, so the next run finds the program.
+        wait_for_background_compile()
         self.engine.release_all()
         self.adapter.release()
 
@@ -451,6 +475,12 @@ class AutomationRunner:
                     external_ffmpeg=user_ffmpeg,
                     temporary_directory=str(default_work_directory()),
                     keep_partial=False,
+                    primary_model_id=model_id if primary_info is not None else "",
+                    primary_fix=(
+                        "noise"
+                        if primary_info is not None and "noise" in getattr(model, "fixes", ())
+                        else None
+                    ),
                 ),
                 self.engine,
                 self.cancel_event,
@@ -533,6 +563,21 @@ class AutomationRunner:
                     writer.mmap.flush()
                     save_scale = 1
                 else:
+                    # As the app does: the PNG/TIFF strips of the finished rows are compressed
+                    # while later tiles run, so the save after the last tile has little left.
+                    strip_precompressor = None
+                    if (
+                        not wide
+                        and output_scale == native_scale
+                        and manager.alpha_channel is None
+                        and model_info.architecture != "DDColor"
+                        and getattr(model_info, "out_channels", 3) == 3
+                    ):
+                        from localsr.core import png_writer
+
+                        strip_precompressor = png_writer.precompressor_for(
+                            output_format, (out_width, out_height), 8, manager.grayscale
+                        )
                     writer = self.engine.process_image(
                         img_data=image_data,
                         model_info=model_info,
@@ -553,6 +598,11 @@ class AutomationRunner:
                         safe_memory=True,
                         temporary_directory=str(default_work_directory()),
                         **({"output_bit_depth": 16} if wide else {}),
+                        **(
+                            {"strip_precompressor": strip_precompressor}
+                            if strip_precompressor is not None
+                            else {}
+                        ),
                     )
                     save_scale = native_scale
                 if self.cancel_event.is_set():

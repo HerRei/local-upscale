@@ -35,11 +35,11 @@ export async function openGreen2FixTray(user: User, name: string): Promise<HTMLE
   return screen.getByRole('group', { name: `${name} options` });
 }
 
-/** Opens the Model library from a ticked fix row's inline tray. */
+/** Opens the Model library from a ticked fix row's popover. */
 export async function openGreen2FixLibrary(user: User, name: string): Promise<HTMLElement> {
   const tray = await openGreen2FixTray(user, name);
   await user.click(
-    within(tray).getByRole('button', { name: /^(All \d+ models…|Open in library…)$/ }),
+    within(tray).getByRole('button', { name: /^(All \d+ models|Open in (?:the )?library)…$/ }),
   );
   return await screen.findByRole('dialog', { name: 'Model library' });
 }
@@ -49,9 +49,28 @@ export function green2Upscale(): HTMLElement {
   return screen.getByRole('region', { name: 'Upscale' });
 }
 
-/** The Content select of the Upscale section. */
-export function green2Content(): HTMLSelectElement {
-  return screen.getByRole('combobox', { name: 'Content' }) as HTMLSelectElement;
+/** The Content menu button of the Upscale section. */
+export function green2Content(): HTMLButtonElement {
+  return screen.getByRole('button', { name: /^Content,/ }) as HTMLButtonElement;
+}
+
+/** Chooses a Content value from its menu. */
+export async function chooseGreen2Content(user: User, name: RegExp | string): Promise<void> {
+  await user.click(green2Content());
+  const menu = screen.getByRole('menu', { name: 'Content' });
+  await user.click(within(menu).getByRole('menuitemradio', { name }));
+}
+
+/** The values the Content menu lists, read with the menu open; it is closed again after. */
+export async function green2ContentNames(user: User): Promise<string[]> {
+  await user.click(green2Content());
+  const names = within(screen.getByRole('menu', { name: 'Content' }))
+    .getAllByRole('menuitemradio')
+    .map(
+      (item) => item.querySelector('.picker-name')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+    );
+  await user.keyboard('{Escape}');
+  return names;
 }
 
 /**
@@ -68,9 +87,14 @@ export function green2UpscalerName(): HTMLElement | null {
   return document.querySelector('.upscale-model-name') as HTMLElement | null;
 }
 
-/** Opens the Model library from the Upscale section's `Choose others…`. */
+/** Opens the Model library from the Upscale section's model picker. */
 export async function openGreen2UpscalerLibrary(user: User): Promise<HTMLElement> {
-  await user.click(await within(green2Upscale()).findByRole('button', { name: 'Choose others…' }));
+  await user.click(await within(green2Upscale()).findByRole('button', { name: /^Upscale model/ }));
+  await user.click(
+    within(screen.getByRole('group', { name: 'Upscale model options' })).getByRole('button', {
+      name: /^All \d+ models…$/,
+    }),
+  );
   return await screen.findByRole('dialog', { name: 'Model library' });
 }
 

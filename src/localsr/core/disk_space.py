@@ -23,12 +23,24 @@ from pathlib import Path
 from typing import Any
 
 from localsr.core.batch_scheduler import max_open_photos
-from localsr.core.target_size import require_format_edges
+from localsr.core.target_size import (
+    MAX_EDGE,
+    MAX_OUTPUT_PIXELS,
+    TargetSizeError,
+    require_format_edges,
+)
 
-# The system volume keeps this much free, other volumes less. It is what swap can grow by while the engine works: a 12 MP photo at 4x peaks near
+# Keep the measured swap headroom on non-Windows systems: a 12 MP photo at 4x peaks near
 # 5.8 GB of memory, the desktop app about 1 GB more, and macOS pages memory out to this volume.
 SYSTEM_RESERVE = 8_000_000_000
+# On Windows, leave 1 GB for the OS plus 2 GB for page-file growth (RAM / 8 on a 16 GB PC).
+# https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/how-to-determine-the-appropriate-page-file-size-for-64-bit-versions-of-windows#system-managed-page-files
+WINDOWS_SYSTEM_RESERVE = 3_000_000_000
 OTHER_RESERVE = 1_000_000_000
+#: A data volume (a USB stick, an SD card, a second drive) keeps only what a job's own
+#: files need around them: a quarter of the job's bytes, at least this and at most
+#: ``OTHER_RESERVE``. The system volume keeps its full reserve for swap and the OS.
+OTHER_MIN_RESERVE = 16_000_000
 # Headers, an ICC profile and EXIF around the pixels.
 _SLACK = 1 << 20
 # The output memmap holds uint8 or uint16 samples.
@@ -205,8 +217,11 @@ def volume_of(folder: str | os.PathLike) -> Volume:
     return Volume(device, free, total, device in _system_devices())
 
 
-def reserve_for(volume: Volume) -> int:
-    """What must stay free: the system volume keeps 8 GB, any other 1 GB.
+def reserve_for(volume: Volume, need: int | None = None) -> int:
+    """What must stay free: the system volume keeps 3 GB on Windows, otherwise 8 GB.
+
+    Any other volume keeps a quarter of ``need`` (the bytes the jobs will write there),
+    between 16 MB and 1 GB; without a ``need`` it keeps 1 GB.
 
     ``LOCALSR_DISK_RESERVE_BYTES`` replaces the rule; the test suite sets it to 0, so that
     its small jobs do not depend on the free space of the machine that runs them.
@@ -215,7 +230,11 @@ def reserve_for(volume: Volume) -> int:
     if override.isdecimal():
         return int(override)
     if not volume.system:
-        return OTHER_RESERVE
+        if need is None:
+            return OTHER_RESERVE
+        return min(OTHER_RESERVE, max(OTHER_MIN_RESERVE, max(need, 0) // 4))
+    if sys.platform == "win32":
+        return WINDOWS_SYSTEM_RESERVE
     return SYSTEM_RESERVE
 
 
@@ -242,7 +261,7 @@ def _refusal(folder: str | os.PathLike, need: int, volume: Volume) -> DiskFullEr
     return DiskFullError(
         f'Not enough free disk space in "{_shown(folder)}": about {format_size(need)} is '
         f"needed, but only {format_size(volume.free)} is free, and "
-        f"{format_size(reserve_for(volume))} must stay free so the computer keeps working."
+        f"{format_size(reserve_for(volume, need))} must stay free so the computer keeps working."
     )
 
 
@@ -261,7 +280,7 @@ def require_room(
         entry = wanted.setdefault(volume.device, [volume, 0, folder])
         entry[1] += nbytes
     for volume, need, folder in wanted.values():
-        if volume.free - reserve_for(volume) < need:
+        if volume.free - reserve_for(volume, need) < need:
             raise _refusal(folder, need, volume)
 
 
@@ -296,6 +315,8 @@ def encoded_bound(
         return pixels + _SLACK
     if name == "webp":
         return (3 if alpha else 2) * pixels + _SLACK
+    if name == "fits":
+        return 12 * pixels + _SLACK
     raw = (4 if alpha else 3) * bytes_per_sample * pixels
     return raw + raw // 256 + height + _SLACK
 
@@ -363,6 +384,11 @@ _SAVE_NATIVE = {8: 5, 16: 15}  # the picture at the model's size
 _SAVE_RESIZED = {8: 7, 16: 40}  # the copies of a resize and the encoder, per output pixel
 _SAVE_WEBP = 6
 _SAVE_ALPHA = {8: 1, 16: 8}
+# FITS saves convert source planes to float32 (up to 8 B/px for conversion/resize per native
+# pixel) and simultaneously hold the float32 RGB array (12 B/px), contiguous big-endian >f4
+# buffer (12 B/px) and serialized bytes (12 B/px) per output pixel.
+_SAVE_FITS_NATIVE = 8
+_SAVE_FITS_SERIALIZE = 36
 # A save may hold this share of the computer's memory; beyond it the computer swaps for
 # minutes or runs out after the whole model run.
 _SAVE_MEMORY_SHARE = 0.7
@@ -374,6 +400,8 @@ def save_memory_bytes(
     """The memory one photo's save holds at its peak (an estimate that errs high).
 
     ``native_pixels`` is the picture the model made, ``out_pixels`` the file's."""
+    if fmt.lower() == "fits":
+        return _SAVE_FITS_NATIVE * native_pixels + _SAVE_FITS_SERIALIZE * out_pixels
     depth = 16 if bit_depth == 16 else 8
     total = _SAVE_NATIVE[depth] * native_pixels
     if out_pixels != native_pixels:
@@ -396,13 +424,17 @@ def require_save_memory(
 ) -> None:
     """Refuse, before any inference, a save this computer's memory cannot hold."""
     if total_memory is None:
-        import psutil
+        from localsr.core.system_memory import total_memory_bytes
 
-        total_memory = int(psutil.virtual_memory().total)
+        # A cgroup cap (a container, Flatpak, systemd's MemoryMax) counts: the kernel kills
+        # a save above it, after the whole model run.
+        total_memory = total_memory_bytes()
     need = save_memory_bytes(native_pixels, out_width * out_height, fmt, alpha, bit_depth)
     if need > _SAVE_MEMORY_SHARE * total_memory:
         gib = 1024**3
-        advice = " or save it as 8-bit" if bit_depth == 16 else ""
+        advice = (
+            " or save it as 8-bit" if bit_depth == 16 and fmt.lower() not in ("fits", "dng") else ""
+        )
         raise ValueError(
             f"Saving a {out_width} \N{MULTIPLICATION SIGN} {out_height} px picture "
             f"({bit_depth}-bit {fmt.upper()}) needs about {need / gib:.0f} GB of memory, and "
@@ -422,13 +454,36 @@ def require_image_room(
         if out_width * out_height > MAX_PIXELS:
             raise ValueError(TOO_LARGE_MESSAGE)
     require_format_edges(data["output_format"], out_width, out_height)
+    fmt = str(data["output_format"]).lower()
+    bit_depth = int(data.get("output_bit_depth") or 8)
+    if fmt in ("tif", "tiff") and bit_depth == 8:
+        from localsr.core import png_writer
+
+        if not png_writer.fast_export_enabled("LOCALSR_TIFF_FAST"):
+            from localsr.core.image_io_16bit import tiff_requires_bigtiff
+
+            channels = 4 if alpha else 3
+            rowsperstrip = max(1, 65_536 // max(1, out_width * channels))
+            if tiff_requires_bigtiff(
+                out_width, out_height, channels, "uint8", rowsperstrip=rowsperstrip
+            ):
+                raise ValueError(
+                    f"A {out_width} \N{MULTIPLICATION SIGN} {out_height} px TIFF needs BigTIFF, "
+                    "which the fallback TIFF writer cannot produce. Choose a smaller size "
+                    "or enable the fast TIFF writer."
+                )
+    if out_width > MAX_EDGE or out_height > MAX_EDGE or out_width * out_height > MAX_OUTPUT_PIXELS:
+        raise TargetSizeError(
+            f"A photo of {width} \N{MULTIPLICATION SIGN} {height} px at "
+            f"{out_width} \N{MULTIPLICATION SIGN} {out_height} px is larger than LocalSR writes."
+        )
     require_save_memory(
-        str(data["output_format"]),
+        fmt,
         width * scale * height * scale,
         out_width,
         out_height,
         alpha,
-        int(data.get("output_bit_depth") or 8),
+        bit_depth,
     )
     need = image_need(
         width,
@@ -469,6 +524,18 @@ def require_video_room(
         # Each picture may approach the uncompressed size. Allow row overhead,
         # per-image headers and the sidecar; scratch sits beside the result.
         require_room([(folder, (6 * width * height + 2 * height + 4096) * max(frames, 1))])
+        return
+    if data.get("video_codec") == "ffv1" and not master:
+        # Lossless FFV1 is nowhere near the lossy 1/20 byte per pixel: reserve what a
+        # lossless master takes (0.9 byte per pixel and frame at 8 bits, a quarter more
+        # above), once for the encoded file and once for the final mux (GUI test R2 B2-06).
+        per_copy = 0.9 * (1.25 if int(data.get("video_bit_depth") or 8) > 8 else 1.0)
+        require_room([(folder, 2 * int(width * height * max(frames, 1) * per_copy) + 2 * _SLACK)])
+        return
+    if data.get("video_codec") == "prores_hq" and not master:
+        # ProRes HQ needs a much larger compressed-output allowance than inter-frame
+        # video. Two half-byte-per-pixel encodes can coexist during the final mux.
+        require_room([(folder, width * height * max(frames, 1) + 2 * _SLACK)])
         return
     require_room([(folder, video_bytes(width, height, frames, master))])
 
@@ -588,6 +655,10 @@ def failure_fields(
 
     ``video_request`` (a video job's request) words the memory advice for video.
     """
+    from localsr.core.sleep_recovery import SleepRecoveryError
+
+    if isinstance(error, SleepRecoveryError):
+        return {"error_message": str(error)}
     full = disk_full_from(error, Path(output_path).parent if output_path else None)
     if full is not None:
         return {"error_message": str(full), "disk_full": True}

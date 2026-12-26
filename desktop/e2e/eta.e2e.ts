@@ -34,14 +34,16 @@ test.describe('the remaining time while a queue runs', () => {
     await expect(detail).toContainText('5 of 12 tiles · ETA ≈ 40 s');
   });
 
-  test('shows the same time in the queue summary and counts it down too', async ({ page }) => {
+  test('shows the queue remaining time on the two-line status bar and counts it down too', async ({
+    page,
+  }) => {
     await page.clock.install();
     await openApp(page, { ...ready, photos: 2, running: true });
     await emit(page, 'worker-message', report(100, 20));
-    const queue = page.locator('.queue-eta');
-    await expect(queue).toContainText('Current item: ≈ 1:40');
+    const detail = page.locator('.status-detail');
+    await expect(detail).toHaveAttribute('title', /Current item: ≈ 1:40/);
     await page.clock.runFor(60_000);
-    await expect(queue).toContainText('Current item: ≈ 40 s');
+    await expect(detail).toHaveAttribute('title', /Current item: ≈ 40 s/);
   });
 });
 
@@ -87,4 +89,20 @@ test.describe('a job with Reflections', () => {
     await expect(page.locator('.status-detail')).toContainText(/1 of 2 tiles · ETA ≈ \d+ s/);
     await expect(page.locator('.step-label')).toHaveText('Step 1 of 2 · Reflections');
   });
+});
+
+test('D-2: footer height stays fixed at 54 px (0 px delta) when queue timing is active', async ({
+  page,
+}) => {
+  await page.clock.install();
+  await openApp(page, { ...ready, photos: 2, running: false });
+  const idleHeight = (await page.locator('.status-bar').boundingBox())!.height;
+  expect(Math.round(idleHeight)).toBe(54);
+
+  await openApp(page, { ...ready, photos: 4, running: true });
+  await emit(page, 'worker-message', report(100, 20));
+  const runningHeight = (await page.locator('.status-bar').boundingBox())!.height;
+  expect(Math.round(runningHeight)).toBe(54);
+  expect(runningHeight - idleHeight).toBe(0);
+  await expect(page.locator('.status-copy .queue-next')).toHaveCount(0);
 });

@@ -61,6 +61,65 @@ pub(crate) fn disable_state_restoration(bundle_id: &str) {
     }
 }
 
+/// Route AppKit's menu and Dock quit through the same Tauri exit request as the tray.
+#[cfg(target_os = "macos")]
+pub(crate) fn route_native_quit(app: &tauri::AppHandle) {
+    use objc2::{
+        ffi::class_addMethod,
+        msg_send,
+        runtime::{AnyClass, AnyObject, Imp, Sel},
+        sel,
+    };
+    use std::sync::OnceLock;
+
+    static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+    unsafe extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: &AnyObject) -> usize {
+        if let Some(app) = APP.get() {
+            app.exit(0);
+            // The Tauri event loop handles the quit request asynchronously.
+            0 // NSTerminateCancel
+        } else {
+            1 // NSTerminateNow
+        }
+    }
+
+    // SAFETY: Setup runs on the main thread with Tao's delegate installed. The
+    // method uses AppKit's NSUInteger return and its one NSApplication argument.
+    unsafe {
+        let Some(class) = AnyClass::get(c"NSApplication") else {
+            return;
+        };
+        let application: *mut AnyObject = msg_send![class, sharedApplication];
+        let Some(application) = application.as_ref() else {
+            return;
+        };
+        let delegate: *mut AnyObject = msg_send![application, delegate];
+        let Some(delegate) = delegate.as_ref() else {
+            return;
+        };
+        let _ = APP.set(app.clone());
+        let implementation = std::mem::transmute::<
+            unsafe extern "C-unwind" fn(&AnyObject, Sel, &AnyObject) -> usize,
+            Imp,
+        >(should_terminate);
+        if class_addMethod(
+            std::ptr::from_ref(delegate.class()).cast_mut(),
+            sel!(applicationShouldTerminate:),
+            implementation,
+            c"Q@:@".as_ptr(),
+        )
+        .as_bool()
+        {
+            // Refresh AppKit's cached delegate capabilities. Tao owns the delegate.
+            let _: () = msg_send![application, setDelegate: std::ptr::null::<AnyObject>()];
+            let _: () = msg_send![application, setDelegate: delegate];
+        } else {
+            eprintln!("LocalSR could not install the macOS quit guard.");
+        }
+    }
+}
+
 /// Mark the main `NSWindow` non-restorable and opt `NSApplication` out of `loginwindow`
 /// auto-relaunch so reboots never spawn an orphaned fullscreen Space.
 #[cfg(target_os = "macos")]
@@ -110,7 +169,8 @@ pub(crate) fn recover_or_repaint_main_webview(app: &tauri::AppHandle) {
             let wk_webview = webview.inner().cast::<AnyObject>();
             if !wk_webview.is_null() {
                 let loading: Bool = msg_send![wk_webview, isLoading];
-                if !loading.as_bool() {
+                // After a crash loop the page stays empty on purpose (webview_recovery.rs).
+                if !loading.as_bool() && !crate::webview_recovery::main_window_gave_up() {
                     let url: *mut AnyObject = msg_send![wk_webview, URL];
                     let title: *const NSString = msg_send![wk_webview, title];
                     let title_empty = title.is_null() || (*title).is_empty();

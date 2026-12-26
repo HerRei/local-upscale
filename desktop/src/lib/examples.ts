@@ -1,8 +1,10 @@
 import manifest from '../assets/examples/examples.json';
 import { dereflectSizeName, dereflectTech } from './dereflect';
 import { editVariantName } from './editing';
+import { formatNumber, translate, type Translator } from './i18n';
+import { fixLabel, modelVariantLabel, stepLabel } from './modelCopy';
 import { displayName, fixesOf } from './plan';
-import { FIX_LABELS, STEPS } from './steps';
+import { videoModelShortName } from './videoEngines';
 import type { CatalogModel, CatalogVideoModel, EditModel, FixKind } from './types';
 
 /**
@@ -104,27 +106,32 @@ export interface ExampleSubject {
 }
 
 /** The subject of a classic catalog model. */
-export function subjectOfCatalog(model: CatalogModel): ExampleSubject {
+export function subjectOfCatalog(model: CatalogModel, tr: Translator = translate): ExampleSubject {
+  const variant = modelVariantLabel(model.variant ?? '', tr);
   return {
     model_id: model.model_id,
     family: model.family ?? '',
-    variant: model.variant ?? '',
+    variant,
     tag: '',
     download: model.size_bytes,
-    label: model.variant || displayName(model),
+    label: variant || displayName(model),
     fixes: fixesOf(model).filter((fix): fix is Exclude<FixKind, 'faces'> => fix !== 'faces'),
   };
 }
 
 /** The subject of a video or frame interpolation model. */
-export function subjectOfVideo(model: CatalogVideoModel): ExampleSubject {
+export function subjectOfVideo(
+  model: CatalogVideoModel,
+  tr: Translator = translate,
+): ExampleSubject {
+  const variant = modelVariantLabel(model.variant ?? '', tr);
   return {
     model_id: model.model_id,
     family: model.family,
-    variant: model.variant ?? '',
+    variant,
     tag: '',
     download: model.total_size_bytes,
-    label: model.variant || model.name,
+    label: variant || videoModelShortName(model),
     fixes: [],
   };
 }
@@ -138,9 +145,12 @@ export function subjectOfVideo(model: CatalogVideoModel): ExampleSubject {
 export function subjectOfEdit(
   model: EditModel,
   reflections: readonly EditModel[] = [],
+  tr: Translator = translate,
 ): ExampleSubject {
   const variant =
-    model.kind === 'step_model' ? dereflectSizeName(model, reflections) : editVariantName(model);
+    model.kind === 'step_model'
+      ? dereflectSizeName(model, reflections, tr)
+      : editVariantName(model, tr);
   const addon = model.kind === 'speed_addon';
   // The library's small label of a Reflections size is `Q4`, not the bundle's long name.
   const tag = model.kind === 'step_model' ? dereflectTech(model) : model.quantization;
@@ -225,6 +235,7 @@ export function examplePartner(
   model: ExampleSubject,
   pool: ExampleSubject[],
   examples: ModelExampleEntry[] = EXAMPLES,
+  tr: Translator = translate,
 ): ExamplePartner | undefined {
   const own = exampleForModel(model.model_id, examples);
   if (!own) return undefined;
@@ -236,8 +247,14 @@ export function examplePartner(
     if (model.steps === undefined || baseSubject.steps === undefined) return undefined;
     return {
       example: base,
-      ownLabel: `${model.steps} steps`,
-      label: `${baseSubject.steps} steps`,
+      ownLabel: tr('modelExample.partnerSteps', {
+        count: model.steps,
+        formatted: formatNumber(model.steps, { useGrouping: false }),
+      }),
+      label: tr('modelExample.partnerSteps', {
+        count: baseSubject.steps,
+        formatted: formatNumber(baseSubject.steps, { useGrouping: false }),
+      }),
     };
   }
   if (!model.family) return undefined;
@@ -259,39 +276,69 @@ export function examplePartner(
   };
 }
 
+/** Translate known variant stop labels in examples.json (Faithful, Balanced, Creative). */
+export function exampleVariantLabel(label: string, tr: Translator = translate): string {
+  if (label === 'Faithful') return tr('modelLibrary.alternative.faithful');
+  if (label === 'Balanced') return tr('modelLibrary.creativity.balanced');
+  if (label === 'Creative') return tr('modelLibrary.creativity.creative');
+  return modelVariantLabel(label, tr);
+}
+
 /** How many other models show the same before picture. */
 export function sharedCount(example: ModelExampleEntry): number {
   return EXAMPLES.filter((other) => other !== example && other.before === example.before).length;
 }
 
 /** What an example is of, in a word or two: `Noise`, `4×`, `Faces`, `Remove background`. */
-function exampleLabel(example: ModelExampleEntry, models: CatalogModel[]): string {
+function exampleLabel(
+  example: ModelExampleEntry,
+  models: CatalogModel[],
+  scale: number | undefined,
+  tr: Translator,
+): string {
   switch (example.kind) {
     case 'upscale': {
-      const scale = models.find((model) => model.model_id === example.model_id)?.native_scale;
-      return `${scale ?? 4}×`;
+      const shownScale =
+        scale ?? models.find((model) => model.model_id === example.model_id)?.native_scale;
+      return `${formatNumber(shownScale ?? 4, { useGrouping: false })}×`;
     }
     case 'fix':
-      return FIX_LABELS[example.fix as FixKind];
+      return fixLabel(example.fix as FixKind, tr);
     case 'face':
-      return FIX_LABELS.faces ?? 'Faces';
+      return fixLabel('faces', tr);
     case 'step':
-      return STEPS.find((step) => step.id === example.step)?.label ?? 'Step';
+      return (example.step ? stepLabel(example.step, tr) : '') || tr('modelExample.label.step');
     case 'video':
-      return 'one video frame';
+      return tr('modelExample.label.videoFrame');
     case 'interpolate':
-      return 'Frame interpolation';
-    case 'edit':
-      return `\u201c${example.made.prompt_title ?? 'Edit'}\u201d prompt`;
+      return tr('modelExample.label.frameInterpolation');
+    case 'edit': {
+      const rawTitle = example.made.prompt_title;
+      const title =
+        rawTitle === 'Colour'
+          ? tr('benchmark.role.colour')
+          : rawTitle || tr('statusBar.action.edit');
+      return tr('modelExample.label.editPrompt', { title });
+    }
   }
 }
 
 /** `Example · Noise`, `Example · 4×`, or the borrowed form naming the model that made it. */
-export function exampleCaption(choice: ExampleChoice, models: CatalogModel[]): string {
+export function exampleCaption(
+  choice: ExampleChoice,
+  models: CatalogModel[],
+  options?: { scale?: number },
+  tr: Translator = translate,
+): string {
   const { example, borrowed } = choice;
-  if (choice.via === 'family') return `Example made with ${choice.maker ?? example.model_id}`;
-  const label = exampleLabel(example, models);
-  if (!borrowed) return `Example · ${label}`;
+  if (choice.via === 'family') {
+    return tr('modelExample.caption.madeWith', { maker: choice.maker ?? example.model_id });
+  }
+  const label = exampleLabel(example, models, options?.scale, tr);
+  if (!borrowed) return tr('modelExample.caption.of', { label });
   const maker = models.find((model) => model.model_id === example.model_id);
-  return `Example of the ${label} fix, made with ${maker ? displayName(maker) : example.model_id}`;
+  return tr('modelExample.caption.fixMadeWith', {
+    label,
+    maker: maker ? displayName(maker) : example.model_id,
+  });
 }

@@ -98,7 +98,7 @@ it('shows a Verify button next to Remove and triggers onVerify with the engine i
   });
   const row = screen.getByText('DirectML').closest('li')!;
   const verifyButton = within(row).getByRole('button', { name: 'Verify DirectML' });
-  expect(verifyButton.className).toContain('button compact ghost');
+  expect(verifyButton.className).toContain('link-button');
   await userEvent.click(verifyButton);
   expect(onVerify).toHaveBeenCalledWith('windows-x86_64-directml-ok');
 
@@ -312,5 +312,194 @@ it('offers Remove for a waiting engine the host was not told to use', async () =
   });
   const row = screen.getByText('DirectML').closest('li')!;
   await userEvent.click(within(row).getByRole('button', { name: 'Remove' }));
+  expect(within(row).getByText('Remove DirectML?')).toBeTruthy();
+  await userEvent.click(within(row).getByRole('button', { name: 'Remove' }));
   expect(onRemove).toHaveBeenCalledWith('windows-x86_64-directml-064');
+});
+
+it('an unreachable download offers Try again and Portable download', async () => {
+  const engines = demoSnapshot().engines!;
+  const portableUrl = 'https://localsr.com/download/#portable';
+  engines.download = {
+    stage: 'error',
+    backend: 'cuda',
+    engine_id: 'windows-x86_64-cuda-demo',
+    downloaded: 0,
+    total: 0,
+    error: JSON.stringify({
+      code: 'unreachable',
+      hosts: ['localsr.com', 'github.com'],
+      portable_url: portableUrl,
+    }),
+  };
+  const onDownload = vi.fn();
+  const onOpenPortableDownload = vi.fn(async () => {});
+  render(EngineManagerDialog, {
+    engines,
+    onDownload,
+    onOpenPortableDownload,
+    onClose: vi.fn(),
+    onRefreshCatalog: vi.fn(),
+    onCancelDownload: vi.fn(),
+    onUse: vi.fn(),
+    onRemove: vi.fn(),
+    onImport: vi.fn(),
+  });
+  const row = screen.getByText('NVIDIA CUDA').closest('li')!;
+  expect(within(row).getByText('Could not reach localsr.com or github.com.')).toBeTruthy();
+  expect(
+    within(row).getByText('Check your connection, or a firewall or antivirus that blocks them.'),
+  ).toBeTruthy();
+  const portable = within(row).getByRole('button', { name: 'Portable download' });
+  expect(portable.getAttribute('title')).toBe(
+    'Opens the download page for the portable copy, which has its engine inside.',
+  );
+  await userEvent.click(portable);
+  expect(onOpenPortableDownload).toHaveBeenCalledWith(portableUrl);
+
+  await userEvent.click(within(row).getByRole('button', { name: 'Try again' }));
+  expect(onDownload).toHaveBeenCalledWith('cuda');
+
+  onOpenPortableDownload.mockRejectedValueOnce({
+    code: 'no_handler',
+    path_or_url: portableUrl,
+  });
+  await userEvent.click(portable);
+  expect(within(row).getByText('No web browser is set up on this system.')).toBeTruthy();
+  expect(within(row).getByRole('button', { name: 'Copy link' })).toBeTruthy();
+
+  await userEvent.click(within(row).getByRole('button', { name: 'Not now' }));
+  expect(within(row).queryByText('Could not reach localsr.com or github.com.')).toBeNull();
+});
+
+it('asks for inline confirmation before removing an engine, Cancel/Escape abort, and Remove confirms', async () => {
+  const engines = demoSnapshot().engines!;
+  engines.installed.push({
+    id: 'windows-x86_64-directml-ok',
+    backend: 'directml',
+    bundled: false,
+    active: false,
+    path: '',
+  });
+  const onRemove = vi.fn();
+  const onClose = vi.fn();
+  render(EngineManagerDialog, {
+    engines,
+    onRemove,
+    onClose,
+    onRefreshCatalog: vi.fn(),
+    onDownload: vi.fn(),
+    onCancelDownload: vi.fn(),
+    onUse: vi.fn(),
+    onImport: vi.fn(),
+  });
+  const row = screen.getByText('DirectML').closest('li')!;
+  await userEvent.click(within(row).getByRole('button', { name: 'Remove' }));
+
+  // Inline confirmation appears, Cancel is focused, and onRemove has not been called yet.
+  expect(onRemove).not.toHaveBeenCalled();
+  expect(within(row).getByText('Remove DirectML?')).toBeTruthy();
+  const cancelBtn = within(row).getByRole('button', { name: 'Cancel' });
+  expect(document.activeElement).toBe(cancelBtn);
+
+  // Escape cancels only the inline confirmation, not the dialog.
+  await userEvent.keyboard('{Escape}');
+  expect(onClose).not.toHaveBeenCalled();
+  expect(onRemove).not.toHaveBeenCalled();
+  expect(within(row).queryByText('Remove DirectML?')).toBeNull();
+
+  // Opening again and clicking Cancel also aborts.
+  await userEvent.click(within(row).getByRole('button', { name: 'Remove' }));
+  await userEvent.click(within(row).getByRole('button', { name: 'Cancel' }));
+  expect(onRemove).not.toHaveBeenCalled();
+  expect(within(row).queryByText('Remove DirectML?')).toBeNull();
+
+  // Opening again and confirming calls onRemove with the engine id.
+  await userEvent.click(within(row).getByRole('button', { name: 'Remove' }));
+  await userEvent.click(within(row).getByRole('button', { name: 'Remove' }));
+  expect(onRemove).toHaveBeenCalledWith('windows-x86_64-directml-ok');
+});
+
+it('explains why LocalSR uses the active recommended engine instead of telling the user to switch', () => {
+  const cases: [string, string, string, string][] = [
+    [
+      'directml',
+      "Your NVIDIA GeForce GTX 850M is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). Use the DirectML engine on this computer.",
+      "Your NVIDIA GeForce GTX 850M is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). LocalSR uses the DirectML engine on this computer.",
+      'DirectML',
+    ],
+    [
+      'directml',
+      "Your NVIDIA driver (550.54) is older than 580, which LocalSR's CUDA engine needs for your NVIDIA GeForce RTX 3060. Update your NVIDIA driver, or use the DirectML engine on this computer.",
+      "Your NVIDIA driver (550.54) is older than 580, which LocalSR's CUDA engine needs for your NVIDIA GeForce RTX 3060. LocalSR uses the DirectML engine on this computer; update your NVIDIA driver to use CUDA.",
+      'DirectML',
+    ],
+    [
+      'rocm',
+      "Your NVIDIA GeForce GTX 850M is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). Use the ROCm engine on this computer.",
+      "Your NVIDIA GeForce GTX 850M is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). LocalSR uses the ROCm engine on this computer.",
+      'AMD ROCm',
+    ],
+    [
+      'cpu',
+      "Your NVIDIA GeForce GTX 850M is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). Use the CPU engine (slower than a graphics card) on this computer.",
+      "Your NVIDIA GeForce GTX 850M is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). LocalSR uses the CPU engine (slower than a graphics card) on this computer.",
+      'CPU',
+    ],
+    [
+      'cpu',
+      'Your NVIDIA GeForce 8800 GT cannot run DirectML (it needs Direct3D 12). Use the CPU engine (slower than a graphics card) on this computer.',
+      'Your NVIDIA GeForce 8800 GT cannot run DirectML (it needs Direct3D 12). LocalSR uses the CPU engine (slower than a graphics card) on this computer.',
+      'CPU',
+    ],
+  ];
+
+  for (const [backend, reason, expected, label] of cases) {
+    cleanup();
+    const engines = demoSnapshot().engines!;
+    engines.active_backend = backend;
+    engines.installed = [
+      {
+        id: `engine-${backend}`,
+        backend,
+        bundled: true,
+        active: true,
+        path: '',
+      },
+    ];
+    engines.recommendation = { backend, cuda_unavailable_reason: reason };
+    render(EngineManagerDialog, {
+      engines,
+      onClose: vi.fn(),
+      onRefreshCatalog: vi.fn(),
+      onDownload: vi.fn(),
+      onCancelDownload: vi.fn(),
+      onUse: vi.fn(),
+      onRemove: vi.fn(),
+      onImport: vi.fn(),
+    });
+    expect(screen.getByText(expected)).toBeTruthy();
+    expect(screen.queryByText(/Use the .* on this computer\./)).toBeNull();
+    const row = screen.getByText(label).closest('li')!;
+    expect(within(row).getByText('Active')).toBeTruthy();
+  }
+});
+
+it('keeps the switch suggestion in the Engine dialog when the recommended engine is not active yet', () => {
+  const engines = demoSnapshot().engines!;
+  const reason =
+    "Your NVIDIA GeForce GTX 850M is below compute capability 7.5, which LocalSR's CUDA engine needs (Turing, including the RTX 20 series, or newer). Use the DirectML engine on this computer.";
+  engines.active_backend = 'cpu';
+  engines.recommendation = { backend: 'directml', cuda_unavailable_reason: reason };
+  render(EngineManagerDialog, {
+    engines,
+    onClose: vi.fn(),
+    onRefreshCatalog: vi.fn(),
+    onDownload: vi.fn(),
+    onCancelDownload: vi.fn(),
+    onUse: vi.fn(),
+    onRemove: vi.fn(),
+    onImport: vi.fn(),
+  });
+  expect(screen.getByText(reason)).toBeTruthy();
 });

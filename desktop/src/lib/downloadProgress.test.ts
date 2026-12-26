@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   DownloadDetail,
   SingleDownloadLine,
@@ -8,6 +8,7 @@ import {
   timeLeftText,
   type DownloadFailure,
 } from './downloadProgress';
+import { resetLocaleForTests, setLocalePreference } from './i18n';
 
 describe('progressBytes', () => {
   it('formats done and total with decimal units and drops repeated units', () => {
@@ -127,6 +128,20 @@ describe('DownloadDetail', () => {
     expect(detail.text(0)).toBe('159 MB');
   });
 
+  it('keeps the connection-waiting message throughout backend retries and clears it when bytes arrive', () => {
+    const detail = new DownloadDetail();
+    const total = 2_000_000;
+    detail.observe({ done: 0, total, received: 0, phase: 'downloading' }, 0);
+    for (const now of [1, 6, 16, 36, 76, 136, 196, 256, 316, 376, 436, 496, 556]) {
+      detail.observe({ done: 0, total, received: 0, phase: 'waiting_for_connection' }, now);
+      expect(detail.text(now)).toBe('2 MB · Waiting for the connection…');
+      expect(detail.text(now + 4)).toBe('2 MB · Waiting for the connection…');
+    }
+    expect(detail.text(599)).toBe('2 MB · Waiting for the connection…');
+    detail.observe({ done: 100_000, total, received: 100_000, phase: 'downloading' }, 600);
+    expect(detail.text(600)).toBe('100 KB of 2 MB');
+  });
+
   it('omits connection-waiting text when disabled and resets on key change', () => {
     const line = new SingleDownloadLine();
     const total = 2_400_000_000;
@@ -137,6 +152,25 @@ describe('DownloadDetail', () => {
     expect(line.update(true, 'cuda', 100_000_000, total, 20)).toBe('100 MB of 2.4 GB');
     expect(line.update(true, 'rocm', 50_000_000, 1_000_000_000, 21)).toBe('50 MB of 1.0 GB');
     expect(line.update(false, '', 0, 0, 22)).toBe('');
+  });
+
+  it('a resumed download reads Resuming… until bytes arrive', () => {
+    const detail = new DownloadDetail();
+    const total = 4_900_000_000;
+    detail.observe({ done: 1_200_000_000, total, received: 0, phase: 'downloading' }, 0);
+    expect(detail.text(0)).toBe('Resuming…');
+    detail.observe({ done: 1_212_000_000, total, received: 12_000_000, phase: 'downloading' }, 1);
+    expect(detail.text(1)).toBe('1.2 of 4.9 GB');
+
+    const line = new SingleDownloadLine();
+    expect(line.update(true, 'cuda', 0, total, 0, { resumed: true, received: 0 })).toBe(
+      'Resuming…',
+    );
+    expect(line.resuming).toBe(true);
+    expect(
+      line.update(true, 'cuda', 50_000_000, total, 1, { resumed: true, received: 50_000_000 }),
+    ).toBe('50 MB of 4.9 GB');
+    expect(line.resuming).toBe(false);
   });
 });
 
@@ -248,5 +282,79 @@ describe('downloadFailureText', () => {
       title: 'Download failed',
       detail: 'Model server returned HTTP 404 Not Found.',
     });
+  });
+});
+
+describe('host download errors keep their translation behind the model name (bug hunt F3)', () => {
+  // downloads.rs with_model_name() puts "<display name>: " in front of every download error.
+  const failure = (
+    name: string,
+    message: string,
+    reason: DownloadFailure['reason'],
+  ): DownloadFailure => ({ modelId: 'm', name, reason, done: 0, total: 1, message });
+
+  afterEach(() => resetLocaleForTests());
+
+  it('translates the status line (with the name) in German', () => {
+    setLocalePreference('de');
+    const disk = failure(
+      'HAT-S ×4',
+      'HAT-S ×4: not enough disk space: the download needs about 1150 MB free, but only 300 MB is available',
+      'disk_full',
+    );
+    const { detail } = downloadFailureText(disk, true);
+    expect(detail).not.toMatch(/not enough disk space/i);
+    expect(detail.startsWith('HAT-S ×4: ')).toBe(true);
+    const folder = failure(
+      'HAT-S ×4',
+      'HAT-S ×4: the model folder cannot be written to; check its permissions or choose another folder',
+      'folder',
+    );
+    expect(downloadFailureText(folder, true).detail).toBe(
+      'HAT-S ×4: In den Modellordner kann nicht geschrieben werden. Prüfe seine Berechtigungen oder wähle einen anderen Ordner.',
+    );
+  });
+
+  it('shows an edit model row once and translated, though the host name carries the variant', () => {
+    setLocalePreference('de');
+    const edit = failure(
+      'Qwen Image Edit 2511',
+      'Qwen Image Edit 2511 · Q4_K_M: not enough disk space to finish downloading',
+      'disk_full',
+    );
+    expect(downloadFailureText(edit, false).detail).toBe(
+      'Nicht genug Speicherplatz, um den Download abzuschließen.',
+    );
+    resetLocaleForTests();
+    expect(downloadFailureText(edit, false).detail).toBe(
+      'Not enough disk space to finish downloading.',
+    );
+  });
+
+  it('translates it in zh-CN', () => {
+    setLocalePreference('zh-CN');
+    const edit = failure(
+      'HAT-S ×4',
+      'HAT-S ×4: not enough disk space to finish downloading',
+      'disk_full',
+    );
+    expect(downloadFailureText(edit, false).detail).toBe('磁盘空间不足，无法完成下载。');
+  });
+
+  it('leaves an unknown message with a colon as it was', () => {
+    const odd = failure('HAT-S ×4', 'HAT-S ×4: something new: went wrong', 'other');
+    expect(downloadFailureText(odd, true).detail).toBe('HAT-S ×4: something new: went wrong.');
+  });
+
+  it('names an edit model once in its row for an unknown message too', () => {
+    const odd = failure(
+      'Qwen Image Edit 2511',
+      'Qwen Image Edit 2511 · Q4_K_M: something new went wrong',
+      'other',
+    );
+    expect(downloadFailureText(odd, false).detail).toBe('Something new went wrong.');
+    expect(downloadFailureText(odd, true).detail).toBe(
+      'Qwen Image Edit 2511 · Q4_K_M: something new went wrong.',
+    );
   });
 });

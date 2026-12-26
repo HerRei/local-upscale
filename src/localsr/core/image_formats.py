@@ -2,6 +2,7 @@ import os
 import stat
 import sys
 from pathlib import Path
+from typing import Any
 
 PILLOW_INPUT_FORMATS = ("JPEG", "PNG", "WEBP", "TIFF", "AVIF", "GIF", "JPEG2000", "BMP")
 
@@ -40,6 +41,8 @@ RAW_INPUT_EXTENSIONS = frozenset(
 RASTER_INPUT_EXTENSIONS = frozenset(
     {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp", ".gif", ".avif", ".jp2", ".j2k"}
 )
+FITS_FEATURE = "image_fits"
+FITS_INPUT_EXTENSIONS = frozenset({".fits", ".fit", ".fts"})
 # Decoded by macOS (ImageIO): HEIC/HEIF carry HEVC, a patent-pooled codec that
 # Apple licenses for apps using its public API, so LocalSR ships no decoder of
 # its own and offers these formats on macOS only (as it does HEVC video).
@@ -76,6 +79,7 @@ VIDEO_INPUT_EXTENSIONS = frozenset(
 SUPPORTED_INPUT_EXTENSIONS = (
     RAW_INPUT_EXTENSIONS
     | RASTER_INPUT_EXTENSIONS
+    | FITS_INPUT_EXTENSIONS
     | SYSTEM_IMAGE_EXTENSIONS
     | VIDEO_INPUT_EXTENSIONS
 )
@@ -104,6 +108,19 @@ def require_dng_source(source: str | Path | None) -> None:
         raise ValueError(DNG_SOURCE_MESSAGE)
 
 
+def is_fits_input(path: str | Path) -> bool:
+    return Path(path).suffix.lower() in FITS_INPUT_EXTENSIONS
+
+
+FITS_SOURCE_MESSAGE = "FITS output needs a FITS photo. Choose another format for this photo."
+
+
+def require_fits_source(source: str | Path | None) -> None:
+    """Refuse a source a FITS output cannot preserve headers from."""
+    if source is None or not is_fits_input(source):
+        raise ValueError(FITS_SOURCE_MESSAGE)
+
+
 def is_system_decoded(path: str | Path) -> bool:
     return Path(path).suffix.lower() in SYSTEM_IMAGE_EXTENSIONS
 
@@ -127,3 +144,30 @@ def require_ordinary_source(path: str | os.PathLike) -> None:
             f"{Path(path).name} is a pipe, device or socket, not a file. "
             "LocalSR reads only ordinary files."
         )
+
+
+def oriented_pillow_size(image: Any, orientation: int) -> tuple[int, int]:
+    """Oriented ``(width, height)`` of an opened Pillow image without double-swapping TIFFs.
+
+    Pillow's ``TiffImageFile._setup`` already swaps ``image.size`` when TIFF IFD0 tag 274
+    is in ``(5, 6, 7, 8)``; other formats keep stored dimensions until ``exif_transpose``.
+    """
+    width, height = image.size
+    if orientation in (5, 6, 7, 8):
+        already_swapped = image.format == "TIFF" and getattr(image, "tag_v2", {}).get(274) in (
+            5,
+            6,
+            7,
+            8,
+        )
+        if not already_swapped:
+            width, height = height, width
+    return width, height
+
+
+def needs_raw_grey_tiff_decode(image: Any, orientation: int) -> bool:
+    """Pillow's raw TIFF decoder scrambles 8-bit grey strips when axes are swapped."""
+    if image.format != "TIFF" or image.mode != "L" or orientation not in (5, 6, 7, 8):
+        return False
+    tags = image.tag_v2
+    return tags.get(259, 1) == 1 and tags.get(262) in (0, 1) and tags.get(258, (8,)) in (8, (8,))

@@ -3,13 +3,13 @@
   import { chooseEditModelFile, saveCustomEditModel } from './lib/api';
   import {
     CUSTOM_EDIT_FAMILIES,
-    EDIT_FIT_LABELS,
     EDIT_GIB,
     customEditFamilySpec,
     customEditPreviewModel,
     editCapacity,
     editFamilyLabel,
     editFitFor,
+    editFitLabel,
     editHardwareLabel,
     editModelOverMinimum,
     editNeededMemory,
@@ -21,7 +21,10 @@
   } from './lib/editing';
   import type { Fit } from './lib/plan';
   import { formatBytes } from './lib/format';
-  import { modal } from './lib/modal';
+  import { activeLocale, formatNumber, t } from './lib/i18n';
+  import Dialog from './Dialog.svelte';
+  import InlineMessage from './InlineMessage.svelte';
+  import { formatActionErrorLine, type ActionError } from './lib/actionError';
   import type { CapabilityInfo, CustomEditModel, DeviceInfo, EditModel } from './lib/types';
 
   export let initial: CustomEditModel | undefined = undefined;
@@ -34,6 +37,8 @@
   export let chooseRuntime: () => Promise<void>;
   export let saved: () => Promise<void>;
   export let close: () => void;
+  export let actionError: ActionError | null = null;
+  export let onShowErrorDetails: ((error: ActionError) => void) | undefined = undefined;
 
   function initialSizes(): Record<string, number> {
     if (!initial || !customModel || initial.family !== customModel.family) return {};
@@ -58,9 +63,17 @@
   let visionPath = initial?.vision_path || '';
   let vaePath = initial?.vae_path || '';
   let sizes: Record<string, number> = initialSizes();
-  let detectedNote = '';
+  let detectedFamilyId = '';
   let errorMessage = '';
   let checking = false;
+
+  $: fmtInt = (n: number) => formatNumber(n, { useGrouping: false }, $activeLocale);
+  $: fmtNum = (n: number) =>
+    formatNumber(n, { useGrouping: false, maximumFractionDigits: 2 }, $activeLocale);
+  $: fmtBytes = (bytes: number) => formatBytes(bytes, undefined, $activeLocale);
+  $: detectedNote = detectedFamilyId
+    ? $t('customEditModel.detectedFamily', { family: editFamilyLabel(detectedFamilyId) })
+    : '';
 
   $: spec = customEditFamilySpec(family);
   $: allPicked = Boolean(
@@ -118,6 +131,7 @@
           previewRecommended,
           previewSys,
           previewNeeds,
+          $t,
         )
       : null;
 
@@ -130,10 +144,9 @@
     recommended: number,
     sys: EditSystemMemoryState | undefined,
     needs: { gb: number; where: 'unified' | 'system' | 'gpu' } | undefined,
+    tr: typeof $t,
   ): { warn: boolean; text: string } {
     const isMac = dev?.id === 'mps';
-    const hostLabel = isMac ? 'this Mac' : 'the card';
-    const memoryKind = isMac ? 'memory' : 'GPU memory';
     const sysTooHeavy = Boolean(sys?.minimumExceedsTotal);
     const cardGb = Math.round(editCapacity(caps, dev, model) / EDIT_GIB);
 
@@ -141,35 +154,62 @@
       return {
         warn: true,
         text: isMac
-          ? `Too heavy for this computer · needs about ${sys.neededGb} GB of memory, this Mac has ${sys.totalGb} GB`
-          : `Too heavy for this computer · needs about ${sys.neededGb} GB of system memory, this computer has ${sys.totalGb} GB`,
+          ? tr('customEditModel.fit.sysTooHeavyMac', {
+              needGb: fmtInt(sys.neededGb),
+              totalGb: fmtInt(sys.totalGb),
+            })
+          : tr('customEditModel.fit.sysTooHeavyOther', {
+              needGb: fmtInt(sys.neededGb),
+              totalGb: fmtInt(sys.totalGb),
+            }),
       };
     }
     if (fit === 'too_heavy' && !overMinimum) {
       if (!dev) {
         return {
           warn: true,
-          text: `Too heavy for this computer · ${editHardwareLabel(caps, dev, model)}`,
+          text: tr('customEditModel.fit.tooHeavyNoDevice', {
+            hardware: editHardwareLabel(caps, dev, model, undefined, tr),
+          }),
         };
       }
       const needGb = needs?.gb ?? 0;
       return {
         warn: true,
         text: isMac
-          ? `Too heavy for this computer · needs about ${needGb} GB of memory, this Mac has ${cardGb} GB`
-          : `Too heavy for this computer · needs about ${needGb} GB, the card has ${cardGb} GB`,
+          ? tr('customEditModel.fit.tooHeavyMac', {
+              needGb: fmtInt(needGb),
+              cardGb: fmtInt(cardGb),
+            })
+          : tr('customEditModel.fit.tooHeavyGpu', {
+              needGb: fmtInt(needGb),
+              cardGb: fmtInt(cardGb),
+            }),
       };
     }
 
-    const freeSuffix = sys?.exceedsAvailable
-      ? ` · about ${sys.availableGbText} GB free right now`
+    const free = sys?.exceedsAvailable
+      ? tr('customEditModel.fit.freeSuffix', { gb: sys.availableGbText })
       : '';
+    const px = fmtInt(recommended);
 
     if (overMinimum) {
       const needGb = needs?.gb ?? 0;
       return {
         warn: true,
-        text: `Larger than this GPU · needs about ${needGb} GB, ${hostLabel} has ${cardGb} GB · edits at ${recommended} px${freeSuffix}`,
+        text: isMac
+          ? tr('customEditModel.fit.overMinimumMac', {
+              needGb: fmtInt(needGb),
+              cardGb: fmtInt(cardGb),
+              px,
+              free,
+            })
+          : tr('customEditModel.fit.overMinimumGpu', {
+              needGb: fmtInt(needGb),
+              cardGb: fmtInt(cardGb),
+              px,
+              free,
+            }),
       };
     }
     if (fit === 'heavy') {
@@ -177,27 +217,73 @@
         !isMac &&
         sys &&
         (editRunsOnCpu(model) || sys.neededBytes > caps.system_ram_total * (2 / 3));
-      const needsPart = systemTight
-        ? `needs about ${sys.neededGb} GB of system memory, this computer has ${sys.totalGb} GB`
-        : `needs about ${needs?.gb ?? 0} GB, ${hostLabel} has ${cardGb} GB`;
+      const fitText = editFitLabel('heavy', tr);
+      if (systemTight) {
+        return {
+          warn: true,
+          text: tr('customEditModel.fit.heavySystem', {
+            fit: fitText,
+            needGb: fmtInt(sys.neededGb),
+            totalGb: fmtInt(sys.totalGb),
+            px,
+            free,
+          }),
+        };
+      }
+      const needGb = needs?.gb ?? 0;
       return {
         warn: true,
-        text: `${EDIT_FIT_LABELS.heavy} · ${needsPart} · edits at ${recommended} px${freeSuffix}`,
+        text: isMac
+          ? tr('customEditModel.fit.heavyMac', {
+              fit: fitText,
+              needGb: fmtInt(needGb),
+              cardGb: fmtInt(cardGb),
+              px,
+              free,
+            })
+          : tr('customEditModel.fit.heavyGpu', {
+              fit: fitText,
+              needGb: fmtInt(needGb),
+              cardGb: fmtInt(cardGb),
+              px,
+              free,
+            }),
       };
     }
     if (fit === 'runs') {
-      const needsPart =
-        !isMac && needs?.where === 'system'
-          ? `needs about ${sys?.neededGb ?? needs.gb} GB of system memory`
-          : `needs about ${needs?.gb ?? 0} GB of ${memoryKind}`;
+      const fitText = editFitLabel('runs', tr);
+      if (!isMac && needs?.where === 'system') {
+        return {
+          warn: Boolean(sys?.exceedsAvailable),
+          text: tr('customEditModel.fit.runsSystem', {
+            fit: fitText,
+            needGb: fmtInt(sys?.neededGb ?? needs.gb),
+            px,
+            free,
+          }),
+        };
+      }
+      const needGb = needs?.gb ?? 0;
       return {
         warn: Boolean(sys?.exceedsAvailable),
-        text: `${EDIT_FIT_LABELS.runs} · ${needsPart} · edits at ${recommended} px${freeSuffix}`,
+        text: isMac
+          ? tr('customEditModel.fit.runsMac', {
+              fit: fitText,
+              needGb: fmtInt(needGb),
+              px,
+              free,
+            })
+          : tr('customEditModel.fit.runsGpu', {
+              fit: fitText,
+              needGb: fmtInt(needGb),
+              px,
+              free,
+            }),
       };
     }
     return {
       warn: true,
-      text: editHardwareLabel(caps, dev, model),
+      text: editHardwareLabel(caps, dev, model, undefined, tr),
     };
   }
 
@@ -214,9 +300,9 @@
         diffusionPath = pick.path;
         if (pick.detected_family) {
           family = pick.detected_family;
-          detectedNote = `Detected ${editFamilyLabel(pick.detected_family)} from GGUF metadata.`;
+          detectedFamilyId = pick.detected_family;
         } else {
-          detectedNote = '';
+          detectedFamilyId = '';
         }
       } else if (role === 'text_encoder') {
         textEncoderPath = pick.path;
@@ -255,163 +341,190 @@
   }
 </script>
 
-<div class="modal-backdrop" role="presentation">
-  <div
-    class="modal custom-edit-modal"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="custom-edit-title"
-    tabindex="-1"
-    use:modal={() => {
-      if (!checking) close();
-    }}
-  >
-    <h2 id="custom-edit-title">Use your own edit model</h2>
-    <p>
-      You are responsible for the model's licence. LocalSR does not download or share it, and your
-      files stay where they are.
-    </p>
+<Dialog
+  dialogClass="custom-edit-modal"
+  titleId="custom-edit-title"
+  canClose={!checking}
+  onClose={close}
+>
+  <h2 id="custom-edit-title">{$t('customEditModel.title')}</h2>
+  <p>
+    {$t('customEditModel.intro')}
+  </p>
 
-    <div class="custom-edit-form">
-      <div class="field-row">
-        <span class="label-with-tip"
-          ><label for="custom-edit-family">Model family</label><HelpTip
-            label="Model family"
-            text={`Tells LocalSR how to run your files and sets defaults (${spec.defaultSteps} steps, CFG ${spec.cfgScale}).`}
-          /></span
-        >
-        <select
-          id="custom-edit-family"
-          bind:value={family}
-          disabled={checking}
-          on:change={() => {
-            errorMessage = '';
-            detectedNote = '';
-          }}
-        >
-          {#each CUSTOM_EDIT_FAMILIES as item (item.id)}
-            <option value={item.id}>{item.label}</option>
-          {/each}
-        </select>
-      </div>
-      {#if detectedNote}<p class="custom-edit-meta">{detectedNote}</p>{/if}
-
-      <div class="custom-edit-files">
-        <div class="custom-edit-file">
-          <div class="custom-edit-file-info">
-            <span class="custom-edit-role">Diffusion model</span>
-            <span class="custom-edit-path" title={diffusionPath || undefined}>
-              {diffusionPath ? fileName(diffusionPath) : 'No file chosen'}{#if sizes.diffusion}
-                {' · '}{formatBytes(sizes.diffusion)}
-              {/if}
-            </span>
-          </div>
-          <button
-            class="button"
-            type="button"
-            disabled={checking}
-            on:click={() => void pickFile('diffusion')}
-            >{diffusionPath ? 'Change…' : 'Choose…'}</button
-          >
-        </div>
-
-        <div class="custom-edit-file">
-          <div class="custom-edit-file-info">
-            <span class="custom-edit-role">Text encoder</span>
-            <span class="custom-edit-path" title={textEncoderPath || undefined}>
-              {textEncoderPath
-                ? fileName(textEncoderPath)
-                : 'No file chosen'}{#if sizes.text_encoder}
-                {' · '}{formatBytes(sizes.text_encoder)}
-              {/if}
-            </span>
-          </div>
-          <button
-            class="button"
-            type="button"
-            disabled={checking}
-            on:click={() => void pickFile('text_encoder')}
-            >{textEncoderPath ? 'Change…' : 'Choose…'}</button
-          >
-        </div>
-
-        {#if spec.needsVision}
-          <div class="custom-edit-file">
-            <div class="custom-edit-file-info">
-              <span class="custom-edit-role">Vision projector</span>
-              <span class="custom-edit-path" title={visionPath || undefined}>
-                {visionPath ? fileName(visionPath) : 'No file chosen'}{#if sizes.vision}
-                  {' · '}{formatBytes(sizes.vision)}
-                {/if}
-              </span>
-            </div>
-            <button
-              class="button"
-              type="button"
-              disabled={checking}
-              on:click={() => void pickFile('vision')}>{visionPath ? 'Change…' : 'Choose…'}</button
-            >
-          </div>
-        {/if}
-
-        <div class="custom-edit-file">
-          <div class="custom-edit-file-info">
-            <span class="custom-edit-role">VAE</span>
-            <span class="custom-edit-path" title={vaePath || undefined}>
-              {vaePath ? fileName(vaePath) : 'No file chosen'}{#if sizes.vae}
-                {' · '}{formatBytes(sizes.vae)}
-              {/if}
-            </span>
-          </div>
-          <button
-            class="button"
-            type="button"
-            disabled={checking}
-            on:click={() => void pickFile('vae')}>{vaePath ? 'Change…' : 'Choose…'}</button
-          >
-        </div>
-      </div>
-    </div>
-
-    {#if previewModel}
-      {#if previewFitLine}
-        <div class="fit" role="status">
-          <i class:warn={previewFitLine.warn}></i>{previewFitLine.text}
-        </div>
-      {:else if previewNeeds}
-        <p class="custom-edit-meta">
-          Estimated memory: {formatBytes(previewModel.total_size_bytes)} on disk · {previewNeeds.gb}
-          GB {previewNeeds.where === 'unified'
-            ? 'unified memory'
-            : previewNeeds.where === 'system'
-              ? 'system memory'
-              : 'GPU memory'}
-        </p>
-      {/if}
-    {/if}
-
-    {#if !editRuntime}
-      <p class="inline-warning" role="status">
-        Select the sd-cli editing runtime before checking the model.
-        <button class="link-button" type="button" on:click={() => void chooseRuntime()}
-          >Choose runtime…</button
-        >
-      </p>
-    {/if}
-
-    {#if errorMessage}
-      <p class="download-error" role="alert">{errorMessage}</p>
-    {/if}
-
-    <div class="modal-actions">
-      <button class="button" type="button" disabled={checking} on:click={close}>Cancel</button>
-      <button
-        class="button primary"
-        type="button"
-        disabled={checking || !allPicked || !editRuntime}
-        on:click={() => void checkAndSave()}
-        >{checking ? 'Checking model…' : 'Check and save'}</button
+  <div class="custom-edit-form">
+    <div class="field-row">
+      <span class="label-with-tip">
+        <label for="custom-edit-family">{$t('customEditModel.familyLabel')}</label><HelpTip
+          label={$t('customEditModel.familyLabel')}
+          text={$t('customEditModel.familyTip', {
+            steps: fmtInt(spec.defaultSteps),
+            cfg: fmtNum(spec.cfgScale),
+          })}
+        />
+      </span>
+      <select
+        id="custom-edit-family"
+        bind:value={family}
+        disabled={checking}
+        on:change={() => {
+          errorMessage = '';
+          detectedFamilyId = '';
+        }}
       >
+        {#each CUSTOM_EDIT_FAMILIES as item (item.id)}
+          <option value={item.id}>{item.label}</option>
+        {/each}
+      </select>
+    </div>
+    {#if detectedNote}<p class="custom-edit-meta">{detectedNote}</p>{/if}
+
+    <div class="custom-edit-files">
+      <div class="custom-edit-file">
+        <div class="custom-edit-file-info">
+          <span class="custom-edit-role">{$t('customEditModel.role.diffusion')}</span>
+          <span class="custom-edit-path" title={diffusionPath || undefined}>
+            {diffusionPath
+              ? fileName(diffusionPath)
+              : $t('customEditModel.noFileChosen')}{#if sizes.diffusion}
+              {' · '}{fmtBytes(sizes.diffusion)}
+            {/if}
+          </span>
+        </div>
+        <button
+          class="button"
+          type="button"
+          disabled={checking}
+          on:click={() => void pickFile('diffusion')}
+        >
+          {diffusionPath ? $t('settings.performance.engine.change') : $t('common.chooseEllipsis')}
+        </button>
+      </div>
+
+      <div class="custom-edit-file">
+        <div class="custom-edit-file-info">
+          <span class="custom-edit-role">{$t('customEditModel.role.textEncoder')}</span>
+          <span class="custom-edit-path" title={textEncoderPath || undefined}>
+            {textEncoderPath
+              ? fileName(textEncoderPath)
+              : $t('customEditModel.noFileChosen')}{#if sizes.text_encoder}
+              {' · '}{fmtBytes(sizes.text_encoder)}
+            {/if}
+          </span>
+        </div>
+        <button
+          class="button"
+          type="button"
+          disabled={checking}
+          on:click={() => void pickFile('text_encoder')}
+        >
+          {textEncoderPath ? $t('settings.performance.engine.change') : $t('common.chooseEllipsis')}
+        </button>
+      </div>
+
+      {#if spec.needsVision}
+        <div class="custom-edit-file">
+          <div class="custom-edit-file-info">
+            <span class="custom-edit-role">{$t('customEditModel.role.vision')}</span>
+            <span class="custom-edit-path" title={visionPath || undefined}>
+              {visionPath
+                ? fileName(visionPath)
+                : $t('customEditModel.noFileChosen')}{#if sizes.vision}
+                {' · '}{fmtBytes(sizes.vision)}
+              {/if}
+            </span>
+          </div>
+          <button
+            class="button"
+            type="button"
+            disabled={checking}
+            on:click={() => void pickFile('vision')}
+          >
+            {visionPath ? $t('settings.performance.engine.change') : $t('common.chooseEllipsis')}
+          </button>
+        </div>
+      {/if}
+
+      <div class="custom-edit-file">
+        <div class="custom-edit-file-info">
+          <span class="custom-edit-role">VAE</span>
+          <span class="custom-edit-path" title={vaePath || undefined}>
+            {vaePath ? fileName(vaePath) : $t('customEditModel.noFileChosen')}{#if sizes.vae}
+              {' · '}{fmtBytes(sizes.vae)}
+            {/if}
+          </span>
+        </div>
+        <button
+          class="button"
+          type="button"
+          disabled={checking}
+          on:click={() => void pickFile('vae')}
+        >
+          {vaePath ? $t('settings.performance.engine.change') : $t('common.chooseEllipsis')}
+        </button>
+      </div>
     </div>
   </div>
-</div>
+
+  {#if previewModel}
+    {#if previewFitLine}
+      <div class="fit" role="status">
+        <i class:warn={previewFitLine.warn}></i>{previewFitLine.text}
+      </div>
+    {:else if previewNeeds}
+      <p class="custom-edit-meta">
+        {previewNeeds.where === 'unified'
+          ? $t('customEditModel.estimatedMemoryUnified', {
+              size: fmtBytes(previewModel.total_size_bytes),
+              gb: fmtInt(previewNeeds.gb),
+            })
+          : previewNeeds.where === 'system'
+            ? $t('customEditModel.estimatedMemorySystem', {
+                size: fmtBytes(previewModel.total_size_bytes),
+                gb: fmtInt(previewNeeds.gb),
+              })
+            : $t('customEditModel.estimatedMemoryGpu', {
+                size: fmtBytes(previewModel.total_size_bytes),
+                gb: fmtInt(previewNeeds.gb),
+              })}
+      </p>
+    {/if}
+  {/if}
+
+  {#if !editRuntime}
+    <p class="inline-warning" role="status">
+      {$t('customEditModel.runtimeWarning')}
+      <button class="link-button" type="button" on:click={() => void chooseRuntime()}>
+        {$t('customEditModel.chooseRuntime')}
+      </button>
+    </p>
+  {/if}
+
+  {#if errorMessage}
+    <InlineMessage raw={errorMessage} />
+  {:else if actionError}
+    {@const activeError = actionError}
+    <InlineMessage
+      raw={activeError.details || activeError.message}
+      message={formatActionErrorLine(activeError)}
+      context={activeError.context ?? ''}
+      onDetails={onShowErrorDetails && (activeError.details || activeError.context)
+        ? () => onShowErrorDetails?.(activeError)
+        : undefined}
+    />
+  {/if}
+
+  <div class="modal-actions">
+    <button class="button" type="button" disabled={checking} on:click={close}>
+      {$t('statusBar.action.cancel')}
+    </button>
+    <button
+      class="button primary"
+      type="button"
+      disabled={checking || !allPicked || !editRuntime}
+      on:click={() => void checkAndSave()}
+    >
+      {checking ? $t('customEditModel.checking') : $t('customEditModel.checkAndSave')}
+    </button>
+  </div>
+</Dialog>

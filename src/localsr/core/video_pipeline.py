@@ -22,6 +22,7 @@ import av
 import numpy as np
 import torch
 
+from . import sleep_recovery
 from .audio_denoise import cleaned_audio_source
 from .deflicker import AnalysisFrame, deflicker_stream
 from .disk_space import require_video_room
@@ -30,32 +31,32 @@ from .face_compositing import blend_tile_outputs, classify_tile
 from .face_detection import FaceMask, detect_faces, face_mask_for_tile_core
 from .frame_interpolation import ORDERS, InterpolationTarget
 from .inference import InferenceEngine
-from .media_codecs import (
-    EXTERNAL_OUTPUT_CODECS,
-    SYSTEM_OUTPUT_CODECS,
-    av1_film_grain_level,
-    validate_output,
-)
+from .media_codecs import av1_film_grain_level, validate_output
 from .sdr_to_hdr import SdrToHdr
 from .steps import STEPS_BY_ID, resolved_step_params
 from .tiling import generate_tiles
-from .video_chain import VideoChainContext, build_video_stages, run_video_chain
+from .video_chain import VideoChainContext, build_video_stages, is_nafnet_model, run_video_chain
 from .video_chain import rgb_to_tensor as rgb_to_tensor
 from .video_io import (
+    ClipStageFallback,
     TimedVideoFrame,
+    VideoStageError,
     _should_keep_partial,
     check_video_scan,
     count_video_frames,
     decode_timed_frames,
     encode_video,
     frame_rate_from_timestamps,
+    is_partial_output,
+    needs_lossless_master,
     probe_video,
     selected_frame_count,
-    streams_to_system,
     validate_hdr_encoder,
     written_seconds,
 )
 from .video_normalization import (
+    INVERSE_TELECINE_FILTERS,
+    SCAN_MIN_DECIDED,
     Deinterlace,
     ScanCheck,
     inverse_telecine_available,
@@ -88,8 +89,11 @@ def _prefetch(items, depth: int):
     def produce() -> None:
         try:
             for item in items:
-                if not offer((item, None)):
+                entry = (item, None)
+                item = None
+                if not offer(entry):
                     return
+                entry = None
             offer((finished, None))
         except BaseException as error:  # noqa: BLE001 - re-raised by the consumer
             offer((finished, error))
@@ -104,6 +108,7 @@ def _prefetch(items, depth: int):
                     raise error
                 return
             yield item
+            item = None
     finally:
         stopped.set()
         worker.join()
@@ -127,10 +132,8 @@ def _deflicker_frames(
 ) -> Iterator[TimedVideoFrame | np.ndarray]:
     """Source-driven de-flicker wrapper preserving the streaming/cancel contract.
 
-    ``window`` is kept for compatibility with callers that still pass it and is
-    ignored by the new engine (which uses a fixed +-3 frame shot window).
+    ``window`` sets the Stage A temporal half-window radius (clamped to 1..9 frames).
     """
-    _ = window
 
     def paired():
         for item in restored:
@@ -142,6 +145,7 @@ def _deflicker_frames(
 
     yield from deflicker_stream(
         paired(),
+        window=window,
         device_str=device_str,
         cancel_event=cancel_event,
         on_frame=on_frame,
@@ -209,7 +213,7 @@ class VideoJobConfig:
     face_model_info: object | None = None
     face_detection_interval: int = 5
     deflicker: bool = False
-    # Kept in requests and settings for compatibility; ignored by the new deflicker engine.
+    # Half-window radius (1-9 frames) for Stage A temporal deflicker.
     deflicker_window: int = 3
     output_scale: int | None = None
     face_fidelity: float = 0.7
@@ -248,6 +252,12 @@ class VideoJobConfig:
     av1_film_grain: bool = False
     image_sequence: bool = False
     sequence_fps: float | None = None
+    # Primary model metadata for clip-level NAFNet fallback when Restore runs a 1× noise model.
+    primary_model_id: str = ""
+    primary_fix: str | None = None
+    # Optional fallback 1× denoiser (SCUNet, scunet_color_real_psnr) when NAFNet is rejected on
+    # any frame of a clip. None skips the noise stage for the whole clip instead.
+    noise_fallback: VideoFixStage | Callable[[], VideoFixStage | None] | None = None
 
 
 @dataclass
@@ -343,7 +353,11 @@ def run_video_job(
         config.external_ffmpeg,
         config.video_codec,
         config.container,
-        video_bit_depth=config.video_bit_depth,
+        video_bit_depth=(
+            8
+            if config.hdr_mode == "preserve" and config.container != "mov"
+            else config.video_bit_depth
+        ),
     )
     if config.image_sequence or Path(config.video_path).is_dir():
         config = replace(config, video_path=open_sequence(config.video_path, config.sequence_fps))
@@ -403,23 +417,15 @@ def _run_video_job(
     from .image_sequence import ImageSequence
 
     probe = probe_video(config.video_path)
-    high_depth = (
+    preserve_hdr = bool(probe.hdr_format and config.hdr_mode == "preserve")
+    # HDR preservation always writes 10-bit HDR and overrides any stale stored 10-bit SDR setting.
+    if preserve_hdr and config.video_bit_depth != 8:
+        config = replace(config, video_bit_depth=8)
+    high_depth = not preserve_hdr and (
         config.video_bit_depth == 10
         or config.video_codec == "prores_hq"
         or config.container == "sequence"
     )
-    if high_depth:
-        if config.deflicker or config.interpolation != "off":
-            raise ValueError(
-                "High-bit-depth video export requires de-flicker and interpolation to be off."
-            )
-        if any(
-            stage.step_id == "colour" or stage.fix == "colour" for stage in config.preprocess_stages
-        ):
-            raise ValueError("High-bit-depth video export requires Colour to be off.")
-        if any(stage.step_id == "temporal_denoise" for stage in config.preprocess_stages):
-            raise ValueError("High-bit-depth video export requires Temporal denoise to be off.")
-    preserve_hdr = bool(probe.hdr_format and config.hdr_mode == "preserve")
     transfer = 18 if probe.hdr_format == "HLG" else 16
     precision_str = "fp32" if preserve_hdr or high_depth else config.precision_str
     if preserve_hdr:
@@ -441,6 +447,17 @@ def _run_video_job(
             stage.step_id == "colour" or stage.fix == "colour" for stage in config.preprocess_stages
         ):
             raise ValueError("Colour is not yet supported with HDR preservation.")
+    if high_depth:
+        if config.deflicker or config.interpolation != "off":
+            raise ValueError(
+                "High-bit-depth video export requires de-flicker and interpolation to be off."
+            )
+        if any(
+            stage.step_id == "colour" or stage.fix == "colour" for stage in config.preprocess_stages
+        ):
+            raise ValueError("High-bit-depth video export requires Colour to be off.")
+        if any(stage.step_id == "temporal_denoise" for stage in config.preprocess_stages):
+            raise ValueError("High-bit-depth video export requires Temporal denoise to be off.")
     for stage in config.preprocess_stages:
         if stage.model_info is None:
             continue
@@ -552,13 +569,27 @@ def _run_video_job(
         if interpolation is not None and not before_upscale
         else total_frames
     )
+    rate_unchanged = config.fps_override is None
+    raw_audio_source = (
+        config.audio_path
+        if isinstance(config.video_path, ImageSequence)
+        else (config.audio_path or config.video_path)
+    )
     validate_export(
         config.external_ffmpeg,
         config.video_codec,
         config.container,
+        hdr=preserve_hdr,
         size=(output_width, output_height),
         fps=float(export_fps),
         video_bit_depth=config.video_bit_depth,
+        audio_source=(
+            raw_audio_source
+            if rate_unchanged
+            and not config.slow_motion
+            and isinstance(raw_audio_source, (str, Path))
+            else None
+        ),
     )
     export_hdr_format = (
         sdr_to_hdr.hdr_format
@@ -567,11 +598,10 @@ def _run_video_job(
         if preserve_hdr
         else ""
     )
-    rate_unchanged = config.fps_override is None
     whole_clip = config.start_frame is None and config.end_frame is None and rate_unchanged
-    needs_master = config.video_codec in (
-        EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS
-    ) and not streams_to_system(
+    # SDR-to-PQ measures MaxCLL/MaxFALL while rendering; the stream routes write them last.
+    late_light = sdr_to_hdr is not None and sdr_to_hdr.hdr_format == "PQ"
+    needs_master = needs_lossless_master(
         config.external_ffmpeg,
         config.video_codec,
         config.container,
@@ -580,12 +610,22 @@ def _run_video_job(
         output_width,
         output_height,
         whole_clip,
+        audio_source=raw_audio_source if rate_unchanged and not config.slow_motion else None,
+        fps=export_fps,
+        hdr_metadata=sdr_to_hdr.metadata()
+        if late_light
+        else probe.hdr_metadata
+        if preserve_hdr and probe.hdr_format == "PQ"
+        else None,
+        late_light=late_light,
     )
     require_video_room(
         {
             "temporary_directory": config.temporary_directory,
             "output_video_path": config.output_video_path,
             "container": config.container,
+            "video_codec": config.video_codec,
+            "video_bit_depth": config.video_bit_depth,
         },
         output_width,
         output_height,
@@ -593,11 +633,6 @@ def _run_video_job(
         master=needs_master,
     )
 
-    raw_audio_source = (
-        config.audio_path
-        if isinstance(config.video_path, ImageSequence)
-        else (config.audio_path or config.video_path)
-    )
     with cleaned_audio_source(
         raw_audio_source,
         enabled=bool(config.audio_denoise and rate_unchanged and probe.has_audio),
@@ -685,22 +720,62 @@ def _film_rate_issue(config: VideoJobConfig, probe) -> str:
     )
 
 
+def _scan_filters_loaded() -> bool:
+    """In-memory check for fieldmatch/decimate/idet/copy without writing the probe cache file."""
+    return set(INVERSE_TELECINE_FILTERS) <= set(av.filter.filters_available)
+
+
+def _run_scan_check(config: VideoJobConfig, cancel_event) -> ScanCheck:
+    if not _scan_filters_loaded():
+        return ScanCheck("unknown", "", 0, 0, 0, 1.0)
+    try:
+        return check_video_scan(config.video_path, cancel_event)
+    except (av.FFmpegError, OSError, ValueError):
+        # A picture format idet or fieldmatch cannot read (or a stubbed path): as unclear as a still.
+        return ScanCheck("unknown", "", 0, 0, 0, 1.0)
+
+
 def _scan_step(config: VideoJobConfig, probe, engine, cancel_event) -> Deinterlace | None:
     """The job's deinterlace step as it will run, or None when it leaves the frames alone.
 
-    Parity auto on a file that says progressive keeps it (``frame`` and ``field``). ``film``
-    always runs. ``detect`` runs the scan check on the first frames and picks ``film``,
-    ``frame`` in the field order it found, or nothing.
+    Automatic (no explicit deinterlace stage) verifies the file's flags with the scan check
+    and falls back to Detect's result when the content is combed or wrongly flagged.
+    ``field`` / ``frame`` with parity ``auto`` pick the field order from the content when it is
+    combed, and leave verified-progressive files alone. ``film`` always runs. ``detect`` runs
+    the scan check on the first frames and picks ``film``, ``frame`` in the field order it
+    found, or nothing.
     """
     stage = next(
         (stage for stage in config.preprocess_stages if stage.step_id == "deinterlace"), None
     )
-    if stage is None:
-        return None
-    mode = stage.params.get("mode", "frame")
-    parity = stage.params.get("parity", "auto")
     add_note = getattr(engine, "add_note", None)
     note = add_note if callable(add_note) else (lambda _text: None)
+    if stage is None:
+        if (
+            probe.codec == "image_sequence"
+            or (0 < probe.frame_count < SCAN_MIN_DECIDED)
+            or not _scan_filters_loaded()
+        ):
+            return None
+        found = _run_scan_check(config, cancel_event)
+        if found.kind == "unknown":
+            # Too few frames or too little movement to verify flags: let the decoder's flags decide.
+            return None
+        if found.kind == "progressive":
+            return Deinterlace("keep")
+        kind = found.kind
+        if kind == "film" and _film_rate_issue(config, probe):
+            kind = "progressive" if found.duplicates else "match"
+        if kind == "progressive":
+            return Deinterlace("keep")
+        fps = f"{probe.fps:.3f}".rstrip("0").rstrip(".")
+        rate = f"{probe.fps * 4 / 5:.3f}".rstrip("0").rstrip(".")
+        note(_SCAN_NOTES[kind].format(rate=rate, fps=fps))
+        if kind == "interlaced":
+            return Deinterlace("frame", found.field_order)
+        return Deinterlace(kind, found.field_order)
+    mode = stage.params.get("mode", "frame")
+    parity = stage.params.get("parity", "auto")
     if probe.codec == "image_sequence":
         note("Image sequence kept progressive")
         return None
@@ -712,11 +787,7 @@ def _scan_step(config: VideoJobConfig, probe, engine, cancel_event) -> Deinterla
     if mode == "film" and (issue := _film_rate_issue(config, probe)):
         raise ValueError(issue)
     if mode == "detect":
-        try:
-            found = check_video_scan(config.video_path, cancel_event)
-        except (av.FFmpegError, ValueError):
-            # A picture format idet or fieldmatch cannot read: as unclear as a still title.
-            found = ScanCheck("unknown", "", 0, 0, 0, 1.0)
+        found = _run_scan_check(config, cancel_event)
         if found.kind == "unknown" and probe.field_order in {"tff", "bff"}:
             # Too little movement to tell: the file's own flags decide, as without a check.
             return Deinterlace("frame", parity)
@@ -736,9 +807,16 @@ def _scan_step(config: VideoJobConfig, probe, engine, cancel_event) -> Deinterla
         # Progressive (or unclear without flags): the frames stay exactly as decoded, also
         # those a file flags interlaced, which the default bwdif would otherwise rebuild.
         return Deinterlace("keep")
-    if mode != "film" and parity == "auto" and probe.field_order == "progressive":
-        note("Already progressive · kept as it is")
-        return None
+    if mode != "film" and parity == "auto":
+        found = _run_scan_check(config, cancel_event)
+        if found.kind in {"interlaced", "film"} and found.field_order in {"tff", "bff"}:
+            return Deinterlace(mode, found.field_order)
+        if found.kind == "progressive":
+            note("Already progressive · kept as it is")
+            return Deinterlace("keep") if probe.field_order in {"tff", "bff"} else None
+        if probe.field_order == "progressive":
+            note("Already progressive · kept as it is")
+            return None
     return Deinterlace(mode, parity)
 
 
@@ -856,6 +934,198 @@ def _video_has_colour(config: "VideoJobConfig", sample_frames: int = 3) -> bool:
     return False
 
 
+def _is_nafnet_noise_stage(stage: VideoFixStage) -> bool:
+    if not is_nafnet_model(stage.model_info, stage.model_id):
+        return False
+    if stage.fix == "noise" or stage.step_id == "noise":
+        return True
+    if stage.model_id == "nafnet_sidd_width64":
+        return True
+    filename = str(getattr(stage.model_info, "filename", "") or stage.model_path).lower()
+    return "sidd" in filename
+
+
+def _is_nafnet_noise_primary(config: VideoJobConfig) -> bool:
+    if config.model_info is None or int(getattr(config.model_info, "scale", 0)) != 1:
+        return False
+    if not is_nafnet_model(config.model_info, config.primary_model_id):
+        return False
+    if config.primary_fix == "noise" or config.primary_model_id == "nafnet_sidd_width64":
+        return True
+    filename = str(getattr(config.model_info, "filename", "") or config.model_path).lower()
+    return "sidd" in filename
+
+
+def _resolve_noise_fallback(
+    config: VideoJobConfig, *, rejected_path: str, preserve_hdr: bool
+) -> VideoFixStage | None:
+    if preserve_hdr or config.noise_fallback is None:
+        return None
+    candidate = (
+        config.noise_fallback() if callable(config.noise_fallback) else config.noise_fallback
+    )
+    if candidate is None or not candidate.model_path or candidate.model_info is None:
+        return None
+    if candidate.model_path == rejected_path:
+        return None
+    if is_nafnet_model(candidate.model_info, candidate.model_id):
+        return None
+    if int(getattr(candidate.model_info, "scale", 0)) != 1:
+        return None
+    if (
+        int(getattr(candidate.model_info, "in_channels", 3)) != 3
+        or int(getattr(candidate.model_info, "out_channels", 3)) != 3
+    ):
+        return None
+    return candidate
+
+
+def _emit_clip_notice(engine, warning_callback, note: str) -> None:
+    if warning_callback is not None:
+        warning_callback(note)
+    add_note = getattr(engine, "add_note", None)
+    if callable(add_note):
+        add_note(note)
+
+
+def _config_model_paths(config: VideoJobConfig, *, skip_primary_sr: bool) -> set[str]:
+    paths = {stage.model_path for stage in config.preprocess_stages if stage.model_path}
+    if not skip_primary_sr and config.model_path:
+        paths.add(config.model_path)
+    if config.faces is not None and config.faces.model_path:
+        paths.add(config.faces.model_path)
+    if not skip_primary_sr and config.face_model_path:
+        paths.add(config.face_model_path)
+    return paths
+
+
+def _apply_clip_fallback(
+    config: VideoJobConfig,
+    *,
+    model_info: object | None,
+    skip_primary_sr: bool,
+    fallback_event: ClipStageFallback,
+    engine: InferenceEngine,
+    preserve_hdr: bool,
+    precision_str: str,
+    warning_callback,
+) -> tuple[VideoJobConfig, object | None, bool]:
+    """Update the clip's stage plan after a NAFNet rejection so every frame uses the same path."""
+    error = fallback_event.error
+    if fallback_event.is_primary:
+        rejected_path = config.model_path
+        allow_scunet = _is_nafnet_noise_primary(config)
+        label = config.primary_fix or ("noise" if allow_scunet else "restoration")
+        model_name = config.primary_model_id or config.model_path
+        rejected_stage = None
+    else:
+        rejected_stage = fallback_event.stage
+        assert isinstance(rejected_stage, VideoFixStage)
+        rejected_path = rejected_stage.model_path
+        allow_scunet = _is_nafnet_noise_stage(rejected_stage)
+        label = rejected_stage.fix or ("noise" if allow_scunet else "restoration")
+        model_name = rejected_stage.model_id or rejected_stage.model_path
+
+    replacement = (
+        _resolve_noise_fallback(config, rejected_path=rejected_path, preserve_hdr=preserve_hdr)
+        if allow_scunet
+        else None
+    )
+
+    if replacement is not None:
+        if fallback_event.is_primary:
+            config = replace(
+                config,
+                model_path=replacement.model_path,
+                model_info=replacement.model_info,
+                primary_model_id=replacement.model_id,
+                primary_fix="noise",
+                primary_time_factor=replacement.time_factor,
+            )
+            model_info = replacement.model_info
+            skip_primary_sr = False
+        else:
+            assert fallback_event.stage_index is not None and rejected_stage is not None
+            idx = fallback_event.stage_index
+            new_stage = replace(
+                replacement,
+                fix=rejected_stage.fix or "noise",
+                step_id=rejected_stage.step_id or "noise",
+                params=dict(rejected_stage.params),
+            )
+            config = replace(
+                config,
+                preprocess_stages=(
+                    config.preprocess_stages[:idx]
+                    + (new_stage,)
+                    + config.preprocess_stages[idx + 1 :]
+                ),
+            )
+        if rejected_path and rejected_path not in _config_model_paths(
+            config, skip_primary_sr=skip_primary_sr
+        ):
+            release = getattr(engine, "release_model", None)
+            if callable(release):
+                release(rejected_path)
+        engine.load_model(
+            replacement.model_path,
+            config.device_str,
+            precision_str,
+            _SafeModelInfo(replacement.model_info, config.safe_memory),
+        )
+        note = (
+            f"The {label} fix ({model_name}) became unstable on this clip and was re-run "
+            f"from the start with {replacement.model_id or replacement.model_path}: {error}"
+        )
+        _emit_clip_notice(engine, warning_callback, note)
+        return config, model_info, skip_primary_sr
+
+    if fallback_event.is_primary:
+        config = replace(
+            config,
+            model_path="",
+            model_info=None,
+            primary_model_id="",
+            primary_fix=None,
+        )
+        model_info = None
+        skip_primary_sr = True
+    else:
+        assert fallback_event.stage_index is not None
+        idx = fallback_event.stage_index
+        config = replace(
+            config,
+            preprocess_stages=(
+                config.preprocess_stages[:idx] + config.preprocess_stages[idx + 1 :]
+            ),
+        )
+    if rejected_path and rejected_path not in _config_model_paths(
+        config, skip_primary_sr=skip_primary_sr
+    ):
+        release = getattr(engine, "release_model", None)
+        if callable(release):
+            release(rejected_path)
+    note = (
+        f"The {label} fix ({model_name}) was skipped for the whole clip "
+        f"because the model became unstable: {error}"
+    )
+    _emit_clip_notice(engine, warning_callback, note)
+    return config, model_info, skip_primary_sr
+
+
+def _find_colour_index(preprocess_stages: tuple[VideoFixStage, ...]) -> int | None:
+    colour_indices = [
+        i
+        for i, stage in enumerate(preprocess_stages)
+        if stage.step_id == "colour"
+        or stage.fix == "colour"
+        or getattr(stage.model_info, "architecture", "") == "DDColor"
+    ]
+    if len(colour_indices) > 1:
+        raise ValueError("Only one video colour stage is supported.")
+    return colour_indices[0] if colour_indices else None
+
+
 def _run_video_frames(
     config: VideoJobConfig,
     engine: InferenceEngine,
@@ -904,16 +1174,7 @@ def _run_video_frames(
         synthesizer.memory_relief = park
     # Decide about Colour before loading anything, so a skipped DDColor never
     # occupies graphics memory.
-    colour_indices = [
-        i
-        for i, stage in enumerate(config.preprocess_stages)
-        if stage.step_id == "colour"
-        or stage.fix == "colour"
-        or getattr(stage.model_info, "architecture", "") == "DDColor"
-    ]
-    if len(colour_indices) > 1:
-        raise ValueError("Only one video colour stage is supported.")
-    colour_index = colour_indices[0] if colour_indices else None
+    colour_index = _find_colour_index(config.preprocess_stages)
     if colour_index is not None and _video_has_colour(config):
         # Colour invents colours for black-and-white footage; on a colour video it
         # would replace the real colours with guesses.
@@ -925,140 +1186,154 @@ def _run_video_frames(
             ),
         )
         colour_index = None
-        if warning_callback is not None:
-            warning_callback(note)
-        add_note = getattr(engine, "add_note", None)
-        if callable(add_note):
-            add_note(note)
-
-    stage_weights = [max(0.05, float(stage.time_factor)) for stage in config.preprocess_stages]
-    if not skip_primary_sr:
-        stage_weights.append(max(0.05, float(config.primary_time_factor)))
-    total_stage_weight = sum(stage_weights) or 1.0
-    stage_offsets: list[float] = []
-    running_weight = 0.0
-    for weight in stage_weights:
-        stage_offsets.append(running_weight / total_stage_weight)
-        running_weight += weight
-    stage_spans = [weight / total_stage_weight for weight in stage_weights]
-    primary_stage_index = len(config.preprocess_stages)
-    use_face_aware = (
-        not skip_primary_sr
-        and config.face_model_path is not None
-        and config.face_model_info is not None
-    )
+        _emit_clip_notice(engine, warning_callback, note)
 
     if config.faces is not None and preserve_hdr:
         if warning_callback is not None:
             warning_callback("Faces was skipped: it does not run on HDR video that keeps its HDR.")
         config = replace(config, faces=None)
 
-    ctx = VideoChainContext(
-        config=config,
-        engine=engine,
-        cancel_event=cancel_event,
-        preserve_hdr=preserve_hdr,
-        high_depth_sdr=not preserve_hdr
-        and (
-            config.video_bit_depth == 10
-            or config.video_codec == "prores_hq"
-            or config.container == "sequence"
-        ),
-        transfer=transfer,
-        precision_str=precision_str,
-        fps=fps,
-        interpolation=interpolation,
-        before_upscale=before_upscale,
-        total_frames=total_frames,
-        remaining_time=remaining_time,
-        model_info=model_info,
-        native_scale=native_scale,
-        output_scale=output_scale,
-        skip_primary_sr=skip_primary_sr,
-        use_face_aware=use_face_aware,
-        output_width=output_width,
-        output_height=output_height,
-        job_started_at=job_started_at,
-        colour_index=colour_index,
-        has_preprocess_stages=bool(config.preprocess_stages),
-        stage_offsets=stage_offsets,
-        stage_spans=stage_spans,
-        primary_stage_index=primary_stage_index,
-        frame_started_cb=frame_started_cb,
-        frame_completed_cb=frame_completed_cb,
-        enhanced_frame_cb=enhanced_frame_cb,
-        progress_cb=progress_cb,
-        tile_callback=tile_callback,
-        tile_progress_cb=tile_progress_cb,
-        warning_callback=warning_callback,
-        source_frame_cb=source_frame_cb,
-        stage_cb=stage_cb,
-        synthesizer=synthesizer,
-        keep_partial=keep_partial,
-        now_fn=lambda: time.perf_counter(),
-        detect_faces_fn=lambda rgb, cancel_event=None: detect_faces(rgb, cancel_event=cancel_event),
-        process_face_aware_fn=process_frame_face_aware,
-        deflicker_fn=_deflicker_frames,
-        prefetch_fn=_prefetch,
-        release_after_last_fn=_release_after_last_frame,
-        should_keep_partial_fn=_should_keep_partial,
-        colour_keyframe_interval=COLOUR_KEYFRAME_INTERVAL,
-        inference_started_at=inference_started_at,
-        field_order=probe.field_order,
-        sdr_to_hdr=sdr_to_hdr,
-    )
+    def _build_context(
+        active_config: VideoJobConfig,
+        active_model_info: object | None,
+        active_skip_primary_sr: bool,
+        active_remaining_time,
+    ) -> VideoChainContext:
+        active_colour_index = _find_colour_index(active_config.preprocess_stages)
+        stage_weights = [
+            max(0.05, float(stage.time_factor)) for stage in active_config.preprocess_stages
+        ]
+        if not active_skip_primary_sr:
+            stage_weights.append(max(0.05, float(active_config.primary_time_factor)))
+        total_stage_weight = sum(stage_weights) or 1.0
+        stage_offsets: list[float] = []
+        running_weight = 0.0
+        for weight in stage_weights:
+            stage_offsets.append(running_weight / total_stage_weight)
+            running_weight += weight
+        stage_spans = [weight / total_stage_weight for weight in stage_weights]
+        primary_stage_index = len(active_config.preprocess_stages)
+        use_face_aware = (
+            not active_skip_primary_sr
+            and active_config.face_model_path is not None
+            and active_config.face_model_info is not None
+        )
+        active_ctx = VideoChainContext(
+            config=active_config,
+            engine=engine,
+            cancel_event=cancel_event,
+            preserve_hdr=preserve_hdr,
+            high_depth_sdr=not preserve_hdr
+            and (
+                active_config.video_bit_depth == 10
+                or active_config.video_codec == "prores_hq"
+                or active_config.container == "sequence"
+            ),
+            transfer=transfer,
+            precision_str=precision_str,
+            fps=fps,
+            interpolation=interpolation,
+            before_upscale=before_upscale,
+            total_frames=total_frames,
+            remaining_time=active_remaining_time,
+            model_info=active_model_info,
+            native_scale=native_scale,
+            output_scale=output_scale,
+            skip_primary_sr=active_skip_primary_sr,
+            use_face_aware=use_face_aware,
+            output_width=output_width,
+            output_height=output_height,
+            job_started_at=job_started_at,
+            colour_index=active_colour_index,
+            has_preprocess_stages=bool(active_config.preprocess_stages),
+            stage_offsets=stage_offsets,
+            stage_spans=stage_spans,
+            primary_stage_index=primary_stage_index,
+            frame_started_cb=frame_started_cb,
+            frame_completed_cb=frame_completed_cb,
+            enhanced_frame_cb=enhanced_frame_cb,
+            progress_cb=progress_cb,
+            tile_callback=tile_callback,
+            tile_progress_cb=tile_progress_cb,
+            warning_callback=warning_callback,
+            source_frame_cb=source_frame_cb,
+            stage_cb=stage_cb,
+            synthesizer=synthesizer,
+            keep_partial=keep_partial,
+            now_fn=lambda: time.perf_counter(),
+            detect_faces_fn=lambda rgb, cancel_event=None: detect_faces(
+                rgb, cancel_event=cancel_event
+            ),
+            process_face_aware_fn=process_frame_face_aware,
+            deflicker_fn=_deflicker_frames,
+            prefetch_fn=_prefetch,
+            release_after_last_fn=_release_after_last_frame,
+            should_keep_partial_fn=_should_keep_partial,
+            colour_keyframe_interval=COLOUR_KEYFRAME_INTERVAL,
+            inference_started_at=inference_started_at,
+            field_order=probe.field_order,
+            sdr_to_hdr=sdr_to_hdr,
+        )
+        active_ctx.rebuild_models_fn = lambda: rebuild_video_models(active_ctx)
+        return active_ctx
+
+    def load_video_models(active_ctx: VideoChainContext) -> None:
+        active_config = active_ctx.config
+        # Load the fix models once and reuse them for every frame.
+        for stage in active_config.preprocess_stages:
+            if stage.model_path and stage.model_info is not None:
+                engine.load_model(
+                    stage.model_path,
+                    active_config.device_str,
+                    precision_str,
+                    _SafeModelInfo(stage.model_info, active_config.safe_memory),
+                )
+        if not active_ctx.skip_primary_sr:
+            # Load the model once and reuse it for every frame.
+            engine.load_model(
+                active_config.model_path,
+                active_config.device_str,
+                precision_str,
+                # safe_memory is enforced at the engine level via model_info.
+                _SafeModelInfo(active_ctx.model_info, active_config.safe_memory),
+            )
+        # Pre-load the Faces model independently of primary SR on SDR video.
+        if active_config.faces is not None and not preserve_hdr:
+            engine.load_model(
+                active_config.faces.model_path,
+                active_config.device_str,
+                precision_str,
+                _SafeModelInfo(active_config.faces.model_info, active_config.safe_memory),
+            )
+        # If face-aware mode is enabled, also pre-load the companion face model.
+        if active_ctx.use_face_aware:
+            engine.load_model(
+                active_config.face_model_path,
+                active_config.device_str,
+                precision_str,
+                _SafeModelInfo(active_config.face_model_info, active_config.safe_memory),
+            )
+
+    def rebuild_video_models(active_ctx: VideoChainContext) -> None:
+        release = getattr(engine, "release_model", None)
+        if callable(release):
+            try:
+                release(memory_pressure=True)
+            except TypeError:
+                release()
+        sleep_recovery.reset_gpu_after_sleep(active_ctx.config.device_str)
+        load_video_models(active_ctx)
+
+    ctx = _build_context(config, model_info, skip_primary_sr, remaining_time)
     # Build and validate the stage chain before loading any models.
     stages = build_video_stages(ctx)
+    load_video_models(ctx)
 
-    # Load the fix models once and reuse them for every frame.
-    for stage in config.preprocess_stages:
-        if stage.model_path and stage.model_info is not None:
-            engine.load_model(
-                stage.model_path,
-                config.device_str,
-                precision_str,
-                _SafeModelInfo(stage.model_info, config.safe_memory),
-            )
-    if not skip_primary_sr:
-        # Load the model once and reuse it for every frame.
-        engine.load_model(
-            config.model_path,
-            config.device_str,
-            precision_str,
-            # safe_memory is enforced at the engine level via model_info.
-            _SafeModelInfo(model_info, config.safe_memory),
-        )
-        # If face-aware mode is enabled, also pre-load the face model.
-        if config.faces is not None and not preserve_hdr:
-            engine.load_model(
-                config.faces.model_path,
-                config.device_str,
-                precision_str,
-                _SafeModelInfo(config.faces.model_info, config.safe_memory),
-            )
-        if use_face_aware:
-            engine.load_model(
-                config.face_model_path,
-                config.device_str,
-                precision_str,
-                _SafeModelInfo(config.face_model_info, config.safe_memory),
-            )
-
-    output_frames = run_video_chain(
-        decode_timed_frames(
-            config.video_path,
-            start_frame=config.start_frame,
-            end_frame=config.end_frame,
-            cancel_event=cancel_event,
-            hdr_mode=config.hdr_mode,
-            deinterlace=deinterlace,
-            high_depth=ctx.high_depth_sdr,
-        ),
-        ctx,
-        stages=stages,
+    encode_fps = (
+        interpolation.output_fps(fps)
+        if interpolation is not None and not config.slow_motion
+        else fps
     )
-    if interpolation is not None and not config.slow_motion:
-        fps = interpolation.output_fps(fps)
     # Like a rate override, slow motion changes the length, so sound and subtitles that
     # would no longer line up are left out.
     keep_streams = rate_unchanged and not config.slow_motion
@@ -1076,70 +1351,169 @@ def _run_video_frames(
         warning_callback(
             "FPS override changes playback speed; source audio and subtitles are omitted."
         )
-    try:
-        output_path = encode_video(
-            output_frames,
-            config.output_video_path,
-            fps=fps,
-            container_format=config.container,
-            video_codec=config.video_codec,
-            video_bit_depth=config.video_bit_depth,
-            av1_film_grain=_av1_film_grain_level(config),
-            automatic_codec=config.automatic_codec,
-            note_callback=getattr(engine, "add_note", None),
-            crf=config.crf,
-            width=output_width,
-            height=output_height,
-            audio_source=effective_audio_source if keep_streams else None,
-            subtitle_source=raw_audio_source if keep_streams and reencode_audio else None,
-            reencode_audio=reencode_audio,
-            preserve_timing=rate_unchanged,
-            cancel_event=cancel_event,
-            warning_callback=warning_callback,
-            sdr_bt709=bool(probe.hdr_format and config.hdr_mode == "tone_map"),
-            sdr_color=probe.color if not preserve_hdr and sdr_to_hdr is None else None,
-            hdr_format=sdr_to_hdr.hdr_format
-            if sdr_to_hdr is not None
-            else probe.hdr_format
-            if preserve_hdr
-            else "",
-            hdr_metadata=(
-                sdr_to_hdr.metadata()
-                if sdr_to_hdr is not None
-                else probe.hdr_metadata
-                if preserve_hdr and probe.hdr_format == "PQ"
-                else None
-            ),
-            temporary_directory=config.temporary_directory,
-            external_ffmpeg=config.external_ffmpeg,
-            stage_callback=stage_cb,
-            # A whole clip can stream into the system's hardware encoder; trims keep
-            # the lossless master, which carries their trimmed audio.
-            stream_to_system=config.start_frame is None and config.end_frame is None,
-            keep_partial=config.keep_partial if keep_partial is None else keep_partial,
+    effective_keep_partial = config.keep_partial if keep_partial is None else keep_partial
+    encode_keep_partial = (
+        effective_keep_partial
+        if sleep_recovery.is_cpu_device(config.device_str)
+        else (
+            lambda: (
+                ctx.sleep_failure_cause is not None or _should_keep_partial(effective_keep_partial)
+            )
         )
-    finally:
-        # Ends the decoder now, also on a failure: a streamed source's helper stops
-        # with it instead of waiting for the garbage collector.
-        output_frames.close()
+    )
+    from .external_ffmpeg import _HARDWARE_FALLBACK_NOTE, StreamingEncoderError
+    from .media_bridge import as_bridge
+
+    max_restarts = len(config.preprocess_stages) + 2
+    restarts = 0
+    while True:
+        output_frames = run_video_chain(
+            decode_timed_frames(
+                config.video_path,
+                start_frame=config.start_frame,
+                end_frame=config.end_frame,
+                cancel_event=cancel_event,
+                hdr_mode=config.hdr_mode,
+                deinterlace=deinterlace,
+                high_depth=ctx.high_depth_sdr,
+                note_callback=getattr(engine, "add_note", None),
+            ),
+            ctx,
+            stages=stages,
+        )
+        try:
+            try:
+                output_path = encode_video(
+                    output_frames,
+                    config.output_video_path,
+                    fps=encode_fps,
+                    container_format=config.container,
+                    video_codec=config.video_codec,
+                    video_bit_depth=config.video_bit_depth,
+                    av1_film_grain=_av1_film_grain_level(config),
+                    automatic_codec=config.automatic_codec,
+                    note_callback=getattr(engine, "add_note", None),
+                    crf=config.crf,
+                    width=output_width,
+                    height=output_height,
+                    audio_source=effective_audio_source if keep_streams else None,
+                    subtitle_source=raw_audio_source if keep_streams and reencode_audio else None,
+                    reencode_audio=reencode_audio,
+                    preserve_timing=rate_unchanged,
+                    cancel_event=cancel_event,
+                    warning_callback=warning_callback,
+                    sdr_bt709=bool(probe.hdr_format and config.hdr_mode == "tone_map"),
+                    sdr_color=probe.color if not preserve_hdr and sdr_to_hdr is None else None,
+                    hdr_format=sdr_to_hdr.hdr_format
+                    if sdr_to_hdr is not None
+                    else probe.hdr_format
+                    if preserve_hdr
+                    else "",
+                    hdr_metadata=(
+                        sdr_to_hdr.metadata()
+                        if sdr_to_hdr is not None
+                        else probe.hdr_metadata
+                        if preserve_hdr and probe.hdr_format == "PQ"
+                        else None
+                    ),
+                    temporary_directory=config.temporary_directory,
+                    external_ffmpeg=config.external_ffmpeg,
+                    stage_callback=stage_cb,
+                    stream_to_system=True,
+                    whole_clip=config.start_frame is None and config.end_frame is None,
+                    keep_partial=encode_keep_partial,
+                    compute_device=config.device_str,
+                )
+                break
+            except InterruptedError:
+                if ctx.sleep_failure_cause is not None:
+                    raise sleep_recovery.SleepRecoveryError(
+                        sleep_recovery.sleep_failure_message(
+                            saved_path=None,
+                            platform_name=ctx.sleep_platform_name,
+                        )
+                    ) from ctx.sleep_failure_cause
+                raise
+            finally:
+                # Ends the decoder now, also on a failure or fallback restart: a streamed
+                # source's helper stops with it instead of waiting for the garbage collector.
+                output_frames.close()
+        except VideoStageError as error:
+            failure = error.__cause__
+            if (
+                not isinstance(failure, StreamingEncoderError)
+                or not failure.retryable
+                or cancel_event.is_set()
+            ):
+                raise
+            # Exclude the failed encoder for this job; the next clip may have a size
+            # the same hardware supports. Restart inference without a replay file.
+            bridge = as_bridge(config.external_ffmpeg)
+            assert bridge is not None and bridge.user is not None
+            config = replace(
+                config,
+                external_ffmpeg=replace(
+                    bridge,
+                    user=replace(bridge.user, encoders=bridge.user.encoders - {failure.encoder}),
+                ),
+            )
+            _emit_clip_notice(engine, warning_callback, _HARDWARE_FALLBACK_NOTE)
+            fresh_remaining = RemainingTime(total_frames) if total_frames > 0 else None
+            ctx = _build_context(config, model_info, skip_primary_sr, fresh_remaining)
+            stages = build_video_stages(ctx)
+            load_video_models(ctx)
+            if stage_cb is not None:
+                stage_cb("reading_frames")
+        except ClipStageFallback as fallback_event:
+            if restarts >= max_restarts:
+                raise VideoStageError("encode", str(fallback_event.error)) from fallback_event.error
+            restarts += 1
+            config, model_info, skip_primary_sr = _apply_clip_fallback(
+                config,
+                model_info=model_info,
+                skip_primary_sr=skip_primary_sr,
+                fallback_event=fallback_event,
+                engine=engine,
+                preserve_hdr=preserve_hdr,
+                precision_str=precision_str,
+                warning_callback=warning_callback,
+            )
+            fresh_remaining = RemainingTime(total_frames) if total_frames > 0 else None
+            ctx = _build_context(config, model_info, skip_primary_sr, fresh_remaining)
+            stages = build_video_stages(ctx)
+
+    if ctx.sleep_failure_cause is not None:
+        partial_saved = bool(output_path) and Path(str(output_path)).is_file()
+        raise sleep_recovery.SleepRecoveryError(
+            sleep_recovery.sleep_failure_message(
+                saved_path=str(output_path) if partial_saved else None,
+                platform_name=ctx.sleep_platform_name,
+            ),
+            partial_output_path=str(output_path) if partial_saved else None,
+        ) from ctx.sleep_failure_cause
 
     completed_at = time.perf_counter()
-    partial = output_path != config.output_video_path
+    partial = is_partial_output(output_path, config.output_video_path)
     if config.container == "sequence":
         actual_seconds = probe_video(
-            output_path, image_sequence=True, sequence_fps=fps
+            output_path, image_sequence=True, sequence_fps=encode_fps
         ).duration_seconds
     else:
         actual_seconds = written_seconds(output_path)
     missing_frames = total_frames - ctx.frames_processed
+    # An estimated count (duration x average rate) overstates a variable-rate source, so
+    # there only a picture that ends early in time says the file was cut off.
+    estimated = bool(getattr(probe, "frame_count_estimated", False)) and expected_seconds > 0
+    missing_seconds = expected_seconds - actual_seconds if expected_seconds > 0 else 0.0
     if (
         not partial
         and total_frames > 0
         and 0 < ctx.frames_processed < total_frames
         and missing_frames >= 5
         and (
-            missing_frames / total_frames >= 0.05
-            or (expected_seconds > 0 and expected_seconds - actual_seconds >= 2.0)
+            missing_seconds >= max(1.0, 0.05 * expected_seconds)
+            if estimated
+            else missing_frames / total_frames >= 0.05 or missing_seconds >= 2.0
         )
     ):
         note = _truncated_source_note(
@@ -1175,7 +1549,8 @@ def _truncated_source_note(
     if actual_seconds > 0 and expected_seconds > 0:
         return (
             f"Source video ended early after {_format_note_seconds(actual_seconds)} of "
-            f"{_format_note_seconds(expected_seconds)}; the file may be damaged."
+            f"{_format_note_seconds(expected_seconds)} ({actual_frames} of {expected_frames} "
+            "frames); the file may be damaged."
         )
     return (
         f"Source video ended early after {actual_frames} of {expected_frames} frames; "
@@ -1267,8 +1642,6 @@ def process_frame_face_aware(
     process_frame path so the GUI's progress bar and progressive
     preview work during face-aware restoration.
     """
-    import gc
-
     if int(face_model_info.scale) != int(general_model_info.scale):
         raise ValueError("Face and primary checkpoints must have the same native scale.")
     if int(face_model_info.out_channels) != int(general_model_info.out_channels):
@@ -1283,6 +1656,7 @@ def process_frame_face_aware(
     float_options = (
         {"float_output": True} if float_output else ({"bit_depth": 16} if bit_depth == 16 else {})
     )
+    float_options["tile_size"] = tile_size
 
     # Load both models once. Subsequent switching via switch_model is
     # instant — no torch reload, no VRAM spike.
@@ -1438,17 +1812,8 @@ def process_frame_face_aware(
         if progress_callback is not None:
             progress_callback(i + 1, total_tiles, tile_size)
 
-        if safe_memory:
-            import torch as _torch
-
-            if device is not None:
-                if device.type == "mps":
-                    _torch.mps.empty_cache()
-                elif device.type == "cuda":
-                    _torch.cuda.empty_cache()
-                elif device.type == "xpu":
-                    _torch.xpu.empty_cache()
-            gc.collect()
+        if device is not None:
+            engine.after_tile(device, safe_memory)
 
     return out_array
 

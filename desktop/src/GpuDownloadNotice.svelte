@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { backendDetail } from './lib/backendText';
+  import { t } from './lib/i18n';
+
   export let message: string;
   export let onOpenDownloadPage: () => void;
   export let onDismiss: () => void;
@@ -12,13 +15,13 @@
     </svg>
   </div>
   <div class="text">
-    <span>{message}</span>
+    <span>{backendDetail(message, $t)}</span>
   </div>
   <div class="buttons">
-    <button class="notice-button primary" type="button" on:click={onOpenDownloadPage}
-      >Open download page</button
-    >
-    <button class="notice-button" type="button" on:click={onDismiss}>Not now</button>
+    <button class="button primary compact" type="button" on:click={onOpenDownloadPage}>
+      {$t('common.openDownloadPage')}
+    </button>
+    <button class="button compact" type="button" on:click={onDismiss}>{$t('common.notNow')}</button>
   </div>
 </div>
 
@@ -27,15 +30,13 @@
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
-    gap: 12px;
+    gap: var(--space-5);
     padding: 10px 14px;
     border-bottom: 1px solid var(--border);
     background: var(--panel);
   }
-  @media (min-width: 1280px) {
-    :global(.app-shell.mac) .gpu-download-notice {
-      padding-left: 84px;
-    }
+  :global([data-layout='wide'] .app-shell.mac) .gpu-download-notice {
+    padding-left: 84px;
   }
   .glyph {
     display: grid;
@@ -61,26 +62,26 @@
   }
   .text span {
     color: var(--text);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .buttons {
     display: flex;
-    gap: 6px;
+    gap: var(--space-3);
     flex-wrap: wrap;
   }
-  .notice-button {
-    padding: 6px 11px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--raised);
-    color: var(--text);
-    font-size: calc(12px * var(--ui-scale));
+  .buttons :global(.button) {
+    min-height: 0;
+    padding: var(--space-3) 11px;
+    font-weight: 400;
   }
-  .notice-button.primary {
+  .buttons :global(.button.primary) {
     border-color: var(--accent);
+    box-shadow: none;
+    font-weight: 600;
+  }
+  .buttons :global(.button.primary:disabled) {
     background: var(--accent);
     color: var(--on-accent);
-    font-weight: 600;
   }
   @media (max-width: 899px) {
     .gpu-download-notice {

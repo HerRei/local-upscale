@@ -1,0 +1,173 @@
+{
+  "version": "2026-12-15.1",
+  "rules": [
+    {
+      "id": "scale_guard",
+      "trigger": { "upscale_reason": "already_upscaled_small", "long_side_below": 720 },
+      "action": { "scale": 4 },
+      "live": true,
+      "evidence": {
+        "n": 26, "kinds": 12, "medians": {},
+        "source": "ap/SPEC.md §3e; ap/results/rc2_plans.jsonl"
+      }
+    },
+    {
+      "id": "blur_needs_no_noise",
+      "trigger": {
+        "blur_levels": ["clear", "strong"],
+        "noise_level": "none",
+        "deblur_kind": "motion",
+        "deblur_levels": ["strong"]
+      },
+      "action": {
+        "strength": 0.7,
+        "soft_step": "sharpen",
+        "soft_strength": 1.0
+      },
+      "live": true,
+      "evidence": {
+        "n": 244, "kinds": 7,
+        "medians": {
+          "soft_sharpen_1_0_delta_lpips": -0.066,
+          "defocus_r3_sharpen_1_0_delta_lpips": -0.060,
+          "shake_9_sharpen_1_0_lpips": 0.227,
+          "motion_9_gopro_lpips": 0.221,
+          "motion_9_reds_lpips": 0.320
+        },
+        "precision": 0.74,
+        "source": "guide/restore/FINDINGS.md (Blur); ap/results/check_fire_precision.md"
+      }
+    },
+    {
+      "id": "noise_strength",
+      "trigger": { "finding": "noise" },
+      "action": { "strength": 0.7 },
+      "live": true,
+      "evidence": {
+        "n": 212, "kinds": 6,
+        "medians": {
+          "cam_low_lpips_0_7": 0.074,
+          "cam_low_lpips_1_0": 0.164,
+          "cam_mid_lpips_0_7": 0.125,
+          "cam_mid_lpips_1_0": 0.186,
+          "gauss_s10_lpips_0_7": 0.072,
+          "gauss_s10_lpips_1_0": 0.145
+        },
+        "source": "guide/restore/FINDINGS.md (Noise, Photo Check v2); results/check_photo_0..3.jsonl (212/212 pure noise inputs read level=strong, severity=1.000)"
+      }
+    },
+    {
+      "id": "jpeg_strength",
+      "trigger": { "finding": "jpeg" },
+      "action": { "strength": 0.7 },
+      "live": true,
+      "evidence": {
+        "n": 156, "kinds": 4,
+        "medians": {
+          "q10_strong_rate": 0.88,
+          "q30_strong_rate": 0.68,
+          "double_strong_rate": 0.59,
+          "q50_strong_rate": 0.35
+        },
+        "source": "guide/restore/FINDINGS.md (JPEG artefacts); results/check_photo_0..3.jsonl"
+      }
+    },
+    {
+      "id": "colour_bw_only",
+      "trigger": { "finding": "monochrome", "allowed_tones": ["bw"] },
+      "action": { "suggest": true },
+      "live": true,
+      "evidence": {
+        "n": 28, "kinds": 1,
+        "medians": {
+          "faded_input_lpips": 0.117,
+          "faded_ddcolor_lpips": 0.208,
+          "bw_input_lpips": 0.230,
+          "bw_ddcolor_lpips": 0.187
+        },
+        "source": "guide/restore/FINDINGS.md (Colour)"
+      }
+    },
+    {
+      "id": "lowlight_strength",
+      "trigger": { "finding": "lowlight" },
+      "action": { "strength": 0.5 },
+      "live": true,
+      "evidence": {
+        "n": 31, "kinds": 4,
+        "medians": {
+          "real_night_01_luma": 26.0,
+          "real_night_01_dark_share": 0.751
+        },
+        "source": "guide/restore/FINDINGS.md (Low light); results/check_photo_real_0.jsonl"
+      }
+    },
+    {
+      "id": "text_upscaler_policy",
+      "trigger": { "finding": "text", "exclude_details": ["faithful"] },
+      "action": { "strength": 0.5 },
+      "live": true,
+      "evidence": {
+        "n": 15, "kinds": 5,
+        "medians": {
+          "hat_l_delta_lpips_1_0": 0.049,
+          "realesrgan_delta_lpips_0_5": 0.014,
+          "kandinsky_c8_delta_lpips_0_5": 0.004
+        },
+        "source": "guide/restore/FINDINGS.md (Text)"
+      }
+    },
+    {
+      "id": "no_dehalo_from_halos",
+      "trigger": { "finding": "halos" },
+      "action": { "suggest": false },
+      "live": true,
+      "evidence": {
+        "n": 4, "kinds": 2,
+        "medians": { "clean_delta_dists": 0.0191, "halo_delta_dists": -0.0229 },
+        "source": "ap/results/dehalo_cpu.md; ap/results/check_fire_precision.md"
+      }
+    },
+    {
+      "id": "stabilise_levels",
+      "trigger": { "finding": "shake", "exclude_content": ["screen_recording"] },
+      "action": { "light_from": 0.0055, "medium_from": 0.012, "strong_from": 0.025 },
+      "live": true,
+      "evidence": {
+        "n": 20, "kinds": 5, "medians": { "medium_crop_percent": 19.0, "strong_crop_percent": 29.4 },
+        "source": "ap/results/stabilise_rule.md; guide/restore-av/FINDINGS.md"
+      }
+    },
+    {
+      "id": "temporal_denoise_on_noise",
+      "trigger": { "noise_level": "strong", "blockiness_level_to_exclude": "strong" },
+      "action": { "strength": 100 },
+      "live": true,
+      "evidence": {
+        "n": 155, "kinds": 7, "medians": { "gain_db_at_sigma_10": 5.5 },
+        "source": "ap/results/check_video_summary.md; guide/restore-av/FINDINGS.md"
+      }
+    },
+    {
+      "id": "lowlight_not_ui",
+      "trigger": { "content": ["ui", "text"] },
+      "action": { "suggest": false },
+      "live": false,
+      "evidence": {
+        "n": 1, "kinds": 1, "medians": { "delta_psnr_db": -3.0 },
+        "source": "ap/SPEC.md §2 and §3g"
+      }
+    },
+    {
+      "id": "upscaler_damaged_swinir",
+      "trigger": { "fix_fired": true },
+      "action": { "model_id": "swinir_m_real_x4_gan" },
+      "live": false,
+      "evidence": {
+        "n": 25, "kinds": 12,
+        "medians": { "delta_dists": -0.0078, "delta_lpips": 0.0, "delta_psnr_db": 0.0 },
+        "source": "ap/results/rules_e2e.md"
+      }
+    }
+  ]
+}

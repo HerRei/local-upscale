@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 import threading
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Protocol
@@ -48,6 +48,18 @@ DUPLICATE_LEVELS = 2.5
 MAX_DUPLICATE_RUN = 2
 _FINE_EDGE = 160
 _COARSE = 32
+
+
+def _build_ssim_matrix() -> np.ndarray:
+    taps = np.exp(-((np.arange(11) - 5) ** 2) / (2 * 1.5**2))
+    taps /= taps.sum()
+    mat = np.zeros((_COARSE - 10, _COARSE), dtype=np.float64)
+    for idx in range(_COARSE - 10):
+        mat[idx, idx : idx + 11] = taps
+    return mat
+
+
+_SSIM_TOEPLITZ = _build_ssim_matrix()
 
 
 class FrameSynthesizer(Protocol):
@@ -120,15 +132,19 @@ def frame_signature(rgb: np.ndarray) -> FrameSignature:
     height, width = rgb.shape[:2]
     # Very large frames are thinned before averaging; 4K stays above 600 px.
     stride = max(1, max(height, width) // 640)
-    sample = np.asarray(rgb[::stride, ::stride, :3], dtype=np.float32)
-    luma = torch.from_numpy(sample @ np.array([0.299, 0.587, 0.114], dtype=np.float32))
-    scale = min(1.0, _FINE_EDGE / max(luma.shape))
-    fine_size = (max(1, round(luma.shape[0] * scale)), max(1, round(luma.shape[1] * scale)))
-    planes = luma[None, None]
-    fine = F.adaptive_avg_pool2d(torch.from_numpy(sample).permute(2, 0, 1)[None], fine_size)[
-        0
-    ].numpy()
-    coarse = F.adaptive_avg_pool2d(planes, (_COARSE, _COARSE))[0, 0].numpy()
+    view = rgb[::stride, ::stride, :3]
+    if not view.flags.writeable:
+        view = np.array(view, copy=True)
+    planes = torch.from_numpy(view).permute(2, 0, 1).unsqueeze(0).float()
+    sh, sw = planes.shape[2], planes.shape[3]
+    scale = min(1.0, _FINE_EDGE / max(sh, sw))
+    fine_size = (max(1, round(sh * scale)), max(1, round(sw * scale)))
+    fine = F.adaptive_avg_pool2d(planes, fine_size)[0].numpy()
+    # Linear luma commutes with adaptive_avg_pool2d: pool RGB first (225x fewer luma dots).
+    coarse_rgb = F.adaptive_avg_pool2d(planes, (_COARSE, _COARSE))[0].numpy()
+    coarse = (0.299 * coarse_rgb[0] + 0.587 * coarse_rgb[1] + 0.114 * coarse_rgb[2]).astype(
+        np.float32
+    )
     return FrameSignature(fine, coarse)
 
 
@@ -144,19 +160,28 @@ def is_scene_cut(previous: FrameSignature, current: FrameSignature) -> bool:
 
 def _ssim(first: np.ndarray, second: np.ndarray) -> float:
     """Mean SSIM with an 11-tap Gaussian (sigma 1.5) over the valid region, 8-bit range."""
-    taps = np.exp(-((np.arange(11) - 5) ** 2) / (2 * 1.5**2))
-    taps /= taps.sum()
-
-    def blur(values: np.ndarray) -> np.ndarray:
-        rows = np.apply_along_axis(np.convolve, 0, values, taps, mode="valid")
-        return np.apply_along_axis(np.convolve, 1, rows, taps, mode="valid")
-
     a, b = first.astype(np.float64), second.astype(np.float64)
     c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
-    mean_a, mean_b = blur(a), blur(b)
-    var_a = blur(a * a) - mean_a**2
-    var_b = blur(b * b) - mean_b**2
-    covariance = blur(a * b) - mean_a * mean_b
+    if a.shape == (_COARSE, _COARSE) and b.shape == (_COARSE, _COARSE):
+        # Single batched Toeplitz matmul instead of 5x per-row/col Python np.convolve loops.
+        stack = np.stack((a, b, a * a, b * b, a * b))
+        blurred = (_SSIM_TOEPLITZ @ stack) @ _SSIM_TOEPLITZ.T
+        mean_a, mean_b, sq_a, sq_b, prod = blurred
+        var_a = sq_a - mean_a**2
+        var_b = sq_b - mean_b**2
+        covariance = prod - mean_a * mean_b
+    else:
+        taps = np.exp(-((np.arange(11) - 5) ** 2) / (2 * 1.5**2))
+        taps /= taps.sum()
+
+        def blur(values: np.ndarray) -> np.ndarray:
+            rows = np.apply_along_axis(np.convolve, 0, values, taps, mode="valid")
+            return np.apply_along_axis(np.convolve, 1, rows, taps, mode="valid")
+
+        mean_a, mean_b = blur(a), blur(b)
+        var_a = blur(a * a) - mean_a**2
+        var_b = blur(b * b) - mean_b**2
+        covariance = blur(a * b) - mean_a * mean_b
     score = ((2 * mean_a * mean_b + c1) * (2 * covariance + c2)) / (
         (mean_a**2 + mean_b**2 + c1) * (var_a + var_b + c2)
     )
@@ -230,8 +255,8 @@ class _Schedule:
                 else:
                     slots.append((stamp, None))
         # Bound retained model outputs even when a VFR interval spans many seconds.
-        for offset in range(0, len(slots), 16):
-            batch = slots[offset : offset + 16]
+        for offset in range(0, len(slots), 4):
+            batch = slots[offset : offset + 4]
             steps = [
                 float((stamp - anchor.timestamp) / span) for stamp, rgb in batch if rgb is None
             ]
@@ -246,7 +271,7 @@ class _Schedule:
                     )
                 made = iter(frames)
             pixels = [rgb if rgb is not None else next(made) for _stamp, rgb in batch]
-            batch_end = slots[offset + 16][0] if offset + 16 < len(slots) else following.timestamp
+            batch_end = slots[offset + 4][0] if offset + 4 < len(slots) else following.timestamp
             yield from self.emit([stamp for stamp, _rgb in batch], pixels, batch_end, False)
 
 
@@ -257,11 +282,14 @@ def _interpolate_frames(
     cancel_event: threading.Event | None,
     *,
     max_duplicate_run: int = MAX_DUPLICATE_RUN,
+    keeping: Callable[[], bool] = lambda: False,
 ) -> Iterator[TimedVideoFrame]:
     """Stream ``frames`` at the target rate, reading at most a few frames ahead.
 
     Memory stays bounded by ``max_duplicate_run`` + 2 frames. Every source frame
     keeps its pixels at its own timestamp unless it repeats the previous picture.
+    ``keeping``: a stop that keeps the finished part; the frames read so far are still
+    written, then the stop is raised.
     """
     iterator = iter(frames)
     first = next(iterator, None)
@@ -271,8 +299,20 @@ def _interpolate_frames(
     run = [first]
     anchor = frame_signature(first.rgb)
     holding = False
-    for frame in iterator:
-        _check(cancel_event)
+    stopped = False
+    while True:
+        try:
+            frame = next(iterator)
+        except StopIteration:
+            break
+        except InterruptedError:
+            if not keeping():
+                raise
+            stopped = True
+            break
+        keep = keeping()
+        if not keep:
+            _check(cancel_event)
         signature = frame_signature(frame.rgb)
         if is_duplicate(anchor, signature):
             run.append(frame)
@@ -284,11 +324,14 @@ def _interpolate_frames(
                 holding = True
             continue
         bridge = None if is_scene_cut(anchor, signature) else synthesizer
-        yield from schedule.bridge(run, frame, bridge, cancel_event)
+        # On a keeping stop the frames that arrived are finished, not cut short.
+        yield from schedule.bridge(run, frame, bridge, None if keep else cancel_event)
         run, anchor, holding = [frame], signature, False
     while run:
         held = run.pop(0)
         yield from schedule.hold(held, run[0].timestamp if run else None)
+    if stopped:
+        raise InterruptedError("video job cancelled")
 
 
 def interpolate_frames(
@@ -298,9 +341,14 @@ def interpolate_frames(
     cancel_event: threading.Event | None,
     *,
     max_duplicate_run: int = MAX_DUPLICATE_RUN,
+    keep: Callable[[], bool] | None = None,
 ) -> Iterator[TimedVideoFrame]:
+    """``keep``: whether a stop keeps the finished part (as for de-flicker)."""
     # Delay one output until the true source end is known, including short VFR tails.
     source_end = None
+
+    def keeping() -> bool:
+        return keep is not None and cancel_event is not None and cancel_event.is_set() and keep()
 
     def track_source():
         nonlocal source_end
@@ -309,15 +357,28 @@ def interpolate_frames(
             yield frame
 
     previous = None
-    for frame in _interpolate_frames(
-        track_source(), target, synthesizer, cancel_event, max_duplicate_run=max_duplicate_run
-    ):
-        if previous is not None:
-            yield previous
-        previous = frame
+    stopped: InterruptedError | None = None
+    try:
+        for frame in _interpolate_frames(
+            track_source(),
+            target,
+            synthesizer,
+            cancel_event,
+            max_duplicate_run=max_duplicate_run,
+            keeping=keeping,
+        ):
+            if previous is not None:
+                yield previous
+            previous = frame
+    except InterruptedError as error:
+        if not keeping():
+            raise
+        stopped = error
     if previous is not None:
         assert source_end is not None
         yield replace(previous, duration=source_end - previous.timestamp)
+    if stopped is not None:
+        raise stopped
 
 
 __all__ = [

@@ -1,9 +1,16 @@
 import type { DownloadFailure } from './downloadProgress';
 import type { MediaFacts } from './fixRows';
-import { formatDuration } from './format';
+import { formatClipLength } from './format';
+import { translate, type Translator } from './i18n';
 import type { AreaFacts, PaintBounds } from './maskPaint';
 import type { PlanState } from './jobPlanClient';
-import { containerLabel, imageQualityName, isRawName } from './outputFormats';
+import {
+  containerLabel,
+  imageQualityName,
+  isFitsName,
+  isRawName,
+  photoDepthRow,
+} from './outputFormats';
 import type { ChangedPick } from './picks';
 import {
   ALPHA_FORMAT_NOTE,
@@ -25,10 +32,13 @@ import type {
   EditModel,
   EditReference,
   EditSpeed,
+  Estimate,
+  ImproveEstimateScope,
   FixKind,
   FixStageSelection,
   MediaItem,
   ModelDownloadStatus,
+  PhotoPlanEntry,
   Quality,
   Recipe,
   SettingsSection,
@@ -46,6 +56,7 @@ const PHOTO_FORMAT_NAMES: Record<UiSettings['output_format'], string> = {
   webp: 'WebP',
   heic: 'HEIC',
   dng: 'DNG',
+  fits: 'FITS',
 };
 
 const VIDEO_CODEC_NAMES: Record<VideoCodec, string> = {
@@ -61,9 +72,18 @@ const VIDEO_CODEC_NAMES: Record<VideoCodec, string> = {
   tiff16: 'TIFF 16-bit',
 };
 
-function outputFolderName(directory: string): string {
+/** The containing folder of an input, including Unix and Windows roots. */
+export function inputFolder(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, '');
+  const index = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  if (index < 0) return '';
+  if (index === 0 || (index === 2 && trimmed[1] === ':')) return trimmed.slice(0, index + 1);
+  return trimmed.slice(0, index);
+}
+
+function outputFolderName(directory: string, tr: Translator): string {
   const trimmed = directory.trim().replace(/[\\/]+$/, '');
-  if (!trimmed) return directory.trim() ? '/' : 'choose a folder';
+  if (!trimmed) return directory.trim() ? '/' : tr('enhance.outputSummary.chooseFolder');
   const parts = trimmed.split(/[\\/]/);
   return parts[parts.length - 1] || trimmed;
 }
@@ -76,6 +96,9 @@ const PHOTO_EXTENSION_NAMES: Record<string, string> = {
   tiff: 'TIFF',
   webp: 'WebP',
   heic: 'HEIC',
+  fits: 'FITS',
+  fit: 'FITS',
+  fts: 'FITS',
 };
 
 function photoTypeFromName(name: string): string {
@@ -85,19 +108,48 @@ function photoTypeFromName(name: string): string {
   return PHOTO_EXTENSION_NAMES[ext] ?? ext.toUpperCase();
 }
 
-/** One-line facts for the Your photo / Your video section head. */
-export function mediaFacts(media: MediaItem | undefined): string {
+/** One-line facts for the Enhance pane header (dimensions live in the viewer header). */
+export function mediaFacts(media: MediaItem | undefined, tr: Translator = translate): string {
   if (!media || media.probe_status !== 'ready' || media.width <= 0 || media.height <= 0) {
     return '';
   }
-  const size = `${media.width} × ${media.height}`;
   if (media.kind === 'video') {
     const fps = media.fps > 0 ? `${Number(media.fps.toFixed(3))} fps` : '';
-    const duration = media.duration_seconds > 0 ? formatDuration(media.duration_seconds) : '';
+    const duration = media.duration_seconds > 0 ? formatClipLength(media.duration_seconds) : '';
     const hdr = media.hdr_format || '';
-    return [size, fps, duration, hdr].filter(Boolean).join(' · ');
+    return [fps, duration, hdr].filter(Boolean).join(' · ');
   }
-  return [size, photoTypeFromName(media.name)].filter(Boolean).join(' · ');
+  const bits = media.bits ? tr('output.bitDepth.bits', { bits: media.bits }) : '';
+  if (media.source_format === 'fits' || isFitsName(media.name)) {
+    const mono = media.fits?.mono ? 'mono' : '';
+    return ['FITS', bits, mono].filter(Boolean).join(' · ');
+  }
+  return [photoTypeFromName(media.name), bits].filter(Boolean).join(' · ');
+}
+
+function outputFolder(
+  settings: UiSettings,
+  options: {
+    includeFolder?: boolean;
+    besideFolder?: string | null;
+    runBusy?: boolean;
+    activeAskFolder?: string;
+  } = {},
+  tr: Translator = translate,
+): string {
+  if (options.includeFolder === false) return '';
+  const mode = settings.output_location ?? 'folder';
+  const destination =
+    mode === 'beside'
+      ? (options.besideFolder ?? '')
+      : mode === 'ask' && options.runBusy
+        ? options.activeAskFolder || settings.output_directory
+        : settings.output_directory;
+  return mode === 'ask' && !options.runBusy
+    ? tr('enhance.outputSummary.asksAtStart')
+    : mode === 'beside' && !destination
+      ? tr('enhance.outputSummary.nextToEachOriginal')
+      : outputFolderName(destination, tr);
 }
 
 /** One-line summary for the Output row in the Enhance panel foot. */
@@ -111,19 +163,30 @@ export function outputSummary(
     includeFolder?: boolean;
     /** The step registry; tests add steps that exist only in them. */
     steps?: readonly StepDefinition[];
-    /** The open photo's name: DNG is saved as a 16-bit TIFF for a photo that is not a RAW. */
+    /** The open photo's name: DNG/FITS is saved as a 16-bit TIFF for a photo that is not RAW/FITS. */
     photoName?: string;
+    /** The open photo's probed source_format (e.g. `fits`). */
+    sourceFormat?: string;
+    /** The open photo's source bit depth (8, 16, or 32) for resolving Automatic photo depth. */
+    photoBits?: number;
+    besideFolder?: string | null;
+    runBusy?: boolean;
+    activeAskFolder?: string;
     /** The video is written in 10-bit SDR (the Bit depth row is on and pressed). */
     highDepth?: boolean;
     /** SDR to HDR is chosen: the line names the HDR format after the codec. */
     sdrToHdr?: 'pq' | 'hlg' | null;
   } = {},
+  tr: Translator = translate,
 ): string {
-  const folder = options.includeFolder === false ? '' : outputFolderName(settings.output_directory);
+  const folder = outputFolder(settings, options, tr);
   if (settings.task === 'video') {
-    const container = containerLabel(settings.video_container);
+    const container = containerLabel(settings.video_container, tr);
     const codec = settings.video_codec ?? 'auto';
-    const codecName = VIDEO_CODEC_NAMES[codec] ?? codec.toUpperCase();
+    const codecName =
+      codec === 'auto'
+        ? tr('settings.general.previewPatch.auto')
+        : (VIDEO_CODEC_NAMES[codec] ?? codec.toUpperCase());
     const crf =
       codec === 'ffv1' ||
       codec === 'prores' ||
@@ -138,18 +201,47 @@ export function outputSummary(
         : options.sdrToHdr === 'hlg'
           ? 'HLG'
           : '';
-    const audio = options.audioDisabled ? '' : options.slowMotion ? 'no sound' : '';
-    const depth = options.highDepth && !options.preservingHdr ? '10-bit' : '';
+    const audio = options.audioDisabled
+      ? ''
+      : options.slowMotion
+        ? tr('enhance.outputSummary.noSound')
+        : '';
+    const depth =
+      options.highDepth && !options.preservingHdr ? tr('output.bitDepth.bits', { bits: 10 }) : '';
     return [container, codecName, depth, hdr, crf, audio, folder].filter(Boolean).join(' · ');
   }
   // A step that sets the alpha saves in a format that keeps it, as the start input does.
   const saved = savedPhotoFormat(settings, options.steps);
-  const format = savesAsTiff(saved, options.photoName)
-    ? `${PHOTO_FORMAT_NAMES[NOT_RAW_FORMAT]} 16-bit`
-    : (PHOTO_FORMAT_NAMES[saved] ?? saved.toUpperCase());
-  const formatPart = imageQualityName(saved) ? `${format} ${settings.jpeg_quality}` : format;
-  const transparent = setsAlpha(settings, options.steps) ? 'transparent' : '';
-  return [formatPart, transparent, folder].filter(Boolean).join(' · ');
+  const alphaReplaced = saved !== settings.output_format;
+  const format =
+    savesAsTiff(saved, options.photoName) ||
+    savesFitsAsTiff(saved, options.photoName, options.sourceFormat)
+      ? `${PHOTO_FORMAT_NAMES[NOT_RAW_FORMAT]} ${tr('output.bitDepth.bits', { bits: 16 })}`
+      : (PHOTO_FORMAT_NAMES[saved] ?? saved.toUpperCase());
+  const chosenName =
+    PHOTO_FORMAT_NAMES[settings.output_format] ?? settings.output_format.toUpperCase();
+  const formatPart = alphaReplaced
+    ? tr('enhance.outputSummary.formatNotChosen', { saved: format, chosen: chosenName })
+    : imageQualityName(saved)
+      ? `${format} ${settings.jpeg_quality}`
+      : format;
+  const photoDepth = photoDepthRow(
+    settings,
+    options.photoBits !== undefined ? { bits: options.photoBits } : undefined,
+    options.steps,
+  );
+  // 16-bit is named; so is 8-bit when it lowers a deeper photo, so the line does not read as if
+  // the header's source depth were kept (GUI round 2, D2-09).
+  const depth =
+    photoDepth.shown &&
+    (photoDepth.resolved === 16 || (options.photoBits !== undefined && options.photoBits > 8))
+      ? tr('output.bitDepth.bits', { bits: photoDepth.resolved })
+      : '';
+  const transparent = setsAlpha(settings, options.steps)
+    ? tr('enhance.outputSummary.transparent')
+    : '';
+  const shownFolder = alphaReplaced ? '' : folder;
+  return [formatPart, depth, transparent, shownFolder].filter(Boolean).join(' · ');
 }
 
 /** Whether a stored step sets the alpha channel of the photo it runs on. */
@@ -177,18 +269,55 @@ function savesAsTiff(saved: UiSettings['output_format'], photoName: string | und
   return saved === 'dng' && photoName !== undefined && !isRawName(photoName);
 }
 
+/** FITS is chosen for a photo that is not a FITS file: it is saved as a 16-bit TIFF instead. */
+function savesFitsAsTiff(
+  saved: UiSettings['output_format'],
+  photoName: string | undefined,
+  sourceFormat?: string,
+): boolean {
+  return (
+    saved === 'fits' && photoName !== undefined && sourceFormat !== 'fits' && !isFitsName(photoName)
+  );
+}
+
 export const NOT_RAW_NOTE = 'This photo is not a camera RAW, so it is saved as a 16-bit TIFF.';
+export const NOT_FITS_NOTE = 'This photo is not a FITS file, so it is saved as a 16-bit TIFF.';
+
+export const AUDIO_CLEANED_NOTE = 'Audio is cleaned.';
 
 /** The Output line, plus why the format differs when a transparent result replaced it. */
 export function outputTitle(
   settings: UiSettings,
   options: Parameters<typeof outputSummary>[1] = {},
+  tr: Translator = translate,
 ): string {
-  const summary = outputSummary(settings, options);
-  if (settings.task === 'video') return summary;
+  const summary = outputSummary(settings, options, tr);
+  const audioCleaned =
+    settings.task === 'video' &&
+    Boolean(settings.video_clean_audio) &&
+    !options.audioDisabled &&
+    !options.slowMotion;
+  const audioNote = audioCleaned ? tr('enhance.outputSummary.audioCleanedNote') : '';
+  if (settings.output_location === 'beside') {
+    const base = options.besideFolder
+      ? tr('enhance.outputSummary.savedNextToIn', { folder: options.besideFolder })
+      : tr('enhance.outputSummary.savedNextToEach');
+    return [base, audioNote].filter(Boolean).join(' · ');
+  }
+  if (settings.task === 'video') return [summary, audioNote].filter(Boolean).join(' · ');
   const saved = savedPhotoFormat(settings, options.steps);
-  if (savesAsTiff(saved, options.photoName)) return `${summary} · ${NOT_RAW_NOTE}`;
-  return saved === settings.output_format ? summary : `${summary} · ${ALPHA_FORMAT_NOTE}`;
+  if (savesAsTiff(saved, options.photoName)) {
+    return `${summary} · ${tr('enhance.outputSummary.notRawNote')}`;
+  }
+  if (savesFitsAsTiff(saved, options.photoName, options.sourceFormat)) {
+    return `${summary} · ${tr('enhance.outputSummary.notFitsNote')}`;
+  }
+  if (saved !== settings.output_format) {
+    return [summary, outputFolder(settings, options, tr), ALPHA_FORMAT_NOTE]
+      .filter(Boolean)
+      .join(' · ');
+  }
+  return summary;
 }
 
 /** What the preview on the photo can be asked to show: a fix, or a step by its id. */
@@ -210,6 +339,10 @@ export interface EnhancePanelView {
   defaultSettings: UiSettings;
   selectedMedia: MediaItem | undefined;
   settingsLocked: boolean;
+  /** A job runs or waits. The panel stays open (EQ-1); a few controls still wait for it. */
+  runBusy: boolean;
+  /** The open photo is the one a running job works on: it takes no paint until that is done. */
+  paintClosedHere: boolean;
   movingModels: boolean;
   lockReason: string;
   activeQuality: Quality;
@@ -229,6 +362,13 @@ export interface EnhancePanelView {
   editingDevice: DeviceInfo | undefined;
   editSupported: boolean;
   editBlockReason: string;
+  editPlanNote?: string;
+  editAlternativeText?: string;
+  /** Expand (Labs) is set but the chosen model cannot expand: the foot line and its one action
+   * (none when no model can: no GPU for Expand here). */
+  expandNeedsModel?: { text: string; action: string; use: () => void } | null;
+  editPreviews?: import('./editing').EditMemoryPreview[];
+  editMemoryPreview?: import('./editing').EditMemoryPreview | null;
   preservingHdr: boolean;
   hdrPreservationAvailable: boolean;
   hdrModelCompatible: boolean;
@@ -258,14 +398,26 @@ export interface EnhancePanelView {
   canOpenTrials: boolean;
   canTryOthers: boolean;
   customModelNeedsOptIn: boolean;
+  /** True on the Intel Mac edition where unverified pickle checkpoint approval is disabled. */
+  intelMacEdition?: boolean;
+  /** True on the Windows on ARM edition, whose build has no editing runtime. */
+  windowsArmEdition?: boolean;
   licenseReviewModel: CatalogModel | undefined;
   preparing: boolean;
   hasNothingToRun: boolean;
   nothingToRunReason: string;
+  /** First reason shown in the foot when every Start button is disabled and idle (W-26 L207). */
+  disabledStartReason?: string;
   temporalUnavailableReason: string;
+  /** Note above Start when stored Generative Remove objects paint crosses the size limit (W-15). */
+  removeGenerativeNote?: string;
+  /** Note above Start when the Remove objects paint covers the whole photo (GUI R2 C2-05). */
+  removeWholeNote?: string;
   /** The photo bundle chosen in Upscale (Kandinsky ImageSR) and why it cannot run here ('' when it can). */
   chosenPhotoModel: CatalogVideoModel | undefined;
   photoModelReason: string;
+  /** Weight-free worker memory plans for photo bundles on the selected device. */
+  photoPlans?: Record<string, PhotoPlanEntry>;
   fixPlanSupported: boolean;
   downloads: PendingDownloads;
   flashVideo: boolean;
@@ -273,16 +425,21 @@ export interface EnhancePanelView {
   selectedMemory: VideoMemoryStatus | undefined;
   outputDimensions: string;
   lastFailure: string;
+  lastFailureRaw?: string;
   acceleratorFailure: boolean;
+  safeMemoryFixOffered?: boolean;
+  upscaleAt2xFixOffered?: boolean;
   interpolationSupported: boolean;
   /** What the fix popover offers for the preview patch; empty when there is none. */
   patchLink: 'photo' | 'example' | '';
   /** Whether a suggestion comparison is open in the preview. */
   suggestionPreviewing: boolean;
-  /** Incremented when `Use B` on a suggestion is refused with `CHANGED`. */
-  suggestionUseRefused: number;
   /** Measured run time of what Start would process; null until there is an honest number. */
   startSeconds: number | null;
+  startAnswer: Estimate | null;
+  /** An estimate request for the current settings is on its way (`createStartEstimate`). */
+  estimatePending?: boolean;
+  estimateScope: ImproveEstimateScope | null;
   /** How many edits the time is for; shown on the cost line for an Edit batch (more than one). */
   costCount: number;
   /** The open photo's marks and the queue's, for the Dust & scratches row. */
@@ -298,6 +455,8 @@ export interface EnhancePanelView {
   editMaskPainting?: boolean;
   editMaskBounds?: PaintBounds | null;
   editSeveral?: boolean;
+  editBatchCount?: number;
+  editPaintedCount?: number;
   editReferences?: readonly EditReference[];
   editDropCount?: number;
   editDropping?: boolean;
@@ -320,17 +479,19 @@ export interface EnhancePanelActions {
     nextVideoTask?: 'upscale' | 'denoise',
     enlarge?: { scale: number; modelId: string },
   ) => void;
+  /** Switches the open item between shared Enhance settings (`all`) and its own copy (`one`) (W-24). */
+  setMediaScope?: (scope: 'all' | 'one') => void;
   updateSettings: (patch: Partial<UiSettings>) => void;
   openRecipeEditor: () => Promise<void>;
   openRecipesLibrary: () => void;
-  applyPreset: (kind: 'quick' | 'best') => void;
+  applyPreset: (kind: 'quick' | 'best', preserveSize?: boolean) => void;
   applyRecipe: (recipe: Recipe) => void;
   addRecipe: () => Promise<void>;
   updateRecipe: () => Promise<void>;
   applyWorkflow: (workflow: Workflow) => void;
-  setContent: (content: UiSettings['content']) => void;
+  setContent: (content: UiSettings['content'], preserveSize?: boolean) => void;
   /** Switch between classical faithful/frame-by-frame upscaling and Redraw · AI / Video AI. */
-  setUpscaleMethod?: (method: 'faithful' | 'generative') => void;
+  setUpscaleMethod?: (method: 'faithful' | 'generative', preserveSize?: boolean) => void;
   radioGroupKeydown: (event: KeyboardEvent) => void;
   toggleFix: (fix: FixKind) => void;
   /** A fix model chosen in its row's list: a pick for this job, nothing saved. */
@@ -356,6 +517,8 @@ export interface EnhancePanelActions {
   setSequenceRate: (mediaId: string, fps: number | null) => void;
   paintRepair: () => void;
   paintRemove: () => void;
+  /** Switches Remove objects fill method to MI-GAN from the foot note (W-15). */
+  useRemoveMiGan?: () => void;
   paintText: () => void;
   /** Opens painting the area of a step (named as its row is) on the open photo. */
   paintArea: (step: string, label: string) => void;
@@ -363,6 +526,8 @@ export interface EnhancePanelActions {
   clearArea: (step: string) => void;
   paintEditMask?: () => void;
   clearEditMask?: () => void;
+  /** Expand's shape or size changed in the panel: a result in view gives way to the Original. */
+  expandChanged?: () => void;
   showEditMask?: (on: boolean) => void;
   addEditReferences?: () => void;
   removeEditReferences?: (ids: string[]) => void;
@@ -384,7 +549,12 @@ export interface EnhancePanelActions {
   ) => Promise<void>;
   retryPlan: () => void;
   chooseEditRuntime: () => Promise<void>;
+  checkEditMemory?: () => void;
+  useEditAlternative?: () => void;
+  useRecommendedEdit?: () => void;
   retryOnCpu: () => Promise<void>;
+  retryWithSafeMemory?: () => Promise<void>;
+  retryAt2x?: () => Promise<void>;
   chooseModelFolder: () => Promise<void>;
   resetModelFolder: () => Promise<void>;
   chooseInAdvanced: (patch: Partial<UiSettings>) => void;
@@ -396,13 +566,16 @@ export interface EnhancePanelActions {
   checkPhoto: (mediaId: string) => Promise<void>;
   /** Stops the download of the check's model. */
   cancelCheckDownload: (modelId: string) => Promise<void>;
-  useSuggestion: (planId: string) => Promise<void>;
+  useSuggestion: (planId: string, offers?: string[]) => Promise<void>;
   undoSuggestion: () => Promise<void>;
-  previewSuggestion: (plan: AutopilotPlan) => void;
+  suggestionCost?: (
+    planId: string,
+    offers: string[],
+  ) => Promise<import('./types').AutopilotPlanCost>;
+  previewSuggestion: (plan: AutopilotPlan, offers?: string[]) => void;
   /** The card's Dismiss: also ends a plan comparison on the photo. */
   dismissSuggestion?: () => void;
   /** This computer's measured speeds, for the time a suggestion adds. */
   loadSpeeds: (device: string) => Promise<import('./modelTime').ModelSpeedsAnswer>;
   /** Enables Suggestions when the user clicks Auto recipe before flipping the Labs switch. */
-  enableSuggestions?: () => Promise<void>;
 }

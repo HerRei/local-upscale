@@ -14,6 +14,7 @@ import socket
 import struct
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -370,6 +371,50 @@ def test_regions_are_in_the_photo_as_shown(tmp_path):
         if region["x"] + region["size"] <= 300:
             assert region["noise"] >= 0.7
         if region["x"] >= 300:
+            assert region["noise"] < 0.45
+
+
+@pytest.mark.parametrize("orientation", [3, 6, 8])
+def test_tiff_orientation_matches_shown_image(tmp_path, orientation):
+    """8-bit TIFF with EXIF orientation 3, 6 or 8 must not be double-rotated by diagnosis."""
+    import tifffile
+
+    from localsr.core.image_io_16bit import apply_exif_orientation
+
+    shown = scene(600, 400)
+    shown = np.concatenate([noisy(shown[:, :200], 25), shown[:, 200:]], axis=1)
+    inverse = {
+        3: Image.Transpose.ROTATE_180,
+        6: Image.Transpose.ROTATE_90,
+        8: Image.Transpose.ROTATE_270,
+    }[orientation]
+    stored = np.asarray(Image.fromarray(shown).transpose(inverse))
+    assert np.array_equal(apply_exif_orientation(stored, orientation), shown)
+
+    tiff_path = tmp_path / f"oriented_{orientation}.tif"
+    tifffile.imwrite(
+        tiff_path,
+        stored,
+        photometric="rgb",
+        extratags=[(274, "H", 1, orientation, False)],
+    )
+    png_path = save(tmp_path / f"upright_{orientation}.png", shown)
+
+    photo = diagnosis._open(str(tiff_path), lambda: None)
+    assert (photo.width, photo.height) == (600, 400)
+    assert np.array_equal(diagnosis._view_rgb(photo), shown)
+    crop = diagnosis._cut(photo, [measures.Crop(12, 24, 64)])[0]
+    assert np.array_equal(crop, shown[24:88, 12:76])
+
+    tiff_result = diagnosis.check_photo(tiff_path)
+    png_result = diagnosis.check_photo(png_path)
+    assert tiff_result["regions"] == png_result["regions"]
+    assert tiff_result["defects"]["noise"] == png_result["defects"]["noise"]
+    for region in tiff_result["regions"]:
+        assert region["x"] + region["size"] <= 600 and region["y"] + region["size"] <= 400
+        if region["x"] + region["size"] <= 200:
+            assert region["noise"] >= 0.7
+        if region["x"] >= 200:
             assert region["noise"] < 0.45
 
 
@@ -1277,6 +1322,26 @@ def test_upscale_chooses_4x_2x_and_same_and_catches_already_upscaled_photos(tmp_
     assert prior["defects"]["upscale"]["evidence"]["recommended_scale"] == 1
 
 
+def test_upscale_evidence_carries_the_detail_ratio_and_the_long_side(tmp_path):
+    """The guide's rule reads how much fine detail a picture has and how big it is."""
+    wide = diagnosis.check_photo(save(tmp_path / "wide.png", scene(1000, 640)))
+    tall = diagnosis.check_photo(save(tmp_path / "tall.png", scene(640, 1000)))
+    for result in (wide, tall):
+        evidence = result["defects"]["upscale"]["evidence"]
+        assert evidence["long_side"] == 1000
+        assert isinstance(evidence["hf_ratio"], float) and evidence["hf_ratio"] >= 0.0
+    assert wide["defects"]["upscale"]["evidence"]["width"] == 1000
+    # The ratio is the one the already-upscaled decision used: a smooth blow-up has little.
+    tiny = Image.fromarray(scene(600, 450))
+    blown_up = np.asarray(tiny.resize((2400, 1800), Image.Resampling.BILINEAR))
+    prior = diagnosis.check_photo(save(tmp_path / "up.png", blown_up))
+    detailed = diagnosis.check_photo(save(tmp_path / "detail.png", scene(2400, 1800)))
+    assert (
+        prior["defects"]["upscale"]["evidence"]["hf_ratio"]
+        < detailed["defects"]["upscale"]["evidence"]["hf_ratio"]
+    )
+
+
 def test_faces_reports_no_faces_and_distinguishes_degraded_from_sharp_portraits(
     tmp_path, monkeypatch
 ):
@@ -1286,13 +1351,16 @@ def test_faces_reports_no_faces_and_distinguishes_degraded_from_sharp_portraits(
     assert plain["defects"]["faces"]["sure"] is True
 
     # Small face on an 800 x 600 photo -> needs_restore True, clear/strong.
-    monkeypatch.setattr(diagnosis, "_detect_faces_readonly", lambda views, w, h: (2, 95, 110, True))
+    monkeypatch.setattr(
+        diagnosis, "_detect_faces_readonly", lambda views, w, h: (2, 95, 110, "landmarker")
+    )
     small_faces = diagnosis.check_photo(save(tmp_path / "group.png", scene(800, 600)))
     assert small_faces["defects"]["faces"]["evidence"] == {
         "count": 2,
         "min_face_px": 95,
         "max_face_px": 110,
         "needs_restore": True,
+        "source": "landmarker",
     }
     assert small_faces["defects"]["faces"]["level"] == "strong"
     assert small_faces["defects"]["faces"]["sure"] is True
@@ -1300,12 +1368,39 @@ def test_faces_reports_no_faces_and_distinguishes_degraded_from_sharp_portraits(
     # Large clean face on a 10 MP studio photo (recommended_scale == 1, no noise/blur/jpeg) ->
     # reported in Found (`slight`, count=1) with needs_restore False so it is not over-smoothed.
     monkeypatch.setattr(
-        diagnosis, "_detect_faces_readonly", lambda views, w, h: (1, 720, 720, True)
+        diagnosis, "_detect_faces_readonly", lambda views, w, h: (1, 720, 720, "landmarker")
     )
     studio = diagnosis.check_photo(save(tmp_path / "studio.png", scene(3800, 2700)))
     assert studio["defects"]["faces"]["evidence"]["count"] == 1
     assert studio["defects"]["faces"]["evidence"]["needs_restore"] is False
     assert studio["defects"]["faces"]["level"] == "slight"
+
+
+@pytest.mark.parametrize(
+    ("installed", "break_landmarker", "source"),
+    [(True, False, "landmarker"), (True, True, "haar"), (False, False, "haar")],
+)
+def test_face_diagnosis_records_detector_source(
+    clean_png, monkeypatch, installed, break_landmarker, source
+):
+    from localsr.core import face_detection
+
+    def landmarker_for(_path):
+        if break_landmarker:
+            raise RuntimeError("landmarker could not load")
+        return SimpleNamespace(detect=lambda *_args, **_kwargs: [])
+
+    store = SimpleNamespace(
+        is_installed=lambda _model: installed, path_for=lambda _model: clean_png
+    )
+    monkeypatch.setattr(diagnosis, "_model_store", lambda: store)
+    # Keep the text detector out of the fixture.
+    monkeypatch.setattr(diagnosis, "_detect_text_readonly", lambda view: None)
+    monkeypatch.setattr(face_detection, "landmarker_for", landmarker_for)
+    faces = diagnosis.check_photo(clean_png)["defects"]["faces"]
+    assert faces["sure"] is True
+    assert faces["evidence"]["count"] == 0
+    assert faces["evidence"]["source"] == source
 
 
 def test_content_distinguishes_photo_illustration_film_and_monochrome(tmp_path):
@@ -1331,6 +1426,24 @@ def test_content_distinguishes_photo_illustration_film_and_monochrome(tmp_path):
     bw_res = diagnosis.check_photo(save(tmp_path / "bw.png", np.asarray(grey)))
     assert bw_res["defects"]["content"]["evidence"]["monochrome"] is True
     assert bw_res["defects"]["content"]["evidence"]["tone"] == "bw"
+
+
+def test_faded_colour_photo_is_not_classified_as_bw(tmp_path):
+    """Faded colour photos and sepia-tinted scans must never read as neutral B/W for DDColor."""
+    base = scene().astype(np.float32)
+    luma = (0.299 * base[..., 0] + 0.587 * base[..., 1] + 0.114 * base[..., 2])[..., None]
+    # Desaturate 70% toward grey and add a slight warm cast, like a faded colour print.
+    faded = np.clip(0.30 * base + 0.70 * luma + np.array([6.0, 2.0, -5.0]), 0, 255).astype(np.uint8)
+    faded_res = diagnosis.check_photo(save(tmp_path / "faded_colour.png", faded))
+    assert faded_res["defects"]["content"]["evidence"]["monochrome"] is False
+    assert faded_res["defects"]["content"]["evidence"]["tone"] == "colour"
+
+    # Uniform warm sepia tint over greyscale stays "tinted", never "bw".
+    sepia = np.clip(np.concatenate([luma + 10.0, luma + 3.0, luma - 8.0], axis=2), 0, 255).astype(
+        np.uint8
+    )
+    sepia_res = diagnosis.check_photo(save(tmp_path / "sepia_scan.png", sepia))
+    assert sepia_res["defects"]["content"]["evidence"]["tone"] == "tinted"
 
 
 def test_blur_lowlight_and_halos_are_found_while_bokeh_is_protected(tmp_path):
@@ -1393,3 +1506,235 @@ def test_video_clips_are_checked_for_scale_scan_content_and_flicker(tmp_path):
     inter_res = diagnosis.check_photo(interlaced_clip)
     assert inter_res["defects"]["scan"]["evidence"]["scan"] == "interlaced"
     assert inter_res["defects"]["content"]["evidence"]["kind"] == "old_video"
+
+
+def test_bw_content_fixture_sources_are_recorded():
+    fixtures_dir = Path(__file__).parent / "fixtures" / "content_bw"
+    sources = json.loads((fixtures_dir / "sources.json").read_text(encoding="utf-8"))
+    assert {item["file"] for item in sources} == {p.name for p in fixtures_dir.glob("*.jpg")}
+    for item in sources:
+        assert item["licence"] in {"Public domain", "CC0"}
+        assert item["commons_page"].startswith("https://commons.wikimedia.org/wiki/")
+        assert item["image_url"].startswith("https://upload.wikimedia.org/")
+        assert item["original_sha256"] and item["title"]
+
+
+def test_antique_bw_portraits_read_as_photo_and_find_faces_while_bw_illustrations_stay_illustration(
+    tmp_path, monkeypatch
+):
+    from localsr.core.model_catalog import ModelStore
+
+    faces_dir = Path(__file__).parent / "fixtures" / "faces"
+    bw_dir = Path(__file__).parent / "fixtures" / "content_bw"
+    sources = json.loads((bw_dir / "sources.json").read_text(encoding="utf-8"))
+    portraits = [faces_dir / "two_faces.jpg", faces_dir / "single_portrait.jpg"] + [
+        bw_dir / item["file"] for item in sources if item["kind"] == "portrait"
+    ]
+    illustrations = [bw_dir / item["file"] for item in sources if item["kind"] == "illustration"]
+    assert len(portraits) >= 6 and len(illustrations) >= 3
+
+    # Verify with the Haar fallback (fresh install without face_landmarker.task downloaded).
+    empty_store = ModelStore(tmp_path / "empty_models")
+    monkeypatch.setattr(diagnosis, "_model_store", lambda: empty_store)
+    for portrait in portraits:
+        res = diagnosis.check_photo(portrait)
+        content = res["defects"]["content"]
+        faces = res["defects"]["faces"]
+        assert content["evidence"]["kind"] == "photo", (portrait.name, content)
+        assert content["sure"] is True, (portrait.name, content)
+        assert faces["sure"] is True, (portrait.name, faces)
+        expected_min = 2 if portrait.name == "two_faces.jpg" else 1
+        assert faces["evidence"]["count"] >= expected_min, (portrait.name, faces)
+
+    for illus in illustrations:
+        res = diagnosis.check_photo(illus)
+        content = res["defects"]["content"]
+        assert content["evidence"]["kind"] == "illustration", (illus.name, content)
+        assert content["sure"] is True, (illus.name, content)
+
+    # Grayscale cel/line illustration also stays classified as illustration.
+    anime_bw = np.asarray(Image.fromarray(_anime_picture()).convert("L").convert("RGB"))
+    anime_bw_res = diagnosis.check_photo(save(tmp_path / "anime_bw.png", anime_bw))
+    assert anime_bw_res["defects"]["content"]["evidence"]["kind"] == "illustration"
+    assert anime_bw_res["defects"]["content"]["sure"] is True
+
+
+def _halftone_screen_photo(
+    base_rgb: np.ndarray, *, period: float, angle_deg: float, hex_grid: bool = False
+) -> np.ndarray:
+    """Apply a realistic 2-D print halftone dot screen to an RGB photo."""
+    from PIL import ImageFilter
+
+    luma = measures.luma_of(base_rgb).astype(np.float64)
+    h, w = luma.shape
+    y, x = np.mgrid[0:h, 0:w].astype(np.float64)
+    th = np.deg2rad(angle_deg)
+    if hex_grid:
+        waves = sum(
+            np.cos(
+                2.0
+                * np.pi
+                * (x * np.cos(th + k * np.pi / 3.0) + y * np.sin(th + k * np.pi / 3.0))
+                / period
+            )
+            for k in range(3)
+        )
+        screen = 128.0 + 80.0 * (waves / 3.0)
+    else:
+        u = x * np.cos(th) + y * np.sin(th)
+        v = -x * np.sin(th) + y * np.cos(th)
+        screen = 128.0 + 115.0 * 0.5 * (
+            np.cos(2.0 * np.pi * u / period) + np.cos(2.0 * np.pi * v / period)
+        )
+    halftoned = (luma > screen).astype(np.uint8) * 255
+    scanned = np.asarray(Image.fromarray(halftoned).filter(ImageFilter.GaussianBlur(0.65)))
+    rng = np.random.default_rng(17)
+    noisy_scan = np.clip(
+        scanned.astype(np.float64) + rng.normal(0.0, 4.0, scanned.shape), 0, 255
+    ).astype(np.uint8)
+    return np.repeat(noisy_scan[..., None], 3, axis=2)
+
+
+def test_blurred_clean_guide_photos_never_trigger_old_scan_while_real_halftone_prints_do(
+    tmp_path,
+):
+    from PIL import ImageFilter
+
+    fixtures_dir = Path(__file__).parent / "fixtures" / "photo_check"
+    clean_files = [
+        fixtures_dir / "face_kim_clean.jpg",
+        fixtures_dir / "arch_speyer_clean.jpg",
+        fixtures_dir / "fol_oak_clean.jpg",
+    ]
+    for src in clean_files:
+        im = Image.open(src).convert("RGB")
+        variants = {
+            "clean": np.asarray(im),
+            "blur_1.0": np.asarray(im.filter(ImageFilter.GaussianBlur(1.0))),
+            "blur_2.0": np.asarray(im.filter(ImageFilter.GaussianBlur(2.0))),
+            "bicubic_4x": np.asarray(
+                im.resize((im.size[0] * 4, im.size[1] * 4), Image.Resampling.BICUBIC)
+            ),
+        }
+        for label, arr in variants.items():
+            res = diagnosis.check_photo(save(tmp_path / f"{src.stem}_{label}.png", arr))
+            subkind = res["defects"]["content"]["evidence"]["subkind"]
+            assert subkind != "old_scan", (src.name, label, res["defects"]["content"])
+
+    # 1-D periodic stripes (tilted blinds / fluted columns) are not a 2-D halftone dot screen.
+    y, x = np.mgrid[0:256, 0:256].astype(np.float64)
+    u = x * np.cos(np.deg2rad(12.0)) + y * np.sin(np.deg2rad(12.0))
+    stripes = np.clip(128.0 + 45.0 * np.cos(2.0 * np.pi * u / 5.0), 0, 255).astype(np.uint8)
+    stripe_res = diagnosis.check_photo(
+        save(tmp_path / "stripes.png", np.repeat(stripes[..., None], 3, axis=2))
+    )
+    assert stripe_res["defects"]["content"]["evidence"]["subkind"] != "old_scan"
+
+    # Real 2-D halftone print screens (square 45 deg, 30 deg + JPEG, hexagonal) fire old_scan.
+    base = np.asarray(
+        Image.open(fixtures_dir / "face_kim_clean.jpg")
+        .convert("RGB")
+        .resize((384, 384), Image.Resampling.BICUBIC)
+    )
+    for tag, arr, save_opts in (
+        ("square_45", _halftone_screen_photo(base, period=4.5, angle_deg=45.0), {}),
+        (
+            "square_30_jpg",
+            _halftone_screen_photo(base, period=4.5, angle_deg=30.0),
+            {"quality": 75},
+        ),
+        ("hex_15", _halftone_screen_photo(base, period=4.5, angle_deg=15.0, hex_grid=True), {}),
+    ):
+        ext = ".jpg" if "quality" in save_opts else ".png"
+        ht_res = diagnosis.check_photo(save(tmp_path / f"ht_{tag}{ext}", arr, **save_opts))
+        assert ht_res["defects"]["content"]["evidence"]["kind"] == "photo", (
+            tag,
+            ht_res["defects"]["content"],
+        )
+        assert ht_res["defects"]["content"]["evidence"]["subkind"] == "old_scan", (
+            tag,
+            ht_res["defects"]["content"],
+        )
+
+
+def test_site_noise_cat_and_shop_report_sensor_noise_and_not_blur(tmp_path):
+    from PIL import ImageFilter
+
+    fixtures_dir = Path(__file__).parent / "fixtures" / "photo_check"
+    cat_path = fixtures_dir / "site_noise_cat.png"
+    shop_path = fixtures_dir / "site_noise_shop.png"
+
+    # Tiny zero-noise ONNX model simulating a network that misses gamma-amplified shadow noise.
+    zero_weights = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    model_path, sha256 = write_model(
+        tmp_path / "zero_noise.onnx", tiny_onnx(zero_weights, log_variance=-5.0)
+    )
+
+    for label, path in (("cat", cat_path), ("shop", shop_path)):
+        rules_res = diagnosis.check_photo(path)
+        assert rules_res["defects"]["noise"]["level"] in ("slight", "clear", "strong"), (
+            label,
+            "rules",
+            rules_res["defects"]["noise"],
+        )
+        assert rules_res["defects"]["noise"]["sure"] is True, (
+            label,
+            "rules",
+            rules_res["defects"]["noise"],
+        )
+        assert rules_res["defects"]["blur"]["level"] == "none", (
+            label,
+            "rules",
+            rules_res["defects"]["blur"],
+        )
+        assert rules_res["defects"]["content"]["evidence"]["subkind"] != "old_scan"
+
+        with calibrated(sha256):
+            hybrid_res = diagnosis.check_photo(path, model_path=model_path, model_sha256=sha256)
+        assert hybrid_res["defects"]["noise"]["level"] in ("slight", "clear", "strong"), (
+            label,
+            "hybrid",
+            hybrid_res["defects"]["noise"],
+        )
+        assert hybrid_res["defects"]["noise"]["sure"] is True, (
+            label,
+            "hybrid",
+            hybrid_res["defects"]["noise"],
+        )
+        assert hybrid_res["defects"]["blur"]["level"] == "none", (
+            label,
+            "hybrid",
+            hybrid_res["defects"]["blur"],
+        )
+
+    # Sharp photo with strong digital noise must not be misread as blur, while genuinely blurred
+    # noisy photos still report blur.
+    sharp_noisy = diagnosis.check_photo(save(tmp_path / "sharp_noisy.png", noisy(scene(), 12)))
+    assert sharp_noisy["defects"]["noise"]["level"] in ("clear", "strong")
+    assert sharp_noisy["defects"]["noise"]["sure"] is True
+    assert sharp_noisy["defects"]["blur"]["level"] == "none"
+
+    blurred_noisy_arr = noisy(
+        np.asarray(Image.fromarray(scene()).filter(ImageFilter.GaussianBlur(3.2))), 8
+    )
+    blurred_noisy = diagnosis.check_photo(save(tmp_path / "blurred_noisy.png", blurred_noisy_arr))
+    assert blurred_noisy["defects"]["blur"]["level"] in ("clear", "strong")
+
+
+def test_pixel_scale_fabric_in_shadows_is_not_a_sure_noise_finding(tmp_path):
+    """A clean madras fabric (ladder fabric-madras, fit split) has a weave at pixel scale in its
+    dark checks. The shadow-noise path read it as about 20 levels of sensor noise, past the end of
+    the calibrated noise curve, and turned it into a sure strong noise finding; real shadow noise
+    (site_noise cat and shop, 6 to 8 levels) must still be found. The check is the one with a
+    network: the rules alone also read this crop as noise (texture ratio 0.21), a known limit of
+    candidate R, which is only the fallback."""
+    path = Path(__file__).parent / "fixtures" / "photo_check" / "fabric_madras_clean.png"
+    # A network that reads no noise, as v7 does on this fabric: only the shadow path can add one.
+    model_path, sha256 = write_model(
+        tmp_path / "zero_noise.onnx", tiny_onnx(np.zeros((3, 2)), log_variance=-5.0)
+    )
+    with calibrated(sha256):
+        hybrid = diagnosis.check_photo(path, model_path=model_path, model_sha256=sha256)
+    assert hybrid["model_id"] == "zero_noise"
+    hybrid_noise = hybrid["defects"]["noise"]
+    assert not (hybrid_noise["sure"] and hybrid_noise["level"] != "none"), hybrid_noise

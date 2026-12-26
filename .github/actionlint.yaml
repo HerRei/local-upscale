@@ -1,5 +1,9 @@
-# Every workflow runs on GitHub-hosted runners (docs/adr/0008-hosted-ci.md): no custom
-# runner labels are declared, so actionlint rejects them, and
-# scripts/check_desktop_architecture.py rejects the self-hosted label.
+# Every workflow runs on GitHub-hosted runners (docs/adr/0008-hosted-ci.md): only hosted
+# labels newer than the pinned actionlint are listed, so actionlint rejects custom labels,
+# and scripts/check_desktop_architecture.py rejects the self-hosted label.
 self-hosted-runner:
-  labels: []
+  labels:
+    # GitHub-hosted Windows 11 ARM64 runner for public repositories; actionlint 1.7.7 predates it.
+    - windows-11-arm
+    # GitHub-hosted macOS 15 Intel x86_64 runner (introduced Sep 2025); actionlint 1.7.7 predates it.
+    - macos-15-intel

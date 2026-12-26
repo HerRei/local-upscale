@@ -108,6 +108,12 @@ function createAppleIosurfaceRenderer(canvas: HTMLCanvasElement): CompareWebglRe
   if (!overlayCtx || typeof overlayCtx.drawImage !== 'function') return null;
   canvas.after(overlayCanvas);
 
+  // Off-DOM staging canvas so a two-slot split reads `currentVideo` once per decoded frame.
+  // Two consecutive `drawImage(currentVideo, ...)` calls can land on different AVPlayer frames
+  // under load on macOS WebKit, causing a 1-frame left/right desync.
+  let stagingCanvas: HTMLCanvasElement | null = null;
+  let stagingCtx: CanvasRenderingContext2D | null = null;
+
   let currentVideo: HTMLVideoElement | null = null;
   let frameRevision = 0;
   let lastDrawnRevision = -1;
@@ -192,19 +198,24 @@ function createAppleIosurfaceRenderer(canvas: HTMLCanvasElement): CompareWebglRe
         if (overlayCanvas.height !== h) overlayCanvas.height = h;
       }
       try {
-        ctx.drawImage(currentVideo, slot0.x, slot0.y, slot0.width, slot0.height, 0, 0, w, h);
+        let source: CanvasImageSource = currentVideo;
         if (slot1) {
-          overlayCtx.drawImage(
-            currentVideo,
-            slot1.x,
-            slot1.y,
-            slot1.width,
-            slot1.height,
-            0,
-            0,
-            w,
-            h,
-          );
+          if (!stagingCanvas) {
+            stagingCanvas = canvas.ownerDocument.createElement('canvas');
+            stagingCtx = stagingCanvas.getContext('2d', { alpha: false });
+          }
+          const sw = Math.max(1, currentVideo.videoWidth);
+          const sh = Math.max(1, currentVideo.videoHeight);
+          if (stagingCanvas && stagingCtx) {
+            if (stagingCanvas.width !== sw) stagingCanvas.width = sw;
+            if (stagingCanvas.height !== sh) stagingCanvas.height = sh;
+            stagingCtx.drawImage(currentVideo, 0, 0, sw, sh);
+            source = stagingCanvas;
+          }
+        }
+        ctx.drawImage(source, slot0.x, slot0.y, slot0.width, slot0.height, 0, 0, w, h);
+        if (slot1) {
+          overlayCtx.drawImage(source, slot1.x, slot1.y, slot1.width, slot1.height, 0, 0, w, h);
         }
         lastDrawnRevision = frameRevision;
         lastW = w;
@@ -223,6 +234,8 @@ function createAppleIosurfaceRenderer(canvas: HTMLCanvasElement): CompareWebglRe
       currentVideo = null;
       ctx = null;
       overlayCtx = null;
+      stagingCanvas = null;
+      stagingCtx = null;
     },
   };
 }

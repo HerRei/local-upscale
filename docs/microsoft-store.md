@@ -15,6 +15,10 @@ signing material, and are recorded in
 The listing is a draft. Nothing has been submitted, and this repository makes no
 claim about certification.
 
+Once it ships, uninstalling the Store edition can delete its data folder, including settings and
+recipes, as Windows does for packaged apps. Downloaded models live in the shared `LocalSR/models`
+folder and survive.
+
 ## Building the package
 
 Tauri produces EXE and MSI installers, so the MSIX is assembled with the Windows

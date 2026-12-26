@@ -3,6 +3,7 @@ import { cleanup, render, screen, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import FindMarks from './FindMarks.svelte';
+import { demoSnapshot } from './lib/demo';
 
 afterEach(cleanup);
 
@@ -23,23 +24,23 @@ function props(extra: Record<string, unknown> = {}) {
   };
 }
 
-const trigger = () => screen.getByRole('button', { name: /^(Find…|\d+ found|Looking…)/ });
+const trigger = () => screen.getByRole('button', { name: /^(Find…|\d+ marks?|Looking…)/ });
 async function open(user: ReturnType<typeof userEvent.setup>) {
   await user.click(trigger());
   return screen.getByRole('group', { name: 'Find marks' });
 }
 
 describe('FindMarks', () => {
-  it('the trigger reads Find… before a search and 312 found after', () => {
+  it('the trigger reads Find… before a search and 312 marks after', () => {
     render(FindMarks, props());
     expect(trigger().textContent?.trim()).toBe('Find…');
     expect(trigger().getAttribute('title')).toBe('Looks for dust and scratches by itself');
     cleanup();
     render(FindMarks, props({ found: 312 }));
-    expect(trigger().textContent?.trim()).toBe('312 found');
+    expect(trigger().textContent?.trim()).toBe('312 marks');
     cleanup();
     render(FindMarks, props({ found: 1 }));
-    expect(trigger().textContent?.trim()).toBe('1 found');
+    expect(trigger().textContent?.trim()).toBe('1 mark');
   });
 
   it('the popover has the three stops, Normal pressed, and a Find marks button', async () => {
@@ -115,21 +116,23 @@ describe('FindMarks', () => {
     expect(trigger().querySelector('.visually-hidden')?.textContent).toBe(', many');
     expect(trigger().querySelector('.warn')).not.toBeNull();
     const popover = await open(user);
-    const warning = within(popover).getByText('Many marks. Check them first.');
+    const warning = within(popover).getByRole('status');
+    expect(warning.textContent?.trim()).toBe('Many marks. Check them first.');
+    expect(warning.classList.contains('inline-message')).toBe(true);
     expect(warning.classList.contains('inline-warning')).toBe(true);
   });
 
-  it('Remove found marks calls clear, and is not there without found marks', async () => {
+  it('Clear found marks calls clear, and is not there without found marks', async () => {
     const user = userEvent.setup();
     const start = props({ found: 5, searched: true });
     render(FindMarks, start);
     const popover = await open(user);
-    await user.click(within(popover).getByRole('button', { name: 'Remove found marks' }));
+    await user.click(within(popover).getByRole('button', { name: 'Clear found marks' }));
     expect(start.clearFound).toHaveBeenCalledTimes(1);
     cleanup();
     render(FindMarks, props({ searched: true }));
     const none = await open(userEvent.setup());
-    expect(within(none).queryByRole('button', { name: 'Remove found marks' })).toBeNull();
+    expect(within(none).queryByRole('button', { name: 'Clear found marks' })).toBeNull();
   });
 
   it('a refusal shows the host’s text as it is', async () => {
@@ -140,8 +143,10 @@ describe('FindMarks', () => {
     );
     const popover = await open(user);
     const alert = within(popover).getByRole('alert');
-    expect(alert.textContent).toBe('Marks can be changed when the queue is done.');
+    expect(alert.textContent).toContain('Marks can be changed when the queue is done.');
+    expect(alert.classList.contains('inline-message')).toBe(true);
     expect(alert.classList.contains('inline-warning')).toBe(true);
+    expect(within(alert).getByRole('button', { name: 'Copy details' })).toBeTruthy();
   });
 
   it('the ? explains it', async () => {
@@ -149,7 +154,49 @@ describe('FindMarks', () => {
     render(FindMarks, props());
     await open(user);
     expect(document.getElementById('help-find-marks')?.textContent).toMatch(
-      /^Nothing is filled until you start\. Careful marks clear dust specks, hairs, and scratches/,
+      /^Nothing is filled until you start\. Thorough catches fainter marks than Careful/,
     );
+    expect(document.getElementById('help-find-marks')?.textContent).toContain(
+      'Long scratches are not found: paint them.',
+    );
+  });
+
+  // GUI campaign A-18: the choice is the fill model (MI-GAN only fills), so it is not a "Finder".
+  it('shows Fill with under the sensitivity stops when repair models exist in the catalog', async () => {
+    const user = userEvent.setup();
+    const snapshot = demoSnapshot();
+    const updateSettings = vi.fn();
+    render(
+      FindMarks,
+      props({
+        models: snapshot.catalog.models,
+        settings: { step_stages: [{ step: 'repair' }] },
+        updateSettings,
+      }),
+    );
+    const popover = await open(user);
+    expect(within(popover).queryByRole('menu', { name: 'Finder' })).toBeNull();
+    const menu = within(popover).getByRole('menu', { name: 'Fill with' });
+    const items = within(menu).getAllByRole('menuitemradio') as HTMLButtonElement[];
+    expect(items[0].querySelector('.picker-name')?.textContent?.trim()).toBe('Standard');
+    const standIn = items.find((item) =>
+      item.querySelector('.picker-name')?.textContent?.includes('LocalSR Dust v3 · soon'),
+    );
+    expect(standIn).toBeDefined();
+    expect(standIn!.disabled).toBe(true);
+    expect(standIn!.getAttribute('title')).toBe('Coming in an update.');
+  });
+
+  it('the link reads Clear found marks', async () => {
+    const user = userEvent.setup();
+    const start = props({ found: 5, searched: true });
+    render(FindMarks, start);
+    const popover = await open(user);
+    const link = within(popover).getByRole('button', { name: 'Clear found marks' });
+    expect(link.getAttribute('title')).toBe(
+      'Takes the found marks off this photo. Nothing in the photo changes.',
+    );
+    await user.click(link);
+    expect(start.clearFound).toHaveBeenCalledTimes(1);
   });
 });

@@ -180,7 +180,8 @@ test.describe('Edit Expert settings', () => {
     await page.locator('#edit-expert-reset').click();
     await expect(page.locator('.expert-editor')).toBeVisible();
     await expect(page.locator('#edit-expert-reset')).toBeDisabled();
-    await expect(page.locator('.plan-note')).not.toContainText('Expert settings');
+    // The size word is in the Size row, so with nothing else to say the Model line has no note.
+    await expect(page.locator('.edit-model-row')).not.toContainText('Expert settings');
     saved = (await hostCalls(page, 'save_settings')).at(-1)?.args as {
       settings: Record<string, unknown>;
     };
@@ -216,8 +217,9 @@ test.describe('Edit Expert settings', () => {
     await expect(page.locator('#edit-size option[value="1024"]')).toBeEnabled();
     await page.locator('#edit-size').selectOption('1024');
     await page.getByLabel('What to change', { exact: true }).fill('Brighten the sky');
-    await page.getByRole('button', { name: 'Edit selected' }).click();
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
 
+    await expect.poll(async () => (await hostCalls(page, 'start_edit')).length).toBe(1);
     const start = (await hostCalls(page, 'start_edit')).at(-1);
     expect((start?.args as { input: Record<string, unknown> }).input).toMatchObject({
       max_dimension: 1024,
@@ -364,11 +366,10 @@ test.describe('Edit memory notes', () => {
       },
     });
     await showPane(page, 'enhance');
-    await expect(page.locator('.plan-note')).toHaveText(
-      'Compact · Larger than this GPU · Expert settings',
-    );
+    await expect(page.locator('.plan-note')).toHaveText('Larger than this GPU · Expert settings');
+    await expect(page.getByRole('button', { name: 'Size, Compact · Q2_K' })).toBeVisible();
     await expect(page.locator('.panel-foot [role="status"]')).toHaveText(
-      'Larger than this GPU: needs 8 GB, the card has 4 GB. The edit may be very slow or run out of memory.',
+      'Larger than this GPU: needs 8 GB of GPU memory, the card has 4 GB. The edit may be very slow or run out of memory.',
     );
 
     await page.getByRole('button', { name: /^Advanced/ }).click();
@@ -383,13 +384,17 @@ test.describe('Edit memory notes', () => {
     );
     await expect(page.locator('.advanced-controls .inline-warning')).toHaveCount(0);
 
-    await page.getByRole('button', { name: 'Change the edit model' }).click();
+    await page.getByRole('button', { name: /^Edit model,/ }).click();
+    await page
+      .getByRole('group', { name: 'Edit model options' })
+      .getByRole('button', { name: /^All \d+ models…$/ })
+      .click();
     const library = page.getByRole('dialog', { name: 'Model library' });
     await expect(library).toBeVisible();
     await expect(library.locator('.detail .fit')).toHaveText(
-      'Larger than this GPU · needs 8 GB, the card has 4 GB',
+      'Larger than this GPU · needs 8 GB of GPU memory, the card has 4 GB',
     );
-    const quantisations = library.getByRole('list', { name: 'Quantisations' });
+    const quantisations = library.getByRole('list', { name: 'Sizes of this model' });
     await expect(quantisations.getByRole('button', { name: /Q2_K,/ })).toContainText(
       'Larger than this GPU',
     );
@@ -422,6 +427,24 @@ test.describe('Edit memory notes', () => {
     await expect(page.locator('#edit-size option[value="768"]')).toHaveText('768 px · may not fit');
     await expect(page.locator('#edit-size option[value="1024"]')).toHaveText(
       '1024 px · may not fit',
+    );
+  });
+
+  test('case 5 note', async ({ page }) => {
+    await openApp(page, {
+      ...CUDA_EDIT,
+      memoryGb: 4,
+      systemRamGb: 32,
+      installed: ['flux2_klein_4b_q4_0'],
+      settings: {
+        edit_model_id: 'flux2_klein_4b_q4_0',
+        edit_max_dimension: 1024,
+        edit_allow_any_size: true,
+      },
+    });
+    await showPane(page, 'enhance');
+    await expect(page.locator('.panel-foot [role="status"]')).toHaveText(
+      '1024 px is above the 512 px LocalSR recommends here. The edit may be very slow or run out of memory.',
     );
   });
 });

@@ -21,12 +21,11 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-import psutil
 import torch
 from PIL import Image
 
@@ -41,22 +40,32 @@ from localsr.core.disk_space import (
 )
 from localsr.core.dng_output import prepare_dng_source
 from localsr.core.eta import RemainingTime
+from localsr.core.fits_io import read_fits_header
 from localsr.core.image_formats import (
     PILLOW_INPUT_FORMATS,
+    is_fits_input,
     is_raw_input,
     is_system_decoded,
     require_dng_source,
+    require_fits_source,
 )
-from localsr.core.image_io import ImageManager, require_output_format
-from localsr.core.inference import InferenceEngine, _fixed_window, _span_output_is_unstable
-from localsr.core.kandinsky_sr import photo_model
+from localsr.core.image_io import ImageManager, require_output_format, resolve_output_bit_depth
+from localsr.core.inference import (
+    InferenceEngine,
+    _all_finite,
+    _fixed_window,
+    _quantise_8bit,
+    _span_output_is_unstable,
+)
 from localsr.core.live_preview import LatestPreviewEncoder, PreviewPacket
 from localsr.core.model_adapter import ModelAdapter, NormalizedModelInfo
+from localsr.core.model_catalog import PHOTO_CATALOG_BY_ID
 from localsr.core.output_publish import open_verified_source_bytes, open_verified_source_file
 from localsr.core.output_writer import OutputWriter
 from localsr.core.partial_image import fill_unfinished, partial_output_path, saved_tiles
 from localsr.core.pipeline import PipelineStageError, resolve_image_pipeline
-from localsr.core.target_size import require_format_edges
+from localsr.core.speed_modes import BALANCED, FINEST, speed_mode_of
+from localsr.core.target_size import MAX_EDGE, MAX_OUTPUT_PIXELS, require_format_edges
 from localsr.core.tiling import generate_tiles
 from localsr.protocol.messages import (
     EngineStatus,
@@ -91,12 +100,48 @@ _PHOTO_FIELDS = frozenset(
 )
 
 
+def _has_resolved_depth(data: Mapping[str, Any]) -> bool:
+    """Whether ``output_bit_depth`` already states the single effective depth for this request."""
+    raw_depth = data.get("output_bit_depth")
+    if raw_depth is None:
+        numeric_depth = 8
+    elif isinstance(raw_depth, bool):
+        return False
+    else:
+        try:
+            numeric_depth = int(raw_depth)
+        except (TypeError, ValueError):
+            return False
+    if numeric_depth not in (8, 16):
+        return False
+    fmt = str(data.get("output_format") or "").lower()
+    if fmt == "dng" and numeric_depth != 16:
+        return False
+    photo_bit_depth = data.get("photo_bit_depth")
+    if photo_bit_depth is None:
+        return True
+    if photo_bit_depth == "8":
+        return numeric_depth == 8
+    if photo_bit_depth == "16":
+        return numeric_depth == 16
+    return False
+
+
 def batch_settings(data: Mapping[str, Any]) -> dict[str, Any] | None:
     """The recipe a photo shares with its batch, or None when it needs the normal runner."""
     if data.get("device") != "mps" or not data.get("neural_engine", True):
         return None
+    if speed_mode_of(data) == FINEST:
+        # Finest keeps the Neural Engine out: the normal runner takes the GPU route.
+        return None
     if data.get("target_size") is not None:
         # Each photo resolves its own size from its own pixels; the normal runner does that.
+        return None
+    if str(data.get("output_format") or "").lower() == "fits":
+        # FITS float serialization holds multiple full-resolution copies; keep it off parallel encoders.
+        return None
+    if not _has_resolved_depth(data):
+        # Unresolved ("auto") or inconsistent direct depth requests resolve per photo on the normal runner.
         return None
     try:
         pipeline = resolve_image_pipeline(
@@ -114,15 +159,24 @@ def batch_settings(data: Mapping[str, Any]) -> dict[str, Any] | None:
         data.get("output_scale") == 1 and pipeline.primary.kind == "upscale"
     ):
         return None
-    if photo_model(pipeline.primary.model_id) is not None:
-        return None  # Kandinsky ImageSR runs its own tiles, one photo at a time.
+    if pipeline.primary.model_id in PHOTO_CATALOG_BY_ID:
+        return None  # Photo bundles run their own tiles, one photo at a time.
     return {key: value for key, value in data.items() if key not in _PHOTO_FIELDS}
 
 
 def _check_output_format(
     item: Mapping[str, Any], info: NormalizedModelInfo, *, measure_dng: bool = True
 ) -> int:
-    bit_depth = int(item.get("output_bit_depth") or 8)
+    fmt = str(item["output_format"]).lower()
+    explicit_depth = item.get("output_bit_depth")
+    photo_bit_depth = item.get("photo_bit_depth")
+    bit_depth = resolve_output_bit_depth(
+        fmt,
+        output_bit_depth=int(explicit_depth) if explicit_depth is not None else None,
+        photo_bit_depth=str(photo_bit_depth) if photo_bit_depth is not None else None,
+        source_path=item.get("image_path"),
+        expected_source_file_identity=item.get("expected_source_file_identity"),
+    )
     require_output_format(
         str(item["output_format"]),
         **({"output_bit_depth": bit_depth} if bit_depth != 8 else {}),
@@ -132,11 +186,13 @@ def _check_output_format(
         raise ValueError(
             f"Output scale must be between 1 and the model's native {info.scale}\N{MULTIPLICATION SIGN} scale."
         )
-    if str(item["output_format"]).lower() == "dng":
+    if fmt == "dng":
         if measure_dng:
             prepare_dng_source(item["image_path"])
         else:
             require_dng_source(item["image_path"])
+    elif fmt == "fits":
+        require_fits_source(item["image_path"])
     return final_scale
 
 
@@ -201,6 +257,12 @@ def _probe_photo_header(data: Mapping[str, Any]) -> tuple[tuple[int, int], bool]
     path = str(data["image_path"])
     expected_id = data.get("expected_source_file_identity")
     verified_id = expected_id if isinstance(expected_id, dict) else None
+    if is_fits_input(path):
+        fits_source: str | bytes = (
+            open_verified_source_bytes(path, verified_id) if verified_id is not None else path
+        )
+        header = read_fits_header(fits_source, name=Path(path).name)
+        return (header.width, header.height), False
     if is_raw_input(path):
         import rawpy
 
@@ -233,17 +295,26 @@ def _format_possible(item: Mapping[str, Any], info: NormalizedModelInfo) -> bool
 
 
 def save_bytes(
-    width: int, height: int, scale: int, output_scale: int, alpha: bool, bit_depth: int = 8
+    width: int,
+    height: int,
+    scale: int,
+    output_scale: int,
+    alpha: bool,
+    bit_depth: int = 8,
+    output_format: str = "",
 ) -> int:
     """Peak bytes one save holds for a ``width`` x ``height`` native-scale output.
 
     Pillow copies the transposed output (3 B/px) into an RGB image (4 B/px), and
     the save reads the output's pages; the estimate uses 8 B/px. A smaller
     output scale adds the resized RGB copy; alpha adds the RGBA image (4 B/px) and
-    its scaled alpha plane (1 B/px). At 16 bits, sample buffers double.
+    its scaled alpha plane (1 B/px). At 16 bits, sample buffers double. FITS uses
+    its float-buffer serialization estimate.
     """
     native = width * height
     final = round(width * output_scale / scale) * round(height * output_scale / scale)
+    if output_format.lower() == "fits":
+        return disk_space.save_memory_bytes(native, final, "fits", alpha=alpha, bit_depth=bit_depth)
     total = 8 * native
     if output_scale != scale:
         total += 4 * final
@@ -255,8 +326,10 @@ def save_bytes(
 def default_memory_budget() -> int:
     """What saves may hold at once: a quarter of the memory, 2 GiB when unknown."""
     # psutil works on every platform; os.sysconf does not exist on Windows.
+    from localsr.core.system_memory import total_memory_bytes
+
     try:
-        total = int(psutil.virtual_memory().total)
+        total = total_memory_bytes()
     except (OSError, RuntimeError, AttributeError):
         return 2 * 2**30
     return total // 4 if total > 0 else 2 * 2**30
@@ -328,28 +401,29 @@ class _Lane:
             expected = (1, self.info.out_channels, self.shape[0] * scale, self.shape[1] * scale)
             if tuple(output.shape) != expected:
                 raise ValueError(f"Core ML returned a {tuple(output.shape)} tile, not {expected}.")
-            if not torch.isfinite(output).all():
+            if not _all_finite(output):
                 raise PhotoFallback("Model produced NaN or Infinity.")
             core = output[
                 0,
                 :,
                 top * scale : top * scale + tile.out_h,
                 left * scale : left * scale + tile.out_w,
-            ].float()
+            ]
             # The normal runner retries such regions with more context.
             if self.info.architecture == "SPAN" and _span_output_is_unstable(core):
                 raise PhotoFallback("SPAN produced extreme pixel values.")
             self.tiles += 1
             if photo.bit_depth == 16:
                 return (
-                    core.clamp(0, 1)
+                    core.to(torch.float32, copy=True)
+                    .clamp_(0, 1)
                     .mul_(65535.0)
                     .round_()
                     .to(torch.int32)
                     .numpy()
                     .astype(np.uint16, copy=False)
                 )
-            return core.clamp(0, 1).mul_(255).round_().byte().numpy()
+            return _quantise_8bit(core).numpy()
 
 
 class _Photo:
@@ -386,6 +460,8 @@ class _Photo:
             self.preview,
             clock=batch.clock,
             rate=batch.rate,
+            # The backend the batch's model settled on, for the batch speed it reports.
+            backend=lambda stage: batch.engine.backend_of(stage.model_path),
         )
         target_pixels = (
             (int(data["target_pixels"][0]), int(data["target_pixels"][1]))
@@ -400,6 +476,7 @@ class _Photo:
             output_bit_depth=self.bit_depth,
             output_scale=int(data["output_scale"]) if data.get("output_scale") else None,
             target_pixels=target_pixels,
+            alpha=manager.alpha_channel is not None,
         )
         self.completed = 0
         # The finished tiles, [x, y, width, height] in output pixels, for a kept part.
@@ -411,6 +488,7 @@ class _Photo:
             int(data.get("output_scale") or info.scale),
             getattr(manager, "alpha_channel", None) is not None,
             bit_depth=self.bit_depth,
+            output_format=str(data.get("output_format") or ""),
         )
         self.writer = OutputWriter(
             (info.out_channels, self.height, self.width),
@@ -460,7 +538,9 @@ class _Photo:
         save_message = emit_save_status(
             self.batch.emit, self.data["job_id"], self.writer, self.info, self.data
         )
-        with self.progress.saving(detail=save_message):
+        with self.progress.saving(
+            detail=save_message, strips=lambda: getattr(self.manager, "wrote_in_strips", False)
+        ):
             notes = save_output(
                 self.manager, self.writer, self.image, self.info, self.data, threading.Event()
             )
@@ -469,6 +549,9 @@ class _Photo:
         published_sha = getattr(self.manager, "last_published_sha256", None) or ""
         if published_sha:
             self.batch.save_sha256[str(self.data["job_id"])] = published_sha
+        published_ns = getattr(self.manager, "last_published_ns", None)
+        if published_ns is not None:
+            self.batch.save_timing[str(self.data["job_id"])] = published_ns
         started = self.progress.inference_started_at
         return self.batch.clock() - (started if started is not None else self.batch.clock())
 
@@ -515,6 +598,7 @@ class ImageBatchRunner:
         clock: Callable[[], float] = time.monotonic,
         keep_partial: Callable[[str], bool] | None = None,
         stopped: Callable[[str], bool] | None = None,
+        announced: Iterable[str] = (),
     ) -> None:
         # Whether the stop of a photo (by its job id) keeps its finished part.
         self.keep_partial = keep_partial
@@ -535,8 +619,9 @@ class ImageBatchRunner:
         # What each saved photo's save left out, until its job_completed carries it.
         self.save_notes: dict[str, list[str]] = {}
         self.save_sha256: dict[str, str] = {}
+        self.save_timing: dict[str, int] = {}
         self.lane_notes: list[str] = []
-        self._announced: set[str] = set()
+        self._announced: set[str] = set(announced)
         self._focus = ""
         # The speed of all lanes together over the whole batch: a photo's remaining time is
         # its unfinished pixels at this speed, whichever lane reports last.
@@ -581,46 +666,50 @@ class ImageBatchRunner:
         data = jobs[0]
         self.announce(data)
         remaining = list(jobs)
+        self.engine.speed_mode = speed_mode_of(data)
         try:
-            self.engine.neural_engine_enabled = True
-            self.engine.status_callback = lambda message: self.emit(
-                EngineStatus(job_id=self._focus, message=message)
-            )
-            self.model_adapter.status_callback = self.engine.status_callback
-            self._take_engine_notes()
-            self.engine.release_models_except({data["model_path"]})
-            self.engine.load_model(
-                data["model_path"],
-                data["device"],
-                data["precision"],
-                info,
-                safe_memory=data["safe_memory"],
-            )
-            model = self.engine.active_model
-            if not callable(getattr(model, "batch_lanes", None)):
+            try:
+                self.engine.neural_engine_enabled = True
+                self.engine.status_callback = lambda message: self.emit(
+                    EngineStatus(job_id=self._focus, message=message)
+                )
+                self.model_adapter.status_callback = self.engine.status_callback
+                self._take_engine_notes()
+                self.engine.release_models_except({data["model_path"]})
+                self.engine.load_model(
+                    data["model_path"],
+                    data["device"],
+                    data["precision"],
+                    info,
+                    safe_memory=data["safe_memory"],
+                )
+                model = self.engine.active_model
+                if not callable(getattr(model, "batch_lanes", None)):
+                    return remaining
+                model.set_cancel_event(self.cancel_event)
+                handed = self._decode_first(remaining, info)
+                if not handed:
+                    return []
+                tensor = handed["first"][1]["tensor"]
+                sample = self._sample(tensor, shape, int(data["halo"]), info.scale)
+                del tensor
+                # The GPU lanes are loaded on battery too; they take tiles only on AC power.
+                with torch.inference_mode():
+                    runners = model.batch_lanes(sample, shape, gpu=True)
+                del sample
+                # A route the lanes gave up is told on the result of every photo they finish; a
+                # photo handed back runs the normal path, which says it for itself.
+                self.lane_notes = self._take_engine_notes()
+            except InterruptedError:
+                return self._end_stopped(remaining)
+            except Exception as error:  # noqa: BLE001 - the normal runner reports per photo
+                self._log(f"Photo batch lanes are unavailable; using the normal runner: {error}")
                 return remaining
-            model.set_cancel_event(self.cancel_event)
-            handed = self._decode_first(remaining, info)
-            if not handed:
-                return []
-            tensor = handed["first"][1]["tensor"]
-            sample = self._sample(tensor, shape, int(data["halo"]), info.scale)
-            del tensor
-            # The GPU lanes are loaded on battery too; they take tiles only on AC power.
-            with torch.inference_mode():
-                runners = model.batch_lanes(sample, shape, gpu=True)
-            del sample
-            # A route the lanes gave up is told on the result of every photo they finish; a
-            # photo handed back runs the normal path, which says it for itself.
-            self.lane_notes = self._take_engine_notes()
-        except InterruptedError:
-            return self._end_stopped(remaining)
-        except Exception as error:  # noqa: BLE001 - the normal runner reports per photo
-            self._log(f"Photo batch lanes are unavailable; using the normal runner: {error}")
-            return remaining
-        if not runners:
-            return remaining
-        return self._run_lanes(remaining, handed, model, runners, info, shape, encoders)
+            if not runners:
+                return remaining
+            return self._run_lanes(remaining, handed, model, runners, info, shape, encoders)
+        finally:
+            self.engine.speed_mode = BALANCED
 
     def _stops(self, data: Mapping[str, Any]) -> bool:
         """Whether the stop that came is for this photo."""
@@ -713,10 +802,23 @@ class ImageBatchRunner:
         self._check_cancelled()
         final_scale = _check_output_format(item, info)
         manager = ImageManager()
-        bit_depth = int(item.get("output_bit_depth") or 8)
+        fmt = str(item["output_format"]).lower()
+        explicit_depth = item.get("output_bit_depth")
+        photo_bit_depth = item.get("photo_bit_depth")
+        bit_depth = resolve_output_bit_depth(
+            fmt,
+            output_bit_depth=int(explicit_depth) if explicit_depth is not None else None,
+            photo_bit_depth=str(photo_bit_depth) if photo_bit_depth is not None else None,
+            source_path=str(item["image_path"]),
+            expected_source_file_identity=item.get("expected_source_file_identity"),
+        )
         load_kw: dict[str, Any] = {}
         if bit_depth == 16:
             load_kw["bit_depth"] = 16
+        if is_fits_input(item["image_path"]):
+            load_kw["fits_stretch"] = (
+                "none" if fmt == "fits" else str(item.get("fits_stretch") or "auto")
+            )
         if item.get("expected_source_file_identity") is not None:
             load_kw["expected_source_file_identity"] = item["expected_source_file_identity"]
         image = manager.load(item["image_path"], **load_kw)
@@ -727,6 +829,15 @@ class ImageBatchRunner:
 
             if out_width * out_height > MAX_PIXELS:
                 raise ValueError(TOO_LARGE_MESSAGE)
+        if (
+            out_width > MAX_EDGE
+            or out_height > MAX_EDGE
+            or out_width * out_height > MAX_OUTPUT_PIXELS
+        ):
+            raise ValueError(
+                f"A photo of {width} \N{MULTIPLICATION SIGN} {height} px at "
+                f"{out_width} \N{MULTIPLICATION SIGN} {out_height} px is larger than LocalSR writes."
+            )
         require_format_edges(item["output_format"], out_width, out_height)
         return image, manager
 
@@ -803,6 +914,7 @@ class ImageBatchRunner:
                         [*self.lane_notes, *self.save_notes.pop(str(item["job_id"]), [])]
                     ),
                     output_sha256=self.save_sha256.pop(str(item["job_id"]), ""),
+                    timing_ns=self.save_timing.pop(str(item["job_id"]), None),
                 )
             )
 

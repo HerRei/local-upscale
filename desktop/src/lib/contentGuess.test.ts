@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  contentIsManual,
+  SHARED_MANUAL_CONTENT_KEY,
   contentFromAutopilot,
   guessContentFromMetadata,
   guessContentFromPixels,
@@ -170,6 +172,25 @@ describe('guessContentFromMetadata', () => {
       }),
     ).toMatchObject({ content: 'photo', confidence: 'default' });
   });
+
+  it('a FITS file reads as Astro when an astro model is available', () => {
+    const fits = {
+      name: 'M31.fits',
+      path: '/astro/M31.fits',
+      kind: 'image' as const,
+      width: 4144,
+      height: 2822,
+      fps: 0,
+      source_format: 'fits',
+    };
+    const astroAvailable = [{ content: ['astro' as const], availability: 'available' as const }];
+    const astroStandInOnly = [
+      { content: ['astro' as const], availability: 'coming_soon' as const },
+    ];
+    expect(guessContentFromMetadata(fits, { models: astroAvailable }).content).toBe('astro');
+    expect(guessContentFromMetadata(fits, { models: astroStandInOnly }).content).toBe('photo');
+    expect(guessContentFromMetadata(fits).content).toBe('photo');
+  });
 });
 
 describe('guessContentFromPixels', () => {
@@ -236,5 +257,21 @@ describe('manual content persistence', () => {
     } finally {
       Object.defineProperty(globalThis, 'window', { configurable: true, value: prevWindow });
     }
+  });
+});
+
+describe('contentIsManual', () => {
+  it('counts a pick for all files for every file that shares the settings (B2-01)', () => {
+    const manual = new Map([[SHARED_MANUAL_CONTENT_KEY, 'photo' as const]]);
+    expect(contentIsManual(manual, { id: 'a', own_settings: null })).toBe(true);
+    expect(contentIsManual(manual, { id: 'b' })).toBe(true);
+    expect(contentIsManual(manual, { id: 'c', own_settings: { content: 'film' } as never })).toBe(
+      false,
+    );
+    expect(
+      contentIsManual(new Map([['c', 'film' as const]]), { id: 'c', own_settings: null }),
+    ).toBe(true);
+    expect(contentIsManual(new Map(), { id: 'a' })).toBe(false);
+    expect(contentIsManual(manual, undefined)).toBe(false);
   });
 });

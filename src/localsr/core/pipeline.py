@@ -8,7 +8,13 @@ from typing import Any
 
 from .image_formats import require_ordinary_source
 from .memory_errors import Refusal
-from .model_catalog import PHOTO_CATALOG_BY_ID
+from .model_catalog import (
+    CATALOG_BY_ID,
+    PHOTO_CATALOG_BY_ID,
+    coming_soon_error_message,
+    coming_soon_model,
+    resolve_standin_checkpoint,
+)
 from .steps import (
     DEFAULT_FIX_ORDER,
     DEV_STEPS_ENV,
@@ -48,6 +54,16 @@ class PipelineStage:
 
 _PHASE_INDEX: dict[str, int] = {phase: index for index, phase in enumerate(PHASES)}
 _PRIMARY_PHASE = _PHASE_INDEX["primary"]
+
+# Step stages that run their standard implementation when `model_id` is omitted or `'standard'`,
+# and accept a matching catalog model when named (Contract C3).
+OPTIONAL_MODEL_STEP_IDS: frozenset[str] = frozenset(
+    {"repair", "text", "deinterlace", "temporal_denoise", "deflicker"}
+)
+
+
+def _is_video_deflicker(step: StepDefinition, media: str) -> bool:
+    return media == "video" and step.id == "deflicker"
 
 
 # Up to one fix per kind runs before the main model.
@@ -140,7 +156,7 @@ def resolve_image_pipeline(
     if resample_only and not model_path and not raw_stages:
         # A target size at or under the photo's own, with no fix: only the resize runs.
         return ImagePipeline((), primary_index=None)
-    if output_scale == 1 and not model_path and _is_fix_only_stages(raw_stages):
+    if output_scale == 1 and not model_path and _is_fix_only_stages(raw_stages, media):
         stages = _parse_fix_only_stages(raw_stages, media)
         return ImagePipeline(stages, primary_index=None)
 
@@ -166,6 +182,13 @@ def resolve_image_pipeline(
         return ImagePipeline(
             pipeline.preprocess_stages + pipeline.postprocess_stages, primary_index=None
         )
+    standin_primary = (
+        resolve_standin_checkpoint(pipeline.primary.model_id)
+        if not model_path and pipeline.primary.model_id
+        else None
+    )
+    if standin_primary is not None and Path(pipeline.primary.model_path) == standin_primary:
+        return pipeline
     if Path(pipeline.primary.model_path) != Path(model_path):
         raise ValueError("The primary pipeline stage does not match the authenticated job model.")
     return pipeline
@@ -178,7 +201,7 @@ def runs_at_1x(stage: PipelineStage) -> bool:
     return model is not None and 1 in model.scales
 
 
-def _is_fix_only_stages(raw: object) -> bool:
+def _is_fix_only_stages(raw: object, media: str = "image") -> bool:
     if not isinstance(raw, list) or not raw:
         return False
     for item in raw:
@@ -186,16 +209,22 @@ def _is_fix_only_stages(raw: object) -> bool:
             return False
         if item.get("kind") in FIX_STAGE_KINDS and item.get("role") == "fix":
             continue
+        raw_kind = str(item.get("kind") or "")
+        raw_step = item.get("step")
+        if raw_step is None and raw_kind == "deflicker" and media == "video":
+            raw_step = "deflicker"
         try:
             step = resolve_step(
-                str(item.get("kind") or ""),
+                raw_kind,
                 fix=item.get("fix"),
-                step_id=item.get("step"),
+                step_id=raw_step,
                 steps=STEPS,
             )
         except ValueError:
             return False
-        if not is_step_stage(step) or item.get("role") == "primary":
+        if (not is_step_stage(step) and not _is_video_deflicker(step, media)) or item.get(
+            "role"
+        ) == "primary":
             return False
     return True
 
@@ -240,7 +269,7 @@ def _check_each_runs_once(
     fixes = [stage.fix for stage in stages if stage.fix is not None]
     if len(set(fixes)) != len(fixes):
         raise ValueError("Each fix kind may run only once.")
-    added = [step.id for step in steps if is_step_stage(step)]
+    added = [step.id for step in steps if is_step_stage(step) or step.id == "deflicker"]
     if len(set(added)) != len(added):
         raise ValueError("Each added step may run only once.")
 
@@ -253,8 +282,10 @@ def _parse_stage_item(item: object, media: str) -> tuple[PipelineStage, StepDefi
     fix = item.get("fix")
     if fix is not None and (not isinstance(fix, str) or fix not in FIX_KINDS):
         raise ValueError(f"Only a restoration stage may name a fix: {_FIX_LIST_TEXT}.")
+    if raw_step is None and kind == "deflicker" and media == "video":
+        raw_step = "deflicker"
     step = resolve_step(kind, fix=fix, step_id=raw_step, steps=STEPS)
-    if not step.in_image_pipeline:
+    if not step.in_image_pipeline and not _is_video_deflicker(step, media):
         raise ValueError(f"Unsupported image pipeline stage: {kind or step.id}")
     if media not in step.media:
         raise ValueError(f"The {step.id} step does not run on {media} jobs.")
@@ -267,6 +298,30 @@ def _parse_stage_item(item: object, media: str) -> tuple[PipelineStage, StepDefi
         kind = step.stage_kind or step.id
     model_id = str(item.get("model_id") or "")
     model_path = str(item.get("model_path") or "")
+    if step.id in OPTIONAL_MODEL_STEP_IDS:
+        if model_id == "standard":
+            model_id = ""
+            model_path = ""
+        elif model_id:
+            upcoming = coming_soon_model(model_id)
+            if upcoming is not None:
+                raise ValueError(coming_soon_error_message(upcoming))
+            catalog_model = CATALOG_BY_ID.get(model_id)
+            if (
+                catalog_model is None
+                or step.model_task is None
+                or step.model_task not in catalog_model.purposes
+            ):
+                raise ValueError(f"The {step.id} stage does not support the model {model_id!r}.")
+            if not model_path:
+                raise ValueError(f"The {step.id} stage requires a model path for {model_id!r}.")
+    elif model_id:
+        upcoming = coming_soon_model(model_id)
+        if upcoming is not None:
+            standin = resolve_standin_checkpoint(model_id)
+            if standin is None:
+                raise ValueError(coming_soon_error_message(upcoming))
+            model_path = str(standin)
     if step.needs_model and (not model_id or not model_path):
         raise ValueError(f"The {kind} stage requires a model ID and model path.")
     params = validate_step_params(step, item.get("params"))
@@ -344,7 +399,7 @@ def parse_pipeline_stages(raw: object, *, media: str = "image") -> tuple[Pipelin
     ):
         if (
             _PHASE_INDEX[step.phase] <= _PRIMARY_PHASE
-            or not is_step_stage(step)
+            or (not is_step_stage(step) and not _is_video_deflicker(step, media))
             or stage.role == "primary"
         ):
             raise ValueError("Only added steps may follow the primary stage.")

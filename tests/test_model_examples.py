@@ -73,8 +73,13 @@ def test_sources_are_pinned_with_author_licence_and_digest() -> None:
             "old-video-upscale",
         ),
         ("models", {"stage": "restore", "fixes": ["noise"], "native_scale": 1}, "noise"),
-        # The step bundles of the editing catalog (WindowSeat) and the editing models.
+        # The step bundles of the editing catalog (WindowSeat), task add-ons, and the editing models.
         ("edit", {"kind": "step_model", "task": "dereflect", "family": "w"}, "reflections"),
+        (
+            "edit",
+            {"kind": "task_addon", "task": "expand", "family": "flux2-klein-4b"},
+            "edit-expand",
+        ),
         ("edit", {"kind": "edit_model", "family": "qwen-image-edit-2511"}, "edit"),
         ("video_models", {"family": "new", "engine_kind": "new"}, "video-upscale"),
     ],
@@ -418,3 +423,39 @@ def test_quiet_load_is_not_held_up_by_the_shell_that_wraps_the_measurement(monke
     assert examples.quiet_load() == 0.5
     # Two quiet checks in a row, 30 s apart: one wait, not the endless wait of a busy machine.
     assert waits == [30]
+
+
+def test_edit_job_forwards_accept_terms_only_when_requested(tmp_path) -> None:
+    listed = {item.model_id: item for item in examples.list_catalog()}
+    flux3 = listed["flux3_image_klein_q4_k_m"]
+    bundle = tmp_path / flux3.fields["family"]
+    bundle.mkdir(parents=True)
+    for entry in flux3.files:
+        file_path = bundle / entry["filename"]
+        file_path.write_bytes(b"")
+        examples.os.truncate(file_path, entry["size_bytes"])
+    recipe = examples.recipe_for(flux3, examples.load_recipes())
+    assert recipe is not None
+
+    default_run = examples.Run(flux3, recipe, listed, [tmp_path], tmp_path, "mps", 60.0, "/bin/sd")
+    assert (
+        examples.edit_job(default_run, tmp_path / "in.png", tmp_path / "out.png")["accepted_terms"]
+        is False
+    )
+
+    accepted_run = examples.Run(
+        flux3, recipe, listed, [tmp_path], tmp_path, "mps", 60.0, "/bin/sd", accept_terms=True
+    )
+    assert (
+        examples.edit_job(accepted_run, tmp_path / "in.png", tmp_path / "out.png")["accepted_terms"]
+        is True
+    )
+
+
+def test_every_flux3_image_klein_example_carries_the_ai_edited_label() -> None:
+    manifest = examples.load_json(examples.EXAMPLES_DIR / examples.MANIFEST_NAME)
+    flux3 = [entry for entry in manifest if entry["model_id"].startswith("flux3_image_klein_")]
+    assert flux3, "expected at least one FLUX.3 Image Klein example in examples.json"
+    for entry in flux3:
+        assert entry["alt"].startswith("AI-edited example:")
+        assert entry["made"]["settings"].endswith(" · AI-edited")

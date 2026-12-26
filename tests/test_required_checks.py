@@ -90,3 +90,11 @@ def test_ci_covers_release_pushes_pull_requests_and_all_rust_hosts():
     assert "-m pyright --pythonpath" in ci
     assert "--random-order --random-order-seed=38037" in ci
     assert "-m pytest tests/" in ci  # Includes test_worker_protocol_contract.py.
+
+
+def test_ci_e2e_ui_uses_four_shards_with_headroom():
+    ci = (WORKFLOWS / "ci.yml").read_text()
+    e2e = ci.split("  e2e-ui:\n", 1)[1].split("  test-linux:\n", 1)[0]
+    assert "shard: [1, 2, 3, 4]" in e2e
+    assert "--shard=${{ matrix.shard }}/4" in e2e
+    assert "timeout-minutes: 40" in e2e

@@ -39,6 +39,8 @@ def test_the_names_are_the_hosts_and_the_download_pages() -> None:
         "windows-x86_64-cpu": "LocalSR-v0.7.0-beta-Windows-CPU-x86_64-portable.zip",
         "windows-x86_64-directml": "LocalSR-v0.7.0-beta-Windows-DirectML-x86_64-portable.zip",
         "windows-x86_64-cuda": "LocalSR-v0.7.0-beta-Windows-CUDA-x86_64-portable.zip",
+        "windows-x86_64-rocm": "LocalSR-v0.7.0-beta-Windows-ROCm-x86_64-portable.zip",
+        "windows-x86_64-xpu": "LocalSR-v0.7.0-beta-Windows-XPU-x86_64-portable.zip",
         "linux-x86_64-cpu": "LocalSR-v0.7.0-beta-Linux-CPU-x86_64-portable.zip",
         "macos-arm64-mps": "LocalSR-v0.7.0-beta-macOS-arm64-portable.zip",
     }
@@ -89,6 +91,7 @@ def test_a_windows_zip_has_one_folder_with_the_app_its_resources_marker_and_read
         "LICENSE",
         "LICENSE-EXCEPTIONS",
         "THIRD_PARTY_NOTICES.md",
+        "RUST_CRATES_NOTICES.md",
     ):
         assert f"{top}/{name}" in names
     assert "LocalSR-Data" in marker and "Delete this file" in marker
@@ -106,7 +109,9 @@ def test_the_cuda_zip_holds_the_app_without_its_engine_and_says_where_it_comes_f
     shape = portable.check(archive)
     assert not shape["engine_inside"]
     with zipfile.ZipFile(archive) as source:
+        names = set(source.namelist())
         readme = source.read(f"{shape['top_folder']}/README-portable.txt").decode()
+    assert f"{shape['top_folder']}/RUST_CRATES_NOTICES.md" in names
     assert "carries no engine" in readme and "Import engine from" in readme
     assert "Settings > Performance > Engine > Change..." in readme
 

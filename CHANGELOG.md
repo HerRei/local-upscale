@@ -1,5 +1,593 @@
 # Changelog
 
+## [0.8.0-beta] - Unreleased
+
+### Highlights
+
+- **Keep working while jobs run, with per-file settings and queue controls (#247).** The Enhance
+  panel stays open during a run so you can adjust settings, paint marks, reorder waiting jobs, or
+  queue more work, including several jobs or edits for the same file and chained upscales after
+  an edit. Each file can keep its own settings and Save to destination (#247), and the queue ends
+  with a summary of finished and skipped items.
+- **Benchmark v4, frozen, with a live public leaderboard.** Benchmark v4 downloads no models: it
+  times generated stand-ins with the exact layer shapes of LocalSR Quick x4 (PULSE 64x8) and
+  RealPLKSR NomosWebPhoto x4, plus a frozen clean-up step, across CPU, GPU and Neural Engine. The
+  score rules are fixed from this version on (`docs/benchmark.md`), every run then times each
+  image model type on your computer without downloading it, and the new public leaderboard
+  accepts v4 submissions that pass its consistency checks.
+- **New Labs models for RAW noise, photo upscaling, video upscaling and prompt editing.** Adds
+  TreeNet RAW denoise (RawForge, MIT; trained on RawNIND, CC BY-SA 4.0), VOSR 2.0, Kandinsky
+  ImageSR 2.0 Flash and Recover for photos, Live ×2 (Neural Engine), Kandinsky VSR 2.0 and
+  FlashVSR+ for video, and Expand and Kandinsky 5.0 I2I Lite (INT8) for prompt-based editing, all
+  marked Labs.
+- **Best preset, Stabilise, Text and Video leave Labs.** The Best upscaling model
+  (`RealPLKSR NomosWebPhoto`), the Stabilise and Text fixes, and Video processing are now
+  standard supported features instead of Labs.
+- **Measured job time estimates across the app.** LocalSR records local stage timings, probes
+  installed models while the queue is idle, and uses Benchmark v4 model-type timings to show
+  per-model and whole-job time estimates, including for models you have not downloaded yet.
+- **German and Simplified Chinese interface, and new accessibility options.** Settings adds a
+  Language picker with a German translation (`de-DE`) and a Simplified Chinese translation
+  (`zh-CN`), both machine translated and labelled that way in the picker, an Atkinson
+  Hyperlegible font option, a Black theme, 150% interface text scaling, and keyboard navigation
+  improvements (`F6` pane cycling, arrow-key lists, and a Skip to Start link).
+- **A Speed setting, a faster first photo on a Mac, and Best on the Neural Engine.** Choose
+  Faster, Balanced or Finest for each run. On a Mac, the first photo with a new model no longer
+  waits for Core ML to be prepared, and the Best preset (RealPLKSR) now runs on the Neural Engine.
+- **Faster startup, exports and hardware acceleration.** Startup skips loading heavy libraries
+  until needed, image exports and video pipelines run faster across Apple Silicon, NVIDIA CUDA,
+  AMD ROCm, Intel NPU and Linux CPUs, while new low-memory plans bring FlashVSR v1.1 and FLUX.2
+  klein 4B Q4_0 to 8 GB Macs and let Kandinsky ImageSR Q8 and VOSR 2.0 run with less free memory
+  on 16 GB+ Macs.
+
+### New
+
+- **Multi-job queue, mid-run controls and chained upscales (#247).** Queue additional upscale,
+  restore, edit or video jobs while a run is active (including through the File menu's Add to
+  Queue item), queue several different jobs or edit instructions for the same file, reorder
+  waiting jobs, retry failed jobs, and chain **Upscale the result** from an edit. Settings,
+  painting, reference images and Save to destinations (#247) can change while a queue runs
+  without altering jobs already waiting, and duplicate-job refusals appear in the status bar.
+- **Per-file Enhance settings and queue end summary.** The **Applies to** scope switch lets each
+  photo or video keep its own Enhance settings, with scope-aware Undo and Redo. A file whose own
+  settings cannot run holds back only itself, and finished runs show an end summary with skip
+  reasons.
+- **TreeNet RAW denoise (Labs).** Clean camera RAW mosaic data before development with TreeNet
+  (RawForge, MIT; trained on RawNIND, CC BY-SA 4.0), LibRaw-matched development, and Core ML
+  acceleration on macOS.
+- **VOSR 2.0 photo upscaling (Labs).** Adds the VOSR 2.0 photo upscaling backend with automatic
+  low-free-memory plans, a tiled VAE default, and support for 16 GB+ Apple Silicon Macs.
+- **Kandinsky VSR 2.0 video upscaling (Labs).** Adds Kandinsky VSR 2.0 video upscaling with
+  automatic low-memory plans, streamed execution, out-of-memory step-down, and a staged weight
+  cache.
+- **Live ×2 video upscaling on the Neural Engine (Labs, Apple silicon).** Turn on Live ×2 in
+  Settings › Labs to list `localsr_live_x2_v1`, a 78,060-parameter PULSE model distilled from
+  LocalSR Photo M, among the video models. It doubles videos up to 1280×720 in one streamed pass
+  (decoding, the Neural Engine and the hardware encoder run side by side, with bounded queues,
+  Stop and the source audio kept) at about 20 frames a second on an M1 Pro with HEVC or H.264
+  hardware export. The weights are a checksum-pinned download from `HerRei/localsr-app-models`
+  `v2` under the PolyForm Shield License 1.0.0; trained on frames from REDS (Nah et al., CC BY
+  4.0) and public-domain NTIA and NASA video. Photo S's measured whole-frame Neural Engine rule is now a table of checkpoint and
+  frame shape (`coreml_runtime.MEASURED_PULSE_WHOLE_FRAMES`).
+- **Recover damaged photos (Labs).** Turn on Recover in Settings › Labs to list it among the
+  photo models. It restores scratched, faded and blurred single photos in one step with
+  SeedVR2-3B Q4 (Apache-2.0) and draws fine detail of its own, so faces and lettering can change.
+  It needs a Mac with 16 GB of memory or a Windows or Linux graphics card with 6 GB. It is slow
+  on a Mac: about 50 s per megapixel on a 16 GB M1 Pro (a 4 MP photo takes about 3 minutes), and a
+  run stops itself once swap use passes about 6 GB.
+- **Expand (Labs).** Turn on Expand in Settings › Labs to add **Expand** to the Edit task's Mode.
+  It makes a photo larger and fills the new area with FLUX.2 klein 4B and an outpaint LoRA (76 MB
+  download). The original pixels stay byte-exact; the new area is tone-matched and, when Photo S
+  is installed, enlarged with it (otherwise it is bicubic and soft). Expand works on one photo at
+  a time, up to half the photo per side, with no painted mask and no reference images, and the
+  file is marked as an AI composite.
+- **FlashVSR+ Turbo and Base (Labs).** Adds the FlashVSR+ video models (Apache-2.0, 7.0 GB) for
+  NVIDIA CUDA and AMD ROCm graphics cards. They are not available on a Mac.
+- **Kandinsky ImageSR 2.0 INT8 on AMD (Labs).** Adds an INT8 variant of Kandinsky ImageSR 2.0,
+  offered on AMD graphics cards only. The packaged Linux ROCm AppImage omits Triton, so INT8 runs
+  there through the dequantised fallback rather than LocalSR's INT8 Triton kernels: in an RX 9060
+  XT local test the dequantised path was 2.5 to 4.4 % faster per tile than Q8 and kept 0.2 GiB
+  less on the card. The dedicated INT8 kernels require a source installation with Triton (12.5 %
+  faster than Q8 in that test, within 0.4 dB).
+- **Kandinsky ImageSR 2.0 Flash and TAEF1 fast preview decoder (Labs).** Turn on **Fast generative
+  upscaling (Flash)** in Settings › Labs to list Kandinsky ImageSR 2.0 Flash, a smaller 2B
+  one-step whole-photo diffusion upscaler (MIT transformer, about 2.4 GB first download including
+  the shared Apache-2.0 FLUX.1-schnell VAE). Unlike the tiled 4B model, Flash processes the whole
+  photo in one step and needs an Apple silicon Mac with at least 24 GB of memory, 8 GB on NVIDIA
+  CUDA or about 10 GB of free graphics memory on AMD ROCm, with larger results needing more free
+  memory.
+  Q8, BF16 and Flash offer madebyollin's TAEF1 (9.8 MB, MIT) as an optional fast preview decoder
+  (preview patch only; full exports use the original FLUX.1-schnell VAE), and non-BF16 AMD cards
+  (`gfx103x`, `gfx906`) now compute Kandinsky ImageSR 2.0 in FP16 with an FP32 encoder and FP16
+  decoder (1.39–1.41× over FP32 at 60 dB+ PSNR).
+- **Speed setting: Faster, Balanced or Finest.** Balanced is the default and behaves as before.
+  Faster lets Automatic use FP16 for a few more models on Apple graphics, NVIDIA Turing cards
+  (GTX 16, RTX 20, T4) and the AMD RX 9060 series and Radeon VII, and some pixels may change
+  slightly. Finest keeps FP32 on every graphics card, skips the TensorRT pack for PULSE and, on a
+  Mac, skips the Neural Engine, which computes in FP16. On devices where neither Faster nor Finest
+  changes anything (CPU, DirectML, OpenVINO, NPU, Intel XPU, AMD cards without FP16 gate entries,
+  and NVIDIA past Turing without the TensorRT pack), the row is fixed at Balanced and says so;
+  where only one mode changes anything, the other is disabled.
+- **Optional NVIDIA TensorRT pack.** Settings › Performance can install TensorRT FP16 acceleration
+  for PULSE models on Windows and Linux PCs with an NVIDIA Turing or newer graphics card. LocalSR
+  downloads it from NVIDIA only after you accept NVIDIA's licence agreements, and it works offline
+  afterwards. Not yet measured on NVIDIA hardware.
+- **Hardware video codecs.** Windows ships its own media helper (Media Foundation) for H.264, HEVC
+  and AAC, so exports no longer need a separate FFmpeg. Two Labs switches in Settings › Labs add
+  hardware AV1 encoding (Windows and Linux) and hardware video decoding, which probe the device
+  first and fall back to the CPU codec. They take effect after a restart.
+- **Kandinsky 5.0 I2I Lite INT8 prompt editing (Labs).** Adds Kandinsky 5.0 I2I Lite (INT8) for
+  prompt-based photo editing, with live GPU memory planning and 32-row VAE decode bands.
+- **Look control with Strict and More detail modes.** A **Look** switch on Photo Check
+  suggestions in the Enhance panel chooses **Strict**, which adds no texture, or **Natural**. The
+  **More detail** choice is built in, but its suggestions are not shown yet.
+- **FITS image support and auto-stretch.** Open and save FITS astronomy images with automatic
+  stretch, bit-depth probing, FITS/Astro panel controls, FITS metadata privacy filtering, and
+  removal of stale WCS headers when resizing.
+- **Photo bit depth control for PNG and TIFF.** Choose the output bit depth when exporting PNG
+  and TIFF photos.
+- **Image sequence playback and numbered-frames folder dialog.** Open numbered image sequences
+  through a dedicated folder dialog and play sequences of two or more frames in the viewer using
+  background playback copies with progress, Stop, and a frame `i of n` readout.
+- **Remove objects Find popover and dust mark detection.** Detect corner date stamps and text
+  from the Remove objects **Find** popover (built on PP-OCRv4 text detection with cancellation),
+  alongside updated Dust & scratches mark finding and glass reflection signals.
+- **Move to Trash for outputs.** Move a single result or all listed outputs to the system Trash
+  from the Outputs list and finished status bar. On Windows, LocalSR asks before deleting a file
+  that cannot be moved to the Recycle Bin.
+- **Benchmark v4 and model-type speeds.** Benchmark v4 times deterministic generated
+  stand-ins of LocalSR Quick x4 (PULSE 64x8), RealPLKSR NomosWebPhoto x4, and the clean-up step
+  with fixed score rules (`docs/benchmark.md`). Every run then times each image model type that
+  fits in memory so every catalogue model gets a local time estimate without downloading it.
+- **Public Benchmark leaderboard and transparent sharing.** Choose to submit Benchmark v4 runs to
+  the new public leaderboard server. The share dialog lists every field that will be sent, asks
+  once per run, and the board ranks submitted results by server-recomputed scores with ties.
+- **Coming soon stand-ins in the Model library.** Unreleased planned models appear under a
+  **Coming soon** heading at the end of each group with a Soon pill, expected size and planned
+  licence pill (PolyForm Shield 1.0.0 for LocalSR's own upcoming models), and cannot be
+  downloaded or selected for jobs.
+- **German and Simplified Chinese translations, Language setting and offline translation page.**
+  Adds a Language setting with a German (`de-DE`, informal `du`) and a Simplified Chinese
+  (`zh-CN`) translation. Both are machine translated and the picker shows them as
+  "Deutsch (maschinell übersetzt)" and "简体中文（机器翻译）". A standalone offline translation
+  page lets you submit translations.
+- **Atkinson Hyperlegible font, Black theme and 150% text scale.** Settings adds an Atkinson
+  Hyperlegible font choice, a Black theme, and a 150% interface text scale.
+- **About dialog on Windows and Linux.** Adds an About dialog on Windows and Linux and unifies
+  privacy copy across Setup and Settings.
+- **Compare folds, focus-the-photo mode and Space preview toggle.** Fold or hide compare slots,
+  use focus-the-photo mode in the viewer, and press `Space` to toggle the preview square between
+  original and result (outside painting, text fields and menus).
+- **Keyboard pane cycling and list navigation.** Press `F6` or `Shift+F6` to cycle workspace
+  panes (Media, Viewer, Enhance, Actions), use the focus-visible **Skip to Start** link after the
+  Media list, and navigate the Media queue, Outputs list and Model library with `ArrowUp`,
+  `ArrowDown`, `Home` and `End`.
+
+### Improved
+
+- **Best preset, Stabilise, Text and Video graduate out of Labs.** `RealPLKSR NomosWebPhoto`
+  (Best preset), Stabilise, Text and Video are now standard supported features.
+- **Safer restoration defaults and fix order.** Best noise now defaults to SCUNet on every device
+  (avoiding NAFNet SIDD failures outside smartphone noise), JPEG and Noise fixes now run before
+  Blur so deblurring models receive denoised input, and the default Blur model switches from
+  NAFNet REDS to NAFNet GoPro.
+- **More accurate Photo Check and suggestions.** Suggestions explain their reasoning and offer a
+  quicker plan when helpful; suggest Natural sharpen for soft blur and NAFNet GoPro for strong
+  motion blur; limit Colour suggestions to neutral black-and-white photos rather than faded
+  colour scans; inspect old monochrome portraits inside their scan borders so faces are found;
+  cap automatic Noise and JPEG strength at 0.7 and Low light at 0.5; gate Text suggestions on
+  upscaler detail at 0.5 strength; and avoid suggesting Film grain after denoising.
+- **Faster startup and more responsive window.** The engine defers heavy library imports off
+  startup, answers handshakes without loading PyTorch or image libraries, probes newly added
+  photos while a job is running, and skips panel model preloads while another job is waiting.
+  The window uses revisioned state deltas, lazy-loaded dialog chunks, faster job history queries,
+  and a windowed queue list.
+- **First photo with a new model on a Mac.** On Apple silicon, the first photo with a new model
+  can run through PyTorch while a helper process prepares the Core ML program for later photos,
+  instead of waiting for it.
+- **Best runs on the Neural Engine.** On Apple silicon, RealPLKSR upscalers such as the Best
+  preset use the Neural Engine through an exact rewrite of their 17×17 kernels instead of the GPU.
+  The RealPLKSR denoiser stays on the GPU.
+- **Faster image export and resizing.** Building 8-bit images from planes without a numpy
+  transpose writes identical bytes while reducing save time (measured on M1 Pro: 192 MP JPEG
+  save -35 %, 192 MP TIFF -16 %, PNG -8 %). PNG, TIFF, HEIC and WebP
+  exports are further accelerated, and macOS uses Accelerate vImage for 8-bit photo and video
+  Lanczos resizing.
+- **Faster image export on Windows and Linux.** Large PNG files use zlib-ng compression (the
+  `zlib-ng` package). TIFF exports can use libdeflate for strip compression. Decoded pixels are
+  unchanged; macOS is unchanged. Set `LOCALSR_PNG_FAST=0` to restore the previous PNG compression
+  level.
+- **FP16 on NVIDIA Turing cards (GTX 16, RTX 20, T4).** Automatic precision now uses FP16 on
+  Turing for Real-ESRGAN Compact and SPAN (up to 1.9× per tile on a T4), and for Real-ESRGAN
+  models where the FP16 accuracy gate passed on that GPU family (T4: largest pixel difference 11,
+  1.87× faster; other NVIDIA, AMD, Intel and DirectML GPUs keep FP32 for them as before). Other
+  NVIDIA architectures stay on FP32.
+- **Faster tiling, restoration kernels and GPU memory release.** Tiling keeps cropping and
+  rounding on the GPU and clears memory only when needed instead of after every tile. CNN and
+  transformer upscalers and restoration steps gain faster kernels (Metal kernels, FFT
+  convolution, SDPA, baked DDColor spectral norms), and releasing a model frees its GPU adapter
+  copy and reads DDColor and BiRefNet checkpoints once instead of twice.
+- **Faster, lower-memory video processing.** 4K video jobs use less host RAM across decode,
+  SDR-to-HDR, denoise and RIFE; frame resizing overlaps with upscaling the next frame; video
+  streams reuse one swscale context per stream; temporal denoising and unchanged video tiles run
+  faster; 4K SDR-to-HDR runs with in-place math; and RIFE 4.26 uses vectorized IFNet and Apple
+  Silicon Metal kernels.
+- **Apple Silicon MLX and Core ML speedups.** Kandinsky ImageSR Q8 and SeedVR2's VAE run on MLX
+  by default on Apple Silicon, alongside speedups for FlashVSR, SeedVR2, Kandinsky ImageSR,
+  Kandinsky I2I, Kandinsky VSR 2.0, VOSR 2.0 and native `sd-cli` edits. Core ML traces
+  Real-ESRGAN at a small side before converting, which makes preparing it faster and lighter,
+  and supports running the faces checkpoint on the Neural Engine.
+- **8 GB Mac tiers, low-free-memory Mac plans, FLUX.2 klein 4B on the CPU and larger compact
+  FlashVSR outputs.** Adds an 8 GB Mac tier for FLUX.2 klein 4B Q4_0, 8 GB Mac catalogue support
+  for FlashVSR v1.1, and low-free-memory plans for Kandinsky ImageSR Q8 and VOSR 2.0 on 16 GB+
+  Macs, while compact FlashVSR supports verified outputs up to 2160p from 720p. Windows and Linux x86-64 PCs without an editing GPU now offer
+  FLUX.2 klein 4B at 512 px on the CPU once enough system RAM is free (about 16 GB+ PCs for Q4_0
+  and 32 GB+ for Q8_0), while Mage-Flow-Edit-Turbo moves to Labs with Microsoft's research-only
+  disclosure and MIT attribution and is never chosen automatically.
+- **NVIDIA CUDA, AMD ROCm, Intel NPU and Linux CPU acceleration.** Automatic FP16 decisions are
+  now per GPU backend (`mps-apple`, `rocm-gfxNNNN`, `cuda-smNN`). NVIDIA GPUs gain per-model CUDA
+  tuning, FlashVSR flex attention, Kandinsky ImageSR regional compile, guarded SeedVR2 speedups,
+  and OOM step-down on GPUs without native BF16. AMD ROCm gains AOTriton flash attention for
+  Kandinsky ImageSR and I2I plus tuned `gfx906` decode plans. Intel AI Boost NPU now also runs
+  LocalSR Photo S and Photo M (PULSE-64x8 and PULSE-96x12, alongside SPAN, ESRGAN, FBCNN and
+  NAFNet) and compiles each model shape once. Linux keeps engine memory allocated between tensors
+  and loads PyTorch faster at worker startup. On Windows, macOS and Linux the engine runs one CPU
+  thread fewer for each core that other work takes from it, and on a Mac in low priority one
+  thread per efficiency core.
+- **Automatic hardware selection.** Hardware now defaults to **Automatic** on supported systems,
+  including upgrades whose saved choice matches the engine's default. Windows DirectML and other
+  supported ONNX routes use the CPU if the accelerator is measured slower than the CPU, fails
+  the initial accuracy check, or crashed or stopped responding in an earlier test run, and show
+  the device actually used. The Linux Intel XPU edition (Labs) times an integrated Intel GPU
+  against the CPU on a test tile the first time it runs a model, and uses the CPU for that model
+  when the GPU is slower. On Windows, Intel integrated graphics with less than 2 GiB of dedicated
+  memory no longer trigger a DirectML download banner, and Reflections is offered only when an
+  Apple GPU or discrete CUDA or ROCm GPU is present.
+- **Faster FlashVSR on NVIDIA without Triton.** Packaged NVIDIA engines use a faster
+  compilation-free FlashVSR attention path and skip model compilation when Triton is unavailable.
+- **Video export through your own FFmpeg, MOV/ProRes and Windows soundtrack muxing.** Whole SDR
+  clips, and now 10-bit, HDR (PQ and HLG with metadata, including late PQ content-light metadata),
+  trimmed and retimed videos, are streamed straight to the encoder instead of through a lossless
+  master file, and LocalSR prefers working NVENC, QSV, AMF, Media Foundation and VideoToolbox
+  encoders (#267). Builds without the NUT muxer keep the master file. Windows and Linux now offer
+  MOV and Apple ProRes 422 HQ once a user FFmpeg is selected in Settings › Storage, and Windows
+  Media Foundation MP4 exports stream the picture and mux the AAC soundtrack afterwards on trimmed
+  and HDR jobs.
+- **Lossless embedded-audio passthrough.** When exporting video through an external FFmpeg or
+  8-bit system codecs with audio clean-up off, embedded audio tracks supported by native players
+  in the target container (such as AAC, MP3, ALAC, AC-3 and E-AC-3 in MP4 or MOV, PCM in MOV, or
+  supported tracks in MKV, including trimmed clips) are stream-copied unchanged (`-c:a copy` /
+  per-track packet copy) instead of re-encoded. On multi-track sources with mixed formats,
+  compatible tracks stay copied in their original order while tracks incompatible with MP4 native
+  playback, such as FLAC or Opus, are transcoded.
+- **Video previews play from a 10 s window.** Finished-video and source previews that the viewer
+  cannot open directly now convert a 10-second window instead of copying the whole clip (#269).
+- **Repeat edits are faster.** Editing the same photo again with the same prompt skips the text
+  conditioning step on Apple silicon and Linux, so only the first run pays for it. The Windows
+  editions run upstream's editing runtime, which cannot reuse it yet.
+- **Less free disk space needed on Windows and secondary drives.** Small photo jobs can run with
+  less free system disk space because LocalSR now reserves 3 GB plus the estimated job size, down
+  from an 8 GB reserve, and non-system drives scale their reserve between 16 MB and 1 GB.
+- **Shared model files downloaded once.** When two model families share a file (such as the
+  Qwen-Image VAE, FLUX.2 VAE, Qwen3-VL 4B encoder, or SeedVR2 VAE), LocalSR hard-links the
+  existing copy instead of downloading it a second time.
+- **Live memory checks and model requirements in the Library.** The Model library shows
+  catalog-derived graphics card and Mac memory requirements, keeps models needed by running or
+  waiting jobs with an explanation, disables blocked edit downloads, and picks queued photo tile
+  sizes from live free memory when each job starts.
+- **Simpler Model library and Edit model picker.** Each model family takes one row in the Model
+  library (with a sizes tag and all sizes in the details panel), Edit models appear once per
+  family with a separate Size row, Content opens as the app's own popover menu, and the video
+  method previously called Video AI is now named **Redraw** with only upscalers in its model
+  menu.
+- **Clearer Benchmark and time estimate displays.** The Benchmark window names every Windows and
+  Linux CPU by its brand, separates CPU and GPU rows with a backend suffix, judges stability by
+  robust CV (`0.7413 x IQR / median`) so isolated stalls do not spoil a run, keeps the score if
+  the model sweep is cancelled or fails, and isolates single-device errors to that row. Job
+  estimates sit in their own steady **Time** row and the speeds table labels its last column
+  **Source**.
+- **Plain-sentence errors and Details dialog.** File, settings, model, job, download, benchmark
+  and opener failures appear as plain sentences in inline alerts with a structured Details dialog
+  and **Copy details** or **Copy path/link**, replacing raw error modals. Engine and update
+  network failures name unreachable hosts and offer a portable download option.
+- **Unified viewer, progress line, queue rows and panel layout.** Replaces mixed progress bars
+  with one 2 px progress line across the app, adds 96 px media list thumbnails, unifies viewer
+  controls, HUD, split handle and corner labels, displays waiting order and up to four job lines
+  per file in the queue, scrolls opened Finish trays clear of the panel foot, moves suggestion
+  **Dismiss** into the button row, and wraps all six Examples tabs.
+- **Clearer labels, tooltips and Known limitations.** Video views say "Try others on this frame"
+  and name videos accurately in the library's pin button and time card; disabled Edit explains
+  "Edit is for photos."; unpainted Dust & scratches reads `Paint…`; Clear uses singular wording
+  for a single item; disabled buttons on the engine card, zoom bar and report dialog explain why
+  they are off; and `KNOWN_LIMITATIONS.md` is shortened to a single user-facing page.
+- **De-flicker steadies pans and camera shake (Labs).** The shimmer blend now follows the original's
+  optical flow, so a slow pan or a shaky shot is blended with the previous frame where the picture
+  is now, not where it was (which softened pans). With LocalSR Quick on test clips: 36 % less
+  shimmer on a slow pan (was 20 %), 31 % under camera shake with grain (was 13 %), still shots
+  unchanged, no ghosting on moving objects. It costs about 15 ms more per frame.
+- **Product wording.** Photo S reads "Everyday photos, also without a GPU"; Recover, KVSR and VOSR
+  descriptions are clearer; a failed job's notification follows "notify on finish"; Simplified
+  Chinese is listed as a shipped language.
+- **GUI fixes.** The zoom HUD tip is relative to Fit, a model not yet downloaded offers
+  "Download ..., then upscale this one", Cancel all, localised time units, Best is remembered in
+  Redraw, video section flag in History.
+
+### Fixed
+
+- **Linux: system FFmpeg starts on newer distributions (#264).** LocalSR previously passed its
+  own or the AppImage's library folders on `LD_LIBRARY_PATH` to a user-selected FFmpeg, causing
+  FFmpeg on newer systems such as Fedora 45 (FFmpeg 9.0.2) to fail with "does not identify as
+  FFmpeg". System FFmpeg now starts with the system's libraries in every Linux package.
+- **Saving next to originals on FAT32 and exFAT cards.** On macOS, empty staged files on FAT32
+  and exFAT volumes change file number once data is written, which caused verified saves next to
+  originals to fail.
+- **Save As, shared model links and quit/cancel safety.** Uses atomic no-replace renames in Save
+  As when an extension is appended, refuses to copy over a leftover hard link that could truncate
+  another model family's shared file, protects in-progress photo saves across quit and
+  cancellation, keeps finished edits on a late Cancel, stops edit placement notes from showing as
+  skipped fixes, and matches saved result previews by job id rather than file path.
+- **Native file and folder drag-and-drop.** Restored native file and folder drops into the app.
+- **Queued file integrity, paint persistence and sequence proxies.** Fails a queued job cleanly if
+  its source photo was replaced or removed before its turn, requires paint edits to persist
+  before starting jobs or edits, keeps private per-start reference copy folders with strict path
+  checks, and fixes Windows sequence proxy playback URLs and PyAV sequence fallback.
+- **Video job recovery after system sleep.** Recovers video jobs once after system sleep and
+  notes lid sleep in Settings.
+- **System-codec video exports keep subtitles and surround sound.** Trimmed, 10-bit, HDR,
+  H.264/HEVC and ProRes exports through the Mac's or Windows' own codecs used to leave subtitles
+  out and mix 5.1/7.1 down to stereo. Text subtitles now become MP4 timed text in MP4 and MOV
+  (MKV keeps every subtitle, bitmap ones included) with their language and title; only bitmap
+  subtitles in MP4/MOV are still left out, with a note. AAC and AC-3 surround is copied, other
+  surround is written as 5.1 AAC (7.1 becomes 5.1, with a note), mono no longer fails where the
+  encoder only takes stereo, and AAC tracks the helpers write keep their language.
+- **Video audio cleanup, subtitles and Opus surround layouts.** Fixed cleaned-audio and subtitle
+  remuxing across external and system-stream routes, preserved audio timestamps across gaps and
+  overlaps during cleanup, normalized surround layouts and downmixed unsupported ones for Opus,
+  and fixed DPDFNet onset warming and video scan detection.
+- **Surround channel order and audio cleanup.** 5.0 and 6.1 surround audio keeps its correct
+  channel order when exported as Opus. Audio cleanup handles changes of sample rate, format or
+  channel layout during decoding.
+- **Image sequence playback copies.** Playback copies can use the bundled VP9 encoder, including
+  sequences with variable frame timing. Changing the frame rate rebuilds the playback copy, and
+  later frames with different orientation metadata are displayed correctly.
+- **Paint saves and Start refusals.** Overlapping paint saves keep the latest strokes. Start no
+  longer refuses a job when its settings are returned in a different but equivalent form.
+- **Video deflicker, HEVC, Faces and temporal window tails.** Fixed deflicker window, flash and
+  gain clamping, tiny and 10-bit HEVC fallbacks, independent Faces model loading in the video
+  pipeline, clip-wide NAFNet fallback instead of per-frame skipping, backfilling short final
+  temporal windows with full overlap tails, and blocking Download, then start when a video format
+  is not allowed (such as 16-bit PNG sequences with frame interpolation).
+- **TIFF, BigTIFF, HEIC and JPEG XL handling.** Fixed TIFF planar layout, uint32 scaling, float
+  `MINISWHITE` and signed sample rejection; stopped double-orienting TIFFs in sequences, proxies
+  and diagnosis; selected BigTIFF when compressed TIFF exports approach the classic offset limit;
+  and preserved automatic HEIC and JPEG XL bit depth on macOS system TIFF decodes.
+- **FITS metadata privacy and coordinates.** FITS exports remove free-text comments from retained
+  header cards while preserving their values. WCS coordinates that depend on distortion lookup
+  tables are omitted with an explanation.
+- **Model seams, tiling, Core ML and GPU safety.** Aligned edge tiles across image backends;
+  fixed SeedVR2 VAE tiling seams and MLX/precision edge cases; fixed Core ML RealESRGAN x2
+  fallback under NumPy 2.4 and whole-frame memory recovery; fixed the RealPLKSR x86 oneDNN guard,
+  masked edit alpha, `face_restore` stage export and RAW Linear stand-in; fixed NAFNet
+  chroma-guard false positives; avoided emulated CUDA/ROCm BF16 and guarded non-finite or
+  constant outputs; and guarded MPS memory queries and cache clears on Macs without a usable
+  Metal device.
+- **AMD ROCm, OpenVINO iGPU and Intel NPU fixes.** Hardened OpenVINO iGPU, Intel NPU compiler
+  error handling, and ROCm naming and fallbacks; fixed `gfx906` MIOpen issues in Kandinsky VSR
+  VAE decode and isolated `gfx906` worker completion and cleanup; and kept SeedVR2 on BF16 across
+  ROCm including `gfx906`.
+- **Benchmark v4 scoring and integrity fixes.** Kept the Linux CPU thread governor out of the
+  scored run, pinned OpenCV's thread count for the clean-up step, failed a row if out-of-memory
+  forced a smaller tile, aligned part-score rounding across app, engine and server, replaced
+  non-JSON `Infinity` deltas, reported PSNR on every accelerator row, and counted only eligible
+  Neural Engine routes.
+- **Benchmark v4 output size validation.** Results with incorrectly sized reference or clean-up
+  images now fail the accuracy check.
+- **Portable copy caches and Windows temp cleanup.** Kept media probe and Benchmark v4 caches
+  inside the portable data folder rather than the account's cache folder, and deleted leftover
+  temporary cache files on Windows when a concurrent replace is refused.
+- **UI focus, scaling, Undo/Redo and WebKit fixes.** Fixed text and icon size tokens so interface
+  scaling (such as 125%) applies cleanly, restored Tab navigation through dialog disclosures,
+  kept Tab-focused controls clear of panel fades, kept the focused media row drawn while focus
+  moves, restored focus to Start after a failed run, restored task and video task identity with
+  Undo and Redo, kept the smaller size when browsing Edit families, prevented MLX component
+  installation from stopping an active worker, and fixed WebKit video compare sync.
+- **Time estimate edge cases.** Kept recording model speeds after a clock rollback, kept
+  Kandinsky timings specific to their scale, rejected invalid rates in whole-job estimates,
+  subtracted shared stages on cancel, used observed precision for automatic estimates, and fixed
+  edit estimate clearing order.
+- **Time estimate wording and Benchmark table.** Rough ranges beginning below one second now
+  read, for example, "up to 3 s". The Benchmark speeds table keeps time ranges on one line and
+  gives the graph labels more room.
+- **Memory caps, queue rows, skipped files, 10-bit AVIF and video handling.** Refuse oversized
+  saves under a container memory cap, "Out of memory" badge on queue rows, Details for skipped
+  files, frames-done note, 10-bit AVIF read as 10-bit, damaged-video detection, clearer
+  stop-dialog wording.
+- **German status, progress and error messages.** Hardware hints, Benchmark phases and results,
+  job and download progress, common errors, update notices, tray labels and notifications now
+  use the German translation, including localized numbers where applicable.
+- **Linux Window menu.** Minimize, Maximize and Close Window now work from the Window menu.
+- **Offline model downloads.** "Waiting for the connection…" stays visible between connection
+  retries until data starts arriving or the retry ends.
+- **Edit when no model fits.** Edit stops repeating the memory check and offers Fix when no
+  model size fits the available hardware or memory. The model count matches the
+  number of families in the Model library.
+- **Stop dialog when a job ends.** The stop question closes with a status message if its job
+  ends while the dialog is open, preventing an answer from stopping the next job.
+- **Stable Enhance panel and disclosure icons.** The panel foot keeps its height when
+  **Improve estimate** appears or disappears. Disclosure arrows in **Why this plan** and the
+  Benchmark share dialog now display correctly with the bundled fonts.
+- **Trash scope, settings durability and crash report scope.** Limited **Move all results to
+  Trash** to the counted outputs shown in the confirmation prompt, fsynced settings saves, bound
+  crash diagnostics to the reviewed crash, and excluded external opener errors from stored crash
+  reports.
+- **Automatic hardware and early Start.** Automatic follows engine switches, adapter changes
+  and later hardware detection. Start waits for detected hardware before submitting a job.
+- **Downgrading with Automatic Edit size.** Saving Automatic preserves settings compatibility
+  with 0.7.4 and 0.6.x, so settings can still be changed after a downgrade.
+- **16-bit TIFF extra samples.** Unspecified extra channels no longer become false transparency.
+- **macOS system video exports.** Preserved SD colour tags, resampled high-rate audio to 48 kHz
+  for AAC, and checked AAC settings before processing video frames.
+- **TIFF LZW decoding and grayscale orientation.** Opened 16-bit LZW TIFFs at full precision
+  (including planar and tiled files), reported any required reduced-precision fallback, and
+  fixed rotated and mirrored uncompressed grayscale TIFFs.
+- **Per-file Enhance settings.** Switching from a video to a photo keeps its own Enhance
+  plan separate from shared settings and preserves both when starting a batch.
+- **Benchmark sharing and Performance.** Avoided the share prompt in builds without a board,
+  cleared the previous run's share status and rank when a new run completes, and corrected
+  Benchmark v4 scores, workload groups and copy in View > Performance.
+- **Localized errors and macOS editing shortcuts.** Translated Automatic CPU-fallback reasons
+  and recognized them in Performance, formatted preview and comparison errors, localized the
+  running-job removal refusal, and restored the native Edit menu and standard text shortcuts.
+- **Job retries and chained upscales.** Retrying a failed edit restores its failed chained
+  upscale, reduced-scale retries get matching output filenames, and chained job disk estimates
+  use the edit output dimensions.
+- **Interrupted downloads and model preparation.** Connection failures show interrupted-download
+  details, remaining bundle sizes account for completed and partial files correctly, and
+  background model preparation shows its own progress without blocking unrelated jobs or offering
+  an inapplicable Cancel download action.
+- **Integer FITS output.** Exporting integer FITS sources restores the original physical value
+  range, including BZERO and BSCALE, in the float FITS result.
+- **Kandinsky VSR 2.0 memory plans on Mac.** Step down to a smaller fitting plan and report
+  the fixed Apple GPU memory budget when even the smallest plan will not fit.
+- **Automatic ONNX preparation fallback.** Busy or timed-out DirectML, OpenVINO and NPU model
+  preparation falls back to CPU in Automatic. Later jobs can retry once a busy slot clears.
+- **Scan check crash on Windows.** The interlace check before a video job no longer ends the
+  engine with an access violation on Windows, and gives the same verdict every time it checks
+  the same video. FFmpeg 8.1's interlace detector read neighbouring frames with the wrong row
+  stride; LocalSR now hands it frames of one stride.
+- **Automatic video format on Windows.** Automatic writes HEVC only when Windows can also decode
+  HEVC (the HEVC Video Extensions), and otherwise H.264, so LocalSR can preview, compare and
+  reopen its own export. Crash reports name the Windows version, and each video job logs which
+  decoder and encoder it used.
+- **Video memory errors and readings.** Out-of-memory messages name the video model that ran,
+  and SeedVR2 on CUDA and ROCm reports its actual tile size, clip length and offload state
+  with applicable recovery advice.
+- **Safer CUDA installation, cache cleanup and startup.** Manual CUDA installs keep unrecognised
+  engine folders, cache cleanup protects configured output and model folders and unrelated entries,
+  and LocalSR starts even when the optional sequence proxy cache is unavailable.
+- **Web-view and GPU crash recovery, AppImage tool environment and brush shortcuts.** Reloads a
+  crashed web view automatically on Linux, macOS and Windows WebView2 with a 60-second loop guard
+  and a Reload button after a second crash; classifies CUDA, DirectML, XPU and rocBLAS worker
+  crashes cleanly; stamps the build edition and real macOS product version into crash reports;
+  clears AppImage library variables before opening folders or system tools; and fixes `[` / `]`
+  brush size shortcuts on keyboard layouts that use Option or AltGr.
+- **Matroska AAC remuxing, stream language tags, full-disk fallback and Linux sequence previews.**
+  Matroska exports keep copied AAC soundtracks instead of dropping them, video remuxing preserves
+  audio and subtitle language and title tags, an out-of-disk failure during final audio/subtitle
+  remuxing saves the finished video with a note instead of losing the encode, single MP4 and MOV
+  sources probe playability with a zero-picture fallback, and Linux image-sequence playback copies
+  always use VP9 WebM so AppImages without H.264 plugins can play them.
+- **Batch photo estimates, output pixel cap, whole-photo Remove objects guard and small windows.**
+  Queue time estimates scale across photo batches, single photo exports enforce a 1-gigapixel cap
+  before allocation, Remove objects refuses a mask painted across virtually the whole photo with
+  guidance, single-job failures name the failed file under the summary, the status bar fits at
+  150% text scale in an `880×640` window, and the Intel Mac edition keeps its CPU engine feed and
+  offline import checks restricted to Intel Mac CPU engines.
+
+### Platforms and packaging
+
+- **PyTorch 2.15 desktop engines.** Desktop engines move to PyTorch 2.15, using CUDA 13.2 for the
+  NVIDIA edition. Linux ROCm uses PyTorch 2.13 with ROCm 7.2. Windows ROCm Labs uses PyTorch 2.15
+  with ROCm 10.2.0.
+- **Intel Mac and Linux Intel XPU Labs editions.** Two Tier B (Labs) packages join the release and
+  never block it: an Intel Mac DMG (`macOS-x86_64-Labs.dmg`, macOS 14 or later) that runs on the
+  processor with PyTorch 2.2.2, without the Neural Engine, the Apple GPU, MLX or the editing
+  runtime, refuses unverified `.pth`, `.pt` and `.ckpt` checkpoints and updates itself; and the
+  Linux Intel XPU AppImage for Intel Arc and Core Ultra GPUs, withheld in 0.7.x.
+- **Windows AMD ROCm Labs edition.** A Tier B (Labs) Windows 11 package
+  (`Windows-ROCm-x86_64.exe` with its engine parts, and a portable zip) runs PyTorch 2.15 on
+  AMD's ROCm 10.2.0 for the Radeon RX 9000 (`gfx1200`, `gfx1201`), RX 7000 (`gfx1100`-`gfx1102`)
+  and RX 6800 / 6900 (`gfx1030`) cards and their Radeon PRO counterparts. Other AMD GPUs, a ROCm
+  runtime that does not start and a GPU that crashed under ROCm use DirectML on the same GPU,
+  which Settings > Performance says. Image editing uses stable-diffusion.cpp's Vulkan build.
+- **Windows Intel XPU Labs edition.** A Tier B (Labs) Windows 11 package
+  (`Windows-XPU-x86_64.exe` with its engine parts, and a portable zip) runs PyTorch 2.15 on
+  Intel XPU for Intel Arc and Core Ultra GPUs. It shares the ROCm edition's DirectML fallback:
+  if XPU does not support the GPU or Level Zero fails to start, Automatic can use DirectML on the
+  same GPU or fall back to the CPU. After an XPU crash, Automatic skips that route on subsequent
+  runs. Image editing runs on the CPU, and OpenVINO is not included.
+- **Linux CUDA 12 (Legacy) Labs edition for Pascal and Volta.** The CUDA 12 (Legacy) AppImage
+  (`Linux-CUDA12-Legacy-x86_64.AppImage`) runs on NVIDIA GTX 10 series, Tesla P100, V100 and
+  Titan V cards (`sm_60`–`sm_70`), which CUDA 13.2 no longer covers, with PyTorch 2.14.1 and
+  TorchVision 0.29.1 for CUDA 12.6 and NVIDIA driver 525 or newer. The main CUDA and CPU AppImages
+  now name it when they find such a card, and the Legacy edition points Turing and newer cards
+  to the main CUDA engine. GTX 10 cards other than the P100 run FP16 at 1/64 of their FP32 rate,
+  so LocalSR computes in FP32 on them; no Pascal or Volta card has BF16. Its NVSHMEM host library
+  is built from the same Apache-2.0 source with CUDA 12.6.
+- **Groundwork for a separate macOS MLX runtime.** The macOS app still bundles MLX. The build can
+  also package MLX as a separate signed component, and the app and engine can install and load it
+  and fall back to MPS without it; releases do not use this yet.
+- **Linux AppImage metadata and zsync delta updates (#223).** Adds AppImage desktop metadata,
+  enables CPU-only `gh-releases-zsync` delta updates (#223), fixes AppImage squashfs offset
+  detection for release verification, and hardens `.deb` packaging.
+- **Linux dynamic ggml CPU variants and pre-AVX2 guard.** Enables dynamic ggml CPU variants on
+  Linux and guards edit packaging on pre-AVX2 CPUs.
+- **Windows NSIS installer and engine upgrades.** Hardens the Windows NSIS installer, reduces
+  CUDA upgrade disk usage, and restores Windows engine history for 0.7.2 to 0.7.4.
+- **Windows uninstall after upgrading.** Uninstalling after an upgrade now removes the obsolete
+  engine-chunks executable left by 0.7.x.
+- **Kandinsky VSR 2.0 on Windows and Linux.** The Windows CUDA and Linux CUDA and ROCm engines
+  now include the Diffusers version required to run Kandinsky VSR 2.0.
+- **Radeon VII on the Linux ROCm engine.** PyTorch's ROCm 7.2 build has no rocBLAS GEMM kernels
+  for `gfx906` (Radeon VII, Instinct MI50/MI60), so the first transformer or attention layer
+  ended the engine there. The engine now ships rocBLAS's `gfx906` library from Fedora 44 (rocBLAS
+  7.1.1, MIT) and uses it when every visible GPU is a `gfx906`. Beside another AMD card the
+  Radeon VII is left out of the GPU list; pin LocalSR to it with `ROCR_VISIBLE_DEVICES`.
+- **SDR to HDR (HLG) and Remove background on the Radeon VII.** Fixed two Radeon VII crashes.
+  HLG export now calculates luminance as a weighted sum instead of a matrix-vector product that
+  rocBLAS cannot run on `gfx906`. Remove background (BiRefNet) disables MIOpen GEMM convolutions
+  on this GPU.
+- **AMD cards ROCm cannot run on Linux.** The ROCm engine leaves out cards its PyTorch has no code
+  for, or whose rocBLAS has no GEMM library (RDNA 1 RX 5000, Polaris RX 400/500, Vega 10,
+  `gfx1031`/`1032` without `HSA_OVERRIDE_GFX_VERSION`, the Radeon 780M), and runs on the CPU with a
+  line that names the chip. LocalSR no longer recommends the ROCm engine or download for them.
+- **Tile queue on more AMD cards.** The tiled GPU queue, which overlaps the next tile's upload
+  with the current tile's work and gives the same pixels, now also runs on RDNA 3, RDNA 3.5 and
+  the RX 9070 (`gfx1201`), not only the RX 9060 XT and Radeon VII.
+- **Signed macOS update verification and bundle safety.** Verifies signed macOS app update
+  identity, preflight checks and DMG architecture; binds deferred updates to the requested Update
+  Now attempt; requires complete engine delta stores in strict release verification; and verifies
+  model bundles before install and background preparation.
+- **Security and dependency updates.** Updates PyAV (`av`) to 18.1.1 (replacing yanked 18.1.0,
+  which had an audio decoding double free) and updates `filelock` to 4.6.1 across all backend
+  locks (fixing 30 Dependabot advisories addressed in 4.3.0).
+- **Third-party licences and redistributable notices.** Adds the Microsoft Visual C++ runtime
+  libraries (`vcruntime140`, `msvcp140`, `vcomp140`, `concrt140`) to `LICENSE-EXCEPTIONS` section
+  7 and `LICENSE-WINDOWS.txt`, builds NVSHMEM 3.7.2 from NVIDIA's Apache-2.0 source on both Linux
+  CUDA editions instead of shipping the wheel's EULA binary, ships LLVM's Apache-2.0 OpenMP
+  23.1.7 runtime in the Windows ROCm engine in place of Visual Studio's non-redistributable
+  `libomp140.x86_64.dll`, matches LibRaw and wheel image-codec versions per platform, bundles
+  FFmpeg dependency notices, pins Qwen Image Edit 2511 Small to a revision containing LICENSE and
+  NOTICE, documents the FlashVSR Triton kernel licence, clarifies NCCL and CLIP notices, and
+  blocks NVIDIA compiler executables and the Triton NVIDIA backend from redistributables. The
+  Windows image-editing runtime carries the notices of the code upstream's prebuilt archives link
+  in (BoringSSL and cpp-httplib in `sd-cli.exe`, NVIDIA CUTLASS in the CUDA
+  `stable-diffusion.dll`), and the build stops if a future archive's licence files change. Intel
+  Mac builds now run a packaged-DMG smoke check in CI and carry a `"not yet run on an Intel Mac"`
+  download note until run on physical Intel Mac hardware.
+
+### Known limits
+
+- **Labs features remain experimental.** TreeNet RAW denoise, VOSR 2.0, Kandinsky ImageSR 2.0
+  (including Flash and INT8), Kandinsky VSR 2.0, Kandinsky 5.0 I2I Lite (INT8), Mage-Flow-Edit-Turbo,
+  Recover, Expand, Live ×2, FlashVSR+, de-flicker, hardware AV1 encoding and hardware video
+  decoding, the anime upscaler `RealPLKSR HFA2k` (known softening and colour shifts, #97, #122),
+  and the five Tier B Labs editions (Intel Mac, Windows AMD ROCm, Windows Intel XPU, Linux Intel
+  XPU and Linux CUDA 12 Legacy) stay marked Labs.
+- **Recover and Expand are limited.** Recover is slow on a Mac and may refuse or stop on low
+  memory. Expand handles one photo at a time and is capped at half the photo per side; peak memory
+  on a 16 GB Mac has not been measured.
+- **Coming-soon models and Astro mode are stand-ins.** Catalogue entries marked Coming soon and the
+  Astro content option are placeholders and cannot be downloaded or run yet.
+- **Hardware and size gates on generative models.** SeedVR2 is gated by device, memory minimums
+  and Apple GPU FP8 support, and Generative fill enforces a size limit.
+- **16-bit PNG sequences cannot use frame interpolation.** Frame interpolation remains blocked for
+  16-bit PNG image sequences.
+- **Video estimates with unmeasured audio cleanup.** Whole-video time estimates are withheld when
+  audio cleanup has no timing data.
+- **Leaderboard verification scope.** Public leaderboard submissions are checked for consistency,
+  not proven; made-up entries that pass consistency checks are handled by hiding or deletion.
+
 ## [0.7.4-beta] - 2026-12-11
 
 - **Free disk space on macOS matches Finder (#235).** LocalSR counted only the space that is
@@ -530,10 +1118,14 @@
   output at a glance. Once the same kind of job has run twice, the panel shows about how long
   Start will take. The new blue accent follows your Mac’s accent colour, and the colour-blind
   palette is easier to distinguish.
-- **Suggestions (Labs).** Turn on **Suggestions** under **Settings > Labs** to add **Check this
-  photo** (**Found** and **Suggested** under Content): LocalSR checks up to nine 224 px crops of
-  a photo for noise and JPEG damage and suggests at most one fix (**Use** applies it, **Undo**
-  reverts it; currently rule-based, with a catalog slot ready for a check model).
+- **Suggestions (Labs).** Turn on **Suggestions** under **Settings > Labs** (or click **Suggest**
+  in the Enhance panel) to inspect a single photo or frame-by-frame video with LocalSR Photo Check
+  v2 (`localsr_diagnosis_v2`, hybrid with analytical measures) and suggest a complete recipe —
+  Content, Size/Upscaler, fixes (Blur, JPEG/Compression, Noise with models and strengths), Finish
+  steps (Faces, Low light, Dehalo, Text), and video Scan, Stabilise and De-flicker — with
+  **Preview**, **Apply recipe** / **Use**, **Undo** and optional **Run Suggest automatically on
+  open** *(corrected from an earlier draft line that described the stage-A single-fix **Check this
+  photo** pilot)*.
 - **Downloads show in one place, with size and time left.** Model downloads live in the
   status bar (and the library’s tray) with how much has arrived and how long is left,
   without repeating percentages across the panel. Interrupted downloads stay in the

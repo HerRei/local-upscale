@@ -41,9 +41,8 @@ use crate::{
         filesystem_component_key, hex_sha256, is_reparse_or_symlink, is_valid_sha256, plain_folder,
         prepare_new_file_path, validate_packs_and_chunks, AssembleError, ChunkRecord,
         ChunkingParams, FetchPolicy, LocalChunkRef, LocalInventory, LocalSource, PackMeta,
-        PackRange, PackUrl, VerifiedCacheDir, COMPRESSION_ZSTD, MAX_CHUNKS, MAX_FILES,
-        MAX_INDEX_COMPRESSED, MAX_INDEX_DECOMPRESSED, MAX_PACKS, MAX_PACK_BYTES,
-        MAX_STORED_OVERHEAD, MODE_EXEC, MODE_FILE, SPACE_MARGIN_BYTES,
+        PackRange, PackUrl, VerifiedCacheDir, COMPRESSION_ZSTD, MAX_FILES, MAX_INDEX_COMPRESSED,
+        MAX_INDEX_DECOMPRESSED, MAX_PACK_BYTES, MODE_EXEC, MODE_FILE, SPACE_MARGIN_BYTES,
     },
     engine_files::EngineFileList,
     engine_payload::{self, InstalledEngineFile},
@@ -671,139 +670,63 @@ pub fn build_app_bundle_chunk_store(
 
     fs::create_dir_all(out_dir)?;
 
-    let mut chunk_lookup: HashMap<String, u32> = HashMap::new();
-    let mut chunks: Vec<ChunkRecord> = Vec::new();
-    let mut files: Vec<AppBundleFile> = Vec::with_capacity(raw_files.len());
-    let mut packs: Vec<PackMeta> = Vec::new();
-    let mut pack_paths: Vec<PathBuf> = Vec::new();
-
-    struct OpenPack {
-        index: u32,
-        file: File,
-        offset: u64,
-    }
-    let mut open_pack: Option<OpenPack> = None;
-
-    let open_next_pack = |packs: &mut Vec<PackMeta>,
-                          pack_paths: &mut Vec<PathBuf>,
-                          out_dir: &Path,
-                          stem: &str|
-     -> AppResult<OpenPack> {
-        let num = packs.len() + 1;
-        if num > MAX_PACKS {
-            return Err(invalid("App chunk store exceeds maximum number of packs"));
-        }
-        let name = format!("{stem}.app-chunks.pack-{num:04}");
-        let path = out_dir.join(&name);
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&path)?;
-        packs.push(PackMeta { name, size: 0 });
-        pack_paths.push(path);
-        Ok(OpenPack {
-            index: (num - 1) as u32,
-            file,
-            offset: 0,
-        })
-    };
-
-    for (rel_path, full_path) in &raw_files {
-        let fmeta = fs::symlink_metadata(full_path)?;
-        if !fmeta.file_type().is_file() || is_reparse_or_symlink(full_path) {
-            return Err(invalid(format!(
-                "Bundle entry is not a plain regular file: {rel_path}"
-            )));
-        }
-        let size = fmeta.len();
-        let mode = file_mode_of(full_path)?;
-        let mut file_chunks: Vec<u32> = Vec::new();
-        let mut file_hasher = Sha256::new();
-        let mut total_read = 0u64;
-
-        if size > 0 {
-            let reader = File::open(full_path)?;
-            let cdc = StreamCDC::new(reader, params.min, params.avg, params.max);
-            for item in cdc {
-                let piece = item.map_err(|e| invalid(format!("FastCDC error: {e}")))?;
-                file_hasher.update(&piece.data);
-                total_read = total_read
-                    .checked_add(piece.data.len() as u64)
-                    .ok_or_else(|| invalid("File size overflow"))?;
-                let data_sha = hex_sha256(&piece.data);
-                if let Some(&existing_id) = chunk_lookup.get(&data_sha) {
-                    file_chunks.push(existing_id);
-                    continue;
+    let pack_prefix = format!("{stem}.app-chunks.pack-");
+    let (files, packed) = engine_chunks::pack_chunks_with_threads(
+        out_dir,
+        &pack_prefix,
+        zstd_level,
+        pack_target_bytes,
+        "App bundle exceeds maximum chunk count",
+        "App chunk store exceeds maximum number of packs",
+        engine_chunks::default_build_threads(),
+        |submit_chunk| {
+            let mut files: Vec<AppBundleFile> = Vec::with_capacity(raw_files.len());
+            for (rel_path, full_path) in &raw_files {
+                let fmeta = fs::symlink_metadata(full_path)?;
+                if !fmeta.file_type().is_file() || is_reparse_or_symlink(full_path) {
+                    return Err(invalid(format!(
+                        "Bundle entry is not a plain regular file: {rel_path}"
+                    )));
                 }
-                if chunks.len() >= MAX_CHUNKS {
-                    return Err(invalid("App bundle exceeds maximum chunk count"));
-                }
-                let compressed = zstd::bulk::compress(&piece.data, zstd_level)
-                    .map_err(|e| invalid(format!("zstd compress failed: {e}")))?;
-                let stored_size = compressed.len() as u64;
-                if stored_size > (piece.data.len() as u64).saturating_add(MAX_STORED_OVERHEAD) {
-                    return Err(invalid("Compressed chunk exceeded overhead limit"));
-                }
-                let stored_sha = hex_sha256(&compressed);
+                let size = fmeta.len();
+                let mode = file_mode_of(full_path)?;
+                let mut file_chunks: Vec<u32> = Vec::new();
+                let mut file_hasher = Sha256::new();
+                let mut total_read = 0u64;
 
-                let need_new = match &open_pack {
-                    None => true,
-                    Some(pack) => {
-                        pack.offset > 0
-                            && pack.offset.saturating_add(stored_size) > pack_target_bytes
+                if size > 0 {
+                    let reader = File::open(full_path)?;
+                    let cdc = StreamCDC::new(reader, params.min, params.avg, params.max);
+                    for item in cdc {
+                        let piece = item.map_err(|e| invalid(format!("FastCDC error: {e}")))?;
+                        file_hasher.update(&piece.data);
+                        total_read = total_read
+                            .checked_add(piece.data.len() as u64)
+                            .ok_or_else(|| invalid("File size overflow"))?;
+                        file_chunks.push(submit_chunk(piece.data)?);
                     }
-                };
-                if need_new {
-                    if let Some(prev) = open_pack.take() {
-                        prev.file.sync_all()?;
-                        packs[prev.index as usize].size = prev.offset;
-                    }
-                    open_pack = Some(open_next_pack(&mut packs, &mut pack_paths, out_dir, stem)?);
                 }
-                let current = open_pack.as_mut().expect("open pack");
-                let offset = current.offset;
-                current.file.write_all(&compressed)?;
-                current.offset = offset
-                    .checked_add(stored_size)
-                    .ok_or_else(|| invalid("Pack offset overflow"))?;
-
-                let id = chunks.len() as u32;
-                chunks.push(ChunkRecord(
-                    data_sha.clone(),
-                    piece.data.len() as u64,
-                    current.index,
-                    offset,
-                    stored_size,
-                    stored_sha,
-                ));
-                chunk_lookup.insert(data_sha, id);
-                file_chunks.push(id);
+                if total_read != size {
+                    return Err(invalid(format!(
+                        "File length changed while chunking {rel_path}"
+                    )));
+                }
+                let sha256: String = file_hasher
+                    .finalize()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                files.push(AppBundleFile {
+                    path: rel_path.clone(),
+                    size,
+                    sha256,
+                    mode,
+                    chunks: file_chunks,
+                });
             }
-        }
-        if total_read != size {
-            return Err(invalid(format!(
-                "File length changed while chunking {rel_path}"
-            )));
-        }
-        let sha256: String = file_hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        files.push(AppBundleFile {
-            path: rel_path.clone(),
-            size,
-            sha256,
-            mode,
-            chunks: file_chunks,
-        });
-    }
-
-    if let Some(last) = open_pack.take() {
-        last.file.sync_all()?;
-        packs[last.index as usize].size = last.offset;
-    }
+            Ok(files)
+        },
+    )?;
 
     let index = AppBundleChunkIndex {
         schema_version: APP_BUNDLE_INDEX_SCHEMA_VERSION,
@@ -822,8 +745,8 @@ pub fn build_app_bundle_chunk_store(
         executable_relpath: meta.executable_relpath,
         chunking: params,
         compression: COMPRESSION_ZSTD.to_owned(),
-        packs,
-        chunks,
+        packs: packed.packs,
+        chunks: packed.chunks,
         files,
         symlinks,
         empty_dirs,
@@ -847,7 +770,7 @@ pub fn build_app_bundle_chunk_store(
         index_path,
         index_sha256,
         index_size,
-        pack_paths,
+        pack_paths: packed.pack_paths,
         index,
     })
 }
@@ -1674,19 +1597,52 @@ pub fn can_write_bundle_parent(parent: &Path) -> bool {
     }
 }
 
+/// Why the running macOS `.app` bundle can or cannot be updated in place without privileges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BundleSwapEligibility {
+    /// Real `.app` bundle whose parent folder is directly writable by this user.
+    Eligible(PathBuf),
+    /// Real `.app` bundle whose parent folder cannot be written without administrator rights.
+    ParentNotWritable,
+    /// Not a normal replaceable `.app` bundle (plain binary, symlink, or App Translocation).
+    NotReplaceable(String),
+}
+
+/// Inspect whether the currently running macOS `.app` can be updated in place without
+/// administrator rights, distinguishing permission failures from non-bundle locations.
+pub fn check_delta_swap_bundle(current_exe: &Path) -> BundleSwapEligibility {
+    let bundle = match running_macos_app_bundle(current_exe) {
+        Ok(bundle) => bundle,
+        Err(error) => return BundleSwapEligibility::NotReplaceable(error.to_string()),
+    };
+    let Some(parent) = bundle.parent() else {
+        return BundleSwapEligibility::NotReplaceable(
+            "App bundle has no parent directory".to_owned(),
+        );
+    };
+    if is_reparse_or_symlink(parent)
+        || !fs::symlink_metadata(parent).is_ok_and(|meta| meta.file_type().is_dir())
+    {
+        return BundleSwapEligibility::NotReplaceable(
+            "App bundle parent folder is a link or not a directory".to_owned(),
+        );
+    }
+    if !can_write_bundle_parent(parent) {
+        return BundleSwapEligibility::ParentNotWritable;
+    }
+    BundleSwapEligibility::Eligible(bundle)
+}
+
 /// Check whether the currently running macOS `.app` can be updated via Step 2 delta swap
 /// (inside a real non-translocated `.app` whose parent folder is directly writable by this user).
 pub fn can_delta_swap_bundle(current_exe: &Path) -> AppResult<PathBuf> {
-    let bundle = running_macos_app_bundle(current_exe)?;
-    let parent = bundle
-        .parent()
-        .ok_or_else(|| invalid("App bundle has no parent directory"))?;
-    if !can_write_bundle_parent(parent) {
-        return Err(invalid(
+    match check_delta_swap_bundle(current_exe) {
+        BundleSwapEligibility::Eligible(bundle) => Ok(bundle),
+        BundleSwapEligibility::ParentNotWritable => Err(invalid(
             "App bundle parent folder is not writable without administrator rights",
-        ));
+        )),
+        BundleSwapEligibility::NotReplaceable(reason) => Err(invalid(reason)),
     }
-    Ok(bundle)
 }
 
 /// Scan the running `.app` bundle (if any) and local installed engines read-only for whole-file

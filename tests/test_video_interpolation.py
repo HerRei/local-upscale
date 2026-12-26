@@ -649,8 +649,8 @@ def test_models_are_released_once_the_last_frame_is_upscaled_before_the_last_pai
     assert events.count("upscale") == 4
     release = events.index("release")
     assert "upscale" not in events[release:]
-    # Interpolation reads a frame ahead, so the last pair is made after the release.
-    assert events[release + 1 :] == ["interpolate"]
+    # De-flicker holds a 3-frame look-ahead, so all 3 interpolated pairs follow the release.
+    assert events[release + 1 :] == ["interpolate"] * 3
 
 
 def test_interpolation_may_park_the_jobs_models(tmp_path):
@@ -720,3 +720,45 @@ def test_interpolation_validates_output_fps_and_estimates_disk_for_interpolated_
     assert fps_before == pytest.approx(48.0)
     assert frames_before == 24
     assert totals_before == {24}
+
+
+@pytest.mark.parametrize("order", ["after_upscale", "before_upscale"])
+def test_keep_with_interpolation_keeps_every_finished_frame(tmp_path, order):
+    # Bug hunt V10: with interpolation after the upscale, a Keep stop dropped the last two
+    # finished frames (the one waiting for its neighbour and the one held for its length).
+    source = make_cfr(tmp_path / "src.mkv", frames=24, fps=8)
+    out = tmp_path / "out"
+    out.mkdir()
+    cancel = threading.Event()
+
+    def stop(index, _total):
+        if index == 10:
+            cancel.set()
+
+    result = run_video_job(
+        VideoJobConfig(
+            str(source),
+            "test",
+            str(out / "o.mp4"),
+            SimpleNamespace(scale=1),
+            "cpu",
+            "fp32",
+            64,
+            4,
+            False,
+            interpolation="x2",
+            interpolation_order=order,
+            video_codec="av1",
+        ),
+        CountingEngine(),
+        cancel,
+        frame_started_cb=stop,
+        synthesizer=RecordingSynthesizer(),
+        keep_partial=True,
+    )
+    assert result.partial
+    with av.open(result.output_path) as kept_file:
+        kept = sum(1 for packet in kept_file.demux(kept_file.streams.video[0]) if packet.size)
+    finished = result.frames_processed
+    # Each finished frame spans two output frames at x2 after the upscale.
+    assert kept >= (2 * finished if order == "after_upscale" else finished - 1), (kept, finished)

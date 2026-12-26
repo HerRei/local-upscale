@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import UpdatePanel from './UpdatePanel.svelte';
-import { updateDialogOpen, updateState } from './lib/updates';
+import { resetLocaleForTests, setLocalePreference } from './lib/i18n';
+import { updateDialogOpen, updateError, updateState } from './lib/updates';
 const api = vi.hoisted(() => ({
   updateStatus: vi.fn(),
   listenForUpdates: vi.fn(async () => () => {}),
@@ -12,6 +13,7 @@ const api = vi.hoisted(() => ({
   checkUpdate: vi.fn(),
   downloadUpdate: vi.fn(),
   discardUpdate: vi.fn(),
+  setUpdateChannel: vi.fn(async () => {}),
   cancelUpdate: vi.fn(),
   recoverUpdateSettings: vi.fn(),
   openDownloadPage: vi.fn(async () => {}),
@@ -251,4 +253,207 @@ it('locks channel switching and update checks while swap recovery restart is pen
   expect(screen.getByLabelText('Release channel').matches(':disabled')).toBe(true);
   expect(screen.getByRole('button', { name: 'Check for updates' }).matches(':disabled')).toBe(true);
   expect(api.discardUpdate).not.toHaveBeenCalled();
+});
+
+it('shows an update failure as a plain inline message with Copy details', async () => {
+  updateError.set('Error: signature check failed');
+  onTestFinished(() => updateError.set(''));
+  render(UpdatePanel);
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('signature check failed');
+  expect(alert.textContent).not.toContain('Error:');
+  expect(within(alert).getByRole('button', { name: 'Copy details' })).toBeTruthy();
+});
+
+it('the same for an update', async () => {
+  const portableUrl = 'https://localsr.com/download/#portable';
+  const coded = {
+    code: 'unreachable' as const,
+    hosts: ['localsr.com', 'github.com'],
+    portable_url: portableUrl,
+  };
+  api.updateStatus.mockResolvedValue({
+    configured: true,
+    managed_by_store: false,
+    managed_by_package_manager: false,
+    channel: 'beta',
+    target: 'windows-x86_64-cpu-native',
+    stage: 'idle',
+    version: '',
+    notes: '',
+    size: 0,
+    downloaded: 0,
+    message: '',
+    settings_recovery: false,
+  });
+  api.checkUpdate.mockRejectedValueOnce(coded);
+  onTestFinished(() => updateError.set(''));
+  const user = userEvent.setup();
+  render(UpdatePanel);
+
+  await user.click(await screen.findByRole('button', { name: 'Check for updates' }));
+
+  expect(await screen.findByText('Could not reach localsr.com or github.com.')).toBeTruthy();
+  expect(
+    screen.getByText('Check your connection, or a firewall or antivirus that blocks them.'),
+  ).toBeTruthy();
+  const portable = screen.getByRole('button', { name: 'Portable download' });
+  expect(portable.getAttribute('title')).toBe(
+    'Opens the download page for the portable copy, which has its engine inside.',
+  );
+  await user.click(portable);
+  await waitFor(() => expect(api.openDownloadPage).toHaveBeenCalledWith(portableUrl));
+
+  api.openDownloadPage.mockRejectedValueOnce({
+    code: 'no_handler',
+    path_or_url: portableUrl,
+  });
+  await user.click(portable);
+  expect(await screen.findByText('No web browser is set up on this system.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Copy link' })).toBeTruthy();
+
+  api.checkUpdate.mockResolvedValueOnce({
+    configured: true,
+    managed_by_store: false,
+    managed_by_package_manager: false,
+    channel: 'beta',
+    target: 'windows-x86_64-cpu-native',
+    stage: 'idle',
+    version: '',
+    notes: '',
+    size: 0,
+    downloaded: 0,
+    message: 'LocalSR is up to date.',
+    settings_recovery: false,
+  });
+  expect(screen.getByRole('button', { name: 'Not now' })).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Try again' }));
+  await waitFor(() => expect(api.checkUpdate).toHaveBeenCalledTimes(2));
+});
+
+it.each([
+  [
+    'available',
+    'A compatible signed update is available.',
+    'Ein kompatibles signiertes Update ist verfügbar.',
+  ],
+  [
+    'current',
+    'No newer compatible release is available in this channel.',
+    'In diesem Kanal ist keine neuere kompatible Version verfügbar.',
+  ],
+  [
+    'downloaded',
+    'Signature verified. Install when your queue has finished.',
+    'Signatur geprüft. Installiere das Update, sobald deine Warteschlange fertig ist.',
+  ],
+  [
+    'installing',
+    'Backing up data and preparing the verified update…',
+    'Daten werden gesichert und das geprüfte Update wird vorbereitet …',
+  ],
+])('localizes the host update status %s in German', async (stage, message, expected) => {
+  setLocalePreference('de');
+  onTestFinished(resetLocaleForTests);
+  api.updateStatus.mockResolvedValue({
+    configured: true,
+    channel: 'beta',
+    stage,
+    version: '0.8.1',
+    message,
+    settings_recovery: false,
+  });
+  render(UpdatePanel);
+  await screen.findByText(expected);
+});
+
+it('keeps a coded host refusal localizable in the German update panel', async () => {
+  setLocalePreference('de');
+  onTestFinished(resetLocaleForTests);
+  api.cancelUpdate.mockRejectedValue({
+    code: 'errors.host.updateInstalling',
+    detail: 'An update is being installed',
+  });
+  api.updateStatus.mockResolvedValue({
+    configured: true,
+    channel: 'beta',
+    stage: 'downloading',
+    version: '0.8.1',
+    message: '',
+    settings_recovery: false,
+  });
+  const user = userEvent.setup();
+  render(UpdatePanel);
+  await user.click(await screen.findByRole('button', { name: /Download abbrechen/ }));
+  await screen.findByText('Ein Update wird gerade installiert.');
+  expect(screen.queryByText('[object Object]')).toBeNull();
+});
+
+it('shows edition-not-ready status cleanly in English and German without unreachable error and keeps Check for updates enabled', async () => {
+  updateError.set('');
+  const status = {
+    configured: true,
+    managed_by_store: false,
+    managed_by_package_manager: false,
+    channel: 'beta',
+    target: 'linux-x86_64-xpu-native',
+    stage: 'unavailable',
+    version: '',
+    notes: '',
+    size: 0,
+    downloaded: 0,
+    message: "A newer LocalSR is out, but the build for this edition isn't ready yet.",
+    settings_recovery: false,
+  };
+  api.updateStatus.mockResolvedValue(status);
+  const view = render(UpdatePanel);
+  await screen.findByText(
+    "A newer LocalSR is out, but the build for this edition isn't ready yet.",
+  );
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByText(/Could not reach/i)).toBeNull();
+  const checkButton = screen.getByRole('button', { name: 'Check for updates' });
+  expect(checkButton.matches(':disabled')).toBe(false);
+  view.unmount();
+
+  setLocalePreference('de');
+  onTestFinished(resetLocaleForTests);
+  render(UpdatePanel);
+  await screen.findByText(
+    'Eine neuere Version von LocalSR ist erschienen, aber der Build für diese Edition ist noch nicht fertig.',
+  );
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Nach Updates suchen' }).matches(':disabled')).toBe(
+    false,
+  );
+});
+
+it('saves a chosen release channel at once, without a check (bug hunt F7)', async () => {
+  const user = userEvent.setup();
+  const idle = {
+    configured: true,
+    channel: 'beta',
+    target: 'macos-arm64-mps',
+    stage: 'idle',
+    version: '',
+    notes: '',
+    size: 0,
+    downloaded: 0,
+    message: '',
+    settings_recovery: false,
+  };
+  api.updateStatus.mockResolvedValue(idle);
+  api.discardUpdate.mockResolvedValue(undefined);
+  render(UpdatePanel);
+  const select = await screen.findByLabelText('Release channel');
+  await waitFor(() => expect(select.matches(':disabled')).toBe(false));
+  api.updateStatus.mockResolvedValue({ ...idle, channel: 'stable' });
+  await user.selectOptions(select, 'stable');
+  await waitFor(() => expect(api.setUpdateChannel).toHaveBeenCalledWith('stable'));
+  expect(api.discardUpdate).toHaveBeenCalledTimes(1);
+  expect(api.discardUpdate.mock.invocationCallOrder[0]).toBeLessThan(
+    api.setUpdateChannel.mock.invocationCallOrder[0],
+  );
+  expect(api.checkUpdate).not.toHaveBeenCalled();
+  expect((select as HTMLSelectElement).value).toBe('stable');
 });

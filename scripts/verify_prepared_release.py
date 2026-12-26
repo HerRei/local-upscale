@@ -24,7 +24,7 @@ import re
 import subprocess
 import tarfile
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path, PurePath
 
 from prepare_engine_payload import (
@@ -36,17 +36,29 @@ from prepare_engine_payload import (
     inspect_payload,
     legacy_update_manifest,
 )
+from previous_engine_files import (
+    LIST_PATH as PREVIOUS_ENGINE_FILES_PATH,
+)
+from previous_engine_files import (
+    normalize_release_version,
+    read_releases,
+)
 from release_targets import (
     UPDATE_ARCH,
     engine_id,
     feed_targets,
     platform_key,
+    required_feed_targets,
+    target_tier,
     update_files,
     validate_manifest,
     version,
 )
 from release_targets import (
     protocol_version as current_protocol_version,
+)
+from release_targets import (
+    target as lookup_target,
 )
 
 MAX_PUBLIC_ASSET_BYTES = 2 * 1024**3
@@ -200,16 +212,204 @@ def expected_assets(output: Path) -> dict[str, tuple[Path, str]]:
     return result
 
 
-def verify(output: Path, manifest_path: Path, commit: str) -> None:
+def _semver_key(text: str) -> tuple:
+    core, _, pre = normalize_release_version(text).partition("-")
+    pre_key = (
+        tuple(
+            (0, int(part)) if part.isascii() and part.isdigit() else (1, part)
+            for part in pre.split(".")
+        )
+        if pre
+        else ()
+    )
+    return (*(int(part) for part in core.split(".")), 0 if pre else 1, pre_key)
+
+
+def _published_releases() -> tuple[str, ...]:
+    from upgrade_check import OLDER_RELEASES
+
+    return OLDER_RELEASES
+
+
+def last_published_release(
+    release_version: str,
+    older_releases: Iterable[str] | None = None,
+    *,
+    target_id: str | None = None,
+    target_releases: Mapping[str, Iterable[str]] | None = None,
+) -> str | None:
+    """The latest published release version strictly older than `release_version`, or None.
+
+    For a B-tier target, `target_releases` supplies the releases that actually included that
+    target so a hotfix or release without it does not break the check.
+    """
+    target_key = _semver_key(release_version)
+    if target_id is not None and target_tier(lookup_target(target_id)) == "B":
+        if target_releases is not None:
+            candidates: tuple[str, ...] = tuple(target_releases.get(target_id, ()))
+        else:
+            candidates = _published_releases() if older_releases is None else tuple(older_releases)
+    else:
+        candidates = _published_releases() if older_releases is None else tuple(older_releases)
+    older = [normalize_release_version(tag) for tag in candidates if _semver_key(tag) < target_key]
+    return max(older, key=_semver_key) if older else None
+
+
+def check_previous_engine_files(
+    release_version: str,
+    *,
+    list_path: Path | None = None,
+    older_releases: Iterable[str] | None = None,
+    target_id: str | None = None,
+    target_releases: Mapping[str, Iterable[str]] | None = None,
+) -> None:
+    """Fail release verification when the last published release is missing from
+    `packaging/windows/previous-engine-files.txt`.
+
+    For a B-tier target, checks against the last release that shipped that target.
+    """
+    expected = last_published_release(
+        release_version,
+        older_releases,
+        target_id=target_id,
+        target_releases=target_releases,
+    )
+    if expected is None:
+        return
+    target_path = PREVIOUS_ENGINE_FILES_PATH if list_path is None else list_path
+    if not target_path.is_file():
+        raise ValueError(
+            f"missing {target_path.name}; add the last published release {expected} "
+            "with scripts/previous_engine_files.py add"
+        )
+    recorded = read_releases(target_path)
+    if expected not in recorded:
+        raise ValueError(
+            f"{target_path.name} is missing the last published release {expected} "
+            "(run scripts/previous_engine_files.py add)"
+        )
+
+
+MACOS_X86_64_REQUIRED_NOTICE_TOKENS: tuple[tuple[str, str], ...] = (
+    ("libiomp5.dylib", "Intel OpenMP libiomp5.dylib"),
+    ("1997-2022", "Intel OpenMP 2022 copyright"),
+    ("Intel End User License Agreement for Developer Tools", "Intel Developer Tools EULA"),
+    ("7.3", "Intel EULA Section 7.3 liability limitation"),
+    ("$100", "Intel EULA $100 cumulative liability cap"),
+    ("reverse engineered, decompiled or disassembled", "Intel EULA Section 2.1.D(2) pass-through"),
+    ("libtorch_cpu.dylib", "MKL statically linked in libtorch_cpu.dylib"),
+    ("Intel Simplified Software License", "Intel MKL ISSL"),
+    ("ONNX Runtime 1.23.2", "ONNX Runtime 1.23.2"),
+    ("rawpy 0.25.1", "rawpy 0.25.1"),
+    ("0.21.4", "LibRaw 0.21.4"),
+)
+
+
+def verify_macos_x86_64_notices_text(notices_text: str) -> None:
+    """Fail closed if THIRD_PARTY_NOTICES.md omits required Intel Mac (x86_64) notices."""
+    collapsed = " ".join(notices_text.split())
+    missing = [
+        f"{label} ({token!r})"
+        for token, label in MACOS_X86_64_REQUIRED_NOTICE_TOKENS
+        if token not in collapsed
+    ]
+    if missing:
+        raise ValueError(
+            "macOS x86_64 THIRD_PARTY_NOTICES.md is missing required notices: " + ", ".join(missing)
+        )
+
+
+def verify_macos_x86_64_source_bundle(source_bundle: Path) -> None:
+    """Verify an Intel Mac (x86_64) corresponding-source-and-notices archive or directory."""
+    if not source_bundle.exists():
+        raise ValueError(f"macOS x86_64 source bundle does not exist: {source_bundle}")
+    notices_text: str | None = None
+    members: list[str] = []
+    if source_bundle.is_dir():
+        for path in sorted(source_bundle.rglob("*")):
+            if path.is_file():
+                rel = path.relative_to(source_bundle).as_posix()
+                members.append(rel)
+                if rel == "THIRD_PARTY_NOTICES.md" or rel.endswith("/THIRD_PARTY_NOTICES.md"):
+                    notices_text = path.read_text(encoding="utf-8", errors="replace")
+    else:
+        with tarfile.open(source_bundle, "r:*") as archive:
+            for member in archive.getmembers():
+                if not member.isfile():
+                    continue
+                name = member.name
+                while name.startswith("./"):
+                    name = name[2:]
+                members.append(name)
+                if name == "THIRD_PARTY_NOTICES.md" or name.endswith("/THIRD_PARTY_NOTICES.md"):
+                    extracted = archive.extractfile(member)
+                    if extracted is not None:
+                        notices_text = extracted.read().decode("utf-8", errors="replace")
+    if notices_text is None:
+        raise ValueError(
+            f"macOS x86_64 source bundle {source_bundle.name} is missing THIRD_PARTY_NOTICES.md"
+        )
+    verify_macos_x86_64_notices_text(notices_text)
+    has_libraw = any(
+        "extra-sources/libraw/" in m and ("LibRaw-0.21.4" in m or "rawpy-0.25.1" in m)
+        for m in members
+    )
+    if not has_libraw:
+        raise ValueError(
+            f"macOS x86_64 source bundle {source_bundle.name} is missing LibRaw-0.21.4 / "
+            "rawpy-0.25.1 corresponding source under extra-sources/libraw/"
+        )
+    has_ort_notice = any(
+        m.endswith("ThirdPartyNotices.txt")
+        or ("onnxruntime-1.23.2.dist-info/" in m and "LICENSE" in m.upper())
+        for m in members
+    )
+    if not has_ort_notice:
+        raise ValueError(
+            f"macOS x86_64 source bundle {source_bundle.name} is missing ONNX Runtime "
+            "ThirdPartyNotices.txt"
+        )
+
+
+def verify_macos_x86_64_app_archive(archive: Path) -> None:
+    """Verify the macOS x86_64 .app.tar.gz bundle ships required Intel Mac notices."""
+    notices_text: str | None = None
+    with gzip.GzipFile(archive, mode="rb") as decoded:
+        with tarfile.open(fileobj=decoded, mode="r|") as stream:
+            for member in stream:
+                if not member.isfile():
+                    continue
+                if member.name.endswith("/THIRD_PARTY_NOTICES.md"):
+                    data = stream.extractfile(member)
+                    if data is not None:
+                        notices_text = data.read().decode("utf-8", errors="replace")
+    if notices_text is None:
+        raise ValueError(
+            f"macOS x86_64 app archive {archive.name} is missing THIRD_PARTY_NOTICES.md"
+        )
+    verify_macos_x86_64_notices_text(notices_text)
+
+
+def verify(
+    output: Path,
+    manifest_path: Path,
+    commit: str,
+    *,
+    previous_engine_files: Path | None = None,
+) -> None:
     manifest = json.loads(manifest_path.read_text())
     validate_manifest(manifest)
+    check_previous_engine_files(manifest["version"], list_path=previous_engine_files)
     index = json.loads((output / "release-index.json").read_text())
-    wanted = {target["id"] for target in manifest["artifacts"]}
+    all_ids = {target["id"] for target in manifest["artifacts"]}
+    required_ids = {target["id"] for target in manifest["artifacts"] if not target.get("optional")}
+    installer_ids = {target["id"] for target in index["installers"]}
+    source_ids = set(index["source_matrix"])
     if (
         index["repository_commit"] != commit
         or index["version"] != manifest["version"]
-        or {target["id"] for target in index["installers"]} != wanted
-        or set(index["source_matrix"]) != wanted
+        or not (required_ids <= installer_ids <= all_ids)
+        or source_ids != installer_ids
     ):
         raise ValueError("prepared release is missing targets or has a different identity")
     assets = expected_assets(output)
@@ -222,7 +422,20 @@ def verify(output: Path, manifest_path: Path, commit: str) -> None:
         if name not in {"SHA256SUMS", "release-index.json"}
     }:
         raise ValueError("prepared checksums do not cover exactly the public payloads")
-    print(f"Verified {len(wanted)} backend distributions and {len(assets)} public files")
+    if "macos-x86_64-cpu" in installer_ids:
+        # source_ids == installer_ids above, so the Intel Mac edition has a source entry.
+        source_entry = index["source_matrix"]["macos-x86_64-cpu"]
+        source_name = (
+            source_entry["filename"] if isinstance(source_entry, dict) else str(source_entry)
+        )
+        source_path = assets[source_name][0] if source_name in assets else (output / source_name)
+        # Raises when the bundle is absent: its notices are checked before release.
+        verify_macos_x86_64_source_bundle(source_path)
+    skipped = sorted(all_ids - installer_ids)
+    note = f" (optional B-tier omitted: {', '.join(skipped)})" if skipped else ""
+    print(
+        f"Verified {len(installer_ids)} backend distributions and {len(assets)} public files{note}"
+    )
 
 
 def parse_checksums(lines: list[str]) -> dict[str, str]:
@@ -509,10 +722,10 @@ def _find_engine_chunks_binary() -> Path | None:
     return None
 
 
-def _run_engine_chunks_cli(args: list[str], label: str) -> None:
+def _run_engine_chunks_cli(args: list[str], label: str, *, required: bool = False) -> None:
     binary = _find_engine_chunks_binary()
     if binary is None:
-        if os.environ.get("LOCALSR_REQUIRE_ENGINE_CHUNKS") == "1":
+        if required or os.environ.get("LOCALSR_REQUIRE_ENGINE_CHUNKS") == "1":
             raise ValueError(
                 f"{label}: engine-chunks verifier binary is required but was not found"
             )
@@ -652,6 +865,7 @@ def verify_feed(
     release_version: str | None = None,
     public_key: str | None = None,
     host: str | None = None,
+    previous_engine_files: Path | None = None,
 ) -> None:
     """Check that the feed serves every edition its own complete, signed update.
 
@@ -659,6 +873,7 @@ def verify_feed(
     that is named; never under whatever prefix the feed happens to use.
     """
     release_version = release_version or version()
+    check_previous_engine_files(release_version, list_path=previous_engine_files)
     public_key = public_key or PUBLIC_KEY.read_text(encoding="utf-8").strip()
     local = _LocalFiles(files)
     feed = json.loads(feed_path.read_text(encoding="utf-8"))
@@ -668,15 +883,21 @@ def verify_feed(
     channel = "beta" if "-" in release_version else "stable"
     platforms = feed.get("platforms")
     # The .deb has no entry: apt installs its updates, so it only reads the CPU entry.
+    # Every Tier A feed target is required; Tier B (Labs) targets are optional.
     expected = {platform_key(target): target for target in feed_targets()}
-    if not isinstance(platforms, dict) or set(platforms) != set(expected):
+    required = {platform_key(target): target for target in required_feed_targets()}
+    present = set(platforms) if isinstance(platforms, dict) else set()
+    missing_required = sorted(set(required) - present)
+    unknown = sorted(present - set(expected))
+    if not isinstance(platforms, dict) or missing_required or unknown:
         raise ValueError(
-            "the feed must have exactly one entry per release target: missing "
-            f"{sorted(set(expected) - set(platforms or {}))}, unknown "
-            f"{sorted(set(platforms or {}) - set(expected))}"
+            "the feed must have every required release target and no unknown targets: missing "
+            f"{missing_required}, unknown {unknown}"
         )
     base = host or f"https://github.com/HerRei/local-upscale/releases/download/v{release_version}"
     for key, target in expected.items():
+        if key not in platforms:
+            continue
         entry = platforms[key]
         files = update_files(target, release_version)
         contract = entry.get("localsr")
@@ -754,6 +975,8 @@ def verify_feed(
                     raise ValueError(f"{key} chunk pack {index} must be {expected_pack}")
                 _https_under(pack.get("url"), base, expected_pack, f"{key} chunk pack {index}")
             chunk_packs = raw_packs
+        elif os.environ.get("LOCALSR_REQUIRE_ENGINE_CHUNKS") == "1":
+            raise ValueError(f"{key}: feed entry is missing required engine.chunks/engine.packs")
         has_app_chunks = "app_chunks" in contract and contract["app_chunks"] is not None
         has_app_packs = "app_packs" in contract and contract["app_packs"] is not None
         if has_app_chunks != has_app_packs:
@@ -857,6 +1080,7 @@ def verify_feed(
                     str(app_pack_paths[0].parent),
                 ],
                 f"{key} macOS app chunks",
+                required=os.environ.get("LOCALSR_REQUIRE_APP_CHUNKS") == "1",
             )
         if has_chunks:
             pack_paths = [local(pack["name"]) for pack in chunk_packs]
@@ -890,6 +1114,8 @@ def verify_feed(
                     local(engine_parts[0]["name"]).parent,
                 ),
             )
+            if target["id"] == "macos-x86_64-cpu":
+                verify_macos_x86_64_app_archive(local(name))
 
 
 def main() -> int:
@@ -910,6 +1136,12 @@ def main() -> int:
         "--host", help="Download URL prefix of the feed (default: the GitHub release)"
     )
     parser.add_argument("--public-key", type=Path, help="Updater public key (default: production)")
+    parser.add_argument(
+        "--previous-engine-files",
+        type=Path,
+        default=PREVIOUS_ENGINE_FILES_PATH,
+        help="Path to packaging/windows/previous-engine-files.txt",
+    )
     args = parser.parse_args()
     if args.feed:
         if not args.files:
@@ -921,12 +1153,18 @@ def main() -> int:
             release_version=args.version,
             public_key=args.public_key.read_text().strip() if args.public_key else None,
             host=args.host,
+            previous_engine_files=args.previous_engine_files,
         )
         print(f"Verified {len(feed_targets())} update targets and their signatures in {args.feed}")
     if args.output or args.manifest:
         if not (args.output and args.manifest):
             parser.error("checking a prepared release needs the output folder and --manifest")
-        verify(args.output, args.manifest, args.commit)
+        verify(
+            args.output,
+            args.manifest,
+            args.commit,
+            previous_engine_files=args.previous_engine_files,
+        )
     elif not args.feed:
         parser.error("give a prepared release output with --manifest, or --feed")
     return 0

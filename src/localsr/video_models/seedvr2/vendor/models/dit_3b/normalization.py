@@ -67,6 +67,12 @@ class CustomLayerNorm(nn.Module):
             input, self.normalized_shape, weight, bias, self.eps)
 
 
+# Modified for LocalSR: use PyTorch native fused F.rms_norm instead of 5 eager ops.
+# Modified for LocalSR: optional fused F.rms_norm fast path (off by default on
+# Phase 1 pending AMD/ROCm measurements; 4.4% on MPS with minor bf16 rounding).
+FAST_FUSED_RMSNORM = False
+
+
 class CustomRMSNorm(nn.Module):
     """
     Custom RMSNorm implementation to replace Apex FusedRMSNorm
@@ -86,6 +92,12 @@ class CustomRMSNorm(nn.Module):
             self.register_parameter('weight', None)
 
     def forward(self, input):
+        if FAST_FUSED_RMSNORM and hasattr(F, "rms_norm"):
+            weight = self.weight if self.elementwise_affine else None
+            if weight is not None and weight.dtype != input.dtype:
+                weight = weight.to(input.dtype)
+            return F.rms_norm(input, self.normalized_shape, weight, self.eps)
+
         # RMS normalization: x / sqrt(mean(x^2) + eps) * weight
         dims = tuple(range(-len(self.normalized_shape), 0))
         

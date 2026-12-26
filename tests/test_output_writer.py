@@ -102,6 +102,21 @@ def test_stale_cleanup_never_follows_a_linked_reflections_folder(tmp_path):
     assert (elsewhere / "keep.png").exists()
 
 
+def test_stale_cleanup_sweeps_killed_benchmark_sweep_folders(tmp_path):
+    work = tmp_path / "LocalSR" / "work"
+    expired = work / "localsr-sweep-old123"
+    fresh = work / "localsr-sweep-new456"
+    for folder in (expired, fresh):
+        folder.mkdir(parents=True)
+        (folder / "model.safetensors").write_bytes(b"weights")
+    old = time.time() - 72 * 3600
+    os.utime(expired, (old, old))
+
+    assert cleanup_stale_work_files(work, max_age_hours=48) == 1
+    assert not expired.exists()
+    assert fresh.exists()
+
+
 def test_a_drive_root_is_unsafe_but_the_hosts_scratch_folder_in_it_is_not():
     """An output folder at E:\\ makes the host's scratch E:\\.localsr-job-<id>, two path parts:
     every photo job there failed with "refusing to clean an unsafe LocalSR work directory"."""
@@ -124,3 +139,30 @@ def test_a_drive_root_is_unsafe_but_the_hosts_scratch_folder_in_it_is_not():
     assert is_unsafe_work_directory(PurePosixPath("/"))
     assert is_unsafe_work_directory(PurePosixPath("/tmp"))
     assert not is_unsafe_work_directory(PureWindowsPath("C:\\Users\\a\\AppData\\Local\\work"))
+
+
+def test_verified_output_writer_captures_post_memmap_fat_file_identity_and_cleans_up(
+    tmp_path, monkeypatch
+):
+    from tests.test_output_publish import _number_files_like_fat, _platform_dir_identity
+
+    scratch = tmp_path / ".localsr-job-fat-writer"
+    scratch.mkdir()
+    dir_id = _platform_dir_identity(scratch)
+    if os.name == "posix":
+        _number_files_like_fat(monkeypatch)
+
+    writer = OutputWriter(
+        (3, 16, 16),
+        temporary_directory=scratch,
+        expected_dir_identity=dir_id,
+    )
+    temp_file = os.fspath(writer.temp_path)
+    assert os.path.isfile(temp_file)
+    if os.name == "posix":
+        post_memmap_ino = int(os.stat(temp_file).st_ino)
+        assert writer._file_identity is not None
+        assert writer._file_identity["ino"] == post_memmap_ino
+    writer.write_tile(np.full((3, 16, 16), 42, dtype=np.uint8), 0, 0)
+    writer.cleanup()
+    assert not list(scratch.iterdir())

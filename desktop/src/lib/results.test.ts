@@ -6,6 +6,7 @@ import {
   describeSide,
   effectiveChoice,
   framingRounding,
+  paneMark,
   scaleLabel,
   sideLabel,
   slotFor,
@@ -223,4 +224,19 @@ describe('sides and labels', () => {
       }
     });
   });
+});
+
+it('adds the result id to an unfinished mark and uses the decoded dimensions', () => {
+  const about = { source, decoded: { width: 1000, height: 750 } };
+  const row = result('partial', {
+    partial: true,
+    finished_tiles: [[0, 0, 20, 30]],
+    total_tiles: 4,
+  });
+  expect(paneMark(row, about)).toMatchObject({
+    id: 'partial',
+    tiles: { width: 1000, height: 750, tiles: [[0, 0, 20, 30]] },
+  });
+  expect(paneMark(result('finished'), about)).toBeNull();
+  expect(paneMark(undefined, about)).toBeNull();
 });

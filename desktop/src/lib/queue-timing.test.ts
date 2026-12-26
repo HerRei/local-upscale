@@ -26,6 +26,29 @@ function job(
 }
 
 describe('whole queue timing', () => {
+  it('uses the host whole-job estimate for a waiting item', () => {
+    const s = demoSnapshot();
+    s.jobs = [job('next', 'queued', 4), job('active', 'running', 4)];
+    s.jobs[0].estimate = {
+      seconds: 90,
+      low: 60,
+      high: 120,
+      source: 'catalog',
+      measured_at: null,
+      parts: [],
+    };
+    Object.assign(s.runtime, {
+      active_job_id: 'active',
+      progress: 50,
+      estimated_remaining_seconds: 10,
+      elapsed_seconds: 10,
+    });
+    expect(queueTiming(s)).toMatchObject({
+      currentSeconds: 10,
+      nextSeconds: 90,
+      queueSeconds: 100,
+    });
+  });
   it('shows current, next and whole-queue estimates scaled to each image workload', () => {
     const s = demoSnapshot();
     s.jobs = [job('last', 'queued', 8), job('next', 'queued', 4), job('active', 'running', 4)];
@@ -168,6 +191,29 @@ describe('whole queue timing', () => {
     expect(queueTiming(s)?.nextName).toBe('photo.png · HAT');
     s.jobs = [job('other', 'queued', 4), trial('first', 'running', 'SwinIR')];
     expect(queueTiming(s)?.nextName).toBe('other.png');
+  });
+
+  it('names a chained upscale after its edit in nextName', () => {
+    const s = demoSnapshot();
+    s.jobs = [
+      {
+        ...job('u1', 'queued', 4),
+        media_id: 'photo',
+        media_name: 'photo.png',
+        kind: 'upscale',
+        label: 'Upscale 2×',
+        chained_from: 'e1',
+      },
+      {
+        ...job('e1', 'running', 4),
+        media_id: 'photo',
+        media_name: 'photo.png',
+        kind: 'edit',
+        label: 'Remove cable',
+      },
+    ];
+    s.runtime.active_job_id = 'e1';
+    expect(queueTiming(s)?.nextName).toBe('photo.png · Upscale 2× · after the edit');
   });
 });
 

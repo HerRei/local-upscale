@@ -4,7 +4,11 @@
  * written by macOS's own encoders, so they appear only when the engine announces them. So
  * does DNG, a Linear DNG for camera RAW photos (the engine announces it when it can write one).
  */
-import type { CapabilityInfo, UiSettings, VideoCodec } from './types';
+import { translate, type Translator } from './i18n';
+import { activeStepStages, outputFormatKeepingAlpha } from './plan';
+import type { FfmpegPlatform } from './platform';
+import type { StepDefinition } from './steps';
+import type { CapabilityInfo, MediaItem, UiSettings, VideoCodec } from './types';
 
 type ImageFormat = UiSettings['output_format'];
 type VideoContainer = UiSettings['video_container'];
@@ -16,6 +20,7 @@ const IMAGE_LABELS: Record<ImageFormat, string> = {
   webp: 'WebP',
   heic: 'HEIC',
   dng: 'DNG',
+  fits: 'FITS',
 };
 const CONTAINER_LABELS: Record<VideoContainer, string> = {
   mp4: 'MP4',
@@ -65,6 +70,30 @@ export function isRawName(name: string): boolean {
   return dot > 0 && RAW_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
 }
 
+/** The extensions of a FITS astronomy photo: the host's `FITS_EXTENSIONS` (commands.rs). */
+const FITS_EXTENSIONS = new Set(['fits', 'fit', 'fts']);
+
+/** The engine feature that enables FITS input and output (W-04). */
+export const FITS_FEATURE = 'image_fits';
+
+/** Whether a file name or path is a FITS photo, by its extension in any case. */
+export function isFitsName(name: string): boolean {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 && FITS_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
+}
+
+/** Whether a media item is a FITS photo, by its probed source_format or filename/path. */
+export function isFitsMedia(
+  media: Partial<Pick<MediaItem, 'name' | 'path' | 'source_format'>> | undefined,
+): boolean {
+  if (!media) return false;
+  return (
+    media.source_format === 'fits' ||
+    Boolean(media.name && isFitsName(media.name)) ||
+    Boolean(media.path && isFitsName(media.path))
+  );
+}
+
 export interface ImageFormatChoice {
   value: ImageFormat;
   label: string;
@@ -74,35 +103,156 @@ export interface ImageFormatChoice {
 
 /**
  * The Format list. DNG is for camera RAW photos: with none in the queue it reads `DNG · RAW
- * photos only` and is disabled, unless it is the saved choice. A saved DNG that this engine
- * cannot write stays listed, with the reason as its title.
+ * photos only` and is disabled, unless it is the saved choice. FITS follows the same rule when the
+ * engine announces `image_fits`. Saved choices that this engine cannot write stay listed with the
+ * reason as their title.
  */
 export function imageFormatChoices(
   capabilities?: CapabilityInfo | null,
   current?: ImageFormat,
   rawQueued = false,
+  fitsQueued = false,
+  features: readonly string[] = [],
+  tr: Translator = translate,
 ): ImageFormatChoice[] {
   const announced = (capabilities?.media?.image_output ?? []).filter(
     (name): name is ImageFormat => name === 'heic' || name === 'dng',
   );
-  return withCurrent([...EVERYWHERE_IMAGE, ...announced], current).map((value) => {
-    if (value !== 'dng') return { value, label: IMAGE_LABELS[value] };
-    const stored = current === 'dng';
-    const writable = announced.includes('dng');
-    return {
-      value,
-      label: rawQueued ? IMAGE_LABELS.dng : `${IMAGE_LABELS.dng} · RAW photos only`,
-      ...(!rawQueued && !stored ? { disabled: true as const } : {}),
-      ...(!writable
-        ? { title: 'This engine cannot save DNG files. Update LocalSR or choose another format.' }
-        : {}),
-    };
+  const fitsWritable =
+    features.includes(FITS_FEATURE) || (capabilities?.media?.image_output ?? []).includes('fits');
+  const listed: ImageFormat[] = [
+    ...EVERYWHERE_IMAGE,
+    ...announced,
+    ...(fitsWritable ? (['fits'] as const) : []),
+  ];
+  return withCurrent(listed, current).map((value) => {
+    if (value === 'dng') {
+      const stored = current === 'dng';
+      const writable = announced.includes('dng');
+      return {
+        value,
+        label: rawQueued ? IMAGE_LABELS.dng : tr('output.format.dngRawOnly'),
+        ...(!rawQueued && !stored ? { disabled: true as const } : {}),
+        ...(!writable
+          ? {
+              title: tr('output.format.dngUnsupported'),
+            }
+          : {}),
+      };
+    }
+    if (value === 'fits') {
+      const stored = current === 'fits';
+      return {
+        value,
+        label: fitsQueued ? IMAGE_LABELS.fits : tr('output.format.fitsOnly'),
+        ...(!fitsQueued && !stored ? { disabled: true as const } : {}),
+        ...(!fitsWritable
+          ? {
+              title: tr('output.format.fitsUnsupported'),
+            }
+          : !fitsQueued && !stored
+            ? { title: tr('output.format.fitsNeedsFile') }
+            : {}),
+      };
+    }
+    return { value, label: IMAGE_LABELS[value] };
   });
 }
 
 /** The lossy formats show a quality slider; the others have none. */
 export function imageQualityName(format: ImageFormat): string | null {
   return format === 'jpg' || format === 'webp' || format === 'heic' ? IMAGE_LABELS[format] : null;
+}
+
+export type PhotoBitDepth = NonNullable<UiSettings['photo_bit_depth']>;
+
+export interface PhotoDepthRow {
+  /** The Bit depth row is shown (PNG and TIFF photos). */
+  shown: boolean;
+  /** The active segment (`auto`, `8`, or `16`). */
+  value: PhotoBitDepth;
+  /** Resolved output bit depth for the open photo (`8` or `16`). */
+  resolved: 8 | 16;
+}
+
+/** Read a settings object's photo bit depth, falling back to legacy `output_bit_depth: 16`. */
+export function settingsPhotoBitDepth(
+  settings: Pick<UiSettings, 'photo_bit_depth' | 'output_bit_depth'>,
+): PhotoBitDepth {
+  if (
+    settings.photo_bit_depth === 'auto' ||
+    settings.photo_bit_depth === '8' ||
+    settings.photo_bit_depth === '16'
+  ) {
+    return settings.photo_bit_depth;
+  }
+  return settings.output_bit_depth === 16 ? '16' : 'auto';
+}
+
+function storesSixteenBits(format: UiSettings['output_format']): boolean {
+  return format === 'png' || format === 'tif' || format === 'dng' || format === 'fits';
+}
+
+/**
+ * The settings a Bit depth choice writes. The legacy `output_bit_depth` goes with it: the host
+ * reads `output_bit_depth: 16` as 16-bit when `photo_bit_depth` is Automatic, so a 16-bit preset
+ * would otherwise keep 8-bit photos at 16 bits after Automatic is chosen (bug hunt F2). It is set
+ * the way a saved recipe records it (`recipeFromSettings`).
+ */
+export function photoBitDepthPatch(
+  value: PhotoBitDepth,
+  outputFormat: UiSettings['output_format'],
+): Pick<UiSettings, 'photo_bit_depth' | 'output_bit_depth'> {
+  return {
+    photo_bit_depth: value,
+    output_bit_depth: value === '16' && storesSixteenBits(outputFormat) ? 16 : 8,
+  };
+}
+
+/**
+ * The settings a Format choice writes. A format that cannot store 16 bits also drops a 16-bit
+ * `output_bit_depth`, which the host refuses to save with it.
+ */
+export function outputFormatPatch(
+  format: UiSettings['output_format'],
+  outputBitDepth: UiSettings['output_bit_depth'] | undefined,
+): Pick<UiSettings, 'output_format'> & Partial<Pick<UiSettings, 'output_bit_depth'>> {
+  return outputBitDepth === 16 && !storesSixteenBits(format)
+    ? { output_format: format, output_bit_depth: 8 }
+    : { output_format: format };
+}
+
+/**
+ * The Bit depth row for PNG and TIFF photos (W-07): offered only when the saved photo format is
+ * PNG or TIFF (including with Remove background), and resolves `Automatic` from `media.bits`
+ * (16 or 32 keeps 16 bits, else 8).
+ */
+export function photoDepthRow(
+  settings: Pick<
+    UiSettings,
+    'task' | 'output_format' | 'photo_bit_depth' | 'output_bit_depth' | 'step_stages'
+  >,
+  media?: Pick<MediaItem, 'bits'> & Partial<Pick<MediaItem, 'kind'>>,
+  steps?: readonly StepDefinition[],
+): PhotoDepthRow {
+  const value = settingsPhotoBitDepth(settings);
+  if (settings.task === 'video' || settings.task === 'edit') {
+    return { shown: false, value, resolved: 8 };
+  }
+  const saved = outputFormatKeepingAlpha(
+    activeStepStages(settings, false, steps).map(({ selection }) => selection),
+    settings.output_format,
+    steps,
+  );
+  if (saved === 'dng' || saved === 'fits') {
+    return { shown: false, value, resolved: 16 };
+  }
+  if (saved !== 'png' && saved !== 'tif') {
+    return { shown: false, value, resolved: 8 };
+  }
+  const bits = media?.kind === 'video' ? undefined : media?.bits;
+  const resolved: 8 | 16 = value === '16' ? 16 : value === '8' ? 8 : (bits ?? 8) > 8 ? 16 : 8;
+  return { shown: true, value, resolved };
 }
 
 const IMAGE_EXTENSION_LABELS: Record<string, string> = {
@@ -115,6 +265,9 @@ const IMAGE_EXTENSION_LABELS: Record<string, string> = {
   heic: IMAGE_LABELS.heic,
   heif: IMAGE_LABELS.heic,
   dng: IMAGE_LABELS.dng,
+  fits: IMAGE_LABELS.fits,
+  fit: IMAGE_LABELS.fits,
+  fts: IMAGE_LABELS.fits,
 };
 
 /** The display label of a saved image's format from its file name, or empty if unknown. */
@@ -130,17 +283,33 @@ function movAvailable(capabilities?: CapabilityInfo | null): boolean {
   return Boolean(system?.containers?.includes('mov') && system.encode?.includes('prores'));
 }
 
-/** An FFmpeg the worker found writes ProRes 422 HQ into MOV where the system codecs cannot. */
-function ffmpegWritesProres(capabilities?: CapabilityInfo | null): boolean {
-  return (capabilities?.media?.external_ffmpeg?.detected ?? []).length > 0;
+/**
+ * The FFmpeg the user selected under Settings → Storage (`external_ffmpeg_path`) writes ProRes
+ * 422 HQ, and 10-bit HEVC, into MOV where the system codecs cannot. LocalSR never runs an
+ * FFmpeg it only found (`external_ffmpeg.detected` stays empty), so only that choice counts.
+ */
+function ffmpegWritesProres(userFfmpeg: string): boolean {
+  return userFfmpeg.trim() !== '';
+}
+
+/**
+ * MOV is missing from the Container list only for want of an FFmpeg the user selected: the
+ * system codecs here write no MOV (Windows, Linux). The Container tip then says how to add it.
+ */
+export function movNeedsUserFfmpeg(capabilities?: CapabilityInfo | null, userFfmpeg = ''): boolean {
+  return !movAvailable(capabilities) && !ffmpegWritesProres(userFfmpeg);
 }
 
 /** The engine lists image-sequence export (`server.py`; the host names it for the window, H3). */
 export const SEQUENCE_OUTPUT_FEATURE = 'video_sequence_output';
 
 /** A container as the Output line writes it: `MP4`, `Image sequence`. */
-export function containerLabel(container: VideoContainer | undefined): string {
-  return CONTAINER_LABELS[container ?? 'mp4'];
+export function containerLabel(
+  container: VideoContainer | undefined,
+  tr: Translator = translate,
+): string {
+  const key = container ?? 'mp4';
+  return key === 'sequence' ? tr('output.container.imageSequence') : CONTAINER_LABELS[key];
 }
 
 /** Whether a name or path is an image sequence result: a `.frames` folder. */
@@ -150,50 +319,67 @@ export function isSequenceName(name: string): boolean {
 }
 
 /**
- * What the status bar's two buttons for a finished result say: a sequence is a folder, so it is
- * opened as one and shown in the file manager (`Finder`); a file keeps Open and Reveal.
+ * What the status bar's two direct buttons for a finished result say: Show in Finder on macOS
+ * (Show in folder on Windows/Linux), and Open (or Open folder for a .frames sequence).
  */
 export function resultActionLabels(
   path: string,
   fileManager: string,
+  tr: Translator = translate,
 ): { open: string; reveal: string } {
+  const reveal =
+    fileManager === 'Finder' ? tr('outputs.row.showInFinder') : tr('outputs.row.showInFolder');
   return isSequenceName(path)
-    ? { open: 'Open folder', reveal: `Show in ${fileManager}` }
-    : { open: 'Open', reveal: 'Reveal' };
+    ? { open: tr('outputs.row.openFolder'), reveal }
+    : { open: tr('outputs.row.open'), reveal };
+}
+
+/** What the system calls its Trash: `Recycle Bin` on Windows, `Trash` on macOS and Linux. */
+export function trashName(platform: FfmpegPlatform, tr: Translator = translate): string {
+  return platform === 'windows'
+    ? tr('outputs.trash.nameWindows')
+    : tr('outputs.trash.nameMacLinux');
 }
 
 /**
- * The Container list: MP4 and MKV everywhere, MOV where the system codecs or an FFmpeg write
- * it, Image sequence where the engine lists it (a stored choice stays listed either way).
+ * The Container list: MP4 and MKV everywhere, MOV where the system codecs or the FFmpeg the user
+ * selected (`userFfmpeg`) write it, Image sequence where the engine lists it (a stored choice
+ * stays listed either way).
  */
 export function containerChoices(
   capabilities?: CapabilityInfo | null,
   current?: VideoContainer,
   features: readonly string[] = [],
+  tr: Translator = translate,
+  userFfmpeg = '',
 ): { value: VideoContainer; label: string }[] {
   const values: VideoContainer[] = [
     ...EVERYWHERE_CONTAINERS,
-    ...(movAvailable(capabilities) || ffmpegWritesProres(capabilities) ? (['mov'] as const) : []),
+    ...(movNeedsUserFfmpeg(capabilities, userFfmpeg) ? [] : (['mov'] as const)),
     ...(features.includes(SEQUENCE_OUTPUT_FEATURE) ? (['sequence'] as const) : []),
   ];
-  return withCurrent(values, current).map((value) => ({ value, label: CONTAINER_LABELS[value] }));
+  return withCurrent(values, current).map((value) => ({
+    value,
+    label: containerLabel(value, tr),
+  }));
 }
 
 /**
  * The codecs a container holds. MOV: HEVC and ProRes where the system codecs write them, and
- * ProRes 422 HQ where they or an FFmpeg do. Image sequence: PNG and TIFF, 16-bit. MP4 and MKV
- * keep the usual choices.
+ * ProRes 422 HQ where they or the FFmpeg the user selected do. Image sequence: PNG and TIFF,
+ * 16-bit. MP4 and MKV keep the usual choices.
  */
 export function codecsForContainer(
   container: VideoContainer,
   capabilities?: CapabilityInfo | null,
+  userFfmpeg = '',
 ): VideoCodec[] {
   if (container === 'sequence') return SEQUENCE_CODECS;
   if (container !== 'mov') return ['auto', 'av1', 'vp9', 'ffv1', 'h264', 'hevc'];
   const system = movAvailable(capabilities);
   const list: VideoCodec[] = [
     ...(system ? MOV_CODECS : []),
-    ...(system || ffmpegWritesProres(capabilities) ? (['prores_hq'] as const) : []),
+    ...(system || ffmpegWritesProres(userFfmpeg) ? (['prores_hq'] as const) : []),
   ];
   // A stored MOV on a computer that cannot write it still lists what it held.
   return list.length > 0 ? list : MOV_CODECS;
@@ -301,13 +487,18 @@ export function av1FilmGrainOffered(
 /** The things that work on 8-bit pictures and so cannot be on with 10-bit output. */
 export function highDepthBlocks(
   settings: Pick<UiSettings, 'deflicker' | 'video_interpolation' | 'fix_stages' | 'step_stages'>,
+  tr: Translator = translate,
 ): string[] {
   return [
-    ...(settings.deflicker ? ['De-flicker'] : []),
-    ...((settings.video_interpolation ?? 'off') !== 'off' ? ['added frames'] : []),
-    ...(settings.fix_stages.some((stage) => stage.fix === 'colour') ? ['Colour'] : []),
+    ...(settings.deflicker ? [tr('modelCatalog.step.deflicker')] : []),
+    ...((settings.video_interpolation ?? 'off') !== 'off'
+      ? [tr('output.bitDepth.addedFrames')]
+      : []),
+    ...(settings.fix_stages.some((stage) => stage.fix === 'colour')
+      ? [tr('benchmark.role.colour')]
+      : []),
     ...((settings.step_stages ?? []).some((stage) => stage.step === 'temporal_denoise')
-      ? ['Temporal denoise']
+      ? [tr('modelCatalog.step.temporalDenoise')]
       : []),
   ];
 }
@@ -330,11 +521,15 @@ export interface BitDepthState {
   disabled: { segment: 8 | 10; reason: string } | null;
 }
 
-function turnOffReason(blocks: readonly string[]): string {
+function turnOffReason(
+  blocks: readonly string[],
+  hasInterpolation: boolean,
+  tr: Translator,
+): string {
   const list =
     blocks.length > 1 ? `${blocks.slice(0, -1).join(', ')} and ${blocks.at(-1)}` : blocks[0];
-  const plural = blocks.length > 1 || blocks[0] === 'added frames';
-  return `Turn off ${list} first: ${plural ? 'they work' : 'it works'} on 8-bit pictures.`;
+  const plural = blocks.length > 1 || (blocks.length === 1 && hasInterpolation);
+  return tr(plural ? 'output.bitDepth.turnOffPlural' : 'output.bitDepth.turnOffSingular', { list });
 }
 
 /** Whether the selected video output is a 16-bit image sequence (PNG16 or TIFF16). */
@@ -346,28 +541,55 @@ function isSequenceOutput(settings: Pick<UiSettings, 'video_container' | 'video_
   );
 }
 
+/**
+ * Why H.264 or HEVC cannot write this output, or null: both need an even width and height, and
+ * the engine refuses an odd size at the start (`require_even_dimensions` in media_codecs.py).
+ * Automatic switches to AV1 for an odd size by itself, so it is never refused here.
+ */
+export function evenSizeBlockReason(
+  codec: VideoCodec | undefined,
+  width: number,
+  height: number,
+  tr: Translator = translate,
+): string | null {
+  if (codec !== 'h264' && codec !== 'hevc') return null;
+  if (width <= 0 || height <= 0 || (width % 2 === 0 && height % 2 === 0)) return null;
+  return tr('app.video.evenSizeNeeded', {
+    codec: codec === 'h264' ? 'H.264' : 'HEVC',
+    width,
+    height,
+  });
+}
+
 /** Short reason why a high-bit-depth output cannot run while 8-bit options are active, or null. */
 export function highDepthBlockReason(
-  settings: Pick<UiSettings, 'deflicker' | 'video_interpolation' | 'fix_stages'>,
+  settings: Pick<UiSettings, 'deflicker' | 'video_interpolation' | 'fix_stages' | 'step_stages'>,
+  tr: Translator = translate,
 ): string | null {
-  const blocks = highDepthBlocks(settings);
-  return blocks.length > 0 ? turnOffReason(blocks) : null;
+  const blocks = highDepthBlocks(settings, tr);
+  const hasInterpolation = (settings.video_interpolation ?? 'off') !== 'off';
+  return blocks.length > 0 ? turnOffReason(blocks, hasInterpolation, tr) : null;
 }
 
 /** Short reason shown on 8-bit controls locked by the selected high-bit-depth output. */
 export function highDepthLockReason(
   settings: Pick<UiSettings, 'video_container' | 'video_codec'>,
+  tr: Translator = translate,
 ): string {
   return isSequenceOutput(settings)
-    ? 'Not available with 16-bit image sequence.'
-    : 'Not available with 10-bit output.';
+    ? tr('output.bitDepth.notAvailableSequence')
+    : tr('output.bitDepth.notAvailable10Bit');
 }
 
 /**
  * The Bit depth row of the Output sheet: whether it is offered, which segment is pressed and
  * which cannot be, with the reason (docs/design/gui-wave2.md, Bit depth states).
  */
-export function bitDepthState(settings: UiSettings, context: BitDepthContext): BitDepthState {
+export function bitDepthState(
+  settings: UiSettings,
+  context: BitDepthContext,
+  tr: Translator = translate,
+): BitDepthState {
   const hidden: BitDepthState = { shown: false, value: 8, disabled: null };
   if (
     settings.task !== 'video' ||
@@ -386,14 +608,14 @@ export function bitDepthState(settings: UiSettings, context: BitDepthContext): B
     return {
       shown: true,
       value: 10,
-      disabled: { segment: 8, reason: 'HDR video is always 10-bit.' },
+      disabled: { segment: 8, reason: tr('output.bitDepth.hdrAlways10Bit') },
     };
   }
   if (codec === 'prores_hq') {
     return {
       shown: true,
       value: 10,
-      disabled: { segment: 8, reason: 'ProRes 422 HQ is always 10-bit.' },
+      disabled: { segment: 8, reason: tr('output.bitDepth.proresHqAlways10Bit') },
     };
   }
   if (codec === 'h264') {
@@ -402,7 +624,7 @@ export function bitDepthState(settings: UiSettings, context: BitDepthContext): B
       value: 8,
       disabled: {
         segment: 10,
-        reason: 'H.264 is written in 8-bit here. Choose HEVC, AV1, VP9 or FFV1.',
+        reason: tr('output.bitDepth.h2648Bit'),
       },
     };
   }
@@ -412,18 +634,21 @@ export function bitDepthState(settings: UiSettings, context: BitDepthContext): B
       value: 8,
       disabled: {
         segment: 10,
-        reason: 'Apple ProRes 422 is written in 8-bit here. Choose ProRes 422 HQ.',
+        reason: tr('output.bitDepth.prores8Bit'),
       },
     };
   }
   const value = settings.video_bit_depth === 10 ? 10 : 8;
-  const blocks = highDepthBlocks(settings);
+  const blocks = highDepthBlocks(settings, tr);
+  const hasInterpolation = (settings.video_interpolation ?? 'off') !== 'off';
   // A stored 10-bit with one of them on stays pressed: 8-bit is the way back.
   return {
     shown: true,
     value,
     disabled:
-      value === 8 && blocks.length > 0 ? { segment: 10, reason: turnOffReason(blocks) } : null,
+      value === 8 && blocks.length > 0
+        ? { segment: 10, reason: turnOffReason(blocks, hasInterpolation, tr) }
+        : null,
   };
 }
 
@@ -448,11 +673,13 @@ export const HDR_STRENGTH_DEFAULT = 0.5;
 export type ColourOutputChoice = 'sdr' | 'pq' | 'hlg';
 
 /** The Colour output list of an SDR video: it stays SDR, or is written as HDR. */
-export function colourOutputChoices(): { value: ColourOutputChoice; label: string }[] {
+export function colourOutputChoices(
+  tr: Translator = translate,
+): { value: ColourOutputChoice; label: string }[] {
   return [
     { value: 'sdr', label: 'SDR' },
-    { value: 'pq', label: 'HDR10 (PQ) · 10-bit · Labs' },
-    { value: 'hlg', label: 'HLG · 10-bit · Labs' },
+    { value: 'pq', label: tr('output.colourOutput.hdr10') },
+    { value: 'hlg', label: tr('output.colourOutput.hlg') },
   ];
 }
 

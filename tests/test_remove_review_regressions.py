@@ -276,7 +276,7 @@ def _stalled_window(tmp_path, monkeypatch, **options):
     from pathlib import Path
 
     from localsr.core import image_edit
-    from localsr.core.edit_memory import EditMemory, EditPlan
+    from localsr.core.edit_memory import EditMemory, EditPlan, read_host_memory
 
     source = str(Path(image_edit.__file__).resolve().parents[2])
     monkeypatch.setenv("PYTHONPATH", source)
@@ -301,7 +301,9 @@ def _stalled_window(tmp_path, monkeypatch, **options):
         image_edit.run_guarded(
             [sys.executable, "-c", program],
             EditPlan(0, 0, 0, 512, 1 << 40),
-            EditMemory(1 << 34, 1 << 33, unified=True),
+            # The swap already in use when the edit starts, as the engine passes it: the guard
+            # stops on swap that grows during the edit, not on what the machine swapped before.
+            EditMemory(1 << 34, 1 << 33, swap_used=read_host_memory(True).swap_used, unified=True),
             tmp_path,
             cancel,
             on_line=on_line,

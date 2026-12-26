@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -317,6 +318,7 @@ def test_worker_job_completion_and_cleanup(monkeypatch):
         output_scale=None,
         temporary_directory=None,
         cancel_event=None,
+        on_picture=None,
     ):
         save_kwargs_captured["output_writer"] = output_writer
         save_kwargs_captured["icc_profile"] = icc_profile
@@ -1117,7 +1119,7 @@ def test_pipelined_batch_overlaps_save_and_next_inference_with_per_photo_order(
     infer1_started_during_save0 = threading.Event()
     save_calls = []
 
-    def slow_save(manager, writer, image, info, data, cancel_event):
+    def slow_save(manager, writer, image, info, data, cancel_event, preview=None):
         job_id = data["job_id"]
         save_calls.append(("start", job_id))
         if job_id == "photo-0":
@@ -1172,7 +1174,7 @@ def test_pipelined_batch_enforces_depth_one_save_queue(tmp_path, monkeypatch):
     concurrent = {"now": 0, "max": 0}
     lock = threading.Lock()
 
-    def slow_save(manager, writer, image, info, data, cancel_event):
+    def slow_save(manager, writer, image, info, data, cancel_event, preview=None):
         with lock:
             concurrent["now"] += 1
             concurrent["max"] = max(concurrent["max"], concurrent["now"])
@@ -1233,7 +1235,7 @@ def test_pipelined_batch_skips_overlap_above_memory_threshold(tmp_path, monkeypa
     save0_finished = threading.Event()
     infer1_saw_save0_done = {"ok": False}
 
-    def slow_save(manager, writer, image, info, data, cancel_event):
+    def slow_save(manager, writer, image, info, data, cancel_event, preview=None):
         if data["job_id"] == "photo-0":
             save0_finished.set()
         return []
@@ -1281,7 +1283,7 @@ def test_pipelined_batch_drains_pending_save_when_next_photo_exceeds_threshold(
     save0_finished = threading.Event()
     infer1_saw_save0_done = {"ok": False}
 
-    def slow_save(manager, writer, image, info, data, cancel_event):
+    def slow_save(manager, writer, image, info, data, cancel_event, preview=None):
         if data["job_id"] == "photo-0":
             import time as _time
 
@@ -1316,7 +1318,7 @@ def test_pipelined_batch_cancel_during_pending_save(
     allow_save0 = threading.Event()
     saved = []
 
-    def slow_save(manager, writer, image, info, data, cancel_event):
+    def slow_save(manager, writer, image, info, data, cancel_event, preview=None):
         if data["job_id"] == "photo-0":
             save0_started.set()
             assert allow_save0.wait(timeout=5)
@@ -1374,7 +1376,7 @@ def test_pipelined_batch_save_error_fails_only_that_photo(tmp_path, monkeypatch)
         tmp_path, monkeypatch, 3
     )
 
-    def failing_save(manager, writer, image, info, data, cancel_event):
+    def failing_save(manager, writer, image, info, data, cancel_event, preview=None):
         if data["job_id"] == "photo-0":
             raise OSError("disk error")
         return []
@@ -1698,7 +1700,7 @@ def test_image_job_reports_auto_fp16_in_job_notes(tmp_path, monkeypatch):
     monkeypatch.setattr(
         inference,
         "load_fp16_gate",
-        lambda: {"SPAN": {"passed": True, "min_psnr": 60.0, "speedup": 1.8}},
+        lambda: {"mps-apple": {"SPAN": {"passed": True, "min_psnr": 60.0, "speedup": 1.8}}},
     )
     monkeypatch.setattr(coreml_runtime, "coreml_units_for", lambda _arch: ())
     monkeypatch.setattr(
@@ -1739,3 +1741,248 @@ def test_image_job_reports_auto_fp16_in_job_notes(tmp_path, monkeypatch):
     )
     completed = next(msg for msg in events if type(msg).__name__ == "JobCompleted")
     assert AUTO_FP16_NOTE in completed.notes
+
+
+def _run_trim_hook_probe(monkeypatch, tmp_path, *, platform_name, cdll_factory, messages):
+    import ctypes
+    import sys
+
+    import localsr.core.video_engines as video_engines
+    import localsr.worker.image_batch as image_batch
+    import localsr.worker.server as server_module
+    from localsr.protocol.messages import JobCancelled, JobCompleted, VideoJobCompleted
+
+    monkeypatch.setattr(sys, "platform", platform_name)
+    monkeypatch.setattr(ctypes, "CDLL", cdll_factory)
+    monkeypatch.setattr(video_engines, "start_mlx_check", lambda: None)
+
+    emitted = []
+    monkeypatch.setattr(server_module, "send_message", emitted.append)
+
+    model_path = str(tmp_path / "model.safetensors")
+    image_path = str(tmp_path / "in.png")
+    video_path = str(tmp_path / "in.mp4")
+
+    def image_payload(job_id, output_format="png"):
+        return {
+            "type": "job_request",
+            "data": {
+                "job_id": job_id,
+                "image_path": image_path,
+                "model_path": model_path,
+                "output_path": str(tmp_path / f"{job_id}.{output_format}"),
+                "output_format": output_format,
+                "device": "cpu",
+                "tile_size": 128,
+                "halo": 8,
+                "precision": "fp32",
+                "jpeg_quality": 95,
+                "preserve_metadata": False,
+                "safe_memory": True,
+            },
+        }
+
+    def video_payload(job_id, suffix=""):
+        return {
+            "type": "video_job_request",
+            "data": {
+                "job_id": job_id,
+                "video_path": video_path,
+                "model_path": model_path,
+                "output_video_path": str(tmp_path / f"{job_id}{suffix}.mp4"),
+                "model_kind": "spandrel_image",
+                "container": "mp4",
+                "crf": 18,
+                "fps": None,
+                "device": "cpu",
+                "tile_size": 128,
+                "halo": 8,
+                "precision": "fp32",
+                "safe_memory": True,
+            },
+        }
+
+    if messages == "all":
+        requests = [
+            image_payload("photo-ok", "png"),
+            image_payload("photo-fail", "webp"),
+            image_payload("photo-cancel", "tif"),
+            {
+                "type": "image_batch_request",
+                "data": {
+                    "jobs": [
+                        image_payload("batch-1", "png")["data"],
+                        image_payload("batch-2", "png")["data"],
+                    ]
+                },
+            },
+            video_payload("video-ok"),
+            video_payload("video-fail", "-fail"),
+            video_payload("video-cancel", "-cancel"),
+        ]
+    else:
+        requests = [image_payload("photo-single", "png")]
+
+    job_ends = []
+    expected_job_ends = 7 if messages == "all" else 1
+
+    def request_lines():
+        # The end of the stream shuts the worker down, so hold it back until every job ended.
+        for msg in requests:
+            yield json.dumps(msg) + "\n"
+        deadline = time.monotonic() + 30
+        while len(job_ends) < expected_job_ends and time.monotonic() < deadline:
+            time.sleep(0.01)
+        yield '{"type":"shutdown_request"}\n'
+
+    server = WorkerServer(requests=request_lines())
+    for name in ("_deactivate_job", "_deactivate_batch"):
+        original = getattr(server, name)
+
+        def counted(*args, _original=original, **kwargs):
+            _original(*args, **kwargs)
+            job_ends.append(args)
+
+        monkeypatch.setattr(server, name, counted)
+    server.model_adapter = DummyModelAdapter()
+    server.engine = DummyEngine()
+    monkeypatch.setattr(server, "_check_approved_checkpoint", lambda _data: None)
+    monkeypatch.setattr(server, "_start_warmup", lambda: None)
+
+    def fake_run_job(job_id, data):
+        outcome = data.get("output_format")
+        if outcome == "webp":
+            raise RuntimeError("boom")
+        if outcome == "tif":
+            server_module.send_message(JobCancelled(job_id=job_id))
+            return
+        server_module.send_message(
+            JobCompleted(
+                job_id=job_id,
+                output_path=data["output_path"],
+                elapsed_seconds=0.1,
+                inference_seconds=0.05,
+            )
+        )
+
+    monkeypatch.setattr(server, "_run_job", fake_run_job)
+
+    class StubBatchRunner:
+        def __init__(self, **_kwargs):
+            pass
+
+        def run(self, jobs):
+            for job in jobs:
+                server_module.send_message(
+                    JobCompleted(
+                        job_id=str(job["job_id"]),
+                        output_path=str(job["output_path"]),
+                        elapsed_seconds=0.1,
+                        inference_seconds=0.05,
+                    )
+                )
+            return []
+
+    monkeypatch.setattr(image_batch, "ImageBatchRunner", StubBatchRunner)
+
+    def fake_run_video_job(job_id, data):
+        out_path = data["output_video_path"]
+        if out_path.endswith("-fail.mp4"):
+            raise RuntimeError("video boom")
+        if out_path.endswith("-cancel.mp4"):
+            raise InterruptedError("video cancelled")
+        server_module.send_message(
+            VideoJobCompleted(
+                job_id=job_id,
+                output_path=out_path,
+                partial=False,
+                kept_seconds=0.0,
+                kept_frames=0,
+                output_duration_seconds=1.0,
+                frames_processed=4,
+                elapsed_seconds=0.2,
+                inference_seconds=0.1,
+            )
+        )
+
+    monkeypatch.setattr(server, "_run_video_job", fake_run_video_job)
+
+    server.run()
+    assert any(isinstance(m, (JobCompleted, VideoJobCompleted)) for m in emitted)
+    return emitted
+
+
+def test_worker_trims_glibc_heap_once_per_job_end_on_linux(tmp_path, monkeypatch):
+    import ctypes
+
+    calls = []
+
+    class FakeTrim:
+        def __init__(self):
+            self.argtypes = None
+            self.restype = None
+
+        def __call__(self, pad):
+            calls.append((pad, self.argtypes, self.restype))
+            return 1
+
+    fake_trim = FakeTrim()
+    loaded_libs = []
+
+    def fake_cdll(name):
+        loaded_libs.append(name)
+        return SimpleNamespace(malloc_trim=fake_trim)
+
+    emitted = _run_trim_hook_probe(
+        monkeypatch,
+        tmp_path,
+        platform_name="linux",
+        cdll_factory=fake_cdll,
+        messages="all",
+    )
+    types = [json.loads(m.to_json())["type"] for m in emitted]
+    assert "job_completed" in types
+    assert "job_failed" in types
+    assert "job_cancelled" in types
+    assert "video_job_completed" in types
+    # 3 single photos + 1 two-photo batch + 3 video jobs = 7 job ends.
+    assert loaded_libs == ["libc.so.6"] * 7
+    assert calls == [(0, [ctypes.c_size_t], ctypes.c_int)] * 7
+
+    for other_os in ("darwin", "win32"):
+        loaded_libs.clear()
+        calls.clear()
+        _run_trim_hook_probe(
+            monkeypatch,
+            tmp_path,
+            platform_name=other_os,
+            cdll_factory=fake_cdll,
+            messages="single",
+        )
+        assert loaded_libs == []
+        assert calls == []
+
+
+def test_worker_heap_trim_is_harmless_when_libc_or_symbol_missing(tmp_path, monkeypatch):
+    def missing_libc(_name):
+        raise OSError("libc.so.6 not found")
+
+    _run_trim_hook_probe(
+        monkeypatch,
+        tmp_path,
+        platform_name="linux",
+        cdll_factory=missing_libc,
+        messages="single",
+    )
+
+    class NoTrimSymbol:
+        def __getattr__(self, item):
+            raise AttributeError(item)
+
+    _run_trim_hook_probe(
+        monkeypatch,
+        tmp_path,
+        platform_name="linux",
+        cdll_factory=lambda _name: NoTrimSymbol(),
+        messages="single",
+    )

@@ -7,6 +7,10 @@ use crate::{
     portable_copy::PortableCopy,
 };
 
+/// Linux and the other Unix systems: macOS keeps `~/Library` 0700 already, and Windows
+/// keeps `%LOCALAPPDATA%` to the account.
+const OWNER_ONLY_PROFILE: bool = cfg!(all(unix, not(target_os = "macos")));
+
 #[derive(Clone, Debug)]
 pub struct AppPaths {
     pub next_root: PathBuf,
@@ -19,6 +23,9 @@ pub struct AppPaths {
     /// The clips of video sections (`start_jobs` with a `video_range`). They are caches, so the
     /// cache cleanup removes them (`cache_cleanup::entries`).
     pub sections_root: PathBuf,
+    /// Low-resolution MP4 playback copies of image sequences (`sequence_proxy.rs`, C16).
+    /// They are caches, so `Clear cache` removes them.
+    pub sequence_proxies_root: PathBuf,
     pub legacy_settings: PathBuf,
     pub default_output: PathBuf,
     /// The folder whose `LocalSR` folder holds LocalSR's caches (the previews, the
@@ -50,13 +57,64 @@ impl AppPaths {
             base.data_local_dir(),
             base.cache_dir(),
             default_output,
-        )?;
-        std::fs::create_dir_all(&paths.next_root)?;
-        std::fs::create_dir_all(&paths.model_root)?;
-        std::fs::create_dir_all(&paths.work_root)?;
-        std::fs::create_dir_all(&paths.preview_root)?;
+        )?
+        .create_startup_directories()?;
+        if OWNER_ONLY_PROFILE {
+            paths.restrict_to_owner();
+        }
         Ok(paths)
     }
+
+    fn create_startup_directories(self) -> AppResult<Self> {
+        std::fs::create_dir_all(&self.next_root)?;
+        std::fs::create_dir_all(&self.model_root)?;
+        std::fs::create_dir_all(&self.work_root)?;
+        std::fs::create_dir_all(&self.preview_root)?;
+        // Sequence proxies are optional; their cache is created when a proxy is requested.
+        Ok(self)
+    }
+
+    /// The account's `LocalSR` data and cache folders, which hold the queue (with the paths
+    /// of the user's pictures), the settings and the previews. Neither for a portable copy: its
+    /// folder travels to computers where the same person has another user ID.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn private_roots(&self) -> Vec<PathBuf> {
+        if self.is_portable_copy() {
+            return Vec::new();
+        }
+        self.model_root
+            .parent()
+            .map(Path::to_path_buf)
+            .into_iter()
+            .chain([self.cache_base.join("LocalSR")])
+            .collect()
+    }
+
+    /// Make the profile and cache readable by this account only: where home folders can be
+    /// entered by other accounts (Debian, older Ubuntu), the umask leaves them 0755. A
+    /// folder that cannot be changed is logged and left as it is.
+    #[cfg(unix)]
+    fn restrict_to_owner(&self) {
+        use std::os::unix::fs::PermissionsExt;
+
+        for root in self.private_roots() {
+            let result = std::fs::symlink_metadata(&root).and_then(|metadata| {
+                if !metadata.is_dir() || metadata.permissions().mode() & 0o077 == 0 {
+                    return Ok(());
+                }
+                std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
+            });
+            if let Err(error) = result {
+                eprintln!(
+                    "LocalSR could not limit {} to this account: {error}",
+                    root.display()
+                );
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn restrict_to_owner(&self) {}
 
     /// Where every file goes, the one place that decides it. Normally in the account's
     /// folders: `<local data>/LocalSR` (`next`, `models`) and `<cache>/LocalSR`. In a portable
@@ -93,6 +151,7 @@ impl AppPaths {
             work_root: next_root.join("work"),
             preview_root: cache_base.join("LocalSR").join("previews"),
             sections_root: cache_base.join("LocalSR").join("sections"),
+            sequence_proxies_root: cache_base.join("LocalSR").join("sequence-proxies"),
             legacy_settings: shared_root.join("settings.json"),
             model_root: shared_root.join("models"),
             next_root,
@@ -132,6 +191,7 @@ impl AppPaths {
             self.work_root.clone(),
             self.preview_root.clone(),
             self.sections_root.clone(),
+            self.sequence_proxies_root.clone(),
             cache_root.join("gpu-checks"),
             cache_root.join("coreml"),
         ];
@@ -215,13 +275,41 @@ fn path_is_same_or_ancestor(candidate: &Path, target: &Path) -> bool {
 }
 
 #[derive(Default)]
-struct ProtectedSet {
+pub(crate) struct ProtectedSet {
     lexical_paths: Vec<PathBuf>,
     exact_ids: std::collections::HashSet<FileId>,
     ancestor_ids: std::collections::HashSet<FileId>,
 }
 
 impl ProtectedSet {
+    pub(crate) fn configured_directories(settings: &crate::types::UiSettings) -> Self {
+        let mut protected = Self::default();
+        for dir in [&settings.output_directory, &settings.model_directory] {
+            if !dir.trim().is_empty() {
+                protected.insert(PathBuf::from(dir.trim()));
+            }
+        }
+        protected
+    }
+
+    /// Cache entries are removed as a whole, so any overlap with a protected folder
+    /// rules out deletion. Resolve aliases in either direction, as for uninstall.
+    pub(crate) fn overlaps(&self, candidate: &Path) -> bool {
+        if self.lexical_paths.is_empty() {
+            return false;
+        }
+        let id = file_id_follow(candidate);
+        let overlaps = |path: &Path| {
+            self.is_protected_or_inside(path, id) || self.is_ancestor_of_protected(path, id)
+        };
+        overlaps(candidate)
+            || std::fs::canonicalize(candidate).is_ok_and(|path| overlaps(&path))
+            || candidate
+                .ancestors()
+                .skip(1)
+                .any(|parent| file_id_follow(parent).is_some_and(|id| self.exact_ids.contains(&id)))
+    }
+
     fn insert(&mut self, path: PathBuf) {
         let cleaned = lexical_clean(&path);
         if cleaned.as_os_str().is_empty() {
@@ -1537,14 +1625,9 @@ pub(crate) fn run_uninstall_cleanup(
     // Collect configured output and model folders from settings (including any previous save
     // copy and legacy settings) so finished media and custom model folders stay intact even
     // when pointed inside LocalSR's profile tree or reached through an alias.
-    let mut protected = ProtectedSet::default();
-    protected.insert(paths.default_output.clone());
     let loaded = crate::settings::load(paths).0;
-    for dir in [&loaded.output_directory, &loaded.model_directory] {
-        if !dir.trim().is_empty() {
-            protected.insert(PathBuf::from(dir.trim()));
-        }
-    }
+    let mut protected = ProtectedSet::configured_directories(&loaded);
+    protected.insert(paths.default_output.clone());
     let settings_previous = paths.settings.with_extension("json.previous");
     for candidate_file in [&paths.settings, &settings_previous, &paths.legacy_settings] {
         if let Ok(raw) = std::fs::read_to_string(candidate_file) {
@@ -1712,6 +1795,7 @@ impl AppPaths {
             work_root: next_root.join("work"),
             preview_root: shared_root.join("previews"),
             sections_root: root.join("LocalSR").join("sections"),
+            sequence_proxies_root: root.join("LocalSR").join("sequence-proxies"),
             legacy_settings: shared_root.join("settings.json"),
             model_root: shared_root.join("models"),
             default_output: root.join("output"),
@@ -1740,6 +1824,83 @@ impl AppPaths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_account_profile_and_cache_become_owner_only_but_a_portable_copy_does_not() {
+        use std::os::unix::fs::PermissionsExt;
+
+        assert_eq!(OWNER_ONLY_PROFILE, cfg!(target_os = "linux"));
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::laid_out(
+            None,
+            &dir.path().join("data"),
+            &dir.path().join("cache"),
+            dir.path().join("output"),
+        )
+        .unwrap()
+        .create_startup_directories()
+        .unwrap();
+        let data_root = dir.path().join("data/LocalSR");
+        let cache_root = dir.path().join("cache/LocalSR");
+        assert_eq!(
+            paths.private_roots(),
+            vec![data_root.clone(), cache_root.clone()]
+        );
+        // What a umask of 022 left in earlier versions.
+        for root in [&data_root, &cache_root] {
+            std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        paths.restrict_to_owner();
+        assert_eq!(mode(&data_root), 0o700);
+        assert_eq!(mode(&cache_root), 0o700);
+        assert!(paths.work_root.is_dir() && paths.preview_root.is_dir());
+
+        let folder = tempfile::tempdir().unwrap();
+        let portable = AppPaths::portable_under(folder.path());
+        assert!(portable.private_roots().is_empty());
+    }
+
+    #[test]
+    fn data_loss_discovery_succeeds_without_a_sequence_proxy_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        let paths = paths.create_startup_directories().unwrap();
+        assert!(!paths.sequence_proxies_root.exists());
+        std::fs::write(&paths.sequence_proxies_root, b"existing file").unwrap();
+        let paths = paths
+            .create_startup_directories()
+            .expect("discovery must work without the optional sequence proxy cache");
+        assert!(paths.preview_root.is_dir());
+        assert!(paths.work_root.is_dir());
+        assert_eq!(
+            std::fs::read(&paths.sequence_proxies_root).unwrap(),
+            b"existing file"
+        );
+    }
+
+    #[test]
+    fn data_loss_startup_asset_scope_survives_unavailable_sequence_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        std::fs::create_dir_all(&paths.preview_root).unwrap();
+        let preview = paths.preview_root.join("preview.jpg");
+        std::fs::write(&preview, b"preview").unwrap();
+        let app = tauri::test::mock_app();
+        let scope = tauri::scope::fs::Scope::new(
+            &app,
+            &tauri::utils::config::FsScope::AllowedPaths(Vec::new()),
+        )
+        .unwrap();
+        crate::authorize_asset_caches(&scope, &paths).unwrap();
+        assert!(!paths.sequence_proxies_root.exists());
+        std::fs::write(&paths.sequence_proxies_root, b"existing file").unwrap();
+        crate::authorize_asset_caches(&scope, &paths)
+            .expect("startup asset authorization must tolerate an unavailable sequence cache");
+        assert!(scope.is_allowed(&preview));
+        assert!(!scope.is_allowed(&paths.sequence_proxies_root));
+    }
 
     #[test]
     fn the_account_folders_hold_everything_outside_portable_mode() {

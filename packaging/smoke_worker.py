@@ -1,5 +1,6 @@
 """Exercise a packaged LocalSR worker without relying on a visible GUI."""
 
+import argparse
 import json
 import subprocess
 import sys
@@ -7,10 +8,15 @@ from pathlib import Path
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("Usage: smoke_worker.py PATH_TO_LOCALSR_WORKER", file=sys.stderr)
-        return 2
-    worker = Path(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("worker", type=Path, help="Path to packaged localsr-worker executable")
+    parser.add_argument(
+        "--allow-mps-without-neural-engine",
+        action="store_true",
+        help="Accept MPS reported without Neural Engine / Core ML (Intel Mac edition)",
+    )
+    args = parser.parse_args()
+    worker = args.worker
     if not worker.is_file():
         print(f"Packaged worker not found: {worker}", file=sys.stderr)
         return 2
@@ -65,8 +71,13 @@ def main() -> int:
         return 1
     # The frozen worker must keep Core ML's native module on Apple silicon;
     # coremltools would otherwise import without it and silently disable it.
+    # Intel Mac builds have no Neural Engine / coremltools and opt in to skip this.
     mps = next((device for device in devices if device.get("id") == "mps"), None)
-    if mps is not None and not mps.get("neural_engine"):
+    if (
+        mps is not None
+        and not mps.get("neural_engine")
+        and not args.allow_mps_without_neural_engine
+    ):
         print(completed.stderr, file=sys.stderr)
         print(
             "The packaged worker cannot load Core ML (coremltools native module).", file=sys.stderr

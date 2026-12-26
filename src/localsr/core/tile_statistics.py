@@ -18,6 +18,8 @@ from collections.abc import Sequence
 import torch
 from torch import nn
 
+from .xpu_group_norm import group_norm_primitive
+
 # How many tiles the statistics are read from. Each is one forward pass of the model, so a
 # photo of more tiles than this costs a fixed few extra tiles, not a second pass.
 STATISTICS_TILES = 12
@@ -38,15 +40,25 @@ class _SharedGroupNorm(nn.GroupNorm):
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:  # noqa: A002 - torch's name
         mode = self.stat_mode
+        use_primitive = bool(getattr(self, "_xpu_group_norm", False)) or input.device.type == "xpu"
         if mode == LOCAL:
+            if use_primitive:
+                return group_norm_primitive(
+                    input, self.num_groups, self.weight, self.bias, self.eps
+                )
             return super().forward(input)
         if mode == COLLECTING:
             grouped = input.reshape(input.shape[0], self.num_groups, -1)
             if grouped.dtype in (torch.float16, torch.bfloat16):
                 grouped = grouped.float()
-            variance, mean = torch.var_mean(grouped, dim=(0, 2), unbiased=False)
+            mean = grouped.mean(dim=(0, 2))
+            variance = (grouped - mean.view(1, self.num_groups, 1)).square().mean(dim=(0, 2))
             # Read back once, when the statistics are combined: no wait on the device here.
             self._calls.append((grouped.shape[0] * grouped.shape[2], mean, variance))
+            if use_primitive:
+                return group_norm_primitive(
+                    input, self.num_groups, self.weight, self.bias, self.eps
+                )
             return super().forward(input)
         key = (input.device, input.dtype)
         folded = self._folded.get(key)

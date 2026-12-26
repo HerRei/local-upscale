@@ -1,6 +1,6 @@
 [package]
 name = "localsr-next"
-version = "0.7.4-beta"
+version = "0.8.0-beta"
 description = "LocalSR desktop control plane"
 authors = ["Hermes Reisner"]
 license = "AGPL-3.0-only"
@@ -18,9 +18,12 @@ path = "src/main.rs"
 [[bin]]
 name = "engine-chunks"
 path = "src/bin/engine_chunks.rs"
+required-features = ["release-tools"]
 
 [features]
 microsoft-store = []
+devdiag = []
+release-tools = []
 
 [build-dependencies]
 tauri-build = { version = "2.6.3", features = [] }
@@ -36,6 +39,7 @@ tar = "0.4"
 fastcdc = "5.0"
 zstd = "0.14"
 reflink-copy = "0.1"
+same-file = "1"
 open = { version = "5.4.2", features = ["shellexecute-on-windows"] }
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls", "stream"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
@@ -75,12 +79,17 @@ security-framework-sys = "2.17"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
+# Already built for wry: the web view's web-process-terminated signal (webview_recovery.rs).
+webkit2gtk = { version = "3.1", features = ["v2_20"] }
 # Already built for other crates: statfs, to refuse a file over 4 GB on a FAT32 drive.
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Already in the dependency graph via tauri/rfd: predefined registry roots and RegGetValueW.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
+# Already built for wry, at the version Tauri uses: WebView2's ProcessFailed event
+# (webview_recovery.rs). It must stay the version wry locks, or the controller types differ.
+webview2-com = "0.39.1"
 
 [dev-dependencies]
 jsonschema = { version = "0.63", default-features = false }

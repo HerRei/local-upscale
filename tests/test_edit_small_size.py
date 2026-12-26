@@ -115,7 +115,7 @@ def test_the_suggestion_appears_exactly_in_the_gap_between_the_two_sizes():
     with pytest.raises(MemoryError, match="Small size"):
         suggest(mac(low))
     # Too little even for Small: the plain refusal, without a suggestion.
-    with pytest.raises(MemoryError, match="currently available") as plain:
+    with pytest.raises(MemoryError, match="GB is free now") as plain:
         suggest(mac(low - 1))
     assert "Small" not in str(plain.value)
 
@@ -149,7 +149,7 @@ def test_quick_counts_the_speed_add_on_of_both_sizes():
     assert low < high
     with pytest.raises(MemoryError, match="Small size"):
         suggest(mac(high - 1), quick=True)
-    with pytest.raises(MemoryError, match="currently available") as plain:
+    with pytest.raises(MemoryError, match="GB is free now") as plain:
         suggest(mac(low - 1), quick=True)
     assert "Small" not in str(plain.value)
     assert suggest(mac(high), quick=True).required_ram > suggest(mac(low), quick=False).required_ram
@@ -163,20 +163,20 @@ def test_nothing_changes_for_a_q2_k_user_with_enough_memory(total_gb):
 
 
 @pytest.mark.parametrize("model_id", [SMALL, "qwen_edit_2511_q4_k_m", "flux2_klein_4b_q4_0"])
-def test_a_size_without_an_alternative_is_refused_with_the_plain_message(model_id):
+def test_a_size_without_an_alternative_names_fix(model_id):
     memory = mac(4 * GIB)
     with pytest.raises(MemoryError) as plain:
         plan_edit(entry(model_id), memory)
     with pytest.raises(MemoryError) as asked:
         suggest(memory, model_id=model_id)
-    assert str(asked.value) == str(plain.value)
+    assert str(asked.value) == f"{plain.value} Use Fix."
 
 
 def test_a_card_that_is_too_busy_for_q2_k_is_too_busy_for_small_too():
     # Beside a dedicated GPU admission does not depend on the transformer's size once the card
     # holds the tier, so there is no gap there: the plain refusal stands.
     card = EditMemory(32 * GIB, 24 * GIB, gpu_total=8 * GIB, gpu_free=3 * GIB)
-    with pytest.raises(MemoryError, match="Too little VRAM") as plain:
+    with pytest.raises(MemoryError, match="GB free GPU memory") as plain:
         suggest(card)
     assert "Small" not in str(plain.value)
 
@@ -206,3 +206,8 @@ def test_a_job_that_starts_in_the_gap_is_refused_with_the_suggestion(monkeypatch
             sampler=lambda _: replace(memory, available_ram=4 * GIB, obtainable_ram=4 * GIB),
         )
     assert "Small" not in str(plain.value)
+
+
+def test_heavier_edit_refusal_names_a_fitting_model():
+    with pytest.raises(MemoryError, match="Qwen Image Edit 2511.*would fit"):
+        suggest(mac(int(11.2 * GIB)), model_id="qwen_edit_2511_q4_k_m")

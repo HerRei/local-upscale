@@ -417,8 +417,11 @@ test.describe('video Compare sync (real PyAV clips)', () => {
     await timeline.fill('0.5');
     await expect.poll(() => sampleFrames(canvases)).toEqual([15, 15]);
     const audioGroup = compare.getByRole('radiogroup', { name: 'Audio' });
+    const originalSrc = await audio.getAttribute('src');
+    expect(originalSrc).toBeTruthy();
     await audioGroup.getByRole('radio', { name: 'Audio of slot 2: 30 fps result' }).click();
     await expect.poll(() => audio.evaluate((n) => (n as HTMLAudioElement).muted)).toBe(false);
+    await expect.poll(async () => (await audio.getAttribute('src')) !== originalSrc).toBe(true);
     const chosenSrc = await audio.getAttribute('src');
     expect(chosenSrc).toBeTruthy();
 
@@ -453,7 +456,7 @@ test.describe('video Compare sync (real PyAV clips)', () => {
     ]);
     await expect.poll(() => sampleFrames(canvases)).toEqual([0, 0]);
     // GStreamer (WebKit on Linux) shows the previous frame of a mixed-rate playback
-    // copy after a seek; KNOWN_LIMITATIONS.md lists it.
+    // copy after a seek; docs/video-support.md (Edge cases) lists it.
     const linuxWebKit = browserName === 'webkit' && process.platform === 'linux';
     if (!linuxWebKit) {
       const next = transport.getByRole('button', { name: 'Next frame' });
@@ -485,5 +488,63 @@ test.describe('video Compare sync (real PyAV clips)', () => {
     } else {
       await expect.poll(() => sampleFrames(canvases)).toEqual([29, 23]);
     }
+  });
+
+  test('a sequence result plays against its source', async ({ page }) => {
+    await openApp(page, {
+      ...videoSync,
+      imageSequence: true,
+      videoFps: 24,
+      videoFrameCount: 48,
+      videoDuration: 2,
+      videoSelected: true,
+      features: ['sequence_proxy'],
+      sequenceProxy: { state: 'none', delayMs: 40, url: '/__e2e_fixture__/seq_source_24.mp4' },
+      videoResults: [
+        {
+          id: 'seq-result',
+          label: 'Sequence result',
+          fps: 24,
+          duration: 2,
+          sequence: true,
+          proxy: {
+            state: 'ready',
+            progress: 100,
+            url: '/__e2e_fixture__/seq_result_24.mp4',
+          },
+        },
+      ],
+    });
+    await showPane(page, 'preview');
+    const preview = page.locator('.preview-pane');
+    const transport = preview.getByRole('group', { name: 'Video playback controls' });
+    await expect(transport).toBeVisible({ timeout: 10_000 });
+    await expect(transport).toContainText('frame 1 of 48');
+    await expect(preview.locator('video')).toHaveCount(2);
+    await expect
+      .poll(() =>
+        preview
+          .locator('video')
+          .evaluateAll((nodes) => nodes.every((n) => (n as HTMLVideoElement).readyState >= 2)),
+      )
+      .toBe(true);
+    await transport.getByRole('button', { name: 'Next frame' }).click();
+    await expect(transport).toContainText('frame 2 of 48');
+    // Compare view also plays the sequence result against its source.
+    await showPane(page, 'media');
+    await outputsTab(page).click();
+    await page
+      .getByRole('checkbox', { name: 'Original, Alpine frames', exact: true })
+      .check();
+    await page
+      .getByRole('checkbox', { name: 'Sequence result, Alpine frames', exact: true })
+      .check();
+    await page.getByRole('button', { name: 'Compare these 2' }).click();
+    await showPane(page, 'preview');
+    const compare = page.locator('.compare-pane');
+    await expect(compare.locator('video')).toHaveCount(1);
+    await expect
+      .poll(() => sampleFrames(compare.locator('.image-stage canvas')).then((f) => f[0] >= 0))
+      .toBe(true);
   });
 });

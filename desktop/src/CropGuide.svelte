@@ -16,7 +16,7 @@
   }
   .crop-guide-keep {
     position: absolute;
-    box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.5);
+    box-shadow: 0 0 0 100vmax var(--crop-veil);
     outline: 1px solid var(--surface-border);
   }
 </style>

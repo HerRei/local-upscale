@@ -73,6 +73,16 @@ _GUIDE_EPS_FLOOR = 1e-10
 _REC709 = (0.2126, 0.7152, 0.0722)
 # The share of system memory the CPU may give this step (a CPU has no allocator cap).
 CPU_MEMORY_SHARE = 0.5
+# Measured lighter-analysis peak on an Apple M1 Pro GPU under a Metal cap (4.5 GiB; failed at 4.4).
+LIGHT_ANALYSIS_GPU_BYTES = int(4.5 * 1024**3)
+# Lane 135: lighter analysis peaked at 2.72 GiB RSS under an 8 GiB Linux
+# cgroup. Round to 4 GiB for other CPU runtimes and allocator overhead.
+CPU_LIGHT_PEAK_BYTES = 4 * 1024**3
+CPU_MIN_TOTAL_BYTES = int(CPU_LIGHT_PEAK_BYTES / CPU_MEMORY_SHARE)
+# Catalog vram_estimate_mb (7450 MiB): Apple Silicon working-set floor (4.5 GiB / 0.62) and
+# Intel XPU tested GPU rule.
+MPS_MIN_WORKING_SET_BYTES = 7450 * 1024 * 1024
+XPU_MIN_VRAM_BYTES = 7450 * 1024 * 1024
 
 Step = Callable[[], None]
 
@@ -248,6 +258,219 @@ def pixels_for(budget: int) -> int:
     return ANALYSIS_PIXELS if budget >= FULL_ANALYSIS_BUDGET else SMALL_ANALYSIS_PIXELS
 
 
+@dataclass(frozen=True)
+class LowLightPlan:
+    """Weight-free Low light admission and analysis-size plan for one device."""
+
+    admitted: bool
+    execution_device: str
+    pixels: int
+    lighter: bool
+    budget_bytes: int
+    required_bytes: int
+    available_bytes: int
+    reason: str
+
+
+def plan_lowlight(
+    device: str,
+    total_bytes: int,
+    *,
+    free_bytes: int | None = None,
+    safe_memory: bool = False,
+    host_total_bytes: int | None = None,
+    host_free_bytes: int | None = None,
+) -> LowLightPlan:
+    """Decide whether Low light fits ``device`` and which analysis size it uses, without loading
+    weights. Mirrors `analysis_budget` and `model_device` so every surface uses the same rule."""
+    from localsr.core.inference import gpu_memory_headroom, mps_memory_fraction
+
+    lower = device.lower()
+    if lower.startswith(("directml:", "openvino:", "qnn")) or lower == "cpu":
+        exec_device = "cpu"
+        total = (
+            host_total_bytes if (lower != "cpu" and host_total_bytes is not None) else total_bytes
+        )
+        free = host_free_bytes if (lower != "cpu" and host_free_bytes is not None) else free_bytes
+    elif lower == "mps" or lower.startswith("mps:"):
+        exec_device = "mps"
+        total, free = total_bytes, free_bytes
+    elif lower == "xpu" or lower.startswith("xpu:"):
+        exec_device = "xpu"
+        total, free = total_bytes, free_bytes
+    elif lower == "rocm" or lower.startswith("rocm:"):
+        exec_device = "rocm"
+        total, free = total_bytes, free_bytes
+    else:
+        exec_device = "cuda"
+        total, free = total_bytes, free_bytes
+
+    if total <= 0:
+        return LowLightPlan(
+            admitted=False,
+            execution_device=exec_device,
+            pixels=SMALL_ANALYSIS_PIXELS,
+            lighter=True,
+            budget_bytes=0,
+            required_bytes=0,
+            available_bytes=0,
+            reason="unknown_memory",
+        )
+
+    if exec_device == "cpu":
+        budget = int(total * CPU_MEMORY_SHARE)
+        pixels = pixels_for(budget)
+        lighter = pixels == SMALL_ANALYSIS_PIXELS
+        if total < CPU_MIN_TOTAL_BYTES:
+            return LowLightPlan(
+                admitted=False,
+                execution_device="cpu",
+                pixels=pixels,
+                lighter=lighter,
+                budget_bytes=budget,
+                required_bytes=CPU_MIN_TOTAL_BYTES,
+                available_bytes=total,
+                reason="installed_ram_too_small",
+            )
+        if free is not None and free > 0 and free < CPU_LIGHT_PEAK_BYTES:
+            return LowLightPlan(
+                admitted=False,
+                execution_device="cpu",
+                pixels=pixels,
+                lighter=lighter,
+                budget_bytes=budget,
+                required_bytes=CPU_LIGHT_PEAK_BYTES,
+                available_bytes=free,
+                reason="host_shortage",
+            )
+        return LowLightPlan(
+            admitted=True,
+            execution_device="cpu",
+            pixels=pixels,
+            lighter=lighter,
+            budget_bytes=budget,
+            required_bytes=CPU_LIGHT_PEAK_BYTES,
+            available_bytes=free if (free is not None and free > 0) else total,
+            reason="",
+        )
+
+    if exec_device == "mps":
+        fraction = mps_memory_fraction(safe_memory)
+        budget = int(total * fraction)
+        pixels = pixels_for(budget)
+        lighter = pixels == SMALL_ANALYSIS_PIXELS
+        if total < MPS_MIN_WORKING_SET_BYTES or budget < LIGHT_ANALYSIS_GPU_BYTES:
+            return LowLightPlan(
+                admitted=False,
+                execution_device="mps",
+                pixels=pixels,
+                lighter=lighter,
+                budget_bytes=budget,
+                required_bytes=MPS_MIN_WORKING_SET_BYTES,
+                available_bytes=total,
+                reason="installed_mac_too_small",
+            )
+        if free is not None and free > 0 and free < LIGHT_ANALYSIS_GPU_BYTES:
+            return LowLightPlan(
+                admitted=False,
+                execution_device="mps",
+                pixels=pixels,
+                lighter=lighter,
+                budget_bytes=budget,
+                required_bytes=LIGHT_ANALYSIS_GPU_BYTES,
+                available_bytes=free,
+                reason="busy_mac",
+            )
+        return LowLightPlan(
+            admitted=True,
+            execution_device="mps",
+            pixels=pixels,
+            lighter=lighter,
+            budget_bytes=budget,
+            required_bytes=LIGHT_ANALYSIS_GPU_BYTES,
+            available_bytes=free if (free is not None and free > 0) else total,
+            reason="",
+        )
+
+    if exec_device == "xpu":
+        headroom = gpu_memory_headroom(safe_memory)
+        budget = int(total * headroom)
+        pixels = pixels_for(budget)
+        lighter = pixels == SMALL_ANALYSIS_PIXELS
+        if total < XPU_MIN_VRAM_BYTES:
+            return LowLightPlan(
+                admitted=False,
+                execution_device="xpu",
+                pixels=pixels,
+                lighter=lighter,
+                budget_bytes=budget,
+                required_bytes=XPU_MIN_VRAM_BYTES,
+                available_bytes=total,
+                reason="installed_gpu_too_small",
+            )
+        if free is not None and free > 0 and free < LIGHT_ANALYSIS_GPU_BYTES:
+            return LowLightPlan(
+                admitted=False,
+                execution_device="xpu",
+                pixels=pixels,
+                lighter=lighter,
+                budget_bytes=budget,
+                required_bytes=LIGHT_ANALYSIS_GPU_BYTES,
+                available_bytes=free,
+                reason="busy_gpu",
+            )
+        return LowLightPlan(
+            admitted=True,
+            execution_device="xpu",
+            pixels=pixels,
+            lighter=lighter,
+            budget_bytes=budget,
+            required_bytes=XPU_MIN_VRAM_BYTES,
+            available_bytes=free if (free is not None and free > 0) else total,
+            reason="",
+        )
+
+    # Discrete CUDA / ROCm GPU branch: allocator headroom is 90 % (80 % in safe-memory mode),
+    # so a 6 GB card (budget 5.4 GiB) passes the 4.5 GiB lighter analysis cleanly.
+    headroom = gpu_memory_headroom(safe_memory)
+    budget = int(total * headroom)
+    pixels = pixels_for(budget)
+    lighter = pixels == SMALL_ANALYSIS_PIXELS
+    min_total = math.ceil(LIGHT_ANALYSIS_GPU_BYTES / headroom)
+    if budget < LIGHT_ANALYSIS_GPU_BYTES:
+        return LowLightPlan(
+            admitted=False,
+            execution_device=exec_device,
+            pixels=pixels,
+            lighter=lighter,
+            budget_bytes=budget,
+            required_bytes=min_total,
+            available_bytes=total,
+            reason="installed_gpu_too_small",
+        )
+    if free is not None and free > 0 and int(free * headroom) < LIGHT_ANALYSIS_GPU_BYTES:
+        return LowLightPlan(
+            admitted=False,
+            execution_device=exec_device,
+            pixels=pixels,
+            lighter=lighter,
+            budget_bytes=budget,
+            required_bytes=min_total,
+            available_bytes=free,
+            reason="busy_gpu",
+        )
+    return LowLightPlan(
+        admitted=True,
+        execution_device=exec_device,
+        pixels=pixels,
+        lighter=lighter,
+        budget_bytes=budget,
+        required_bytes=min_total,
+        available_bytes=free if (free is not None and free > 0) else total,
+        reason="",
+    )
+
+
 def analysis_budget(device: torch.device, safe_memory: bool) -> int:
     """The memory this step may use on ``device``: on the Apple GPU the allocator cap the engine
     sets (a share of the recommended working set), on a CUDA, ROCm or XPU GPU the engine's
@@ -257,9 +480,10 @@ def analysis_budget(device: torch.device, safe_memory: bool) -> int:
     Totals, not what is free at the moment: the job and the preview patch of a photo then choose
     the same analysis size, so the patch shows what the job saves.
     """
+    from localsr.core.hardware import mps_usable
     from localsr.core.inference import gpu_memory_headroom, mps_memory_fraction
 
-    if device.type == "mps" and hasattr(torch.mps, "recommended_max_memory"):
+    if device.type == "mps" and mps_usable() and hasattr(torch.mps, "recommended_max_memory"):
         return int(torch.mps.recommended_max_memory() * mps_memory_fraction(safe_memory))
     if device.type in {"cuda", "xpu"}:
         try:
@@ -291,8 +515,10 @@ def free_device_memory(device: torch.device) -> None:
     """Give the allocator's cached blocks back, before the analysis is tried again."""
     import gc
 
+    from localsr.core.hardware import mps_usable
+
     gc.collect()
-    if device.type == "mps":
+    if device.type == "mps" and mps_usable():
         torch.mps.empty_cache()
     elif device.type == "cuda":
         torch.cuda.empty_cache()
@@ -428,23 +654,26 @@ def _colour_window(
     top: int,
     left: int,
     device: torch.device,
+    *,
+    colour_maps: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """The colour result of ``rows`` of a CxRxC window of the photo whose first pixel is at
     (``top``, ``left``) of the whole photo; 1x3xrowsxC, 0..1."""
+    from localsr.core.restore_kernels import colour_affine_apply
+
     halo = 2 * GUIDE_RADIUS
     part, offset = _rows(picture[:3], rows[0], rows[1], halo, device)
     guide = _self_guided(part, GUIDE_RADIUS, _guide_eps(analysis.sigma))
     guide = guide[:, :, offset : offset + rows[1] - rows[0]]
     width = int(picture.shape[-1])
     maps = _upsample(
-        analysis.colour.to(device),
+        analysis.colour.to(device) if colour_maps is None else colour_maps,
         analysis.height,
         analysis.width,
         (top + rows[0], top + rows[1]),
         (left, left + width),
     )
-    channels = [(maps[:, 3 * k : 3 * k + 3] * guide).sum(1, keepdim=True) for k in range(3)]
-    return (torch.cat(channels, 1) + maps[:, 9:12]).clamp(0, 1)
+    return colour_affine_apply(maps, guide)
 
 
 def _gain_window(
@@ -454,6 +683,8 @@ def _gain_window(
     top: int,
     left: int,
     device: torch.device,
+    *,
+    gain_maps: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """The gain G at ``rows`` of the window (as `_colour_window`); 1x3xrowsxC."""
     assert analysis.gain is not None
@@ -462,7 +693,7 @@ def _gain_window(
     guide = torch.log(_luma(mean) + _LOG_FLOOR)
     width = int(picture.shape[-1])
     maps = _upsample(
-        analysis.gain.to(device),
+        analysis.gain.to(device) if gain_maps is None else gain_maps,
         analysis.height,
         analysis.width,
         (top + rows[0], top + rows[1]),
@@ -536,9 +767,10 @@ def render(
             )
 
     with torch.inference_mode():
+        colour_dev = analysis.colour.to(device)
         for index, rows in enumerate(parts):
             outline(index)
-            result = _colour_window(picture, analysis, rows, 0, 0, device)
+            result = _colour_window(picture, analysis, rows, 0, 0, device, colour_maps=colour_dev)
             output[:, rows[0] : rows[1]] = result[0].cpu()
             if not blend:
                 finished(index)
@@ -551,6 +783,7 @@ def render(
                     srgb_to_linear(result), rows[1] - rows[0], grid[1]
                 ).cpu()
             step()
+        del colour_dev
         if across_photo is None or across_result is None:
             return output, analysis
         if analysis.gain is None:
@@ -559,13 +792,16 @@ def render(
             analysis = replace(analysis, gain=_fit_gain(photo_small, result_small))
         del across_photo, across_result
         step()
+        assert analysis.gain is not None
+        gain_dev = analysis.gain.to(device)
         for index, rows in enumerate(parts):
             outline(index)
             result = output[:, rows[0] : rows[1]].to(device)[None]
-            gain = _gain_window(picture, analysis, rows, 0, 0, device)
+            gain = _gain_window(picture, analysis, rows, 0, 0, device, gain_maps=gain_dev)
             output[:, rows[0] : rows[1]] = _with_strength(result, gain, strength)[0].cpu()
             finished(index)
             step()
+        del gain_dev
     return output, analysis
 
 

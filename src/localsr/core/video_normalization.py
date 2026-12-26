@@ -2,11 +2,19 @@
 
 from collections import Counter
 from collections.abc import Iterable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
 import av
 import numpy as np
+
+# Whether the media runtime has FFmpeg's inverse telecine and interlace detector: read by the
+# handshake without loading PyAV, so it lives in media_features.
+from localsr.core.media_features import INVERSE_TELECINE_FILTERS as INVERSE_TELECINE_FILTERS
+from localsr.core.media_features import (
+    inverse_telecine_available as inverse_telecine_available,
+)
 
 # codec_context.field_order (AV_FIELD_PROGRESSIVE, TT, BB, TB, BT), named by the field
 # FFmpeg documents as shown first.
@@ -78,16 +86,6 @@ def flagged_field_order(frame: av.VideoFrame) -> str:
         split.push(picture)
         fields.extend(_pull_all(split))
     return "tff" if fields[2].to_ndarray(format="gray")[0::2].min() == 255 else "bff"
-
-
-# FFmpeg's inverse telecine (fieldmatch + decimate) and its interlace detector (idet). All
-# three are LGPL-2.1-or-later in FFmpeg 8.1.2 and listed in packaging/ffmpeg/codec-policy.json;
-# a media runtime built without them offers neither Film nor the scan check.
-INVERSE_TELECINE_FILTERS = ("fieldmatch", "decimate", "idet")
-
-
-def inverse_telecine_available() -> bool:
-    return set(INVERSE_TELECINE_FILTERS) <= set(av.filter.filters_available)
 
 
 # A 3:2 pulldown turns 23.976 or 24 fps film into 29.97 or 30 fps video; Film's decimate
@@ -264,8 +262,20 @@ class ScanCheck:
 # five, and fieldmatch pairs their fields again (residual 0.00 to 0.03); video interlaced
 # field by field stays combed (residual 0.5 to 1.0), whatever fields are paired.
 _MIN_DECIDED = 12
+SCAN_MIN_DECIDED = _MIN_DECIDED
 _PROGRESSIVE_BELOW = 0.1
 _FILM_RESIDUAL_BELOW = 0.25
+# 3:2 pulldown cadence on same-parity field differences: in every 5-frame cycle, the first
+# field repeats at phase p and the second at (p + 2) mod 5, even on flat animation where
+# fieldmatch's idet residual stays above 0.25.
+_PULLDOWN_CADENCE_BELOW = 0.35
+# Spatial comb excess on moving pixels: on progressive scrolling screen recordings, idet can
+# flag thin text strokes as combed even though inter-line interpolation error never exceeds
+# within-field vertical gradient on moving regions.
+_COMB_MOTION_THRESHOLD = 10.0
+_COMB_MIN_MOVING_PIXELS = 32
+_COMB_MIN_FRAMES = 4
+_COMB_EXCESS_BELOW = 0.0
 # A field-matched pulldown that kept its repeated frames: the change from one frame to the
 # next drops to almost nothing (below a fifth of the clip's median change) once in five
 # frames, at the same place of the cycle, for at least two thirds of the cycles.
@@ -281,17 +291,28 @@ def check_scan(frames: Iterable[av.VideoFrame], cancel_event=None) -> ScanCheck:
     first = next(frames, None)
     if first is None:
         return ScanCheck("unknown", "", 0, 0, 0, 0.0)
+    # idet in FFmpeg 8.1 reads the frames before and after the current one with the current
+    # frame's row stride (fixed upstream after 8.1.3, commit 27f61c0ff5). The frames reaching
+    # it can have different strides: the decoder's padded pictures next to make_writable's
+    # copies, and fieldmatch's passed-through frames next to the ones it weaves into buffers
+    # of its own. idet then read other rows or past the end of a picture: verdicts that
+    # changed from run to run, and an access violation on Windows (G9). copy puts every frame
+    # into a buffer of the same pool, so idet only sees one stride.
     graphs = {
-        "": _single_filter_graph(first, "idet", ""),
+        "": _filter_graph_without_rate(first, [("copy", ""), ("idet", "")]),
         **{
             order: _filter_graph_without_rate(
-                first, [("fieldmatch", f"order={order}:combmatch=none"), ("idet", "")]
+                first,
+                [("fieldmatch", f"order={order}:combmatch=none"), ("copy", ""), ("idet", "")],
             )
             for order in ("tff", "bff")
         },
     }
     verdicts: dict[str, list[tuple[str, str]]] = {name: [] for name in graphs}
     changes: list[float] = []
+    top_diffs: list[float] = []
+    bot_diffs: list[float] = []
+    moving_combs: list[float] = []
     previous = None
 
     def collect(name):
@@ -304,27 +325,86 @@ def check_scan(frames: Iterable[av.VideoFrame], cancel_event=None) -> ScanCheck:
                 )
             )
 
-    for number, frame in enumerate(_chain_first(first, frames)):
-        if cancel_event is not None and cancel_event.is_set():
-            raise InterruptedError("video job cancelled")
-        if frame.width != first.width or frame.height != first.height:
-            break
-        frame.pts = number
-        # A quarter-size luma copy is enough to see a repeated frame.
-        luma = frame.to_ndarray(format="gray")[::4, ::4].astype(np.float32)
-        if previous is not None:
-            changes.append(float(np.abs(luma - previous).mean()))
-        previous = luma
-        for name, graph in graphs.items():
-            graph.push(frame)
-            collect(name)
+    def push(name, frame):
+        graphs[name].push(frame)
+        collect(name)
+
+    # The graphs share nothing and FFmpeg filters with the GIL released: each frame goes to
+    # all three at once (fieldmatch alone took ~23 ms a 1080p frame per field order), while
+    # the next frame is decoded. Each graph still gets every frame in order.
+    pool = ThreadPoolExecutor(max_workers=len(graphs), thread_name_prefix="localsr-scan")
+    pushed: list[Future] = []
+    try:
+        for number, frame in enumerate(_chain_first(first, frames)):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("video job cancelled")
+            if frame.width != first.width or frame.height != first.height:
+                break
+            luma = frame.to_ndarray(format="gray")[:, ::4].astype(np.float32)
+            for done in pushed:
+                done.result()
+            frame.pts = number
+            # The graphs get the picture in buffers of its own, not ones the decoder may still
+            # write to (lane 419). The crash that change was made for was idet's stride bug
+            # above, which the copy filter fixes.
+            frame.make_writable()
+            pushed = [pool.submit(push, name, frame) for name in graphs]
+            previous = _scan_motion(luma, previous, changes, top_diffs, bot_diffs, moving_combs)
+        for done in pushed:
+            done.result()
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
     for name, graph in graphs.items():
         graph.push(None)
         collect(name)
     found = _scan_verdict(verdicts)
+    if (
+        found.kind in {"interlaced", "film"}
+        and len(moving_combs) >= _COMB_MIN_FRAMES
+        and float(np.percentile(moving_combs, 90)) <= _COMB_EXCESS_BELOW
+    ):
+        found = replace(found, kind="progressive", field_order="")
+    if found.kind == "interlaced" and _has_3_2_cadence(top_diffs, bot_diffs, found.field_order):
+        found = replace(found, kind="film")
     if found.kind in {"progressive", "unknown"} and _repeats_every_fifth(changes):
         return replace(found, kind="film", field_order="tff", duplicates=True)
     return found
+
+
+def _scan_motion(luma, previous, changes, top_diffs, bot_diffs, moving_combs):
+    """Add one frame's change, field and comb measures; return it as the next ``previous``.
+
+    Full vertical resolution preserves even/odd fields for cadence and comb checks; a quarter
+    of the columns is enough."""
+    if previous is not None:
+        changes.append(float(np.abs(luma - previous).mean()))
+        if luma.shape[0] >= 4:
+            top_diffs.append(float(np.abs(luma[0::2] - previous[0::2]).mean()))
+            bot_diffs.append(float(np.abs(luma[1::2] - previous[1::2]).mean()))
+            inter = np.abs(luma[1:-1] - 0.5 * (luma[:-2] + luma[2:]))
+            intra = 0.5 * np.abs(luma[2:] - luma[:-2])
+            motion = np.abs(luma[1:-1] - previous[1:-1]) > _COMB_MOTION_THRESHOLD
+            if int(motion.sum()) >= _COMB_MIN_MOVING_PIXELS:
+                moving_combs.append(float((inter - intra)[motion].mean()))
+    return luma
+
+
+def _has_3_2_cadence(top_diffs: list[float], bot_diffs: list[float], field_order: str) -> bool:
+    """Whether same-parity field diffs show a 3:2 pulldown cycle (period 5, +2 offset)."""
+    if len(top_diffs) < 20 or len(bot_diffs) < 20:
+        return False
+    top_med = [float(np.median(top_diffs[phase::5])) for phase in range(5)]
+    bot_med = [float(np.median(bot_diffs[phase::5])) for phase in range(5)]
+    top_peak = max(top_med)
+    bot_peak = max(bot_med)
+    if top_peak <= 0.5 or bot_peak <= 0.5:
+        return False
+    first, second = (top_med, bot_med) if field_order == "tff" else (bot_med, top_med)
+    first_peak, second_peak = (top_peak, bot_peak) if field_order == "tff" else (bot_peak, top_peak)
+    score = min(
+        max(first[phase] / first_peak, second[(phase + 2) % 5] / second_peak) for phase in range(5)
+    )
+    return score < _PULLDOWN_CADENCE_BELOW
 
 
 def _repeats_every_fifth(changes: list[float]) -> bool:

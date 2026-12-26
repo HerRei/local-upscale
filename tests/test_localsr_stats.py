@@ -319,3 +319,15 @@ def test_click_keys_are_capped_per_day(tmp_path, monkeypatch):
         assert store.record(entry(f"/hit?e={name}&w=/"), NOW)
     keys = {key for kind, key in daily(store) if kind == "event"}
     assert keys == {"a /", "b /", stats.OVERFLOW_KEY}
+
+
+def test_stats_caddyfile_sets_trusted_proxies_strict():
+    import re
+
+    text = (ROOT / "packaging/hosting/stats/Caddyfile").read_text(encoding="utf-8")
+    code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    servers = re.search(r"servers\s*\{([^}]*)\}", code, re.S)
+    assert servers is not None
+    block = servers.group(1)
+    assert re.search(r"^\s*trusted_proxies\s+", block, re.M)
+    assert re.search(r"^\s*trusted_proxies_strict\s*$", block, re.M)

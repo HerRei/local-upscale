@@ -303,14 +303,16 @@ def test_save_memory_counts_the_copies_pillow_holds():
 
 
 def test_the_default_memory_budget_is_a_quarter_of_the_memory(monkeypatch):
+    import psutil
+
     memory = SimpleNamespace(total=16 * 2**30)
-    monkeypatch.setattr(image_batch.psutil, "virtual_memory", lambda: memory)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: memory)
     assert image_batch.default_memory_budget() == 4 * 2**30
 
     def unavailable():
         raise OSError("no memory information")
 
-    monkeypatch.setattr(image_batch.psutil, "virtual_memory", unavailable)
+    monkeypatch.setattr(psutil, "virtual_memory", unavailable)
     assert image_batch.default_memory_budget() == 2 * 2**30
 
 
@@ -800,3 +802,463 @@ def test_overlapping_photo_preview_warning_keeps_its_own_job_id(tmp_path, monkey
     assert all(w["job_id"] == "0" and "broken preview frame" in w["message"] for w in warnings), (
         warnings
     )
+
+
+def _read_raw_fits_f32(path) -> np.ndarray:
+    """Decode raw BITPIX=-32 FITS physical pixel values without re-normalizing."""
+    from localsr.core.fits_io import read_fits_header
+
+    raw_bytes = path.read_bytes()
+    header = read_fits_header(raw_bytes, name=path.name)
+    assert header.bitpix == -32
+    payload = np.frombuffer(
+        raw_bytes[header.data_offset : header.data_offset + header.data_bytes], dtype=">f4"
+    )
+    if header.mono:
+        arr = payload.reshape((header.height, header.width))
+    else:
+        arr = payload.reshape((3, header.height, header.width)).transpose(1, 2, 0)
+    if header.row_order == "BOTTOM-UP":
+        arr = arr[::-1]
+    return np.ascontiguousarray(arr, dtype=np.float32)
+
+
+def test_overlapped_fits_save_matches_synchronous_numerical_values_and_metadata(tmp_path):
+    """Overlapped batch FITS saves preserve physical float values, mono flag, and header cards."""
+    from localsr.core.fits_io import read_fits_header, write_fits
+    from localsr.core.inference import InferenceEngine
+    from localsr.protocol.messages import JobCompleted
+    from localsr.worker.image_job import ImageJobRunner, SavePipeline
+    from localsr.worker.request_validation import validate_image_job
+
+    class _IdentityModel(torch.nn.Module):
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return x
+
+    def _card(keyword: str, value: object) -> bytes:
+        key = keyword.ljust(8)[:8]
+        if isinstance(value, str):
+            quoted = f"'{value:<8s}'" if len(value) < 8 else f"'{value}'"
+            body = f"{key}= {quoted:<20s}"
+        else:
+            body = f"{key}= {value:>20.10G}"
+        return body.encode("ascii").ljust(80, b" ")[:80]
+
+    source_pixels = np.tile(np.array([0.0, 1000.0, 65535.0], dtype=np.float32), (8, 4)).astype(
+        np.float32
+    )
+    src = tmp_path / "float_adu.fits"
+    write_fits(
+        src,
+        source_pixels,
+        header_cards=[_card("OBJECT", "M42 Orion"), _card("EXPTIME", 180.0)],
+        mono=True,
+        row_order="BOTTOM-UP",
+    )
+
+    info = NormalizedModelInfo("Identity", 1, 3, 3, True, False, 1, 1, "identity.pth", [])
+    adapter = SimpleNamespace(
+        inspect=lambda _path: info,
+        load=lambda _path, _dev, _prec: (_IdentityModel().eval(), info),
+        release=lambda: None,
+        status_callback=None,
+        cancel_event=None,
+        allow_unverified_checkpoints=True,
+        approved_checkpoint=None,
+    )
+    engine = InferenceEngine(adapter)
+
+    def _run(name: str, *, overlap: bool) -> tuple[list[object], object, list[dict]]:
+        out = tmp_path / f"{name}.fits"
+        scratch = tmp_path / f"scratch-{name}"
+        scratch.mkdir(exist_ok=True)
+        emitted: list[object] = []
+        captured_images: list[dict] = []
+        pipeline = SavePipeline() if overlap else None
+        if pipeline is not None:
+            orig_submit = pipeline.submit
+
+            def _record_submit(task):
+                captured_images.append(dict(task.image))
+                orig_submit(task)
+
+            pipeline.submit = _record_submit  # type: ignore[method-assign]
+
+        runner = ImageJobRunner(
+            engine=engine,
+            model_adapter=adapter,
+            cancel_event=threading.Event(),
+            emit=emitted.append,
+            emit_preview=lambda _pkt: None,
+            preview_factory=lambda *a, **k: SimpleNamespace(
+                close=lambda: None, submit=lambda **_: False
+            ),
+            save_pipeline=pipeline,
+            overlap_save=overlap,
+        )
+        data = {
+            "job_id": f"job-{name}",
+            "image_path": str(src),
+            "model_path": "identity.pth",
+            "output_path": str(out),
+            "scratch_directory": str(scratch),
+            "output_temporary_directory": str(scratch),
+            "output_format": "fits",
+            "device": "cpu",
+            "tile_size": 64,
+            "halo": 4,
+            "precision": "fp32",
+            "jpeg_quality": 98,
+            "preserve_metadata": True,
+            "safe_memory": False,
+            "preview_enabled": False,
+            "output_scale": 1,
+        }
+        validate_image_job(data)
+        try:
+            runner.run(str(data["job_id"]), data)
+        finally:
+            if pipeline is not None:
+                pipeline.close()
+        return emitted, out, captured_images
+
+    sync_events, sync_out, _ = _run("sync", overlap=False)
+    ovl_events, ovl_out, captured = _run("overlap", overlap=True)
+
+    assert any(isinstance(m, JobCompleted) for m in sync_events), sync_events
+    assert any(isinstance(m, JobCompleted) for m in ovl_events), ovl_events
+
+    sync_raw = _read_raw_fits_f32(sync_out)
+    ovl_raw = _read_raw_fits_f32(ovl_out)
+    assert np.allclose(sync_raw, source_pixels, atol=1e-2)
+    assert np.allclose(ovl_raw, source_pixels, atol=1e-2)
+    assert np.allclose(ovl_raw, sync_raw, atol=1e-5)
+
+    assert len(captured) == 1
+    assert "fits_header" in captured[0]
+    assert captured[0].get("fits_mono") is True
+    assert captured[0].get("fits_value_range") == (0.0, 65535.0)
+    assert "tensor" not in captured[0] and "pixels" not in captured[0]
+
+    sync_hdr = read_fits_header(sync_out)
+    ovl_hdr = read_fits_header(ovl_out)
+    assert ovl_hdr.mono is True and sync_hdr.mono is True
+    assert ovl_hdr.row_order == sync_hdr.row_order == "BOTTOM-UP"
+    ovl_text = b"".join(ovl_hdr.cards).decode("ascii")
+    assert "M42 Orion" in ovl_text and "EXPTIME" in ovl_text
+
+
+def test_fits_batch_stays_off_parallel_lanes_and_serializes_overlapped_saves_at_budget(
+    tmp_path, monkeypatch
+):
+    """FITS batches bypass Mac parallel encoders and serialize overlapped saves at budget."""
+    import localsr.worker.image_job as image_job_module
+    from localsr.core import disk_space
+    from localsr.core.fits_io import write_fits
+    from localsr.core.inference import InferenceEngine
+    from localsr.protocol.messages import JobCompleted
+    from localsr.worker.image_job import ImageJobRunner, SavePipeline
+    from localsr.worker.request_validation import validate_image_job
+
+    class _IdentityModel(torch.nn.Module):
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return x
+
+    pixels = np.full((100, 100, 3), 0.25, dtype=np.float32)
+    sources = []
+    for index in range(2):
+        src = tmp_path / f"src-{index}.fits"
+        write_fits(src, pixels)
+        sources.append(src)
+
+    # 1. FITS batches must stay off ImageBatchRunner's parallel Mac encoder path.
+    lane_jobs = []
+    for index, src in enumerate(sources):
+        scratch = tmp_path / f"lane-scratch-{index}"
+        scratch.mkdir()
+        lane_jobs.append(
+            {
+                **job(tmp_path, index),
+                "image_path": str(src),
+                "output_path": str(tmp_path / f"lane-out-{index}.fits"),
+                "output_format": "fits",
+                "output_bit_depth": 16,
+                "scratch_directory": str(scratch),
+                "output_temporary_directory": str(scratch),
+            }
+        )
+    assert batch_settings(lane_jobs[0]) is None
+    lane_setup = Setup(tmp_path)
+    assert lane_setup.run(lane_jobs) == lane_jobs
+    assert lane_setup.calls == []
+    assert "load" not in lane_setup.order
+
+    # 2. SavePipeline applies the FITS float-buffer estimate and serializes combined saves.
+    info = NormalizedModelInfo("Identity", 1, 3, 3, True, False, 1, 1, "identity.pth", [])
+    adapter = SimpleNamespace(
+        inspect=lambda _path: info,
+        load=lambda _path, _dev, _prec: (_IdentityModel().eval(), info),
+        release=lambda: None,
+        status_callback=None,
+        cancel_event=None,
+        allow_unverified_checkpoints=True,
+        approved_checkpoint=None,
+    )
+    engine = InferenceEngine(adapter)
+
+    fits_need = disk_space.save_memory_bytes(100 * 100, 100 * 100, "fits", bit_depth=16)
+    assert fits_need >= 36 * 100 * 100
+
+    # Budget between old 32 B/px (320 KB) and real FITS need (>=360 KB): single save must not overlap.
+    tight_avail = (32 * 100 * 100 + 20_000) * 4
+    monkeypatch.setattr(
+        image_job_module.psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=tight_avail, total=16 * 1024**3),
+    )
+    tight_pipeline = SavePipeline()
+    submitted_tight: list[str] = []
+    orig_tight_submit = tight_pipeline.submit
+    tight_pipeline.submit = lambda task: (
+        submitted_tight.append(task.job_id),
+        orig_tight_submit(task),
+    )  # type: ignore[method-assign]
+    tight_events: list[object] = []
+    tight_scratch = tmp_path / "tight-scratch"
+    tight_scratch.mkdir()
+    tight_data = {
+        "job_id": "tight-0",
+        "image_path": str(sources[0]),
+        "model_path": "identity.pth",
+        "output_path": str(tmp_path / "tight-0.fits"),
+        "scratch_directory": str(tight_scratch),
+        "output_temporary_directory": str(tight_scratch),
+        "output_format": "fits",
+        "output_bit_depth": 16,
+        "device": "cpu",
+        "tile_size": 128,
+        "halo": 4,
+        "precision": "fp32",
+        "jpeg_quality": 98,
+        "preserve_metadata": True,
+        "safe_memory": False,
+        "preview_enabled": False,
+        "output_scale": 1,
+    }
+    validate_image_job(tight_data)
+    try:
+        ImageJobRunner(
+            engine=engine,
+            model_adapter=adapter,
+            cancel_event=threading.Event(),
+            emit=tight_events.append,
+            emit_preview=lambda _pkt: None,
+            preview_factory=lambda *a, **k: SimpleNamespace(
+                close=lambda: None, submit=lambda **_: False
+            ),
+            save_pipeline=tight_pipeline,
+            overlap_save=True,
+        ).run("tight-0", tight_data)
+    finally:
+        tight_pipeline.close()
+    assert any(isinstance(m, JobCompleted) for m in tight_events), tight_events
+    assert submitted_tight == []
+
+    # Budget holds 1.5x one FITS save: photo 0 overlaps, but photo 1 drains before inferring
+    # because combined allocation (2x) exceeds the budget.
+    combined_avail = int(fits_need * 1.5) * 4
+    monkeypatch.setattr(
+        image_job_module.psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=combined_avail, total=16 * 1024**3),
+    )
+    save0_done = threading.Event()
+    infer1_saw_save0_done = {"ok": False}
+    real_save_output = image_job_module.save_output
+
+    def delayed_save(manager, writer, image, mod_info, data, cancel_event, preview=None):
+        if data["job_id"] == "comb-0":
+            time.sleep(0.05)
+        result = real_save_output(manager, writer, image, mod_info, data, cancel_event, preview)
+        if data["job_id"] == "comb-0":
+            save0_done.set()
+        return result
+
+    monkeypatch.setattr(image_job_module, "save_output", delayed_save)
+    orig_process = engine.process_image
+    process_calls = [0]
+
+    def watch_process(*args, **kwargs):
+        process_calls[0] += 1
+        if process_calls[0] == 2:
+            infer1_saw_save0_done["ok"] = save0_done.is_set()
+        return orig_process(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "process_image", watch_process)
+
+    comb_pipeline = SavePipeline()
+    submitted_comb: list[str] = []
+    orig_comb_submit = comb_pipeline.submit
+    comb_pipeline.submit = lambda task: (submitted_comb.append(task.job_id), orig_comb_submit(task))  # type: ignore[method-assign]
+    comb_events: list[object] = []
+    try:
+        for index, src in enumerate(sources):
+            scratch = tmp_path / f"comb-scratch-{index}"
+            scratch.mkdir()
+            data = {
+                **tight_data,
+                "job_id": f"comb-{index}",
+                "image_path": str(src),
+                "output_path": str(tmp_path / f"comb-{index}.fits"),
+                "scratch_directory": str(scratch),
+                "output_temporary_directory": str(scratch),
+            }
+            ImageJobRunner(
+                engine=engine,
+                model_adapter=adapter,
+                cancel_event=threading.Event(),
+                emit=comb_events.append,
+                emit_preview=lambda _pkt: None,
+                preview_factory=lambda *a, **k: SimpleNamespace(
+                    close=lambda: None, submit=lambda **_: False
+                ),
+                save_pipeline=comb_pipeline,
+                overlap_save=(index == 0),
+            ).run(f"comb-{index}", data)
+    finally:
+        comb_pipeline.close()
+    assert submitted_comb == ["comb-0"]
+    assert infer1_saw_save0_done["ok"] is True
+    completed_ids = [m.job_id for m in comb_events if isinstance(m, JobCompleted)]
+    assert completed_ids == ["comb-0", "comb-1"]
+
+
+def test_direct_auto_depth_batch_preserves_16bit_values_and_keeps_resolved_batches_fast(
+    tmp_path, monkeypatch
+):
+    """Direct unresolved/inconsistent depth batches route to the normal runner before disk
+    planning and preserve 16-bit values; resolved desktop batches keep the parallel lane route."""
+    from localsr.core.image_io_16bit import read_png_16, write_png_16
+    from localsr.core.inference import InferenceEngine
+    from localsr.protocol.messages import JobCompleted
+    from localsr.worker.image_job import ImageJobRunner
+    from localsr.worker.request_validation import validate_image_job
+
+    # 40000 is not a multiple of 257 (nearest 8-bit values are 39835 and 40092).
+    non_8bit_value = 40_000
+    assert non_8bit_value % 257 != 0
+
+    src_paths = []
+    for index in range(2):
+        src = tmp_path / f"src16-{index}.png"
+        write_png_16(src, np.full((17, 19, 3), non_8bit_value, dtype=np.uint16))
+        src_paths.append(src)
+
+    # Direct worker request with numeric default output_bit_depth=8 and photo_bit_depth="auto".
+    auto_jobs = []
+    for index, src in enumerate(src_paths):
+        scratch = tmp_path / f"auto-scratch-{index}"
+        scratch.mkdir()
+        item = {
+            **job(tmp_path, index),
+            "job_id": f"auto-{index}",
+            "image_path": str(src),
+            "output_path": str(tmp_path / f"auto-out-{index}.png"),
+            "output_format": "png",
+            "output_bit_depth": 8,
+            "photo_bit_depth": "auto",
+            "scratch_directory": str(scratch),
+            "output_temporary_directory": str(scratch),
+        }
+        validate_image_job(item)
+        auto_jobs.append(item)
+
+    # Inconsistent numeric vs photo_bit_depth combinations must also fall back before disk planning.
+    inconsistent_16 = [{**item, "photo_bit_depth": "16"} for item in auto_jobs]
+    inconsistent_8 = [
+        {**item, "output_bit_depth": 16, "photo_bit_depth": "8"} for item in auto_jobs
+    ]
+    for candidate in (auto_jobs[0], inconsistent_16[0], inconsistent_8[0]):
+        validate_image_job(candidate)
+        assert batch_settings(candidate) is None
+
+    auto_setup = Setup(tmp_path)
+    monkeypatch.setattr(
+        auto_setup.runner,
+        "_encoders_that_fit",
+        lambda *_a, **_k: pytest.fail("batch disk planning must not run for unresolved depths"),
+    )
+    returned = auto_setup.run(auto_jobs)
+    assert returned == auto_jobs
+    assert auto_setup.calls == []
+    assert auto_setup.run(inconsistent_16) == inconsistent_16
+    assert auto_setup.run(inconsistent_8) == inconsistent_8
+
+    # The normal runner processes the returned direct auto-depth jobs and preserves 40000.
+    class _Nearest2xModel(torch.nn.Module):
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return F.interpolate(x, scale_factor=2, mode="nearest")
+
+    info = NormalizedModelInfo("SPAN", 2, 3, 3, True, False, 1, 1, "span.pth", [])
+    adapter = SimpleNamespace(
+        inspect=lambda _path: info,
+        load=lambda _path, _dev, _prec: (_Nearest2xModel().eval(), info),
+        release=lambda: None,
+        status_callback=None,
+        cancel_event=None,
+        allow_unverified_checkpoints=True,
+        approved_checkpoint=None,
+    )
+    engine = InferenceEngine(adapter)
+    normal_events: list[object] = []
+    for item in returned:
+        cpu_item = {**item, "device": "cpu"}
+        ImageJobRunner(
+            engine=engine,
+            model_adapter=adapter,
+            cancel_event=threading.Event(),
+            emit=normal_events.append,
+            emit_preview=lambda _pkt: None,
+            preview_factory=lambda *a, **k: SimpleNamespace(
+                close=lambda: None, submit=lambda **_: False
+            ),
+        ).run(str(cpu_item["job_id"]), cpu_item)
+        decoded = read_png_16(item["output_path"])
+        assert decoded is not None, f"expected 16-bit PNG for {item['output_path']}"
+        pixels_out, _ = decoded
+        assert pixels_out.dtype == np.uint16
+        assert abs(int(pixels_out[0, 0, 0]) - non_8bit_value) <= 1
+    assert len([m for m in normal_events if isinstance(m, JobCompleted)]) == 2
+
+    # Correctly resolved desktop batches (output_bit_depth=16, no photo_bit_depth) stay on the
+    # optimized parallel Mac lane route and preserve the 16-bit value too.
+    resolved_dir = tmp_path / "resolved"
+    resolved_dir.mkdir()
+    resolved_jobs = []
+    for index, src in enumerate(src_paths):
+        scratch = resolved_dir / f"scratch-{index}"
+        scratch.mkdir()
+        item = {
+            **job(resolved_dir, index),
+            "job_id": f"res-{index}",
+            "image_path": str(src),
+            "output_path": str(resolved_dir / f"out-{index}.png"),
+            "output_format": "png",
+            "output_bit_depth": 16,
+            "scratch_directory": str(scratch),
+            "output_temporary_directory": str(scratch),
+        }
+        validate_image_job(item)
+        assert batch_settings(item) is not None
+        resolved_jobs.append(item)
+
+    resolved_setup = Setup(resolved_dir)
+    assert resolved_setup.run(resolved_jobs) == []
+    assert len(resolved_setup.calls) >= 2
+    assert resolved_setup.terminal() == [("res-0", "job_completed"), ("res-1", "job_completed")]
+    for item in resolved_jobs:
+        decoded = read_png_16(item["output_path"])
+        assert decoded is not None
+        pixels_out, _ = decoded
+        assert pixels_out.dtype == np.uint16
+        assert abs(int(pixels_out[0, 0, 0]) - non_8bit_value) <= 1

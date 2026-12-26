@@ -292,6 +292,19 @@ def test_set_low_priority_updates_self_and_running_children(tmp_path):
                 for pid in (child_pid,):
                     nice = int(subprocess.check_output(["ps", "-o", "nice=", "-p", str(pid)], text=True).strip())
                     assert nice == 10, f"expected nice 10, got {{nice}}"
+                set_low_priority(False)
+                import os, resource
+                # Raising the priority back needs CAP_SYS_NICE or an RLIMIT_NICE that allows
+                # the old value; without either the kernel refuses and the value stays.
+                soft = resource.getrlimit(resource.RLIMIT_NICE)[0]
+                may_raise = (
+                    os.geteuid() == 0
+                    or soft == resource.RLIM_INFINITY
+                    or 20 - soft <= start_nice
+                )
+                nice = int(subprocess.check_output(["ps", "-o", "nice=", "-p", str(child_pid)], text=True).strip())
+                expected = start_nice if may_raise else 10
+                assert nice == expected, f"expected nice {{expected}} (may raise: {{may_raise}}), got {{nice}}"
             if sys.platform == "darwin":
                 import ctypes
                 libc = ctypes.CDLL("libc.dylib")
@@ -311,6 +324,59 @@ def test_set_low_priority_updates_self_and_running_children(tmp_path):
     env = os.environ.copy()
     env["PYTHONPATH"] = str(ROOT / "src")
     subprocess.run([sys.executable, "-c", code], env=env, check=True)
+
+
+def test_linux_low_priority_switched_off_restores_the_nice_it_lowered(monkeypatch):
+    """Switching Low priority off gives a Linux process back the nice value it had, where the
+    kernel allows raising it again; where it refuses, a later switch still knows that value."""
+    # Imported for this system before the platform is faked below: psutil picks its
+    # platform module at import.
+    import psutil  # noqa: F401
+
+    import localsr.core.child_processes as child_processes
+
+    pid = 4242
+    nice = {pid: 0}
+    allowed = {"raise": True}
+
+    def getpriority(which, who):
+        assert which == os.PRIO_PROCESS
+        return nice[who]
+
+    def setpriority(which, who, value):
+        assert which == os.PRIO_PROCESS
+        if value < nice[who] and not allowed["raise"]:
+            raise PermissionError(13, "Permission denied")
+        nice[who] = value
+
+    monkeypatch.setattr(child_processes.sys, "platform", "linux")
+    monkeypatch.setattr(child_processes.os, "name", "posix")
+    # Windows has no PRIO_PROCESS; it is 0 on Linux and macOS.
+    monkeypatch.setattr(child_processes.os, "PRIO_PROCESS", 0, raising=False)
+    monkeypatch.setattr(child_processes.os, "getpriority", getpriority, raising=False)
+    monkeypatch.setattr(child_processes.os, "setpriority", setpriority, raising=False)
+    monkeypatch.setattr(child_processes, "_normal_nice", {}, raising=False)
+
+    child_processes._apply_pid_priority(pid, True)
+    assert nice[pid] == 10
+    child_processes._apply_pid_priority(pid, False)
+    assert nice[pid] == 0
+
+    # Refused: the value stays low, and the next attempt still restores the first value.
+    child_processes._apply_pid_priority(pid, True)
+    allowed["raise"] = False
+    child_processes._apply_pid_priority(pid, False)
+    assert nice[pid] == 10
+    child_processes._apply_pid_priority(pid, True)
+    allowed["raise"] = True
+    child_processes._apply_pid_priority(pid, False)
+    assert nice[pid] == 0
+
+    # A process started niced by someone else is never raised above where it started.
+    nice[pid] = 15
+    child_processes._apply_pid_priority(pid, True)
+    child_processes._apply_pid_priority(pid, False)
+    assert nice[pid] == 15
 
 
 def test_stop_process_tree_ends_a_program_that_ignores_terminate_and_its_child(tmp_path):
@@ -423,3 +489,116 @@ def test_low_priority_switched_on_mid_edit_reaches_sd_cli_behind_the_guard(tmp_p
     env = os.environ.copy()
     env["PYTHONPATH"] = str(ROOT / "src")
     subprocess.run([sys.executable, "-c", code], env=env, check=True, timeout=120)
+
+
+@pytest.fixture
+def frozen_engine(tmp_path, monkeypatch):
+    """A frozen Linux engine at APPDIR/usr/lib/LocalSR/engine, as the AppImage holds it."""
+    appdir = tmp_path / ".mount_LocalSabc"
+    engine = appdir / "usr" / "lib" / "LocalSR" / "engine"
+    internal = engine / "_internal"
+    internal.mkdir(parents=True)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(internal), raising=False)
+    monkeypatch.setattr(sys, "executable", str(engine / "localsr-worker"))
+    monkeypatch.delenv("APPDIR", raising=False)
+    monkeypatch.delenv("LD_LIBRARY_PATH_ORIG", raising=False)
+    return appdir, internal
+
+
+def apprun_library_path(appdir: Path, user: str = "") -> str:
+    """LD_LIBRARY_PATH as the AppImage's AppRun sets it: its own folders, then the user's."""
+    folders = ("usr/lib", "usr/lib/x86_64-linux-gnu", "usr/lib64", "lib", "lib/x86_64-linux-gnu")
+    return "".join(f"{appdir}/{folder}/:" for folder in folders) + user
+
+
+def test_a_system_program_gets_nothing_of_the_appimage(frozen_engine, monkeypatch, tmp_path):
+    # #264: the AppImage's AppRun puts its own libraries first on LD_LIBRARY_PATH, and
+    # PyInstaller keeps that value as LD_LIBRARY_PATH_ORIG. Restoring it handed the user's
+    # FFmpeg the AppImage's older libgnutls, and Fedora 45's FFmpeg exited with code 1.
+    from localsr.core.child_processes import native_environment
+
+    appdir, internal = frozen_engine
+    original = apprun_library_path(appdir, "/opt/cuda/lib64")
+    monkeypatch.setenv("APPDIR", str(appdir))
+    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", original)
+    monkeypatch.setenv("LD_LIBRARY_PATH", f"{internal}/cv2/../../lib:{internal}:{original}")
+    # The rest of what AppRun and its hooks set, as captured from 0.7.4's worker on ddp.
+    monkeypatch.setenv("PYTHONHOME", f"{appdir}/usr/")
+    monkeypatch.setenv("PYTHONPATH", f"{appdir}/usr/share/pyshared/:")
+    monkeypatch.setenv("GIO_MODULE_DIR", f"{appdir}//usr/lib/gio/modules")
+    monkeypatch.setenv("GST_PLUGIN_SYSTEM_PATH_1_0", f"{appdir}/usr/lib/gstreamer-1.0:")
+    monkeypatch.setenv("XDG_DATA_DIRS", f"{appdir}/usr/share/:{appdir}/usr/share:/usr/share")
+    monkeypatch.setenv("PATH", f"{appdir}/usr/bin/:{appdir}/bin/:/usr/local/bin:/usr/bin")
+    monkeypatch.setenv("LOCALSR_WORK_DIR", str(tmp_path / "work"))
+
+    environment = native_environment()
+
+    assert environment["LD_LIBRARY_PATH"] == "/opt/cuda/lib64"
+    for name in ("PYTHONHOME", "PYTHONPATH", "GIO_MODULE_DIR", "GST_PLUGIN_SYSTEM_PATH_1_0"):
+        assert name not in environment, name
+    assert environment["XDG_DATA_DIRS"] == "/usr/share"
+    assert environment["PATH"] == "/usr/local/bin:/usr/bin"
+    assert environment["LOCALSR_WORK_DIR"] == str(tmp_path / "work")
+    assert not any(str(appdir) in value for value in environment.values())
+
+    # Without a library path of the user's own, none is left: an empty entry would make the
+    # program look for libraries in its working folder.
+    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", apprun_library_path(appdir))
+    assert "LD_LIBRARY_PATH" not in native_environment()
+
+
+def test_a_system_program_gets_no_engine_folder_from_the_saved_library_path(
+    frozen_engine, monkeypatch
+):
+    # A frozen program the engine starts (the edit guard) inherits the engine's library path,
+    # and PyInstaller saves that, engine folder included, as LD_LIBRARY_PATH_ORIG. The .deb
+    # has no AppImage around the engine.
+    from localsr.core.child_processes import native_environment
+
+    _appdir, internal = frozen_engine
+    inherited = f"{internal}/cv2/../../lib:{internal}:/opt/user/lib"
+    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", inherited)
+    monkeypatch.setenv("LD_LIBRARY_PATH", f"{internal}:{inherited}")
+    assert native_environment()["LD_LIBRARY_PATH"] == "/opt/user/lib"
+
+    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "/opt/user/lib")
+    monkeypatch.setenv("LD_LIBRARY_PATH", f"{internal}/cv2/../../lib:{internal}:/opt/user/lib")
+    assert native_environment()["LD_LIBRARY_PATH"] == "/opt/user/lib"
+
+    monkeypatch.delenv("LD_LIBRARY_PATH_ORIG")
+    assert "LD_LIBRARY_PATH" not in native_environment()
+
+
+def test_macos_keeps_the_saved_library_path(frozen_engine, monkeypatch):
+    from localsr.core.child_processes import native_environment
+
+    appdir, internal = frozen_engine
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("DYLD_LIBRARY_PATH_ORIG", "/opt/user/lib")
+    monkeypatch.setenv("DYLD_LIBRARY_PATH", f"{internal}:/opt/user/lib")
+    monkeypatch.setenv("PATH", f"{internal}:/usr/bin")
+    environment = native_environment()
+    assert environment["DYLD_LIBRARY_PATH"] == "/opt/user/lib"
+    assert environment["PATH"] == f"{internal}:/usr/bin"
+
+
+def test_the_users_own_folders_are_compared_not_visited(frozen_engine, monkeypatch):
+    # On ddp a folder on PATH led to an automount whose drive was not attached: resolving the
+    # entries blocked the engine for minutes before a single FFmpeg start.
+    from localsr.core.child_processes import native_environment
+
+    appdir, _internal = frozen_engine
+    monkeypatch.setenv("APPDIR", str(appdir))
+    monkeypatch.setenv("PATH", f"{appdir}/usr/bin/:/mnt/t7/bin:/usr/bin")
+
+    def visited(path, *args, **kwargs):
+        raise AssertionError(f"visited {path!r}")
+
+    with monkeypatch.context() as patch:
+        for name in ("stat", "lstat", "readlink"):
+            patch.setattr(os, name, visited)
+        patch.setattr(os.path, "realpath", visited)
+        environment = native_environment()
+    assert environment["PATH"] == "/mnt/t7/bin:/usr/bin"

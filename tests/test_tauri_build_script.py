@@ -326,6 +326,48 @@ def test_an_appdir_without_the_gstreamer_hook_fails(tmp_path: Path) -> None:
         build.verify_linux_gstreamer_bundle(missing_vpx)
 
 
+def test_repack_excludes_gst_ptp_helper_and_keeps_gst_plugin_scanner(
+    monkeypatch, tmp_path: Path
+) -> None:
+    appimage_dir = tmp_path / "bundle" / "appimage"
+    appdir = appimage_dir / "LocalSR.AppDir"
+    (appdir / "usr" / "lib" / "LocalSR" / "engine").mkdir(parents=True)
+    _playable_gstreamer(appdir)
+    ptp_helper = appdir / "usr" / "lib" / "gstreamer1.0" / "gstreamer-1.0" / "gst-ptp-helper"
+    ptp_helper.write_bytes(b"\x7fELFptp-helper")
+    scanner = appdir / "usr" / "lib" / "gstreamer1.0" / "gstreamer-1.0" / "gst-plugin-scanner"
+
+    # verify_linux_gstreamer_bundle must fail closed if gst-ptp-helper is still present.
+    with pytest.raises(SystemExit, match="gst-ptp-helper"):
+        build.verify_linux_gstreamer_bundle(appdir)
+
+    image = appimage_dir / "LocalSR.AppImage"
+    runtime = b"ELF-runtime-prefix"
+    image.write_bytes(runtime + b"hsqs-old-zstd-payload")
+
+    def fake_run(command, **kwargs):
+        if command[0] == str(image):
+            return SimpleNamespace(returncode=0, stdout=f"{len(runtime)}\n")
+        if str(command[1]).endswith(("verify_codec_allowlist.py", "verify_appimage_gstreamer.py")):
+            return SimpleNamespace(returncode=0, stdout="PASS", stderr="")
+        Path(command[2]).write_bytes(b"hsqs-gzip-payload")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(build.sys, "platform", "linux")
+    monkeypatch.setattr(
+        build.shutil,
+        "which",
+        lambda name: "/usr/bin/mksquashfs" if name == "mksquashfs" else None,
+    )
+    monkeypatch.setattr(build.subprocess, "run", fake_run)
+
+    repacked = build._repack_linux_appimages_with_system_mksquashfs(tmp_path / "bundle")
+
+    assert repacked == [image]
+    assert not ptp_helper.exists()
+    assert scanner.is_file()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Linux packaging specific")
 def test_repacks_linux_appimage_payload_with_system_gzip(monkeypatch, tmp_path: Path) -> None:
     appimage_dir = tmp_path / "bundle" / "appimage"
@@ -393,8 +435,11 @@ def _isolated_bundle_paths(monkeypatch, tmp_path: Path, *, torch_version: str = 
         ("LICENSE", "GNU AFFERO GENERAL PUBLIC LICENSE"),
         ("LICENSE-EXCEPTIONS", "section 7 terms"),
         ("THIRD_PARTY_NOTICES.md", "notices"),
+        ("packaging/third-party/RUST_CRATES_NOTICES.md", "rust notices"),
     ):
-        (tmp_path / name).write_text(text, encoding="utf-8")
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
     config = tmp_path / "bundle.json"
     monkeypatch.setattr(build, "ROOT", tmp_path)
     monkeypatch.setattr(build, "ENGINE_DIR", engine)
@@ -439,13 +484,14 @@ def test_release_overlay_refuses_signed_but_unnotarized_macos(monkeypatch, tmp_p
 
 @pytest.mark.parametrize(
     "torch_version,minimum",
-    [("2.13.0", "14.0"), ("2.14.0", "14.0"), ("2.14.0+cpu", "14.0"), ("2.2.2", "12.0")],
+    [("2.13.0", "14.0"), ("2.14.0", "14.0"), ("2.14.0+cpu", "14.0"), ("2.2.2", "14.0")],
 )
 def test_macos_overlay_preserves_the_runtime_deployment_floor(
     monkeypatch, tmp_path: Path, torch_version: str, minimum: str
 ) -> None:
     config = _isolated_bundle_paths(monkeypatch, tmp_path, torch_version=torch_version)
     monkeypatch.setattr(build.sys, "platform", "darwin")
+    monkeypatch.setattr(build.platform, "machine", lambda: "arm64")
     monkeypatch.delenv("APPLE_SIGNING_IDENTITY", raising=False)
     monkeypatch.delenv("APPLE_CERTIFICATE", raising=False)
 
@@ -462,7 +508,7 @@ def test_windows_release_overlay_configures_authenticode(monkeypatch, tmp_path: 
     config = _isolated_bundle_paths(monkeypatch, tmp_path)
     _write_engine_history(tmp_path, [])
     monkeypatch.setattr(build.sys, "platform", "win32")
-    monkeypatch.setattr(build.os, "name", "nt")
+    monkeypatch.setattr(build, "windows_host", lambda: True)
     monkeypatch.setenv("WINDOWS_CERTIFICATE_THUMBPRINT", "A1B2C3")
     monkeypatch.setenv("WINDOWS_TIMESTAMP_URL", "https://timestamp.example.test")
 
@@ -569,6 +615,9 @@ def test_a_windows_build_with_its_engine_inside_hands_its_uninstaller_what_earli
         *remove("engine\\_internal\\pkg\\sub", "1"),
         *remove("engine\\_internal\\pkg", "1"),
         "${EndIf}",
+        # 0.7.x shipped the engine-chunks release tool next to LocalSR.exe; 0.8.0 does not, so
+        # after an update from 0.7.x the uninstall left it (Windows CI, 0.6.4 -> 0.7.0 -> 0.8.0).
+        *remove("engine-chunks.exe", "0"),
     ]
 
 
@@ -891,7 +940,7 @@ def test_nsis_update_preserves_custom_install_dir_and_uninstall_cleans_appdata_c
     assert "NSIS_HOOK_PREINSTALL" in payload
     assert "ResolveEngineManagedFlag" in payload
     assert "legacyUpdateArgsTruncated" in payload
-    assert "un.RemoveDirNoReparse" in payload
+    assert "un.RemoveDirNoReparse" not in payload
     assert "RMDir /r" not in payload
 
 
@@ -906,10 +955,19 @@ def test_every_package_carries_the_licence_its_exceptions_and_the_notices(
     resources = json.loads(config.read_text(encoding="utf-8"))["bundle"]["resources"]
     for name in ("LICENSE", "LICENSE-EXCEPTIONS", "THIRD_PARTY_NOTICES.md"):
         assert resources[(tmp_path / name).as_posix()] == name
+    assert (
+        resources[(tmp_path / "packaging/third-party/RUST_CRATES_NOTICES.md").as_posix()]
+        == "RUST_CRATES_NOTICES.md"
+    )
+
+    (tmp_path / "packaging/third-party/RUST_CRATES_NOTICES.md").unlink()
+    with pytest.raises(SystemExit, match="RUST_CRATES_NOTICES.md"):
+        build.write_bundle_overlay()
 
 
 def test_cuda_overlay_keeps_payload_hook(monkeypatch, tmp_path: Path) -> None:
     config = _isolated_bundle_paths(monkeypatch, tmp_path)
+    _write_engine_history(tmp_path, [])
     monkeypatch.setattr(build.sys, "platform", "win32")
     payload = tmp_path / "engine-payload.json"
     payload.write_text("{}", encoding="utf-8")
@@ -917,8 +975,10 @@ def test_cuda_overlay_keeps_payload_hook(monkeypatch, tmp_path: Path) -> None:
     build.write_bundle_overlay(payload=payload)
 
     bundle = json.loads(config.read_text(encoding="utf-8"))["bundle"]
-    assert bundle["windows"]["nsis"]["installerHooks"] == str(
-        build.ROOT / "packaging/windows/engine-payload.nsh"
+    hooks = Path(bundle["windows"]["nsis"]["installerHooks"])
+    assert hooks == tmp_path / "windows-installer-hooks.nsh"
+    assert f'!include "{build.ROOT / "packaging/windows/engine-payload.nsh"}"' in hooks.read_text(
+        encoding="utf-8-sig"
     )
     assert bundle["resources"][payload.as_posix()] == "engine-payload.json"
 
@@ -935,3 +995,646 @@ def test_terminal_libraries_stay_with_the_host(tmp_path: Path) -> None:
     removed = build.remove_host_provided_libraries(appdir)
     assert sorted(path.name for path in removed) == ["libncursesw.so.6", "libtinfo.so.6"]
     assert (libs / "libkeep.so").exists()
+
+
+def _minimal_elf64_runtime(*, upd_info_size: int = 1024) -> bytes:
+    """Build a minimal little-endian ELF64 binary with an empty .upd_info section."""
+    import struct
+
+    shstrtab = b"\x00.upd_info\x00.shstrtab\x00"
+    upd_offset = 64
+    shstr_offset = upd_offset + upd_info_size
+    sh_offset = (shstr_offset + len(shstrtab) + 7) & ~7
+    padding = b"\x00" * (sh_offset - (shstr_offset + len(shstrtab)))
+
+    ehdr = (
+        b"\x7fELF\x02\x01\x01"
+        + b"\x00" * 9
+        + struct.pack(
+            "<HHIQQQIHHHHHH",
+            2,  # e_type = ET_EXEC
+            62,  # e_machine = EM_X86_64
+            1,  # e_version
+            0,  # e_entry
+            0,  # e_phoff
+            sh_offset,  # e_shoff
+            0,  # e_flags
+            64,  # e_ehsize
+            0,  # e_phentsize
+            0,  # e_phnum
+            64,  # e_shentsize
+            3,  # e_shnum
+            2,  # e_shstrndx
+        )
+    )
+    shdr_null = struct.pack("<IIQQQQIIQQ", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    shdr_upd = struct.pack(
+        "<IIQQQQIIQQ",
+        1,  # ".upd_info"
+        1,  # SHT_PROGBITS
+        0,
+        0,
+        upd_offset,
+        upd_info_size,
+        0,
+        0,
+        1,
+        0,
+    )
+    shdr_shstr = struct.pack(
+        "<IIQQQQIIQQ",
+        11,  # ".shstrtab"
+        3,  # SHT_STRTAB
+        0,
+        0,
+        shstr_offset,
+        len(shstrtab),
+        0,
+        0,
+        1,
+        0,
+    )
+    return ehdr + (b"\x00" * upd_info_size) + shstrtab + padding + shdr_null + shdr_upd + shdr_shstr
+
+
+def _parse_desktop_sections(text: str) -> dict[str, dict[str, str]]:
+    sections: dict[str, dict[str, str]] = {}
+    current: str | None = None
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+            sections.setdefault(current, {})
+        elif current is not None and "=" in raw_line:
+            key, value = raw_line.split("=", 1)
+            sections[current][key.strip()] = value.strip()
+    return sections
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux packaging specific")
+def test_appimage_desktop_entry_receives_all_x_appimage_metadata_keys(
+    monkeypatch, tmp_path: Path
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "localsr"\nversion = "0.8.0-beta.42"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(build, "ROOT", tmp_path)
+
+    appimage_dir = tmp_path / "bundle" / "appimage"
+    appdir = appimage_dir / "LocalSR.AppDir"
+    (appdir / "usr" / "lib" / "LocalSR" / "engine").mkdir(parents=True)
+    _playable_gstreamer(appdir)
+
+    applications = appdir / "usr" / "share" / "applications"
+    applications.mkdir(parents=True)
+    desktop_target = applications / "LocalSR.desktop"
+    desktop_target.write_text(
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=LocalSR\n"
+        "Exec=localsr-next\n"
+        "Icon=localsr-next\n"
+        "Categories=Graphics;\n"
+        "\n"
+        "[Desktop Action OpenOutputs]\n"
+        "Name=Open Outputs\n"
+        "Exec=localsr-next --open-outputs\n",
+        encoding="utf-8",
+    )
+    (appdir / "LocalSR.desktop").symlink_to(Path("usr/share/applications/LocalSR.desktop"))
+
+    image = appimage_dir / "LocalSR.AppImage"
+    runtime = _minimal_elf64_runtime()
+    image.write_bytes(runtime + b"hsqs-old-zstd-payload")
+
+    def fake_run(command, **kwargs):
+        if command[0] == str(image):
+            return SimpleNamespace(returncode=0, stdout=f"{len(runtime)}\n")
+        if str(command[1]).endswith(("verify_codec_allowlist.py", "verify_appimage_gstreamer.py")):
+            return SimpleNamespace(returncode=0, stdout="PASS", stderr="")
+        Path(command[2]).write_bytes(b"hsqs-gzip-payload")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(build.sys, "platform", "linux")
+    monkeypatch.setattr(build.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(
+        build.shutil,
+        "which",
+        lambda name: "/usr/bin/mksquashfs" if name == "mksquashfs" else None,
+    )
+    monkeypatch.setattr(build.subprocess, "run", fake_run)
+    monkeypatch.setenv("LOCALSR_UPDATE_BACKEND", "cuda")
+    monkeypatch.setenv("LOCALSR_UPDATE_KIND", "native")
+
+    build._repack_linux_appimages_with_system_mksquashfs(tmp_path / "bundle")
+
+    for desktop_path in (appdir / "LocalSR.desktop", desktop_target):
+        parsed = _parse_desktop_sections(desktop_path.read_text(encoding="utf-8"))
+        entry = parsed["Desktop Entry"]
+        assert entry["X-AppImage-Homepage"] == "https://localsr.com"
+        assert entry["X-AppImage-Name"] == "LocalSR"
+        assert entry["X-AppImage-Version"] == "0.8.0-beta.42"
+        assert entry["X-AppImage-Arch"] == "x86_64"
+        assert entry["X-AppImage-UpdateURL"] == "https://github.com/HerRei/local-upscale/releases"
+        assert not any(
+            key.startswith("X-AppImage-") for key in parsed["Desktop Action OpenOutputs"]
+        )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux packaging specific")
+@pytest.mark.parametrize(
+    ("backend", "expected_update_info"),
+    [
+        ("cpu", "gh-releases-zsync|HerRei|local-upscale|latest|*linux*cpu*.AppImage.zsync"),
+        ("cuda", ""),
+        ("rocm", ""),
+    ],
+)
+def test_appimage_zsync_update_info_is_only_enabled_for_cpu_variant(
+    monkeypatch, tmp_path: Path, backend: str, expected_update_info: str
+) -> None:
+    appimage_dir = tmp_path / "bundle" / "appimage"
+    appdir = appimage_dir / "LocalSR.AppDir"
+    (appdir / "usr" / "lib" / "LocalSR" / "engine").mkdir(parents=True)
+    _playable_gstreamer(appdir)
+    desktop_dir = appdir / "usr" / "share" / "applications"
+    desktop_dir.mkdir(parents=True)
+    (desktop_dir / "LocalSR.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=LocalSR\nExec=localsr-next\n",
+        encoding="utf-8",
+    )
+
+    image = appimage_dir / "LocalSR.AppImage"
+    runtime = _minimal_elf64_runtime()
+    image.write_bytes(runtime + b"hsqs-old-zstd-payload")
+
+    def fake_run(command, **kwargs):
+        if command[0] == str(image):
+            return SimpleNamespace(returncode=0, stdout=f"{len(runtime)}\n")
+        if str(command[1]).endswith(("verify_codec_allowlist.py", "verify_appimage_gstreamer.py")):
+            return SimpleNamespace(returncode=0, stdout="PASS", stderr="")
+        Path(command[2]).write_bytes(b"hsqs-gzip-payload")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(build.sys, "platform", "linux")
+    monkeypatch.setattr(build.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(
+        build.shutil,
+        "which",
+        lambda name: "/usr/bin/mksquashfs" if name == "mksquashfs" else None,
+    )
+    monkeypatch.setattr(build.subprocess, "run", fake_run)
+    monkeypatch.setenv("LOCALSR_UPDATE_BACKEND", backend)
+    monkeypatch.setenv("LOCALSR_UPDATE_KIND", "native")
+
+    expected_or_none = expected_update_info or None
+    assert build.appimage_update_information() == expected_or_none
+
+    build._repack_linux_appimages_with_system_mksquashfs(tmp_path / "bundle")
+
+    raw_upd_info = build.read_appimage_update_information(image)
+    assert raw_upd_info == expected_update_info
+    assert image.read_bytes()[len(runtime) :] == b"hsqs-gzip-payload"
+
+    workflow = (ROOT / ".github" / "workflows" / "linux-appimages.yml").read_text(encoding="utf-8")
+    assert "zsyncmake" in workflow
+    assert 'files+=("$pkg.zsync")' in workflow
+    assert 'if [ "${{ matrix.backend }}" = CPU ]' in workflow
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux packaging specific")
+def test_repack_embeds_verified_pinned_appimage_runtime_and_rejects_mismatch(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import hashlib  # noqa: PLC0415
+
+    pinned_bytes = _minimal_elf64_runtime()
+    pinned_sha = hashlib.sha256(pinned_bytes).hexdigest()
+    pin_file = tmp_path / "appimage-runtime.json"
+    pin_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "release_tag": "20251108",
+                "commit": "dd6cebedcbddde9c82f89b011e8e1d40b6e43868",
+                "binaries": {
+                    "x86_64": {
+                        "filename": "runtime-x86_64",
+                        "url": "https://example.invalid/runtime-x86_64",
+                        "sha256": pinned_sha,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    local_runtime = tmp_path / "runtime-x86_64"
+    local_runtime.write_bytes(pinned_bytes)
+    monkeypatch.setenv("LOCALSR_APPIMAGE_RUNTIME_PATH", str(local_runtime))
+    resolved = build.ensure_pinned_appimage_runtime("x86_64", pin_path=pin_file)
+    assert resolved == local_runtime
+
+    # Tampered runtime must fail SHA-256 verification.
+    bad_runtime = tmp_path / "bad-runtime"
+    bad_runtime.write_bytes(b"tampered")
+    monkeypatch.setenv("LOCALSR_APPIMAGE_RUNTIME_PATH", str(bad_runtime))
+    with pytest.raises(SystemExit, match="SHA-256 mismatch"):
+        build.ensure_pinned_appimage_runtime("x86_64", pin_path=pin_file)
+
+    # Repacking with runtime_path replaces Tauri's unpinned runtime prefix with the pinned bytes.
+    appimage_dir = tmp_path / "bundle" / "appimage"
+    appdir = appimage_dir / "LocalSR.AppDir"
+    (appdir / "usr" / "lib" / "LocalSR" / "engine").mkdir(parents=True)
+    _playable_gstreamer(appdir)
+    image = appimage_dir / "LocalSR.AppImage"
+    image.write_bytes(b"UNPINNED-TAURI-RUNTIME" + b"hsqs-old-zstd-payload")
+
+    def fake_run(command, **kwargs):
+        if str(command[1]).endswith(("verify_codec_allowlist.py", "verify_appimage_gstreamer.py")):
+            return SimpleNamespace(returncode=0, stdout="PASS", stderr="")
+        Path(command[2]).write_bytes(b"hsqs-gzip-payload")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(build.sys, "platform", "linux")
+    monkeypatch.setattr(build.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(
+        build.shutil,
+        "which",
+        lambda name: "/usr/bin/mksquashfs" if name == "mksquashfs" else None,
+    )
+    monkeypatch.setattr(build.subprocess, "run", fake_run)
+    monkeypatch.setenv("LOCALSR_UPDATE_BACKEND", "cpu")
+    monkeypatch.setenv("LOCALSR_UPDATE_KIND", "native")
+
+    build._repack_linux_appimages_with_system_mksquashfs(
+        tmp_path / "bundle", runtime_path=local_runtime
+    )
+    assert build.read_appimage_update_information(image) == build.CPU_APPIMAGE_UPDATE_INFO
+    assert image.read_bytes()[len(pinned_bytes) :] == b"hsqs-gzip-payload"
+
+
+def _simulate_nsis_stack_ops(lines: list[str], regs: dict[str, str], stack: list[str]) -> None:
+    """Run NSIS Push/Pop/Exch/StrCpy lines on a top-at-end stack."""
+    for raw in lines:
+        line = raw.split(";", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        op = parts[0]
+        if op == "Push":
+            arg = parts[1]
+            stack.append(regs[arg] if arg.startswith("$") else arg.strip('"'))
+        elif op == "Pop":
+            regs[parts[1]] = stack.pop()
+        elif op == "Exch":
+            if len(parts) == 1:
+                stack[-1], stack[-2] = stack[-2], stack[-1]
+            elif parts[1].startswith("$"):
+                reg = parts[1]
+                stack[-1], regs[reg] = regs[reg], stack[-1]
+            else:
+                idx = int(parts[1])
+                stack[-1], stack[-1 - idx] = stack[-1 - idx], stack[-1]
+        elif op == "StrCpy":
+            dst, src = parts[1], parts[2]
+            regs[dst] = regs[src] if src.startswith("$") else src.strip('"')
+
+
+def test_nsis_dirs_have_same_identity_preserves_caller_registers_and_stack() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    start = template.index("Function ${UN}DirsHaveSameIdentity")
+    body = template[start : template.index("FunctionEnd", start)].splitlines()[1:]
+    prologue: list[str] = []
+    for line in body:
+        if line.strip().startswith("${If}"):
+            break
+        prologue.append(line)
+    epilogue_start = next(
+        i for i, line in enumerate(body) if line.strip().startswith("StrCpy $") and "$R1" in line
+    )
+    epilogue = body[epilogue_start:]
+
+    regs = {f"${i}": f"orig_{i}" for i in range(10)} | {"$R0": "orig_R0", "$R1": "orig_R1"}
+    stack = ["sentinel", "pathA", "pathB"]
+    _simulate_nsis_stack_ops(prologue, regs, stack)
+    assert regs["$0"] == "pathA"
+    assert regs["$1"] == "pathB"
+    regs["$R1"] = "1"
+    _simulate_nsis_stack_ops(epilogue, regs, stack)
+
+    assert stack == ["sentinel", "1"]
+    assert regs["$0"] == "orig_0"
+    assert regs["$1"] == "orig_1"
+    for idx in range(2, 10):
+        assert regs[f"${idx}"] == f"orig_{idx}"
+    assert regs["$R0"] == "orig_R0"
+    assert regs["$R1"] == "orig_R1"
+
+
+def test_nsis_reinstall_handles_current_user_exit_4_and_checks_uninstall_cleanup() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    start = template.index("Function PageLeaveReinstall")
+    body = template[start : template.index("FunctionEnd", start)]
+    assert '$InstallMode == "CurrentUser"' in body
+    assert "$0 = 4" in body
+    after_uninstall = body.split("once the uninstall succeeded", 1)[1]
+    assert "ClearErrors" in after_uninstall
+    assert 'Delete "$4\\uninstall.exe"' in after_uninstall
+    assert "${Errors}" in after_uninstall
+    assert '${DirState} "$4"' in after_uninstall
+
+
+def test_nsis_read_only_clear_checks_hard_link_count_first() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    start = template.index("Function un.DeleteRelativeInRoot")
+    body = template[start : template.index("FunctionEnd", start)]
+    link_query = body.index("GetFileInformationByHandle(p r9,")
+    clear_ro = body.index("SetFileInformationByHandle(p r9, i 0, p R4, i 40)")
+    assert link_query < clear_ro
+    assert "${If} $R0 = 1" in body[link_query:clear_ro]
+
+
+def test_nsis_elevated_settings_uninstall_launches_post_exit_cleanup_without_reboot_queue() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    assert "Function un.onUninstSuccess" in template
+    assert "Function un.LaunchPostExitSelfCleanup" in template
+    helper_start = template.index("Function un.LaunchPostExitSelfCleanup")
+    helper_body = template[helper_start : template.index("FunctionEnd", helper_start)]
+    assert "CreateProcessW" in helper_body
+    assert "GetCurrentProcessId" in helper_body
+    assert "LOCALSR_UNINST_PID" in helper_body
+    assert "LOCALSR_UNINST_DIR" in helper_body
+    assert "WaitForExit" in helper_body
+    assert "MoveFileExW" not in helper_body
+    # No MoveFileExW reboot queue for uninstall.exe itself.
+    assert 'MoveFileExW(w "$INSTDIR\\uninstall.exe"' not in template
+
+
+def test_cuda_uninstall_uses_release_list_instead_of_remove_dir_no_reparse(
+    monkeypatch, tmp_path: Path
+) -> None:
+    hook = (ROOT / "packaging/windows/engine-payload.nsh").read_text(encoding="utf-8")
+    assert "un.RemoveDirNoReparse" not in hook
+
+    config = _isolated_bundle_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(build.sys, "platform", "win32")
+    for name in ("localsr-worker.exe", "_internal/cudart64_12.dll"):
+        (tmp_path / "engine" / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "engine" / name).write_bytes(b"cuda")
+    _write_engine_history(tmp_path, ["_internal/old_cuda.dll"])
+    payload = tmp_path / "engine-payload.json"
+    payload.write_text("{}", encoding="utf-8")
+
+    build.write_bundle_overlay(payload=payload)
+
+    hooks = Path(json.loads(config.read_text())["bundle"]["windows"]["nsis"]["installerHooks"])
+    text = hooks.read_text(encoding="utf-8-sig")
+    assert f'!include "{tmp_path / "packaging" / "windows" / "engine-payload.nsh"}"' in text
+    assert "!macro LOCALSR_PREVIOUS_ENGINE_ENTRIES" in text
+    assert 'Push "engine\\localsr-worker.exe"' in text
+    assert 'Push "engine\\localsr-engine-id.txt"' in text
+    assert 'Push "engine\\_internal\\cudart64_12.dll"' in text
+    assert 'Push "engine\\_internal\\old_cuda.dll"' in text
+    assert 'Push "engine"' in text
+
+
+def test_linux_appimage_overlay_omits_engine_while_deb_keeps_it(
+    monkeypatch, tmp_path: Path
+) -> None:
+    config = _isolated_bundle_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(build.sys, "platform", "linux")
+    # The Windows licence page follows windows_host() (os.name), not sys.platform.
+    monkeypatch.setattr(build, "windows_host", lambda: False)
+
+    build.write_bundle_overlay(include_engine=False)
+    appimage_resources = json.loads(config.read_text(encoding="utf-8"))["bundle"]["resources"]
+    assert f"{(tmp_path / 'engine').as_posix()}/" not in appimage_resources
+    assert set(appimage_resources.values()) == {
+        "LICENSE",
+        "LICENSE-EXCEPTIONS",
+        "THIRD_PARTY_NOTICES.md",
+        "RUST_CRATES_NOTICES.md",
+    }
+
+    build.write_bundle_overlay(include_engine=True)
+    deb_resources = json.loads(config.read_text(encoding="utf-8"))["bundle"]["resources"]
+    assert deb_resources[f"{(tmp_path / 'engine').as_posix()}/"] == "engine/"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux packaging specific")
+def test_repack_stages_untouched_engine_after_linuxdeploy_for_all_backends(
+    monkeypatch, tmp_path: Path
+) -> None:
+    engine = tmp_path / "worker-dist" / "engine"
+    torch_lib = engine / "_internal" / "torch" / "lib"
+    cuda_lib = engine / "_internal" / "nvidia" / "cu13" / "lib"
+    torch_lib.mkdir(parents=True)
+    cuda_lib.mkdir(parents=True)
+    (engine / "localsr-worker").write_bytes(b"\x7fELFworker")
+    (engine / "localsr-worker").chmod(0o755)
+    original_rocm = b"\x7fELFrocm-original-rpath"
+    original_cuda = b"\x7fELFcuda-original-rpath"
+    (torch_lib / "libamdhip64.so").write_bytes(original_rocm)
+    (cuda_lib / "libcudart.so.13").write_bytes(original_cuda)
+
+    appimage_dir = tmp_path / "bundle" / "appimage"
+    appdir = appimage_dir / "LocalSR.AppDir"
+    # Even if a multi-bundle build left a linuxdeploy-patched engine inside AppDir,
+    # staging replaces it with the untouched engine_dir before packing.
+    stale_rocm = appdir / "usr" / "lib" / "LocalSR" / "engine" / "_internal" / "torch" / "lib"
+    stale_rocm.mkdir(parents=True)
+    (stale_rocm / "libamdhip64.so").write_bytes(original_rocm + b"PATCHED-RPATH")
+    _playable_gstreamer(appdir)
+    image = appimage_dir / "LocalSR.AppImage"
+    runtime = b"ELF-runtime-prefix"
+    image.write_bytes(runtime + b"hsqs-old-zstd")
+
+    def fake_run(command, **kwargs):
+        if command[0] == str(image):
+            return SimpleNamespace(returncode=0, stdout=f"{len(runtime)}\n")
+        if str(command[1]).endswith(("verify_codec_allowlist.py", "verify_appimage_gstreamer.py")):
+            return SimpleNamespace(returncode=0, stdout="PASS", stderr="")
+        Path(command[2]).write_bytes(b"hsqs-gzip-payload")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(build.sys, "platform", "linux")
+    monkeypatch.setattr(build, "_elf_dynamic", lambda path: (None, set()))
+    monkeypatch.setattr(
+        build.shutil,
+        "which",
+        lambda name: "/usr/bin/mksquashfs" if name == "mksquashfs" else None,
+    )
+    monkeypatch.setattr(build.subprocess, "run", fake_run)
+
+    build._repack_linux_appimages_with_system_mksquashfs(tmp_path / "bundle", engine_dir=engine)
+
+    staged = appdir / "usr" / "lib" / "LocalSR" / "engine"
+    assert (staged / "localsr-worker").stat().st_mode & 0o111
+    assert (staged / "_internal" / "torch" / "lib" / "libamdhip64.so").read_bytes() == original_rocm
+    assert (
+        staged / "_internal" / "nvidia" / "cu13" / "lib" / "libcudart.so.13"
+    ).read_bytes() == original_cuda
+
+
+def test_linux_deb_and_appimage_prune_gstreamer_plugins_with_same_allowlist(
+    monkeypatch, tmp_path: Path
+) -> None:
+    assert "tauriasset" not in build.LINUX_GSTREAMER_PLUGIN_ALLOWLIST
+
+    monkeypatch.setattr(build.sys, "platform", "linux")
+    assert build._includes_linux_deb_bundle("deb")
+    assert build._includes_linux_deb_bundle("appimage,deb")
+    assert build._includes_linux_deb_bundle("all")
+    assert build._includes_linux_deb_bundle(None)
+    assert not build._includes_linux_deb_bundle("appimage")
+    assert not build._includes_linux_deb_bundle("deb", no_bundle=True)
+
+    # Case 1: typical Tauri 2.13 .deb carrying only libgsttauriasset.so (plus a forbidden plugin).
+    deb_dir = tmp_path / "bundle" / "deb"
+    deb_dir.mkdir(parents=True)
+    deb_file = deb_dir / "LocalSR_0.8.0-beta_amd64.deb"
+    deb_file.write_bytes(b"original-deb-bytes")
+
+    repacked_trees: list[dict[str, object]] = []
+    dpkg_commands: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        if command[0] == "readelf":
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        dpkg_commands.append(list(command))
+        if command[1] == "-R":
+            dest = Path(command[3])
+            (dest / "DEBIAN").mkdir(parents=True, exist_ok=True)
+            (dest / "DEBIAN" / "control").write_text("Package: local-sr\n", encoding="utf-8")
+            (dest / "DEBIAN" / "md5sums").write_text(
+                "11111111111111111111111111111111  usr/lib/LocalSR/gstreamer-1.0/libgsttauriasset.so\n"
+                "22222222222222222222222222222222  usr/lib/LocalSR/gstreamer-1.0/libgstlibav.so\n"
+                "33333333333333333333333333333333  usr/lib/LocalSR/engine/localsr-worker\n",
+                encoding="utf-8",
+            )
+            plugin_dir = dest / "usr" / "lib" / "LocalSR" / "gstreamer-1.0"
+            plugin_dir.mkdir(parents=True)
+            (plugin_dir / "libgsttauriasset.so").write_bytes(b"\x7fELFtauriasset")
+            (plugin_dir / "libgstlibav.so").write_bytes(b"\x7fELFlibav")
+            worker = dest / "usr" / "lib" / "LocalSR" / "engine" / "localsr-worker"
+            worker.parent.mkdir(parents=True)
+            worker.write_bytes(b"\x7fELFworker")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if command[1:3] == ["--root-owner-group", "-b"]:
+            src = Path(command[3])
+            out = Path(command[4])
+            repacked_trees.append(
+                {
+                    "files": sorted(
+                        p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file()
+                    ),
+                    "gstreamer_dir_exists": (
+                        src / "usr" / "lib" / "LocalSR" / "gstreamer-1.0"
+                    ).exists(),
+                    "md5sums": (src / "DEBIAN" / "md5sums").read_text(encoding="utf-8"),
+                }
+            )
+            out.write_bytes(b"pruned-deb-bytes")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        raise AssertionError(f"unexpected command: {command}")
+
+    monkeypatch.setattr(
+        build.shutil,
+        "which",
+        lambda name: "/usr/bin/dpkg-deb" if name == "dpkg-deb" else None,
+    )
+    monkeypatch.setattr(build.subprocess, "run", fake_run)
+
+    pruned = build._prune_linux_deb_packages(tmp_path / "bundle")
+
+    assert pruned == [deb_file]
+    assert deb_file.read_bytes() == b"pruned-deb-bytes"
+    assert len(repacked_trees) == 1
+    assert repacked_trees[0]["files"] == [
+        "DEBIAN/control",
+        "DEBIAN/md5sums",
+        "usr/lib/LocalSR/engine/localsr-worker",
+    ]
+    assert repacked_trees[0]["gstreamer_dir_exists"] is False
+    assert repacked_trees[0]["md5sums"] == (
+        "33333333333333333333333333333333  usr/lib/LocalSR/engine/localsr-worker\n"
+    )
+    assert dpkg_commands[0][:2] == ["/usr/bin/dpkg-deb", "-R"]
+    assert dpkg_commands[1][:3] == ["/usr/bin/dpkg-deb", "--root-owner-group", "-b"]
+
+    # Case 2: both AppImage and .deb enforce LINUX_GSTREAMER_PLUGIN_ALLOWLIST identically
+    # (keeping allowlisted plugins and stripping non-allowlisted ones like libgsttauriasset.so).
+    appdir = tmp_path / "LocalSR.AppDir"
+    app_plugins = appdir / "usr" / "lib" / "gstreamer-1.0"
+    app_plugins.mkdir(parents=True)
+    (app_plugins / "libgstvpx.so").write_bytes(b"\x7fELFvpx")
+    (app_plugins / "libgsttauriasset.so").write_bytes(b"\x7fELFtauriasset")
+    app_removed = build.prune_patent_encumbered_media(appdir)
+    assert [p.name for p in app_removed] == ["libgsttauriasset.so"]
+    assert sorted(p.name for p in app_plugins.iterdir()) == ["libgstvpx.so"]
+
+    mixed_trees: list[list[str]] = []
+
+    def fake_run_mixed(command, **kwargs):
+        if command[0] == "readelf":
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if command[1] == "-R":
+            dest = Path(command[3])
+            plugin_dir = dest / "usr" / "lib" / "LocalSR" / "gstreamer-1.0"
+            plugin_dir.mkdir(parents=True)
+            (plugin_dir / "libgstvpx.so").write_bytes(b"\x7fELFvpx")
+            (plugin_dir / "libgsttauriasset.so").write_bytes(b"\x7fELFtauriasset")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if command[1:3] == ["--root-owner-group", "-b"]:
+            src = Path(command[3])
+            mixed_trees.append(
+                sorted(p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file())
+            )
+            Path(command[4]).write_bytes(b"mixed-pruned-deb")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        raise AssertionError(f"unexpected command: {command}")
+
+    monkeypatch.setattr(build.subprocess, "run", fake_run_mixed)
+    build._prune_linux_deb_packages(tmp_path / "bundle")
+    assert mixed_trees == [["usr/lib/LocalSR/gstreamer-1.0/libgstvpx.so"]]
+
+
+def test_main_prunes_linux_deb_packages_when_building_deb(monkeypatch, tmp_path: Path) -> None:
+    desktop = tmp_path / "desktop"
+    (desktop / "node_modules").mkdir(parents=True)
+    (desktop / "dist").mkdir(parents=True)
+    engine = tmp_path / "engine"
+    engine.mkdir(parents=True)
+    cargo_target = tmp_path / "cargo-target"
+
+    monkeypatch.setattr(build.sys, "platform", "linux")
+    monkeypatch.setattr(build, "windows_host", lambda: False)
+    monkeypatch.setattr(build, "DESKTOP", desktop)
+    monkeypatch.setattr(build, "ENGINE_DIR", engine)
+    monkeypatch.setattr(build, "write_bundle_overlay", lambda **kwargs: None)
+    monkeypatch.setattr(build, "npm_executable", lambda: "npm")
+    monkeypatch.setattr(
+        build,
+        "tauri_build_environment",
+        lambda: {"CARGO_TARGET_DIR": str(cargo_target)},
+    )
+    monkeypatch.setattr(build, "run", lambda command, **kwargs: None)
+
+    pruned_bundles: list[Path] = []
+    monkeypatch.setattr(
+        build,
+        "_prune_linux_deb_packages",
+        lambda bundles: pruned_bundles.append(bundles) or [],
+    )
+    monkeypatch.setattr(
+        build.sys,
+        "argv",
+        ["build_tauri_preview.py", "--skip-worker", "--skip-checks", "--bundles", "deb"],
+    )
+
+    assert build.main() == 0
+    assert pruned_bundles == [cargo_target / "release" / "bundle"]

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
 import { dereflectModels } from './dereflect';
+import { WORKFLOWS } from './workflows';
 import type { CatalogModel } from './types';
 import {
   EXAMPLES,
@@ -23,6 +24,14 @@ const DIR = join(process.cwd(), 'src/assets/examples');
 const OUTPUT = JSON.parse(
   readFileSync(join(process.cwd(), '../scripts/model_examples/recipes.json'), 'utf8'),
 ).output as { budget_bytes: number; max_file_bytes: number };
+
+// The releases whose engine made the pictures: 0.7.0 made the first set, and make_model_examples.py
+// writes the running engine's version (without -beta). A picture from a contributor's or a patch
+// build must not claim a release that cannot make it (FlashVSR+ said 0.7.4, which has no FlashVSR+).
+const RELEASE = (
+  JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as { version: string }
+).version.split('-')[0];
+const MADE_BY = ['0.7.0', RELEASE];
 
 function pictures(example: ModelExampleEntry): [string, number, number][] {
   const pairs = [example, ...(example.whole ? [example.whole] : [])];
@@ -79,13 +88,39 @@ describe('example pictures', () => {
       expect(example.source.author.trim()).not.toBe('');
       expect(example.source.licence.trim()).not.toBe('');
       expect(example.made.settings).not.toMatch(/placeholder/i);
-      expect(example.made.app).toBe('0.7.0');
+      expect(MADE_BY, `${example.id}: made.app`).toContain(example.made.app);
     }
   });
 
   it('give one example per model', () => {
     const ids = EXAMPLES.map((example) => example.model_id);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+  it('includes a Colour edit example for FLUX.3 Image Klein on the same source as FLUX.2 klein', () => {
+    const flux2 = exampleForModel('flux2_klein_4b_q4_0')!;
+    const flux3 = exampleForModel('flux3_image_klein_q4_k_m');
+    expect(flux3).toBeDefined();
+    expect(flux3!.before).toBe(flux2.before);
+    expect(flux3!.width).toBe(flux2.width);
+    expect(flux3!.height).toBe(flux2.height);
+    expect(flux3!.source.id).toBe(flux2.source.id);
+
+    const editPool = demoSnapshot().edit.models.map((item) => subjectOfEdit(item));
+    const q8 = editPool.find((item) => item.model_id === 'flux3_image_klein_q8_0')!;
+    expect(exampleChoice(q8, editPool)).toMatchObject({
+      borrowed: true,
+      via: 'family',
+      example: { model_id: 'flux3_image_klein_q4_k_m' },
+    });
+  });
+
+  it('labels every FLUX.3 Image Klein example as AI-edited', () => {
+    const flux3 = EXAMPLES.filter((example) => example.model_id.startsWith('flux3_image_klein_'));
+    expect(flux3.length).toBeGreaterThan(0);
+    for (const example of flux3) {
+      expect(example.alt).toMatch(/^AI-edited example:/);
+      expect(example.made.settings).toMatch(/ · AI-edited$/);
+    }
   });
 });
 
@@ -124,6 +159,16 @@ describe('example captions', () => {
     expect(
       caption({ kind: 'edit', fix: undefined, made: { ...noise.made, prompt_title: 'Colour' } }),
     ).toBe('Example · “Colour” prompt');
+  });
+
+  it('the Old scan caption says 2×', () => {
+    const oldScan = WORKFLOWS.find((workflow) => workflow.id === 'workflow.old-scan')!;
+    const example = exampleForModel(oldScan.example)!;
+    const catalogModels = demoSnapshot().catalog.models;
+    expect(
+      exampleCaption({ example, borrowed: false }, catalogModels, { scale: oldScan.output_scale }),
+    ).toBe('Example · 2×');
+    expect(exampleCaption({ example, borrowed: false }, catalogModels)).toBe('Example · 4×');
   });
 });
 

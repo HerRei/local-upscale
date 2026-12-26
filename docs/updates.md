@@ -2,8 +2,9 @@
 
 ## In the app
 
-From 0.3.7, every direct download updates itself: the macOS app, the Windows CPU, DirectML and
-CUDA installers, and the Linux CPU, CUDA and ROCm AppImages. The Microsoft Store
+From 0.3.7, every direct download updates itself: the macOS apps (Apple Silicon and
+Intel Labs), the Windows CPU, DirectML, CUDA, ROCm Labs and XPU Labs installers, and the Linux
+CPU, CUDA, ROCm, Intel XPU Labs and CUDA 12 (Legacy) Labs AppImages. The Microsoft Store
 edition receives application and engine updates from the Store; its in-app updater
 is disabled.
 
@@ -106,7 +107,7 @@ on a moved data folder backs up the profile, as every version change does
 A downloaded graphics engine belongs to the version that downloaded it; an in-app update
 brings the matching one along. A portable copy notes, at the first start of a new version
 on a data folder another version used (`update_storage::from_other_version`), the kind of
-the active downloaded graphics engine (`cuda`, `rocm`, `directml`) in
+the active downloaded graphics engine (`cuda`, `cuda12`, `rocm`, `directml`, `xpu`) in
 `LocalSR-Data/next/engine-after-move.txt`, unless it is the engine this build was made for
 (`engine_manager::note_engine_after_move`). The snapshot reports it as
 `engines.offer_after_move`, and the window offers this version's engine of that kind with
@@ -131,6 +132,35 @@ the user chooses another one (`portable_copy::OutputFallback`).
 To update by hand, unpack the new zip, quit LocalSR, and move `LocalSR-Data` from the old
 folder into the new one. Store editions and the .deb are never portable.
 
+Where a portable copy differs from an installed one (moved here from
+[Known limitations](../KNOWN_LIMITATIONS.md)):
+
+- It does not start from a folder it cannot write to (a read-only stick or share, a CD, a zip
+  opened in place): a message says so, and nothing is written. There is no "run without saving"
+  mode: the engines live in the same `next` folder as the queue and the settings.
+- Approvals of your own `.pth`, `.pt` and `.ckpt` files are asked again on another computer or
+  account: their key stays with the account (the macOS Keychain, Windows DPAPI, the Linux keyring),
+  never in the folder. On Linux without a keyring, approvals last until LocalSR quits. Approvals in
+  the settings of a folder that someone hands you are always asked again.
+- LocalSR's own files stay in the folder; the system and the graphics driver keep caches of their
+  own. On macOS the window's web data stays in `~/Library/WebKit/com.localsr.desktop.next` (it
+  holds only the welcome note's "seen" flag), macOS keeps its own preferences and window state for
+  the app, and Core ML keeps compiled models in `~/Library/Caches/localsr-worker`. Windows' and the
+  GPU drivers' shader caches stay where the system keeps them.
+- macOS runs a downloaded app that was not moved in Finder from a random read-only place (App
+  Translocation). LocalSR asks macOS where the original is and keeps its data beside that; if
+  macOS cannot say, the copy runs as an ordinary one with its data in the account. The first start
+  from Downloads can ask for access to the Downloads folder.
+- Windows relies on the WebView2 runtime that Windows 10 and 11 include; a zip cannot install it
+  as the installer does. Starting `LocalSR.exe` from inside the zip without unpacking it shows a
+  message instead.
+- One LocalSR runs at a time. A second start of another copy (a portable and an installed one, or
+  two portable ones) brings the running one forward on Windows and macOS. On Linux, where an
+  AppImage runs from a new place each time, a portable copy has its own single-instance name, so it
+  and an installed copy can run side by side, each with its own data.
+- A file over 4 GB cannot go on a FAT32 drive: such a model download is refused before it starts.
+  Use exFAT or NTFS.
+
 ### Anonymous update-check count
 
 After a successful check, direct builds send one request, at most once per UTC day, to
@@ -140,7 +170,7 @@ for example `v=0.1.6-beta&t=darwin-aarch64-mps-native&c=beta` or
 times out after five seconds and never affects the check. The app keeps only the date of the last count it sent, in
 `update-count-day` beside the settings; a failed send is tried again at the next check. The usage counter counts active
 installs per day without storing the IP address (see `packaging/hosting/stats/`).
-Turn it off with **Send an anonymous count with each update check** in
+Turn it off with **Send an anonymous daily count with update checks** in
 **Settings → Privacy & updates** (setting `anonymous_update_count`). With the launch check off, the count is
 sent only after a check you ask for. Store editions and loopback test feeds never
 send it; `LOCALSR_USAGE_PING` points a build at another HTTPS endpoint.
@@ -154,7 +184,7 @@ means rebuilding the Rust host.
 | --- | --- |
 | `LOCALSR_UPDATE_PUBLIC_KEY` | Updater public key in the format written by `tauri signer generate`; never the private key |
 | `LOCALSR_UPDATE_FEED` | HTTPS directory containing `stable.json` and `beta.json` |
-| `LOCALSR_UPDATE_BACKEND` | The package's engine: `cpu`, `cuda`, `rocm`, `directml`, `mps` |
+| `LOCALSR_UPDATE_BACKEND` | The package's engine: `cpu`, `cuda`, `cuda12`, `rocm`, `directml`, `xpu`, `mps` |
 | `LOCALSR_ENGINE_ID` | Immutable identity of the bundled engine build |
 | `LOCALSR_UPDATE_KIND` | `native` for Tauri updater artifacts, `portable` for the unpacked Linux host, `deb` for the Debian package (updated by apt). A portable copy (zip) keeps its edition's `native`. |
 
@@ -174,14 +204,23 @@ The platform key in a feed is `<os>-<architecture>-<backend>-<kind>`:
 | Edition | Platform key |
 | --- | --- |
 | macOS, Apple Silicon | `darwin-aarch64-mps-native` |
+| macOS, Intel (Labs) | `darwin-x86_64-cpu-native` |
 | Windows CUDA, CPU, DirectML | `windows-x86_64-cuda-native`, `windows-x86_64-cpu-native`, `windows-x86_64-directml-native` |
+| Windows AMD ROCm (Labs) | `windows-x86_64-rocm-native` |
+| Windows Intel XPU installer (Labs) | `windows-x86_64-xpu-native` |
 | Linux CPU, CUDA, ROCm AppImage | `linux-x86_64-cpu-native`, `linux-x86_64-cuda-native`, `linux-x86_64-rocm-native` |
+| Linux Intel XPU AppImage (Labs) | `linux-x86_64-xpu-native` |
+| Linux CUDA 12 (Legacy) AppImage for Pascal and Volta (Labs) | `linux-x86_64-cuda12-native` |
 | Unpacked Linux host | `linux-x86_64-<backend>-portable` |
 | Linux CPU .deb | `linux-x86_64-cpu-deb` (no feed entry; reads `linux-x86_64-cpu-native`) |
 
 The Stable channel rejects prereleases, and both channels reject entries whose
 backend, package kind or worker protocol do not match the installed build. The
-public beta feed is `https://localsr.com/updates/beta.json`.
+public beta feed is `https://localsr.com/updates/beta.json`. When localsr.com cannot be
+reached, the app reads the same file from the latest GitHub release
+(`https://github.com/HerRei/local-upscale/releases/latest/download/beta.json`), so each
+release carries `beta.json` and `stable.json` as assets
+([Releasing](releasing.md), `scripts/attach_release_feeds.py`).
 
 ## Feed format
 
@@ -700,4 +739,4 @@ or AppImage:
   GPU engine is not installed, LocalSR offers one dismissable card to download it
   (remembered via `gpu_download_notice_dismissed`). The same engines, progress,
   removal and offline `.engine-payload.json` import remain reachable under
-  **Advanced -> Engine -> Change…** on direct Windows and Linux builds.
+  **Settings › Performance › Engine › Change…** on direct Windows and Linux builds.

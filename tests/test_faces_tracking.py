@@ -491,6 +491,7 @@ def test_hdr_preserve_with_faces_warns_and_skips_instead_of_failing(tmp_path):
             tile_callback=None,
             whole_frame=True,
             float_output=False,
+            expected_video_frames=None,
         ):
             arr = img_tensor.detach().cpu().numpy()
             return arr.astype(np.float32) if float_output else np.rint(arr * 255.0).astype(np.uint8)

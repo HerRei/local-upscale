@@ -151,9 +151,8 @@ test.describe('steps of a job', () => {
     await startStep(page, 0);
     await expect(stepLabelOf(page)).toHaveText('Step 1 of 4 · JPEG');
     await expect(statusTitle(page)).toContainText('Step 1 of 4 · JPEG');
-    await expect(planLine(page)).toHaveAttribute(
-      'aria-label',
-      'Advanced settings: Plan: JPEG running, Colour, Noise, Upscale 4×',
+    await expect(planLine(page)).toHaveAccessibleDescription(
+      'Plan: JPEG running, Colour, Noise, Upscale 4×',
     );
 
     // A small full-image picture of step 2 never replaces the sharp source.
@@ -165,9 +164,8 @@ test.describe('steps of a job', () => {
     await startStep(page, 1);
     await expect(stepLabelOf(page)).toHaveText('Step 2 of 4 · Colour');
     await expect(statusTitle(page)).toContainText('Step 2 of 4 · Colour');
-    await expect(planLine(page)).toHaveAttribute(
-      'aria-label',
-      'Advanced settings: Plan: JPEG done, Colour running, Noise, Upscale 4×',
+    await expect(planLine(page)).toHaveAccessibleDescription(
+      'Plan: JPEG done, Colour running, Noise, Upscale 4×',
     );
     // The base is now the picture of step 1, 2048 px wide.
     await expect.poll(() => baseWidth(page)).toBe(2048);
@@ -195,9 +193,8 @@ test.describe('steps of a job', () => {
     await startStep(page, 3);
     await expect(stepLabelOf(page)).toHaveText('Step 4 of 4 · Upscale 4×');
     await expect(statusTitle(page)).toContainText('Step 4 of 4 · Upscale 4×');
-    await expect(planLine(page)).toHaveAttribute(
-      'aria-label',
-      'Advanced settings: Plan: JPEG done, Colour done, Noise done, Upscale 4× running',
+    await expect(planLine(page)).toHaveAccessibleDescription(
+      'Plan: JPEG done, Colour done, Noise done, Upscale 4× running',
     );
 
     // The base never was smaller than 1000 px at any frame of the run.
@@ -236,7 +233,7 @@ test.describe('steps of a job', () => {
 
     // Against the original: the switch still compares the chosen step with it.
     const views = page.getByRole('radiogroup', { name: 'Comparison view' });
-    await expect(views.getByRole('radio')).toHaveText(['Original', 'Split', 'Enhanced']);
+    await expect(views.getByRole('radio')).toHaveText(['Original', 'Split', 'Result']);
     await views.getByRole('radio', { name: 'Split' }).click();
     await expect(page.getByRole('slider', { name: 'Before and after comparison' })).toBeVisible();
     await expect(chips.getByRole('button', { name: 'Noise' })).toHaveAttribute(
@@ -257,9 +254,8 @@ test.describe('steps of a job', () => {
     await finishStep(page, 0, { skipped: true, note });
     await expect(stepLabelOf(page)).toHaveText('Step 1 of 4 · JPEG skipped');
     expect(await sourceSrc(page)).toBe(original);
-    await expect(planLine(page)).toHaveAttribute(
-      'aria-label',
-      'Advanced settings: Plan: JPEG skipped, Colour, Noise, Upscale 4×',
+    await expect(planLine(page)).toHaveAccessibleDescription(
+      'Plan: JPEG skipped, Colour, Noise, Upscale 4×',
     );
 
     await startStep(page, 1);
@@ -374,10 +370,11 @@ test('Preview ends painting and opens the square on the paint with Remove object
   await expect(
     controls.getByRole('button', { name: 'Drag handle to move preview square' }),
   ).toBeFocused();
-  await expect(controls.getByRole('switch', { name: 'Toggle enhanced preview' })).toHaveAttribute(
-    'aria-checked',
-    'true',
-  );
+  await expect(
+    controls
+      .getByRole('radiogroup', { name: 'Toggle enhanced preview' })
+      .getByRole('radio', { name: 'Result' }),
+  ).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByTestId('patch-frame').locator('img')).toHaveCount(1);
   const saved = (await hostCalls(page, 'set_step_strokes')).map(
     (call) => (call.args as { step: string }).step,
@@ -394,7 +391,7 @@ test('Preview ends painting and opens the square on the paint with Remove object
   expect(lastPatch.region.y).toBeLessThan(350);
 });
 
-test('the bar keeps ? and Done on its first row at 1024', async ({ page }) => {
+test('the bar keeps ? and Done together and inside the viewer at 1024', async ({ page }) => {
   await openApp(page, objects);
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
@@ -402,13 +399,20 @@ test('the bar keeps ? and Done on its first row at 1024', async ({ page }) => {
   await fixes.getByRole('checkbox', { name: 'Remove objects', exact: true }).check();
   const bar = page.getByRole('toolbar', { name: 'Remove objects' });
   await expect(bar).toBeVisible();
-  const barTop = (await bar.boundingBox())!.y;
+  const viewerBox = (await page.locator('.preview-pane').boundingBox())!;
+  const barBox = (await bar.boundingBox())!;
   const helpBox = (await bar.getByRole('button', { name: 'About Remove objects' }).boundingBox())!;
   const doneBox = (await bar.getByRole('button', { name: 'Done' }).boundingBox())!;
   const previewBox = (await bar.getByRole('button', { name: 'Preview' }).boundingBox())!;
+  expect(barBox.x).toBeGreaterThanOrEqual(viewerBox.x);
+  expect(barBox.x + barBox.width).toBeLessThanOrEqual(viewerBox.x + viewerBox.width + 0.5);
   expect(Math.abs(helpBox.y - doneBox.y)).toBeLessThanOrEqual(4);
-  expect(helpBox.y - barTop).toBeLessThan(20);
-  expect(previewBox.x).toBeLessThan(helpBox.x);
+  if (viewerBox.width >= 560) {
+    expect(helpBox.y - barBox.y).toBeLessThan(20);
+    expect(previewBox.x).toBeLessThan(helpBox.x);
+  } else {
+    expect(barBox.height).toBeLessThan(84);
+  }
   expect(helpBox.x).toBeLessThan(doneBox.x);
 });
 
@@ -418,8 +422,10 @@ test('painting an area for Noise shows Painted in its popover', async ({ page })
   await page.getByRole('button', { name: 'Not now' }).click();
   await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
   const value = page.locator('.fix-row[data-step="noise"] .fix-value');
-  await expect(page.getByText('Whole photo', { exact: true }).first()).toBeVisible();
-  await page.getByRole('button', { name: 'Paint mask…' }).click();
+  await value.click();
+  const pop = page.getByRole('group', { name: 'Noise options' });
+  await expect(pop.getByText('Whole photo', { exact: true })).toBeVisible();
+  await pop.getByRole('button', { name: 'Paint…' }).click();
   const bar = page.getByRole('toolbar', { name: 'Noise: area' });
   await expect(bar).toBeVisible();
   const box = (await page.locator('.canvas-well').boundingBox())!;
@@ -431,21 +437,22 @@ test('painting an area for Noise shows Painted in its popover', async ({ page })
   await expect(bar).toHaveCount(0);
   await showPane(page, 'enhance');
   await expect(value.locator('.area-mark')).toHaveCount(1);
-  await expect(page.locator('.tray-area')).toContainText('Painted area');
+  await value.click();
+  await expect(pop).toContainText('Painted');
   const saved = (await hostCalls(page, 'set_step_strokes')).map(
     (call) => (call.args as { step: string }).step,
   );
   expect(saved).toEqual(['noise']);
-  await page
-    .getByRole('group', { name: 'Noise options' })
-    .getByRole('button', { name: 'Clear' })
-    .click();
+  await pop.getByRole('button', { name: 'Whole photo' }).click();
   // The popover stays open and its line reads the new state.
-  await expect(page.locator('.tray-area')).toContainText('Whole photo');
+  await expect(pop).toContainText('Whole photo');
   await expect(value.locator('.area-mark')).toHaveCount(0);
 });
 
-const trigger = (page: Page) => page.getByRole('button', { name: /^(Find…|\d+ found|Looking…)/ });
+const trigger = (page: Page) =>
+  page
+    .getByRole('toolbar', { name: 'Dust & scratches' })
+    .getByRole('button', { name: /^(Find…|\d+ marks?|Looking…)/ });
 
 async function dustBar(page: Page, scenario: Parameters<typeof openApp>[1] = dusty) {
   await openApp(page, scenario);
@@ -462,10 +469,10 @@ async function dustBar(page: Page, scenario: Parameters<typeof openApp>[1] = dus
 
 test('Find marks: after a search the Dust & scratches row reads 315 marks', async ({ page }) => {
   const { bar } = await dustBar(page);
-  await expect(trigger(page)).toHaveText('Find…');
+  await expect(trigger(page)).toHaveText('3 marks');
   await trigger(page).click();
   await page.getByRole('button', { name: 'Find marks', exact: true }).click();
-  await expect(trigger(page)).toHaveText('312 found');
+  await expect(trigger(page)).toHaveText('315 marks');
   await expect(page.getByText('312 found · 3 painted by you')).toBeVisible();
   const calls = (await hostCalls(page, 'find_marks')).map((call) => call.args);
   expect(calls).toEqual([{ mediaId: 'photo-1', sensitivity: 0.35 }]);
@@ -482,7 +489,7 @@ test('Find marks: Thorough then Find again sends 0.6, and many warns', async ({ 
   await page.getByRole('radio', { name: 'Thorough' }).click();
   await page.getByRole('button', { name: 'Find marks', exact: true }).click();
   await expect(page.getByText('Many marks. Check them first.')).toBeVisible();
-  await expect(trigger(page)).toHaveText('900 found, many');
+  await expect(trigger(page)).toHaveText('903 marks, many');
   await page.getByRole('button', { name: 'Find again' }).click();
   await expect
     .poll(async () =>
@@ -491,8 +498,8 @@ test('Find marks: Thorough then Find again sends 0.6, and many warns', async ({ 
       ),
     )
     .toEqual([0.6, 0.6]);
-  await page.getByRole('button', { name: 'Remove found marks' }).click();
-  await expect(trigger(page)).toHaveText('Find…');
+  await page.getByRole('button', { name: 'Clear found marks' }).click();
+  await expect(trigger(page)).toHaveText('3 marks');
 });
 
 test('Find marks: the popover is inside the window and the bar keeps ? and Done on its first row', async ({
@@ -507,14 +514,20 @@ test('Find marks: the popover is inside the window and the bar keeps ? and Done 
   expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
   expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
   await page.keyboard.press('Escape');
+  const viewerBox = (await page.locator('.preview-pane').boundingBox())!;
   const bar = page.getByRole('toolbar', { name: 'Dust & scratches' });
   const box = (await bar.boundingBox())!;
   const done = (await bar.getByRole('button', { name: 'Done' }).boundingBox())!;
   const help = (await bar.getByRole('button', { name: 'About Dust & scratches' }).boundingBox())!;
-  expect(done.y).toBeLessThan(box.y + 40);
-  expect(help.y).toBeLessThan(box.y + 40);
-  expect(box.x).toBeGreaterThanOrEqual(0);
-  expect(box.x + box.width).toBeLessThanOrEqual(view.width);
+  expect(Math.abs(help.y - done.y)).toBeLessThanOrEqual(4);
+  if (viewerBox.width >= 560) {
+    expect(done.y).toBeLessThan(box.y + 40);
+    expect(help.y).toBeLessThan(box.y + 40);
+  } else {
+    expect(box.height).toBeLessThan(84);
+  }
+  expect(box.x).toBeGreaterThanOrEqual(viewerBox.x);
+  expect(box.x + box.width).toBeLessThanOrEqual(viewerBox.x + viewerBox.width + 0.5);
 });
 
 test('Find marks: an erase stroke takes a found mark off at once, and the halo stays', async ({
@@ -564,15 +577,20 @@ test('Text: Check… shows outlines, Not text paints hatch -> Edited, M hides bo
   await expect(bar.getByRole('button', { name: /2 lines/ })).toBeVisible();
   await expect(page.locator('.text-outlines .text-line-outline')).toHaveCount(2);
 
-  // At every viewport (including 1024px) the bar stays inside the viewer with ? and Done on row 1.
-  const view = page.viewportSize()!;
+  // The bar stays inside the viewer; single-row at >= 560 px viewer, clean two-row wrap below.
+  const viewerBox = (await page.locator('.preview-pane').boundingBox())!;
   const box = (await bar.boundingBox())!;
   const done = (await bar.getByRole('button', { name: 'Done' }).boundingBox())!;
   const help = (await bar.getByRole('button', { name: 'About Text' }).boundingBox())!;
-  expect(done.y).toBeLessThan(box.y + 40);
-  expect(help.y).toBeLessThan(box.y + 40);
-  expect(box.x).toBeGreaterThanOrEqual(0);
-  expect(box.x + box.width).toBeLessThanOrEqual(view.width);
+  expect(Math.abs(help.y - done.y)).toBeLessThanOrEqual(4);
+  if (viewerBox.width >= 560) {
+    expect(done.y).toBeLessThan(box.y + 40);
+    expect(help.y).toBeLessThan(box.y + 40);
+  } else {
+    expect(box.height).toBeLessThan(84);
+  }
+  expect(box.x).toBeGreaterThanOrEqual(viewerBox.x);
+  expect(box.x + box.width).toBeLessThanOrEqual(viewerBox.x + viewerBox.width + 0.5);
 
   // Paint Not text over a region, verify M hides layers, then Done updates row to Edited.
   const stage = (await page.locator('.image-stage').boundingBox())!;
@@ -636,10 +654,11 @@ test('Text: sensitivity stops rerun detection within viewport bounds and keep st
   expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
   expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
 
-  // The toolbar stays on one row, the slider is custom-styled,
-  // and the Find text popover does not overlap the found text outlines.
+  // The toolbar stays on one row at >= 560 px viewer (or wraps cleanly to two rows below),
+  // the slider is custom-styled, and the Find text popover stays clear of found text outlines.
+  const viewerWidth = (await page.locator('.preview-pane').boundingBox())!.width;
   const barBox = (await bar.boundingBox())!;
-  expect(barBox.height).toBeLessThan(48);
+  expect(barBox.height).toBeLessThan(viewerWidth >= 560 ? 48 : 84);
   const sliderAppearance = await bar
     .locator('.paint-size input[type="range"]')
     .evaluate((el) => getComputedStyle(el).webkitAppearance);
@@ -679,10 +698,11 @@ test('Text: failed search offers Try again and queue refusal shows host text', a
   await page.locator('.fix-value[data-paints="text"]').click();
   const bar = page.getByRole('toolbar', { name: 'Text' });
   const status = bar.getByRole('status');
-  await expect(status).toContainText('Could not find the text.');
+  await expect(status).toContainText('Could not search for text.');
   const tryAgain = status.getByRole('button', { name: 'Try again' });
   await expect(tryAgain).toBeVisible();
-  expect((await bar.boundingBox())!.height).toBeLessThan(48);
+  const viewerWidth = (await page.locator('.preview-pane').boundingBox())!.width;
+  expect((await bar.boundingBox())!.height).toBeLessThan(viewerWidth >= 560 ? 48 : 84);
   const statusColor = await status.evaluate((el) => getComputedStyle(el).color);
   const linkColor = await tryAgain.evaluate((el) => getComputedStyle(el).color);
   expect(linkColor).not.toBe(statusColor);

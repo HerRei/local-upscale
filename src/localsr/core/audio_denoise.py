@@ -487,6 +487,37 @@ class DPDFNetDenoiser(_ChunkedAudioDenoiser):
                 init_state[erb_size : erb_size + spec_size] = spec_init[:spec_size]
         self._init_state = np.ascontiguousarray(init_state)
 
+    _ONSET_WARMUP_FRAMES = 50
+    _ONSET_MIN_SILENT_FRAMES = 15
+    _ONSET_SILENCE_MIN_RMS = 1e-3
+    _ONSET_SILENCE_MAX_RMS = 5e-3
+    _ONSET_SILENCE_REL = 0.03
+
+    def _warm_onset_state(
+        self,
+        spec_ri: np.ndarray,
+        onset_idx: int,
+        lookahead_hops: int,
+        io_outputs: list[str],
+        cancel_event: threading.Event | None,
+    ) -> np.ndarray:
+        """Prime streaming state on upcoming audio, then flush the causal lookahead delay."""
+        end_idx = min(len(spec_ri), onset_idx + self._ONSET_WARMUP_FRAMES)
+        state = self._init_state.copy()
+        for step, idx in enumerate(range(onset_idx, end_idx)):
+            if (step & 31) == 0 and cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("video job cancelled")
+            frame_in = np.ascontiguousarray(spec_ri[idx][None, None, :, :])
+            _, state = self._session.run(
+                io_outputs, {self._in_spec_name: frame_in, self._in_state_name: state}
+            )
+        for idx in range(onset_idx, onset_idx + lookahead_hops):
+            frame_in = np.ascontiguousarray(spec_ri[idx][None, None, :, :])
+            _, state = self._session.run(
+                io_outputs, {self._in_spec_name: frame_in, self._in_state_name: state}
+            )
+        return state
+
     def _denoise_window(
         self, audio: np.ndarray, *, cancel_event: threading.Event | None = None
     ) -> np.ndarray:
@@ -497,6 +528,7 @@ class DPDFNetDenoiser(_ChunkedAudioDenoiser):
 
         win_len = self._win_len
         hop = self._hop_size
+        lookahead_hops = (win_len * 2) // hop
         # Pad 4 hops (win_len * 2) at the tail so the 4-hop alignment shift yields all n samples.
         padded = np.pad(audio.astype(np.float32, copy=False), (0, win_len * 2), mode="constant")
         centered = np.pad(padded, hop, mode="reflect")
@@ -505,12 +537,34 @@ class DPDFNetDenoiser(_ChunkedAudioDenoiser):
         spec = np.fft.rfft(frames * self._window, n=win_len, axis=-1)
         spec_ri = np.stack([spec.real, spec.imag], axis=-1).astype(np.float32)
 
+        # Warm the recurrent/norm state before speech that starts at 0 s or after silence,
+        # swapping right before the onset's delayed output frame so preceding silence stays clean.
+        frame_rms = np.sqrt(np.mean(frames**2, axis=-1) + 1e-12)
+        p95 = float(np.percentile(frame_rms, 95)) if n_frames else 0.0
+        sil_thresh = min(
+            self._ONSET_SILENCE_MAX_RMS,
+            max(self._ONSET_SILENCE_MIN_RMS, self._ONSET_SILENCE_REL * p95),
+        )
+        swap_points: dict[int, int] = {}
+        silent_run = self._ONSET_MIN_SILENT_FRAMES
+        for idx in range(n_frames):
+            if frame_rms[idx] < sil_thresh:
+                silent_run += 1
+            else:
+                if silent_run >= self._ONSET_MIN_SILENT_FRAMES and idx + lookahead_hops < n_frames:
+                    swap_points[idx + lookahead_hops] = idx
+                silent_run = 0
+
         state = self._init_state.copy()
         spec_e = np.empty((n_frames, self._freq_bins, 2), dtype=np.float32)
         io_outputs = [self._out_spec_name, self._out_state_name]
         for frame_idx in range(n_frames):
             if (frame_idx & 31) == 0 and cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("video job cancelled")
+            if frame_idx in swap_points:
+                state = self._warm_onset_state(
+                    spec_ri, swap_points[frame_idx], lookahead_hops, io_outputs, cancel_event
+                )
             frame_in = np.ascontiguousarray(spec_ri[frame_idx][None, None, :, :])
             spec_e_t, state = self._session.run(
                 io_outputs,
@@ -619,11 +673,15 @@ def _denoise_one_stream(
     out_stream.codec_context.layout = layout_name
     out_stream.metadata.update(stream.metadata)
 
-    to_48k = av.AudioResampler(format="fltp", layout=layout_name, rate=DF3_SAMPLE_RATE)
+    to_fltp: av.AudioResampler | None = None
+    to_fltp_input = None
+    to_48k: av.AudioResampler | None = None
+    to_48k_in_rate: int | None = None
     to_orig = av.AudioResampler(format="s16", layout=layout_name, rate=orig_rate)
 
     initial_pts_orig: int | None = None
-    next_input_time: Fraction | None = None
+    expected_time: Fraction | None = None
+    pushed_48k_in_samples = 0
     buf: np.ndarray | None = None
     ctx_len = 0
     prev_tail: np.ndarray | None = None
@@ -633,6 +691,8 @@ def _denoise_one_stream(
 
     def flush_chunk(final: bool) -> None:
         nonlocal buf, ctx_len, prev_tail, next_pts_48k, written_orig, processed_stream_samples
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("video job cancelled")
         if buf is None or buf.shape[1] == 0:
             return
         avail = buf.shape[1] - ctx_len
@@ -699,8 +759,15 @@ def _denoise_one_stream(
             cur = stream_idx * est_samples_per_stream + processed_stream_samples
             progress_cb(min(cur, total_est_work), max(total_est_work, cur))
 
-    def push_resampled(converted_frames) -> None:
+    def push_samples_48k(chunk: np.ndarray) -> None:
         nonlocal buf
+        if chunk.shape[1] <= 0:
+            return
+        buf = chunk.copy() if buf is None else np.concatenate([buf, chunk], axis=1)
+        while buf is not None and buf.shape[1] - ctx_len >= step + right_ctx:
+            flush_chunk(final=False)
+
+    def push_resampled(converted_frames) -> None:
         parts = [
             frame.to_ndarray().astype(np.float32, copy=False)
             for frame in converted_frames
@@ -708,26 +775,105 @@ def _denoise_one_stream(
         ]
         if not parts:
             return
-        chunk = np.concatenate(parts, axis=1)
-        buf = chunk if buf is None else np.concatenate([buf, chunk], axis=1)
-        while buf is not None and buf.shape[1] - ctx_len >= step + right_ctx:
-            flush_chunk(final=False)
+        push_samples_48k(parts[0] if len(parts) == 1 else np.concatenate(parts, axis=1))
+
+    def push_input_samples(pcm: np.ndarray, sample_rate: int) -> None:
+        nonlocal to_48k, to_48k_in_rate, pushed_48k_in_samples
+        if pcm.shape[1] <= 0:
+            return
+        if sample_rate == DF3_SAMPLE_RATE:
+            if to_48k is not None:
+                push_resampled(to_48k.resample(None))
+                to_48k = None
+                to_48k_in_rate = None
+            push_samples_48k(pcm)
+            return
+        if to_48k is None or to_48k_in_rate != sample_rate:
+            if to_48k is not None:
+                push_resampled(to_48k.resample(None))
+            to_48k = av.AudioResampler(format="fltp", layout=layout_name, rate=DF3_SAMPLE_RATE)
+            to_48k_in_rate = sample_rate
+            pushed_48k_in_samples = 0
+        in_frame = av.AudioFrame.from_ndarray(
+            np.ascontiguousarray(pcm, dtype=np.float32),
+            format="fltp",
+            layout=layout_name,
+        )
+        in_frame.sample_rate = sample_rate
+        in_frame.time_base = Fraction(1, sample_rate)
+        in_frame.pts = pushed_48k_in_samples
+        pushed_48k_in_samples += pcm.shape[1]
+        push_resampled(to_48k.resample(in_frame))
+
+    def push_silence(sample_count: int, sample_rate: int) -> None:
+        if sample_count <= 0:
+            return
+        chunk_cap = max(1, min(sample_rate, DF3_SAMPLE_RATE))
+        zeros = np.zeros((channels, min(sample_count, chunk_cap)), dtype=np.float32)
+        remaining = sample_count
+        while remaining > 0:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("video job cancelled")
+            piece = min(remaining, zeros.shape[1])
+            push_input_samples(zeros[:, :piece], sample_rate)
+            remaining -= piece
 
     for frame in src.decode(stream):
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("video job cancelled")
-        if frame.pts is None and next_input_time is not None:
-            frame.time_base = Fraction(1, frame.sample_rate)
-            frame.pts = round(next_input_time * frame.sample_rate)
-        if frame.pts is not None and frame.time_base is not None:
-            if initial_pts_orig is None:
-                initial_pts_orig = round(frame.pts * frame.time_base * orig_rate)
-            next_input_time = frame.pts * frame.time_base + Fraction(
-                frame.samples, frame.sample_rate
-            )
-        push_resampled(to_48k.resample(frame))
+        if frame.samples <= 0:
+            continue
+        frame_rate = int(frame.sample_rate or orig_rate)
+        trim_samples = 0
 
-    push_resampled(to_48k.resample(None))
+        if expected_time is None:
+            if frame.pts is not None and frame.time_base is not None:
+                initial_pts_orig = round(frame.pts * frame.time_base * orig_rate)
+                expected_time = Fraction(initial_pts_orig, orig_rate)
+            else:
+                initial_pts_orig = 0
+                expected_time = Fraction(0)
+        elif frame.pts is not None and frame.time_base is not None:
+            frame_time = frame.pts * frame.time_base
+            delta_time = frame_time - expected_time
+            tol_time = max(
+                frame.time_base * 2,
+                Fraction(2, orig_rate),
+                Fraction(2, frame_rate),
+            )
+            if delta_time > tol_time:
+                gap_samples = round(delta_time * frame_rate)
+                if gap_samples > 0:
+                    push_silence(gap_samples, frame_rate)
+                    expected_time += Fraction(gap_samples, frame_rate)
+            elif delta_time < -tol_time:
+                trim_samples = round((-delta_time) * frame_rate)
+                if trim_samples >= frame.samples:
+                    continue
+
+        input_format = (frame.sample_rate, frame.format.name, frame.layout)
+        if to_fltp is None or to_fltp_input != input_format:
+            # PyAV binds a resampler to its first input format, layout and rate.
+            # This stage retains the input rate, so it has no rate-conversion tail.
+            to_fltp = av.AudioResampler(format="fltp", layout=layout_name)
+            to_fltp_input = input_format
+        parts = [
+            converted.to_ndarray().astype(np.float32, copy=False)
+            for converted in to_fltp.resample(frame)
+            if converted.samples > 0
+        ]
+        if not parts:
+            continue
+        pcm = parts[0] if len(parts) == 1 else np.concatenate(parts, axis=1)
+        if trim_samples > 0:
+            if trim_samples >= pcm.shape[1]:
+                continue
+            pcm = pcm[:, trim_samples:]
+        push_input_samples(pcm, frame_rate)
+        expected_time += Fraction(pcm.shape[1], frame_rate)
+
+    if to_48k is not None:
+        push_resampled(to_48k.resample(None))
     flush_chunk(final=True)
 
     for converted in to_orig.resample(None):

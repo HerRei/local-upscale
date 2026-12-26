@@ -78,6 +78,31 @@ describe('Recipes menu', () => {
     expect(openRecipesLibrary).toHaveBeenCalledTimes(1);
   });
 
+  it('gives a cut Edit instruction in full as the tooltip of its row (C9)', () => {
+    const { catalog } = demoSnapshot();
+    const prompt =
+      'Replace the grey sky with a warm sunset, keep the water and the boat exactly as they are';
+    render(RecipesMenu, {
+      props: {
+        recipes: [makeRecipe('e1', 'Sunset', { task: 'edit', edit_prompt: prompt })],
+        catalog,
+        activeRecipeIds: new Set<string>(),
+        selectedMediaKind: 'image',
+        canSave: true,
+        recipeName: '',
+        recipeEditorOpen: false,
+        openRecipeEditor: vi.fn(async () => {}),
+        openRecipesLibrary: vi.fn(),
+        applyRecipe: vi.fn(),
+        addRecipe: vi.fn(async () => {}),
+        onClose: vi.fn(),
+      },
+    });
+    const row = screen.getByRole('button', { name: /^Sunset/ });
+    expect(row.textContent).toContain('…');
+    expect(row.getAttribute('title')).toBe(`Edit · ${prompt}`);
+  });
+
   it('shows Update with the recipe name, and disables Save with the limit wording at 100', async () => {
     const user = userEvent.setup();
     const { catalog } = demoSnapshot();
@@ -162,5 +187,52 @@ describe('Recipes menu', () => {
     }) as HTMLButtonElement;
     expect(updateVideo.disabled).toBe(true);
     expect(updateVideo.title).toBe('Select a video first.');
+  });
+
+  it('a recipe cannot be saved without a name', async () => {
+    const user = userEvent.setup();
+    const { catalog } = demoSnapshot();
+    const addRecipe = vi.fn(async () => {});
+    render(RecipesMenu, {
+      props: {
+        recipes: [makeRecipe('r1', 'Phone photos')],
+        catalog,
+        activeRecipeIds: new Set<string>(),
+        selectedMediaKind: 'image',
+        canSave: true,
+        recipeName: '',
+        recipeEditorOpen: false,
+        openRecipeEditor: vi.fn(async () => {}),
+        openRecipesLibrary: vi.fn(),
+        applyRecipe: vi.fn(),
+        addRecipe,
+        onClose: vi.fn(),
+      },
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
+    const input = screen.getByRole('textbox', { name: 'Recipe name' }) as HTMLInputElement;
+    const save = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement;
+    expect(input.value).toBe('My Recipe 2');
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe('My Recipe 2'.length);
+    expect(save.disabled).toBe(false);
+
+    await user.clear(input);
+    expect(save.disabled).toBe(true);
+    expect(save.title).toBe('Give the recipe a name.');
+
+    await user.type(input, '   ');
+    expect(save.disabled).toBe(true);
+    expect(save.title).toBe('Give the recipe a name.');
+    await user.keyboard('{Enter}');
+    expect(addRecipe).not.toHaveBeenCalled();
+
+    await user.clear(input);
+    await user.type(input, 'Portrait');
+    expect(save.disabled).toBe(false);
+    expect(save.title).toBe('');
+    await user.click(save);
+    expect(addRecipe).toHaveBeenCalledTimes(1);
   });
 });

@@ -32,13 +32,15 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-
-import numpy as np
-from PIL import Image
+from typing import TYPE_CHECKING
 
 from localsr.core.edit_memory import GIB, MAC_TIERS, EditMemory, EditPlan, reserve_for
-from localsr.core.live_preview import RegionReport
 from localsr.core.memory_errors import Refusal
+
+if TYPE_CHECKING:
+    import numpy as np
+
+    from localsr.core.live_preview import RegionReport
 
 STEP_ID = "dereflect"
 # The engine feature the step needs (the registry's), listed only by `feature_available`.
@@ -139,6 +141,8 @@ def tile_grid(width: int, height: int, *, short_edge: bool = SHORT_EDGE_TILES) -
 
 def tile_window(side: int) -> np.ndarray:
     """The triangular blending weights of one tile, ``side`` x ``side``, never under 1e-3."""
+    import numpy as np
+
     ramp = 1.0 - np.abs(2.0 * np.arange(side, dtype=np.float64) / max(side - 1, 1) - 1.0)
     return np.clip(ramp[:, None] * ramp[None, :], 1e-3, None).astype(np.float32)
 
@@ -146,6 +150,9 @@ def tile_window(side: int) -> np.ndarray:
 def resize(pixels: np.ndarray, width: int, height: int) -> np.ndarray:
     """A height x width x channels float picture resized with Lanczos, channel by channel in
     32-bit float as the authors' ``_lanczos_resize_chw``, so a 16-bit photo keeps its depth."""
+    import numpy as np
+    from PIL import Image
+
     if pixels.shape[1] == width and pixels.shape[0] == height:
         return pixels.astype(np.float32, copy=False)
     planes = [
@@ -167,6 +174,8 @@ def working_picture(picture: np.ndarray, grid: TileGrid) -> np.ndarray:
 
 def tile_input(work: np.ndarray, tile: tuple[int, int, int, int]) -> np.ndarray:
     """What the model gets for one tile: the tile at 768 x 768 px, 8-bit RGB."""
+    import numpy as np
+
     x0, y0, x1, y1 = tile
     small = resize(work[y0:y1, x0:x1], PROCESSING_RESOLUTION, PROCESSING_RESOLUTION)
     return np.rint(np.clip(small, 0.0, 1.0) * 255.0).astype(np.uint8)
@@ -174,6 +183,8 @@ def tile_input(work: np.ndarray, tile: tuple[int, int, int, int]) -> np.ndarray:
 
 def tile_result(output: np.ndarray, side: int) -> np.ndarray:
     """The model's 768 px result for a tile, back at the tile's size (0..1 float)."""
+    import numpy as np
+
     return resize(output.astype(np.float32) / 255.0, side, side)
 
 
@@ -191,10 +202,18 @@ LUMA = (0.299, 0.587, 0.114)
 
 def gaussian(plane: np.ndarray, sigma: float) -> np.ndarray:
     """A separable Gaussian blur of a height x width float plane (reflected edges, radius 3 sigma)."""
+    import numpy as np
+
     radius = max(1, round(3 * sigma))
     taps = np.exp(-(np.arange(-radius, radius + 1, dtype=np.float32) ** 2) / (2 * sigma**2))
     taps /= taps.sum()
     out = np.asarray(plane, dtype=np.float32)
+    try:
+        import cv2
+
+        return cv2.sepFilter2D(out, cv2.CV_32F, taps, taps, borderType=cv2.BORDER_REFLECT_101)
+    except ImportError:
+        pass
     for axis in (1, 0):
         padded = np.pad(out, [(radius, radius) if a == axis else (0, 0) for a in (0, 1)], "reflect")
         length = out.shape[axis]
@@ -209,6 +228,8 @@ def change_weight(tile_in: np.ndarray, tile_out: np.ndarray) -> np.ndarray:
     """Per pixel of the 768 px tile, 0 where the model changed the picture by less than
     CHANGE_LOW levels and 1 above CHANGE_HIGH: the blurred luma difference, less its median
     (the brightening of the whole tile), taken as a size."""
+    import numpy as np
+
     weights = np.asarray(LUMA, dtype=np.float32)
     difference = (tile_out.astype(np.float32) - tile_in.astype(np.float32)) @ weights
     change = gaussian(difference, BLUR_SIGMA)
@@ -228,6 +249,8 @@ def tile_carry(
     enlarged. "masked" takes R where the model changed little and D where it changed the picture,
     "direct" always D.
     """
+    import numpy as np
+
     side = tile.shape[0]
     direct = tile_result(output, side)
     if mix == "direct":
@@ -251,6 +274,8 @@ def blend(
     With a region (x0, y0, x1, y1 of the working picture) only the tiles that touch it are
     needed, and the region comes back exactly as the whole picture has it there.
     """
+    import numpy as np
+
     x0, y0, x1, y1 = region or (0, 0, grid.width, grid.height)
     channels = next(iter(results.values())).shape[2]
     total = np.zeros((y1 - y0, x1 - x0, channels), np.float32)
@@ -291,6 +316,8 @@ def compose(
     """The photo from every tile's 768 px 8-bit result: each carried back to its tile's size
     (``tile_carry``, from the working picture ``work`` and the 768 px ``inputs``), blended, and
     the picture brought back to the photo's ``width`` x ``height`` (0..1 float)."""
+    import numpy as np
+
     results = {
         index: tile_carry(work[y0:y1, x0:x1], inputs[index], output, mix)
         for index, output in outputs.items()
@@ -446,9 +473,33 @@ def require_runtime() -> Path:
     return runtime
 
 
+# The runtime backends that run the step on a GPU (runtime.json, scripts/build_edit_runtime.py).
+# The Linux CPU and XPU editions bundle a CPU runtime, which every size is too heavy for.
+GPU_RUNTIME_BACKENDS = frozenset({"MPS", "CUDA", "ROCM", "VULKAN"})
+
+
+def has_edit_gpu() -> bool:
+    """Whether this machine has a GPU the editing runtime runs on: Apple silicon's Metal, or a
+    CUDA or ROCm card that is not integrated (the window's ``editGpuDevice`` and
+    ``read_edit_memory`` refuse the rest)."""
+    from localsr.core import hardware
+
+    if hardware.mps_usable():
+        return True
+    import torch
+
+    if not torch.cuda.is_available():
+        return False
+    return any(
+        not getattr(torch.cuda.get_device_properties(index), "is_integrated", False)
+        for index in range(torch.cuda.device_count())
+    )
+
+
 def feature_available() -> bool:
-    """Whether the engine lists the step: its own runtime was built with LocalSR's patch and
-    lists the options, and on a Mac some size has been measured.
+    """Whether the engine lists the step: its own runtime was built with LocalSR's patch for a
+    GPU and lists the options, the machine has a GPU it runs on, and on a Mac some size has been
+    measured.
 
     A runtime without the patch's digest in its runtime.json (the prebuilt Windows archives) is
     not started for the check.
@@ -457,6 +508,8 @@ def feature_available() -> bool:
         return False
     runtime = bundled_runtime()
     if runtime is None or not runtime_patch(runtime):
+        return False
+    if runtime_backend(runtime) not in GPU_RUNTIME_BACKENDS or not has_edit_gpu():
         return False
     try:
         require_runtime()
@@ -476,6 +529,8 @@ def build_tile_command(
     """The sd-cli command for one tile: the bundle's transformer and VAE, the embedding as
     the conditioning, one model step at the authors' timestep on the clean tile, no guidance;
     memory flags as an edit's (build_edit_command)."""
+    from localsr.core.image_edit import vae_tile_overlap
+
     vae_backend = gpu if plan.vae == "gpu" else "cpu"
     side = str(PROCESSING_RESOLUTION)
     return [
@@ -514,6 +569,8 @@ def build_tile_command(
         "--vae-tiling",
         "--vae-tile-size",
         "256",
+        "--vae-tile-overlap",
+        vae_tile_overlap(),
         "--conditioning-cache-size",
         "0",
         "--disable-image-metadata",
@@ -526,6 +583,9 @@ def build_tile_command(
 
 def read_tile(path: Path) -> np.ndarray:
     """The runtime's 768 px result as 8-bit RGB, checked for its size."""
+    import numpy as np
+    from PIL import Image
+
     if not path.is_file():
         raise RuntimeError("The editing runtime returned no picture for a tile.")
     with Image.open(path, formats=("PNG",)) as image:
@@ -556,6 +616,8 @@ class TileRunner:
     log: Callable[[str], None] | None = None
 
     def __call__(self, index: int, tile: np.ndarray) -> np.ndarray:
+        from PIL import Image
+
         from localsr.core.image_edit import run_guarded
 
         if self.cancel.is_set():
@@ -620,8 +682,10 @@ def run_tiles(
     lines when a tile fails. Returns the results by index and the seconds each tile took.
     """
     from localsr.core.edit_memory import read_edit_memory
-    from localsr.core.image_edit import resolve_edit_gpu, verify_bundle
+    from localsr.core.image_edit import edit_device_supports, resolve_edit_gpu, verify_bundle
 
+    if not edit_device_supports(device, {}):
+        raise ValueError("Reflections needs Apple silicon or a CUDA or ROCm graphics card.")
     sample = sampler or read_edit_memory
     model = bundle_entry(model_id)
     try:
@@ -702,6 +766,8 @@ def run_stage(
             x0, y0, x1, y1 = grid.tiles[index]
 
             def pixels() -> np.ndarray:
+                import numpy as np
+
                 return np.clip(tile_carry(work[y0:y1, x0:x1], given[index], output), 0.0, 1.0)
 
             on_region("completed", photo_box(index), pixels, done[0] + 1, total)

@@ -22,7 +22,12 @@ def _device_str(device: Union[torch.device, str]) -> str:
 
 def is_mps_available() -> bool:
     """Check if MPS (Apple Metal) backend is available."""
-    return hasattr(torch.backends, 'mps') and torch.backends.mps.is_available()
+    mps = getattr(torch.backends, 'mps', None)
+    return bool(
+        mps is not None
+        and getattr(mps, 'is_built', lambda: False)()
+        and mps.is_available()
+    )
 
 
 def is_cuda_available() -> bool:
@@ -111,7 +116,11 @@ def get_basic_vram_info(device: Optional[torch.device] = None) -> Dict[str, Any]
                 device = torch.device("cuda:0")
             elif not isinstance(device, torch.device):
                 device = torch.device(device)
-            free_memory, total_memory = torch.cuda.mem_get_info(device)
+            # Modified for LocalSR: integrated ROCm APUs report their BIOS UMA
+            # carve-out in mem_get_info while HIP allocates from shared RAM.
+            from localsr.core.video_memory import cuda_effective_mem_get_info
+
+            free_memory, total_memory = cuda_effective_mem_get_info(device)
         elif is_mps_available():
             # MPS doesn't support per-device queries or mem_get_info
             # Use system memory as proxy
@@ -1056,11 +1065,10 @@ def cleanup_dit(runner: Any, debug: Optional['Debug'] = None, cache_model: bool 
                     debug.log("DiT on MPS - skipping CPU movement before deletion", category="cleanup")
             else:
                 offload_target = getattr(runner, '_dit_offload_device', None)
-                if offload_target is None or offload_target == 'none':
-                    offload_target = torch.device('cpu')
-                reason = "model caching" if cache_model else "releasing GPU memory"
-                manage_model_device(model=runner.dit, target_device=offload_target, model_name="DiT", 
-                                   debug=debug, reason=reason, runner=runner)
+                if offload_target is not None and offload_target != 'none':
+                    reason = "model caching" if cache_model else "releasing GPU memory"
+                    manage_model_device(model=runner.dit, target_device=offload_target, model_name="DiT",
+                                        debug=debug, reason=reason, runner=runner)
         elif param_device.type == 'meta' and debug:
             debug.log("DiT on meta device - keeping structure for cache", category="cleanup")
     except StopIteration:
@@ -1134,11 +1142,10 @@ def cleanup_vae(runner: Any, debug: Optional['Debug'] = None, cache_model: bool 
                     debug.log("VAE on MPS - skipping CPU movement before deletion", category="cleanup")
             else:
                 offload_target = getattr(runner, '_vae_offload_device', None)
-                if offload_target is None or offload_target == 'none':
-                    offload_target = torch.device('cpu')
-                reason = "model caching" if cache_model else "releasing GPU memory"
-                manage_model_device(model=runner.vae, target_device=offload_target, model_name="VAE", 
-                                   debug=debug, reason=reason, runner=runner)
+                if offload_target is not None and offload_target != 'none':
+                    reason = "model caching" if cache_model else "releasing GPU memory"
+                    manage_model_device(model=runner.vae, target_device=offload_target, model_name="VAE",
+                                        debug=debug, reason=reason, runner=runner)
         elif param_device.type == 'meta' and debug:
             debug.log("VAE on meta device - keeping structure for cache", category="cleanup")
     except StopIteration:

@@ -1,0 +1,14 @@
+# Snapdragon NPU on Windows ARM64 through ONNX Runtime's standalone QNN plugin
+# (windows-arm64-qnn only): the ONNX exporter, base ONNX Runtime, and the QNN
+# plugin with its Hexagon HTP runtime libraries. Mutually exclusive with
+# onnxruntime-directml (no win_arm64 wheel; collides on top-level onnxruntime).
+# The CPU index has no stable TorchVision 0.29.2 wheel for Windows ARM64.
+# This native wheel declares an exact dependency on Torch 2.13.0.
+torch==2.13.0
+torchvision==0.28.0+8fb8771
+onnx==1.23.2
+onnxruntime==1.31.1
+onnxruntime-qnn==2.9.0 ; sys_platform == "win32"
+pyinstaller==6.22.3
+setuptools==84.2.1
+wheel==0.48.0

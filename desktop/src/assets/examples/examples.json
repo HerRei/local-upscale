@@ -94,9 +94,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Noise \u00b7 RealPLKSR Denoise",
-      "notes": [
-        "reduced to 2736 \u00d7 1824 px by us"
-      ],
+      "notes": ["reduced to 2736 \u00d7 1824 px by us"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 55.2
     }
@@ -128,9 +126,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Noise \u00b7 NAFNet SIDD Width64",
-      "notes": [
-        "reduced to 2736 \u00d7 1824 px by us"
-      ],
+      "notes": ["reduced to 2736 \u00d7 1824 px by us"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 14.2
     }
@@ -400,10 +396,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 JPEG artifacts \u00b7 FBCNN Color",
-      "notes": [
-        "reduced to 1000 \u00d7 750 px by us",
-        "saved at JPEG quality 20 by us"
-      ],
+      "notes": ["reduced to 1000 \u00d7 750 px by us", "saved at JPEG quality 20 by us"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 32.1
     }
@@ -435,10 +428,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Blur \u00b7 NAFNet GoPro Deblur",
-      "notes": [
-        "reduced to 1300 \u00d7 975 px by us",
-        "the camera shake is in the source photo"
-      ],
+      "notes": ["reduced to 1300 \u00d7 975 px by us", "the camera shake is in the source photo"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 87.4
     }
@@ -572,9 +562,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Noise \u00b7 SCUNet Color",
-      "notes": [
-        "reduced to 2736 \u00d7 1824 px by us"
-      ],
+      "notes": ["reduced to 2736 \u00d7 1824 px by us"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 41.9
     }
@@ -682,9 +670,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Colour \u00b7 DDColor",
-      "notes": [
-        "reduced to 1300 \u00d7 860 px by us"
-      ],
+      "notes": ["reduced to 1300 \u00d7 860 px by us"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 14.3
     }
@@ -722,9 +708,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Remove background \u00b7 BiRefNet",
-      "notes": [
-        "reduced to 1264 \u00d7 833 px by us"
-      ],
+      "notes": ["reduced to 1264 \u00d7 833 px by us"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 25.3
     }
@@ -756,10 +740,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Dust & scratches \u00b7 MI-GAN",
-      "notes": [
-        "reduced to 1147 \u00d7 860 px by us",
-        "marks drawn and painted over by us"
-      ],
+      "notes": ["reduced to 1147 \u00d7 860 px by us", "marks drawn and painted over by us"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 2.2
     }
@@ -797,9 +778,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Low light \u00b7 HVI-CIDNet \u00b7 strength 50 %",
-      "notes": [
-        "reduced to 1224 \u00d7 816 px by us"
-      ],
+      "notes": ["reduced to 1224 \u00d7 816 px by us"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 6.8
     }
@@ -979,6 +958,76 @@
     }
   },
   {
+    "id": "flashvsr_plus_turbo",
+    "kind": "video",
+    "model_id": "flashvsr_plus_turbo",
+    "view": "detail",
+    "before": "video-upscale-x4-before.webp",
+    "after": "flashvsr-plus-turbo-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 264,
+      "y": 345,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a video frame enlarged 4 times by FlashVSR+ Turbo, before and after",
+    "source": {
+      "id": "braga-street-video",
+      "title": "View of Braga Street in Bandung 2, 13 June 2024",
+      "author": "Jeromi Mikhael",
+      "url": "https://commons.wikimedia.org/wiki/File:View_of_Braga_Street_in_Bandung_2,_13_June_2024.webm",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.8.0",
+      "settings": "Video 4\u00d7 \u00b7 FlashVSR+ Turbo",
+      "notes": [
+        "reduced to 480 \u00d7 270 px by us",
+        "frame 260, the middle of the 13 frames run",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 71.6
+    }
+  },
+  {
+    "id": "flashvsr_plus_base",
+    "kind": "video",
+    "model_id": "flashvsr_plus_base",
+    "view": "detail",
+    "before": "video-upscale-x4-before.webp",
+    "after": "flashvsr-plus-base-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 264,
+      "y": 345,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a video frame enlarged 4 times by FlashVSR+ Base, before and after",
+    "source": {
+      "id": "braga-street-video",
+      "title": "View of Braga Street in Bandung 2, 13 June 2024",
+      "author": "Jeromi Mikhael",
+      "url": "https://commons.wikimedia.org/wiki/File:View_of_Braga_Street_in_Bandung_2,_13_June_2024.webm",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.8.0",
+      "settings": "Video 4\u00d7 \u00b7 FlashVSR+ Base",
+      "notes": [
+        "reduced to 480 \u00d7 270 px by us",
+        "frame 260, the middle of the 13 frames run",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 88.9
+    }
+  },
+  {
     "id": "rife_4_26",
     "kind": "interpolate",
     "model_id": "rife_4_26",
@@ -1090,9 +1139,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Edit \u00b7 Qwen Image Edit 2511 \u00b7 Q2_K \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 40 steps \u00b7 seed 42",
-      "notes": [
-        "reduced to 1024 \u00d7 640 px by us"
-      ],
+      "notes": ["reduced to 1024 \u00d7 640 px by us"],
       "prompt_title": "Colour",
       "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
       "base_model_id": "qwen_edit_2511_q2_k",
@@ -1126,9 +1173,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Edit \u00b7 Qwen Image Edit 2511 \u00b7 Q3_K_S \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 40 steps \u00b7 seed 42",
-      "notes": [
-        "reduced to 1024 \u00d7 640 px by us"
-      ],
+      "notes": ["reduced to 1024 \u00d7 640 px by us"],
       "prompt_title": "Colour",
       "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
       "base_model_id": "qwen_edit_2511_q3_k_s",
@@ -1162,9 +1207,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Edit \u00b7 Qwen Image Edit 2511 \u00b7 Q4_K_M \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 40 steps \u00b7 seed 42",
-      "notes": [
-        "reduced to 1024 \u00d7 640 px by us"
-      ],
+      "notes": ["reduced to 1024 \u00d7 640 px by us"],
       "prompt_title": "Colour",
       "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
       "base_model_id": "qwen_edit_2511_q4_k_m",
@@ -1198,9 +1241,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Edit \u00b7 FLUX.2 klein 4B \u00b7 Q4_0 \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 4 steps \u00b7 seed 42",
-      "notes": [
-        "reduced to 1024 \u00d7 640 px by us"
-      ],
+      "notes": ["reduced to 1024 \u00d7 640 px by us"],
       "prompt_title": "Colour",
       "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
       "base_model_id": "flux2_klein_4b_q4_0",
@@ -1234,9 +1275,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Edit \u00b7 FLUX.2 klein 4B \u00b7 Q8_0 \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 4 steps \u00b7 seed 42",
-      "notes": [
-        "reduced to 1024 \u00d7 640 px by us"
-      ],
+      "notes": ["reduced to 1024 \u00d7 640 px by us"],
       "prompt_title": "Colour",
       "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
       "base_model_id": "flux2_klein_4b_q8_0",
@@ -1270,14 +1309,46 @@
     "made": {
       "app": "0.7.0",
       "settings": "Edit \u00b7 Mage-Flow-Edit-Turbo \u00b7 Q6_K \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 4 steps \u00b7 seed 42",
-      "notes": [
-        "reduced to 1024 \u00d7 640 px by us"
-      ],
+      "notes": ["reduced to 1024 \u00d7 640 px by us"],
       "prompt_title": "Colour",
       "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
       "base_model_id": "mage_flow_edit_turbo_q6_k",
       "device": "Intel Core Ultra 7 270K Plus (cpu)",
       "seconds": 87.9
+    }
+  },
+  {
+    "id": "flux3_image_klein_q4_k_m",
+    "kind": "edit",
+    "model_id": "flux3_image_klein_q4_k_m",
+    "view": "whole",
+    "before": "edit-before.webp",
+    "after": "flux3-image-klein-q4-k-m-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 80,
+      "y": 230,
+      "width": 4140,
+      "height": 2588
+    },
+    "alt": "AI-edited example: a black-and-white photo before and after the Colour edit prompt with FLUX.3 Image Klein \u00b7 Q4_K_M",
+    "source": {
+      "id": "michigan-avenue-1940",
+      "title": "Chicago's Michigan Avenue by John Vachon, 1940",
+      "author": "John Vachon (Farm Security Administration)",
+      "url": "https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg",
+      "licence": "Public domain (PD-USGov-FSA)"
+    },
+    "made": {
+      "app": "0.8.0",
+      "settings": "Edit \u00b7 FLUX.3 Image Klein \u00b7 Q4_K_M \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 16 steps \u00b7 seed 42 \u00b7 AI-edited",
+      "notes": ["reduced to 1024 \u00d7 640 px by us"],
+      "prompt_title": "Colour",
+      "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+      "base_model_id": "flux3_image_klein_q4_k_m",
+      "device": "Apple M1 Pro (mps)",
+      "seconds": 130.4
     }
   },
   {
@@ -1306,9 +1377,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Edit \u00b7 Qwen Image Edit 2511 \u00b7 Lightning 4-step with Qwen Image Edit 2511 \u00b7 Q4_K_M \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 4 steps \u00b7 seed 42",
-      "notes": [
-        "reduced to 1024 \u00d7 640 px by us"
-      ],
+      "notes": ["reduced to 1024 \u00d7 640 px by us"],
       "prompt_title": "Colour",
       "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
       "base_model_id": "qwen_edit_2511_q4_k_m",
@@ -1349,9 +1418,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Reflections \u00b7 WindowSeat \u00b7 Q4",
-      "notes": [
-        "reduced to 1224 \u00d7 963 px by us"
-      ],
+      "notes": ["reduced to 1224 \u00d7 963 px by us"],
       "device": "AMD Radeon Graphics (cuda:0)",
       "seconds": 57.5
     }
@@ -1389,9 +1456,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Reflections \u00b7 WindowSeat \u00b7 Q3",
-      "notes": [
-        "reduced to 1224 \u00d7 963 px by us"
-      ],
+      "notes": ["reduced to 1224 \u00d7 963 px by us"],
       "device": "AMD Radeon Graphics (cuda:0)",
       "seconds": 52.2
     }
@@ -1429,9 +1494,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Reflections \u00b7 WindowSeat \u00b7 Q2",
-      "notes": [
-        "reduced to 1224 \u00d7 963 px by us"
-      ],
+      "notes": ["reduced to 1224 \u00d7 963 px by us"],
       "device": "AMD Radeon Graphics (cuda:0)",
       "seconds": 43.0
     }

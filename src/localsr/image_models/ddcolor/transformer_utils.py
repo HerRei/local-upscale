@@ -49,7 +49,12 @@ class SelfAttentionLayer(nn.Module):
     ) -> Tensor:
         q = k = self.with_pos_embed(tgt, query_pos)
         tgt2 = self.self_attn(
-            q, k, value=tgt, attn_mask=tgt_mask, key_padding_mask=tgt_key_padding_mask
+            q,
+            k,
+            value=tgt,
+            attn_mask=tgt_mask,
+            key_padding_mask=tgt_key_padding_mask,
+            need_weights=False,
         )[0]
         tgt = tgt + self.dropout(tgt2)
         return self.norm(tgt)
@@ -64,7 +69,12 @@ class SelfAttentionLayer(nn.Module):
         tgt2 = self.norm(tgt)
         q = k = self.with_pos_embed(tgt2, query_pos)
         tgt2 = self.self_attn(
-            q, k, value=tgt2, attn_mask=tgt_mask, key_padding_mask=tgt_key_padding_mask
+            q,
+            k,
+            value=tgt2,
+            attn_mask=tgt_mask,
+            key_padding_mask=tgt_key_padding_mask,
+            need_weights=False,
         )[0]
         return tgt + self.dropout(tgt2)
 
@@ -120,6 +130,7 @@ class CrossAttentionLayer(nn.Module):
             value=memory,
             attn_mask=memory_mask,
             key_padding_mask=memory_key_padding_mask,
+            need_weights=False,
         )[0]
         tgt = tgt + self.dropout(tgt2)
         return self.norm(tgt)
@@ -140,6 +151,7 @@ class CrossAttentionLayer(nn.Module):
             value=memory,
             attn_mask=memory_mask,
             key_padding_mask=memory_key_padding_mask,
+            need_weights=False,
         )[0]
         return tgt + self.dropout(tgt2)
 

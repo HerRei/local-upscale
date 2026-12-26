@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "ui": {
+    "task": "upscale",
+    "quality": "best",
+    "content": "photo",
+    "selected_model_id": "localsr_quick_x4_v1",
+    "preprocess_model_id": "denoise_realplksr_1x",
+    "fixes": [
+      "noise",
+      "faces"
+    ],
+    "enable_face_model": true,
+    "face_fidelity": 0.65,
+    "output_scale": 4,
+    "output_format": "png",
+    "jpeg_quality": 92,
+    "tile_size": 256,
+    "halo": 16,
+    "precision": "fp32",
+    "safe_memory": true,
+    "video_codec": "av1",
+    "video_container": "mp4",
+    "output_directory": "/synthetic/v064/exports",
+    "privacy_choice_made": true
+  },
+  "recipes": [
+    {
+      "id": "r064-portrait",
+      "name": "Portrait Cleanup",
+      "task": "upscale",
+      "model_id": "localsr_quick_x4_v1",
+      "output_scale": 4,
+      "tile_size": 256,
+      "halo": 16,
+      "precision": "fp32",
+      "safe_memory": true,
+      "output_format": "png",
+      "jpeg_quality": 92,
+      "quality": "best",
+      "content": "photo",
+      "fixes": [
+        "noise",
+        "faces"
+      ],
+      "stages": [
+        {
+          "kind": "fix",
+          "fix": "noise",
+          "model_id": "denoise_realplksr_1x"
+        },
+        {
+          "kind": "face_restore",
+          "model_id": "legacy_codeformer",
+          "fidelity": 0.7
+        }
+      ]
+    },
+    {
+      "id": "r064-clip",
+      "name": "Quick Clip 2x",
+      "task": "video",
+      "model_id": "localsr_quick_x4_v1",
+      "output_scale": 2,
+      "tile_size": 256,
+      "halo": 16,
+      "precision": "fp32",
+      "safe_memory": true,
+      "video_container": "mp4",
+      "video_codec": "hevc",
+      "video_crf": 19,
+      "quality": "quick",
+      "content": "photo"
+    }
+  ]
+}

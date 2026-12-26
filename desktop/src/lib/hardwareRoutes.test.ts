@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { translate } from './i18n';
 import {
   cleanDeviceName,
   cpuHint,
   deviceLabel,
+  gpuFallbackNote,
   groupedHardware,
+  hardwareHelpText,
   optionLabel,
   routeOf,
 } from './hardwareRoutes';
@@ -126,10 +129,33 @@ describe('hardware routes', () => {
       'This computer has Intel UHD Graphics 620, which the DirectML download',
     );
 
+    // R1-01: the download already running is never offered; the hint names what is missing.
+    capabilities.gpu_suggestion = { name: 'an AMD GPU', download: 'ROCm', unusable: 'kfd' };
+    expect(cpuHint(capabilities, 'linux')).toEqual({
+      text: 'Runs on the CPU. LocalSR cannot reach an AMD GPU: it needs access to /dev/kfd. Add your user to the render and video groups, then log in again.',
+      downloads: false,
+    });
+    capabilities.gpu_suggestion = { name: 'an NVIDIA GPU', download: 'CUDA', unusable: 'driver' };
+    expect(cpuHint(capabilities, 'linux')).toEqual({
+      text: 'Runs on the CPU. This computer has an NVIDIA GPU, but LocalSR could not start it: its driver may be too old, or CUDA may not support this card.',
+      downloads: false,
+    });
+    // PA-02: ROCm has no code for the card (an RX 5700 XT), so no download is offered.
+    capabilities.gpu_suggestion = {
+      name: 'an AMD GPU',
+      download: 'ROCm',
+      unusable: 'arch',
+      arch: 'gfx1010',
+    };
+    expect(cpuHint(capabilities, 'linux')).toEqual({
+      text: "Runs on the CPU. LocalSR's ROCm engine has no code for an AMD GPU (gfx1010), so it cannot use this card.",
+      downloads: false,
+    });
+
     // Intel's compute driver is a system package: named, not linked.
     capabilities.gpu_suggestion = { name: 'Intel graphics', download: 'intel-driver' };
     expect(cpuHint(capabilities, 'linux')).toEqual({
-      text: "Runs on the CPU. Intel graphics can run models once Intel's compute driver, the intel-opencl-icd package, is installed.",
+      text: "Runs on the CPU. Intel graphics can run models once Intel's compute runtime is installed (intel-opencl-icd on Debian and Ubuntu, intel-compute-runtime on Fedora).",
       downloads: false,
     });
 
@@ -140,8 +166,158 @@ describe('hardware routes', () => {
       text: "Runs on the CPU. The NPU (Intel AI Boost) can run models once the intel-driver-compiler-npu package from Intel's NPU driver is installed.",
       downloads: false,
     });
+    capabilities.npu_hint = { name: 'Intel(R) AI Boost', missing: 'compiler', distro: 'fedora' };
+    expect(cpuHint(capabilities, 'linux')).toEqual({
+      text: "Runs on the CPU. The NPU (Intel AI Boost) needs Intel's NPU compiler (libnpu_driver_compiler.so from Intel's linux-npu-driver release); Fedora's intel-npu-driver package does not include it.",
+      downloads: false,
+    });
+    capabilities.npu_hint = { name: 'Intel(R) AI Boost', missing: 'compiler', distro: 'ubuntu' };
+    expect(cpuHint(capabilities, 'linux')).toEqual({
+      text: "Runs on the CPU. The NPU (Intel AI Boost) can run models once the intel-driver-compiler-npu package from Intel's NPU driver is installed.",
+      downloads: false,
+    });
     expect(cpuHint(capabilities, 'windows')?.text).toBe(
       'Runs on the CPU. The NPU (Intel AI Boost) can run models once the current Intel NPU driver is installed.',
     );
+  });
+
+  it('names no Neural Engine in the Intel Mac edition, and the Snapdragon NPU on Windows on ARM', () => {
+    const cpuOnly = { devices: [cpu] };
+    const intel = {
+      arch: 'x64' as const,
+      labs: true,
+      emulated: false,
+      edition: 'macos-intel' as const,
+    };
+    const appleSilicon = { arch: 'arm64' as const, labs: false, emulated: false };
+    const arm = {
+      arch: 'arm64' as const,
+      labs: true,
+      emulated: false,
+      edition: 'windows-arm' as const,
+    };
+    expect(hardwareHelpText(cpuOnly, 'macos', intel)).toBe(
+      'The processor that runs the model. The Intel Mac edition runs every model on the CPU.',
+    );
+    expect(hardwareHelpText(cpuOnly, 'macos', intel)).not.toContain('Neural Engine');
+    expect(hardwareHelpText(cpuOnly, 'macos', appleSilicon)).toContain('Neural Engine');
+    expect(hardwareHelpText(cpuOnly, 'windows', arm)).toContain('Snapdragon');
+
+    // Dedicated GPUs and Apple silicon are usually faster, while older integrated graphics can be slower.
+    for (const tip of [
+      hardwareHelpText(cpuOnly, 'macos', appleSilicon),
+      hardwareHelpText(cpuOnly, 'windows', arm),
+    ]) {
+      expect(tip).not.toContain('GPUs are much faster than the CPU');
+      expect(tip).toMatch(/older integrated graphics can be slower/i);
+    }
+    const deTip = hardwareHelpText(cpuOnly, 'macos', appleSilicon, (k, p) => translate(k, p, 'de'));
+    expect(deTip).not.toContain('GPUs sind deutlich schneller als die CPU');
+    expect(deTip).toMatch(/ältere integrierte Grafik/i);
+    const zhTip = hardwareHelpText(cpuOnly, 'macos', appleSilicon, (k, p) =>
+      translate(k, p, 'zh-CN'),
+    );
+    expect(zhTip).not.toContain('GPU 通常比 CPU 快得多');
+    expect(zhTip).toContain('较旧的集成显卡');
+  });
+
+  it('a QNN device is labelled without its route', () => {
+    const qnn = device('qnn:0', 'Snapdragon X Elite NPU (QNN)', 'npu');
+    const adreno = device('directml:0', 'Qualcomm Adreno X1-85 GPU (DirectML)', 'directml');
+    expect(routeOf(qnn)).toBe('QNN');
+    expect(cleanDeviceName(qnn.name)).toBe('Snapdragon X Elite NPU');
+    const groups = groupedHardware([qnn, adreno, cpu]);
+    expect(groups.map((group) => group.options)).toEqual([
+      [{ id: 'qnn:0', label: 'Snapdragon X Elite NPU' }],
+      [{ id: 'directml:0', label: 'Qualcomm Adreno X1-85 GPU' }],
+      [{ id: 'cpu', label: 'CPU' }],
+    ]);
+    // A GPU reachable through two routes still pairs beside a QNN NPU.
+    const mixed = groupedHardware([qnn, dml, ov, cpu]);
+    expect(mixed[1].name).toBe('Intel UHD Graphics 620');
+    expect(mixed[1].options).toEqual([
+      { id: 'directml:0', label: 'Intel UHD Graphics 620 · DirectML' },
+      { id: 'openvino:8680', label: 'Intel UHD Graphics 620 · OpenVINO' },
+    ]);
+    // Windows on ARM has no other download to point to: cpuHint returns null.
+    const armCaps = demoSnapshot({ armQnn: true }).capabilities;
+    armCaps.gpu_suggestion = { name: 'Qualcomm Adreno X1-85 GPU', download: 'DirectML' };
+    expect(cpuHint(armCaps, 'windows')).toBeNull();
+    const armNoQnn = demoSnapshot().capabilities;
+    armNoQnn.gpu_suggestion = { name: 'Qualcomm Adreno X1-85 GPU', download: 'DirectML' };
+    expect(cpuHint(armNoQnn, 'windows', { arch: 'arm64', labs: true, emulated: false })).toBeNull();
+  });
+
+  it('explains the missing libnpu_driver_compiler.so on Fedora regardless of distro casing', () => {
+    const capabilities = demoSnapshot().capabilities;
+    capabilities.gpu_suggestion = null;
+    capabilities.npu_hint = { name: 'Intel(R) AI Boost', missing: 'compiler', distro: 'Fedora' };
+    expect(cpuHint(capabilities, 'linux')).toEqual({
+      text: "Runs on the CPU. The NPU (Intel AI Boost) needs Intel's NPU compiler (libnpu_driver_compiler.so from Intel's linux-npu-driver release); Fedora's intel-npu-driver package does not include it.",
+      downloads: false,
+    });
+  });
+
+  it('says where a lost Intel XPU route sends the work on Windows', () => {
+    const fallback = {
+      route: 'xpu',
+      route_name: 'Intel XPU',
+      device_name: 'Intel(R) UHD Graphics 620',
+      fallback_device_id: 'directml:0',
+      fallback_name: 'Intel UHD Graphics 620 (DirectML)',
+    };
+    expect(gpuFallbackNote({ gpu_fallback: { ...fallback, reason: 'unsupported' } })).toBe(
+      'Intel XPU does not support this GPU (Intel UHD Graphics 620). Available alternative: Intel UHD Graphics 620 (DirectML).',
+    );
+    expect(gpuFallbackNote({ gpu_fallback: { ...fallback, reason: 'init_failed' } })).toBe(
+      'Intel XPU could not start on Intel UHD Graphics 620. Available alternative: Intel UHD Graphics 620 (DirectML).',
+    );
+    expect(
+      gpuFallbackNote({
+        gpu_fallback: {
+          ...fallback,
+          reason: 'unsupported',
+          fallback_device_id: 'cpu',
+          fallback_name: 'CPU',
+        },
+      }),
+    ).toBe(
+      'Intel XPU does not support this GPU (Intel UHD Graphics 620). Available alternative: CPU.',
+    );
+    expect(gpuFallbackNote({ gpu_fallback: null })).toBe('');
+    expect(gpuFallbackNote({})).toBe('');
+  });
+});
+
+describe('gpuFallbackNote in the Windows ROCm edition', () => {
+  it('says why an AMD GPU runs through DirectML or the CPU', () => {
+    expect(
+      gpuFallbackNote({
+        gpu_fallback: {
+          route: 'rocm',
+          route_name: 'AMD ROCm',
+          reason: 'unsupported',
+          device_name: 'AMD Radeon RX 5700 XT',
+          fallback_device_id: 'directml:0',
+          fallback_name: 'AMD Radeon RX 5700 XT (DirectML)',
+          detail: 'no ROCm kernels for gfx1010',
+        },
+      }),
+    ).toBe(
+      'AMD ROCm does not support this GPU (AMD Radeon RX 5700 XT). Available alternative: AMD Radeon RX 5700 XT (DirectML).',
+    );
+    expect(
+      gpuFallbackNote({
+        gpu_fallback: {
+          route: 'rocm',
+          route_name: 'AMD ROCm',
+          reason: 'init_failed',
+          device_name: 'AMD Radeon RX 9070 XT',
+          fallback_device_id: 'cpu',
+          fallback_name: 'CPU',
+          detail: 'HIP did not start',
+        },
+      }),
+    ).toBe('AMD ROCm could not start on AMD Radeon RX 9070 XT. Available alternative: CPU.');
   });
 });

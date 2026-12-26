@@ -25,10 +25,17 @@ class PositionEmbeddingSine(nn.Module):
         if scale is not None and not normalize:
             raise ValueError("normalize should be True if scale is passed")
         self.scale = 2 * math.pi if scale is None else scale
+        self._cache: dict[tuple, torch.Tensor] = {}
 
     def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -> torch.Tensor:
         if mask is None:
+            key = (x.size(0), x.size(2), x.size(3), x.device, x.dtype)
+            cached = self._cache.get(key)
+            if cached is not None:
+                return cached
             mask = torch.zeros((x.size(0), x.size(2), x.size(3)), device=x.device, dtype=torch.bool)
+        else:
+            key = None
         not_mask = ~mask
         y_embed = not_mask.cumsum(1, dtype=torch.float32)
         x_embed = not_mask.cumsum(2, dtype=torch.float32)
@@ -48,4 +55,9 @@ class PositionEmbeddingSine(nn.Module):
         pos_y = torch.stack(
             (pos_y[:, :, :, 0::2].sin(), pos_y[:, :, :, 1::2].cos()), dim=4
         ).flatten(3)
-        return torch.cat((pos_y, pos_x), dim=3).permute(0, 3, 1, 2)
+        pos = torch.cat((pos_y, pos_x), dim=3).permute(0, 3, 1, 2).to(x.dtype).contiguous()
+        if key is not None:
+            if len(self._cache) > 16:
+                self._cache.clear()
+            self._cache[key] = pos
+        return pos

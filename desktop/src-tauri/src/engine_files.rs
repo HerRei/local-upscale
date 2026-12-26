@@ -183,6 +183,10 @@ impl EngineFileList {
                 .engine_id
                 .as_deref()
                 .is_none_or(|id| id == self.engine_id)
+            && manifest
+                .version
+                .as_deref()
+                .is_none_or(|version| version == self.version)
     }
 
     /// SHA-256 hex digest of the exact signed list document bytes.

@@ -1206,3 +1206,76 @@ def test_dng_output_writes_requested_ppi(raw_photo, developed, tmp_path, preserv
         assert sub.tags[296].value == 2
     with rawpy.imread(str(out)) as reread:
         assert (reread.sizes.width, reread.sizes.height) == (512, 384)
+
+
+def test_read_raw_metadata_tolerates_rawpy_without_other_or_lens(raw_photo, monkeypatch):
+    from contextlib import nullcontext
+
+    from localsr.core.raw_metadata import read_raw_metadata
+
+    class LegacyRawPy:
+        def extract_thumb(self):
+            raise rawpy.LibRawNoThumbnailError()
+
+    monkeypatch.setattr(rawpy, "imread", lambda _path: nullcontext(LegacyRawPy()))
+    metadata = read_raw_metadata(raw_photo)
+    assert metadata.make == "Testcam"
+    assert metadata.model == "Testcam One"
+    assert metadata.date_time == "2024:05:06 07:08:09"
+    assert metadata.artist == "A. Photographer"
+    assert metadata.copyright == "(c) A. Photographer"
+    assert metadata.iso is None
+    assert metadata.lens_model == ""
+
+
+def test_measure_raw_colour_rejects_non_three_colour_raw_cleanly(tmp_path):
+    import struct
+
+    mono = tmp_path / "mono.dng"
+    tifffile.imwrite(
+        mono,
+        np.linspace(100, 3000, 64 * 64, dtype=np.uint16).reshape(64, 64),
+        photometric="minisblack",
+        extratags=[
+            (271, "s", 0, "Leica", True),
+            (272, "s", 0, "M11 Monochrom", True),
+            (50706, "B", 4, (1, 4, 0, 0), True),
+            (50717, "H", 1, 4095, True),
+        ],
+        compression=None,
+        metadata=None,
+    )
+    raw_bytes = bytearray(mono.read_bytes())
+    tag = struct.pack("<HHII", 262, 3, 1, 1)
+    idx = raw_bytes.find(tag)
+    assert idx != -1
+    raw_bytes[idx : idx + 12] = struct.pack("<HHII", 262, 3, 1, 34892)
+    mono.write_bytes(raw_bytes)
+
+    with pytest.raises(RawColourError, match="three-colour RGB"):
+        measure_raw_colour(mono)
+
+    rgbe = tmp_path / "rgbe.dng"
+    cm4 = [0.8, -0.2, -0.05, -0.3, 1.1, 0.15, -0.05, 0.1, 0.65, -0.1, 0.8, 0.2]
+    rats = tuple(v for x in cm4 for v in (int(round(x * 10000)), 10000))
+    tifffile.imwrite(
+        rgbe,
+        np.linspace(200, 3200, 64 * 64, dtype=np.uint16).reshape(64, 64),
+        photometric=32803,
+        extratags=[
+            (271, "s", 0, "Sony", True),
+            (272, "s", 0, "DSC-F828", True),
+            (50706, "B", 4, (1, 4, 0, 0), True),
+            (33421, "H", 2, (2, 2), True),
+            (33422, "B", 4, (0, 1, 3, 2), True),
+            (50710, "B", 4, (0, 1, 2, 6), True),
+            (50711, "H", 1, 1, True),
+            (50714, "H", 1, 64, True),
+            (50717, "H", 1, 4095, True),
+            (50721, 10, 12, rats, True),
+        ],
+        compression=None,
+        metadata=None,
+    )
+    with pytest.raises(RawColourError, match="three-colour RGB"):
+        measure_raw_colour(rgbe)

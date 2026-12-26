@@ -1,17 +1,47 @@
 <script lang="ts">
+  import OpenerFeedback from './OpenerFeedback.svelte';
+  import Progress from './Progress.svelte';
+  import * as api from './lib/api';
   import { SingleDownloadLine } from './lib/downloadProgress';
-  import type { EngineOffer } from './lib/engines';
+  import { engineErrorActions, plainEngineError, type EngineOffer } from './lib/engines';
+  import { formatNumber, t } from './lib/i18n';
   import type { EngineDownloadStatus } from './lib/types';
 
   export let offer: EngineOffer;
   export let download: EngineDownloadStatus;
   export let processing = false;
-  export let error = '';
+  export let error: unknown = '';
   export let onDownload: () => void;
   export let onCancel: () => void;
   export let onDismiss: () => void;
+  export let onOpenPortableDownload: (url: string) => Promise<void> | void = (url) =>
+    api.openDownloadPage(url);
 
   const downloadLine = new SingleDownloadLine();
+  let hadPartialDownload = false;
+  let wasDownloading = false;
+  let lastBackend = '';
+  let linkError: unknown = null;
+  let lastRawError: unknown = null;
+
+  $: {
+    if (offer.backend !== lastBackend) {
+      lastBackend = offer.backend;
+      hadPartialDownload = false;
+      wasDownloading = false;
+    }
+    const isDownloading = download.backend === offer.backend && download.stage === 'downloading';
+    if (isDownloading && download.downloaded > 0) hadPartialDownload = true;
+    if (
+      !isDownloading &&
+      wasDownloading &&
+      download.stage === 'idle' &&
+      download.downloaded === 0
+    ) {
+      // Keep partial flag across cancel/error so the next attempt reads Resuming… until bytes arrive.
+    }
+    wasDownloading = isDownloading;
+  }
 
   $: activeDownload =
     download.backend === offer.backend &&
@@ -27,10 +57,32 @@
     download.downloaded,
     download.total,
     performance.now() / 1000,
+    hadPartialDownload ? { resumed: true, received: download.downloaded, tr: $t } : { tr: $t },
   );
-  $: displayError =
+  $: downloadResuming = downloadLine.resuming;
+  $: rawError =
     error ||
     (download.stage === 'error' && download.backend === offer.backend ? download.error || '' : '');
+  $: unreachable = engineErrorActions(rawError, $t);
+  $: displayError = unreachable ? '' : rawError ? plainEngineError(rawError, $t) : '';
+  $: if (rawError !== lastRawError) {
+    lastRawError = rawError;
+    linkError = null;
+  }
+
+  function handleTryAgain(): void {
+    linkError = null;
+    onDownload();
+  }
+
+  async function openPortable(url: string): Promise<void> {
+    linkError = null;
+    try {
+      await onOpenPortableDownload(url);
+    } catch (caught) {
+      linkError = caught;
+    }
+  }
 </script>
 
 <div
@@ -48,16 +100,35 @@
   <div class="text">
     {#if activeDownload}
       {#if download.stage === 'downloading'}
-        <span>Downloading {offer.shortName} engine · {percent}%</span>
+        <span>
+          {$t('engine.card.downloading', {
+            name: offer.shortName,
+            status: downloadResuming
+              ? $t('common.resumingEllipsis')
+              : `${formatNumber(percent, { useGrouping: false })}%`,
+          })}
+        </span>
         {#if downloadDetailText}
           <span class="engine-progress-detail">{downloadDetailText}</span>
         {/if}
-        <progress class="download-progress" max={download.total || 1} value={download.downloaded}
-        ></progress>
+        <Progress
+          class="download-progress"
+          gap="var(--space-3)"
+          value={download.downloaded / (download.total || 1)}
+          label={$t('engine.card.downloadingAria', { name: offer.shortName })}
+        />
       {:else if download.stage === 'installing'}
-        <span>Unpacking and verifying {offer.shortName} engine…</span>
+        <span>{$t('engine.card.unpacking', { name: offer.shortName })}</span>
       {:else}
-        <span>Checking {offer.shortName} engine…</span>
+        <span>{$t('engine.card.checking', { name: offer.shortName })}</span>
+      {/if}
+    {:else if unreachable}
+      <div class="engine-unreachable-copy" role="alert">
+        <span class="engine-card-error">{unreachable.headline}</span>
+        <span class="engine-unreachable-detail">{unreachable.detail}</span>
+      </div>
+      {#if linkError}
+        <OpenerFeedback error={linkError} kind="link" />
       {/if}
     {:else}
       <span>{offer.message}</span>
@@ -69,34 +140,62 @@
   <div class="buttons">
     {#if activeDownload}
       {#if download.stage === 'downloading'}
-        <button class="notice-button" type="button" on:click={onCancel}>Cancel</button>
+        <button class="button compact" type="button" on:click={onCancel}>
+          {$t('statusBar.action.cancel')}
+        </button>
       {/if}
-    {:else}
+    {:else if unreachable}
       <button
-        class="notice-button primary"
+        class="button primary compact"
         type="button"
         disabled={processing}
-        on:click={onDownload}>Download</button
+        title={processing ? $t('engine.card.busyTitle') : undefined}
+        on:click={handleTryAgain}
       >
-      <button class="notice-button" type="button" on:click={onDismiss}>Not now</button>
+        {$t('common.tryAgain')}
+      </button>
+      <button
+        class="button compact"
+        type="button"
+        title={unreachable.portableTitle}
+        on:click={() => void openPortable(unreachable.portableUrl)}
+      >
+        {$t('common.portableDownload')}
+      </button>
+      <button class="button compact" type="button" on:click={onDismiss}>
+        {$t('common.notNow')}
+      </button>
+    {:else}
+      <button
+        class="button primary compact"
+        type="button"
+        disabled={processing}
+        title={processing ? $t('engine.card.busyTitle') : undefined}
+        on:click={onDownload}
+      >
+        {$t('common.download')}
+      </button>
+      <button class="button compact" type="button" on:click={onDismiss}>
+        {$t('common.notNow')}
+      </button>
     {/if}
   </div>
 </div>
 
 <style>
+  /* Flex, not a fixed breakpoint: the buttons move under the text only when both cannot share a
+     line, so an 880 px window keeps the one-row banner it has room for (GUI campaign E1). */
   .gpu-download-notice {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
+    gap: var(--space-5);
     padding: 10px 14px;
     border-bottom: 1px solid var(--border);
     background: var(--panel);
   }
-  @media (min-width: 1280px) {
-    :global(.app-shell.mac) .gpu-download-notice {
-      padding-left: 84px;
-    }
+  :global([data-layout='wide'] .app-shell.mac) .gpu-download-notice {
+    padding-left: 84px;
   }
   .glyph {
     display: grid;
@@ -115,14 +214,18 @@
     stroke-linecap: round;
     stroke-linejoin: round;
   }
+  .glyph {
+    flex: none;
+  }
   .text {
+    flex: 1 1 280px;
     display: grid;
-    gap: 4px;
+    gap: var(--space-2);
     min-width: 0;
   }
   .text span {
     color: var(--text);
-    font-size: calc(12px * var(--ui-scale));
+    font-size: var(--text-md);
   }
   .text .engine-progress-detail {
     color: var(--secondary);
@@ -131,36 +234,33 @@
   .text .engine-card-error {
     color: var(--danger-text);
   }
+  .engine-unreachable-copy {
+    display: grid;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+  .text .engine-unreachable-detail {
+    color: var(--secondary);
+  }
   .buttons {
     display: flex;
-    gap: 6px;
+    gap: var(--space-3);
     flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-left: auto;
   }
-  .notice-button {
-    padding: 6px 11px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--raised);
-    color: var(--text);
-    font-size: calc(12px * var(--ui-scale));
+  .buttons :global(.button) {
+    min-height: 0;
+    padding: var(--space-3) 11px;
+    font-weight: 400;
   }
-  .notice-button.primary {
+  .buttons :global(.button.primary) {
     border-color: var(--accent);
-    background: var(--accent);
-    color: var(--on-accent);
+    box-shadow: none;
     font-weight: 600;
   }
-  .notice-button:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-  @media (max-width: 899px) {
-    .gpu-download-notice {
-      grid-template-columns: auto minmax(0, 1fr);
-    }
-    .buttons {
-      grid-column: 1 / -1;
-      justify-content: flex-end;
-    }
+  .buttons :global(.button.primary:disabled) {
+    background: var(--accent);
+    color: var(--on-accent);
   }
 </style>

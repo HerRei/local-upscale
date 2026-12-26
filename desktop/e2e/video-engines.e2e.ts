@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp, openUpscalerLibrary as openFromRow, showPane } from './app';
+import { contentButton, openApp, openUpscalerLibrary as openFromRow, showPane } from './app';
 import { hostCalls, type Scenario } from './fake-host';
 import { video as videoScenario } from './fixtures';
 
@@ -69,16 +69,16 @@ test('FlashVSR is chosen from the library on a Mac that can run it, with its own
   await expect(multiFrameHead).toBeVisible();
   await expect(multiFrameHead).toContainText('use neighbouring frames · much slower');
 
-  const flashRow = library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+  const flashRow = library.getByRole('button', { name: /^FlashVSR v1\.1\b/ });
   await flashRow.click();
   await expect(flashRow).toHaveAttribute('aria-pressed', 'true');
   await expect(flashRow).toBeInViewport();
   await expect(flashRow.locator('.time b')).toHaveText('≈ 1.4 s');
-  await expect(flashRow.locator('.time span').first()).toHaveText('per frame');
+  await expect(flashRow.locator('.time span').first()).toHaveText('per frame · measured');
   await expect(flashRow).not.toContainText(/Quality|Speed/);
 
   const seedRow = library.getByRole('button', { name: /^SeedVR2-3B/ });
-  await expect(seedRow.locator('.time span').first()).toHaveText('estimate per frame');
+  await expect(seedRow.locator('.time span').first()).toHaveText('per frame · estimate');
   await expect(seedRow).not.toContainText(/Quality|Speed/);
 
   await library.getByRole('button', { name: 'About Frame by frame' }).click();
@@ -96,13 +96,13 @@ test('FlashVSR is chosen from the library on a Mac that can run it, with its own
 
   const memory = page.getByLabel('FlashVSR memory');
   await expect(memory).toContainText('Apple GPU · automatic memory management');
-  await expect(memory).toContainText('windows of 37 frames');
+  await expect(memory).toContainText('windows of up to 37 frames');
   await expect(memory).not.toContainText(/SeedVR2|VAE|per clip|offload/);
   await expect(page.getByLabel('Reduce GPU memory')).toHaveCount(0);
   const sizeGroup = page.getByRole('radiogroup', { name: 'Size' });
   await expect(sizeGroup).toBeVisible();
-  await expect(sizeGroup.getByRole('radio')).toHaveText(['2×', '3×', '4×', 'Target ▾']);
-  await sizeGroup.getByRole('radio', { name: 'Target ▾' }).click();
+  await expect(sizeGroup.getByRole('radio')).toHaveText(['2×', '3×', '4×', 'Target']);
+  await sizeGroup.getByRole('radio', { name: 'Target', exact: true }).click();
   const targetPop = page.getByRole('group', { name: 'Target resolution' });
   await expect(targetPop.getByRole('button')).toHaveText([
     '256p',
@@ -124,7 +124,7 @@ test('FlashVSR is chosen from the library on a Mac that can run it, with its own
     'Above 4×, FlashVSR runs at 4× and resizes the rest.',
   );
 
-  await page.getByRole('button', { name: 'Start selected video' }).click();
+  await page.getByRole('button', { name: 'Upscale', exact: true }).click();
   await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
   const { input } = (await hostCalls(page, 'start_jobs'))[0].args as {
     input: { video_model_id: string; output_scale: number; video_target_resolution: number };
@@ -134,7 +134,7 @@ test('FlashVSR is chosen from the library on a Mac that can run it, with its own
   expect(input.video_target_resolution).toBe(0);
 });
 
-test('on the CPU of the same Mac the library says what FlashVSR needs, and SeedVR2 still runs', async ({
+test('on the CPU of the same Mac the library marks both FlashVSR and SeedVR2 unavailable', async ({
   page,
 }) => {
   await openApp(page, { ...mac, settings: { ...mac.settings, device_id: 'cpu' } });
@@ -142,13 +142,15 @@ test('on the CPU of the same Mac the library says what FlashVSR needs, and SeedV
   await openPlanSheet(page);
   await expect(page.locator('.video-models-link')).toHaveCount(0);
   const library = await openUpscalerLibrary(page);
-  const flashRow = library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+  const flashRow = library.getByRole('button', { name: /^FlashVSR v1\.1\b/ });
   await expect(flashRow.locator('.pill.bad')).toHaveText('Unavailable');
   await flashRow.click();
   await expect(library.getByRole('button', { name: 'Use for this job' })).toBeDisabled();
 
-  await library.getByRole('button', { name: /^SeedVR2-3B/ }).click();
-  await expect(library.getByRole('button', { name: 'Use for this job' })).toBeEnabled();
+  const seedRow = library.getByRole('button', { name: /^SeedVR2-3B/ });
+  await expect(seedRow.locator('.pill.bad')).toHaveText('Unavailable');
+  await seedRow.click();
+  await expect(library.getByRole('button', { name: 'Use for this job' })).toBeDisabled();
 
   await library.getByRole('button', { name: 'Close model library' }).click();
   await expect(page.locator('.inline-warning')).toHaveCount(0);
@@ -174,7 +176,7 @@ test('a saved FlashVSR choice that cannot run here says why and cannot start', a
     'FlashVSR cannot run on this device. Choose a frame-by-frame model or a compatible CUDA, ROCm or Metal device.',
   );
   await expect(page.getByLabel('FlashVSR memory')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Start selected video' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Upscale', exact: true })).toBeDisabled();
 });
 
 test('on a Windows PC each video model is judged by its own rule in the library', async ({
@@ -193,7 +195,7 @@ test('on a Windows PC each video model is judged by its own rule in the library'
   await expect(page.locator('.model-output-note')).toHaveCount(0);
 
   const library = await openUpscalerLibrary(page);
-  const flashRow = library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
+  const flashRow = library.getByRole('button', { name: /^FlashVSR v1\.1\b/ });
   await expect(flashRow.locator('.pill.bad')).toHaveText('Unavailable');
   await flashRow.click();
   await expect(library.locator('.detail .fit')).toHaveText(
@@ -205,7 +207,7 @@ test('on a Windows PC each video model is judged by its own rule in the library'
   await seedFamily.click();
   for (const quant of [/FP8/, /^Full detail/]) {
     await library
-      .getByRole('list', { name: 'Quantisations' })
+      .getByRole('list', { name: 'Sizes of this model' })
       .getByRole('button', { name: quant })
       .click();
     await expect(library.locator('.detail .fit')).toHaveText(
@@ -231,7 +233,7 @@ test('in Photo upscale the library shows no video rows in For this job', async (
   await expect(page.locator('.video-models-link')).toHaveCount(0);
   const library = await openUpscalerLibrary(page);
   await expect(library.getByText('Several frames at once · Labs')).toHaveCount(0);
-  await expect(library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ })).toHaveCount(0);
+  await expect(library.getByRole('button', { name: /^FlashVSR v1\.1\b/ })).toHaveCount(0);
 });
 
 test.describe('Bit depth', () => {
@@ -390,4 +392,170 @@ test.describe('SDR to HDR', () => {
     await page.keyboard.press('Escape');
     await expect(page.locator('.foot-plan')).toHaveAttribute('title', /SDR to HDR/);
   });
+});
+
+test('the view switch enables with the first result', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp(page, { ...videoScenario, worker: 'ready', videoSource: true });
+  await showPane(page, 'preview');
+  // Before the video has any output or finished section preview, the floating pill stays visible but disabled.
+  const beforeViews = page.getByRole('radiogroup', { name: 'Comparison view' });
+  await expect(beforeViews).toBeVisible();
+  for (const label of ['Original', 'Split', 'Result']) {
+    await expect(beforeViews.getByRole('radio', { name: label })).toBeDisabled();
+  }
+
+  // With a completed video result, Original | Split | Result enables on the floating pill.
+  await openApp(page, {
+    photos: 0,
+    video: true,
+    videoCompare: true,
+    videoResultSeconds: 4,
+    task: 'video',
+  });
+  await showPane(page, 'preview');
+  const views = page.getByRole('radiogroup', { name: 'Comparison view' });
+  await expect(views).toBeVisible();
+  await expect(views.getByRole('radio')).toHaveText(['Original', 'Split', 'Result']);
+  await expect(views.getByRole('radio', { name: 'Split' })).toBeEnabled();
+});
+
+test('a multi-frame upscaler with tuning keeps Scan and Frames', async ({ page }) => {
+  await openApp(page, {
+    photos: 0,
+    video: true,
+    videoFieldOrder: 'tff',
+    worker: 'ready',
+    features: [
+      'image_multi_fix',
+      'video_deinterlace',
+      'video_interpolation',
+      'video_temporal_denoise',
+      'fix_strength',
+    ],
+    videoEngines: ['spandrel_image', 'localsr_vsr', 'flashvsr'],
+    extraModels: [
+      {
+        model_id: 'localsr_deint_clean',
+        name: 'Deint Clean',
+        display_name: 'Deint Clean',
+        native_scale: 1,
+        purposes: ['deinterlace'],
+        availability: 'coming_soon',
+        installed: false,
+        size_bytes: 0,
+      },
+      {
+        model_id: 'localsr_analog_vhs',
+        name: 'Analog VHS-DVD',
+        display_name: 'Analog VHS-DVD',
+        native_scale: 1,
+        purposes: ['analog_cleanup'],
+        availability: 'available',
+        installed: true,
+        size_bytes: 48_000_000,
+      },
+    ],
+    extraVideoModels: [
+      {
+        model_id: 'localsr_vsr_2x',
+        name: 'LocalSR Video Upscale 2× — Labs',
+        engine_kind: 'localsr_vsr',
+        keeps_steps: true,
+        scales: [2],
+        parameters: ['vsr_tuning'],
+        installed: true,
+        min_unified_memory_gb: 8,
+        min_vram_gb: 6,
+      },
+    ],
+    settings: {
+      task: 'video',
+      video_task: 'upscale',
+      selected_video_model_id: 'localsr_vsr_2x',
+      output_scale: 2,
+    },
+  });
+  await showPane(page, 'enhance');
+  const notNow = page.getByRole('button', { name: 'Not now' });
+  if (await notNow.isVisible()) await notNow.click();
+
+  // Content is hidden under Video AI, while Size is limited to the model's scales (2×).
+  await expect(contentButton(page)).toHaveCount(0);
+  const sizeGroup = page.getByRole('radiogroup', { name: 'Size' });
+  await expect(sizeGroup.getByRole('radio', { name: '2×' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await expect(sizeGroup.getByRole('radio', { name: '4×' })).toBeDisabled();
+
+  // Motion & timing (Scan, Deinterlacer, Frames) and Clean up & detail (VHS clean-up) stay visible.
+  await expect(page.locator('#scan')).toBeVisible();
+  await expect(page.locator('#frame-rate')).toBeVisible();
+  const deintBtn = page.getByRole('button', { name: /^Deinterlacer/ });
+  await expect(deintBtn).toHaveText('Standard');
+  await deintBtn.click();
+  const deintMenu = page.getByRole('menu', { name: 'Deinterlacer' });
+  await expect(deintMenu.locator('.picker-name')).toHaveText(['Standard', 'Deint Clean · soon']);
+  await expect(deintMenu.getByRole('menuitemradio', { name: /Deint Clean/ })).toBeDisabled();
+  await page.keyboard.press('Escape');
+
+  // VHS clean-up row is shown and saves Light / Medium / Full strength.
+  const vhsCheck = page.getByRole('checkbox', { name: 'VHS clean-up' });
+  await expect(vhsCheck).toBeVisible();
+  await vhsCheck.check();
+  const vhsTrigger = page.getByRole('button', { name: /^VHS clean-up options/ });
+  await expect(vhsTrigger).toHaveText('Medium');
+  await vhsTrigger.click();
+  await page
+    .getByRole('group', { name: 'VHS clean-up options' })
+    .getByRole('radio', { name: 'Light' })
+    .click();
+  await expect(vhsTrigger).toHaveText('Light');
+  await page.keyboard.press('Escape');
+
+  // VideoTuning: Automatic hides sliders; By hand shows 4 sliders and writes vsr_auto: false.
+  const tuning = page.getByRole('radiogroup', { name: 'Tuning' });
+  await expect(tuning.getByRole('radio', { name: 'Automatic' })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  );
+  await expect(page.getByRole('slider', { name: 'Compression' })).toHaveCount(0);
+
+  await tuning.getByRole('radio', { name: 'By hand' }).click();
+  const compSlider = page.getByRole('slider', { name: 'Compression' });
+  await expect(compSlider).toHaveValue('40');
+  await expect(page.getByRole('slider', { name: 'Detail' })).toHaveValue('50');
+  await expect(page.getByRole('slider', { name: 'Sharpen' })).toHaveValue('30');
+  await expect(page.getByRole('slider', { name: 'Noise' })).toHaveValue('20');
+
+  await compSlider.evaluate((input: HTMLInputElement) => {
+    input.value = '70';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect
+    .poll(
+      async () =>
+        (
+          (await hostCalls(page, 'save_settings')).at(-1)?.args as {
+            settings?: { primary_params?: Record<string, unknown> };
+          }
+        )?.settings?.primary_params,
+    )
+    .toMatchObject({ vsr_auto: false, vsr_compression: 0.7 });
+
+  // Automatic writes vsr_auto: true while keeping stored amounts.
+  await tuning.getByRole('radio', { name: 'Automatic' }).click();
+  await expect(page.getByRole('slider', { name: 'Compression' })).toHaveCount(0);
+  await expect
+    .poll(
+      async () =>
+        (
+          (await hostCalls(page, 'save_settings')).at(-1)?.args as {
+            settings?: { primary_params?: Record<string, unknown> };
+          }
+        )?.settings?.primary_params,
+    )
+    .toMatchObject({ vsr_auto: true, vsr_compression: 0.7 });
 });

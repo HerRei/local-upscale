@@ -7,7 +7,8 @@
  * pixels; this resolves it for the plan and the viewer.
  */
 import { writable } from 'svelte/store';
-import type { TargetSizeSetting } from './types';
+import { translate, type Translator } from './i18n';
+import type { MediaItem, TargetSizeSetting, UiSettings } from './types';
 
 export const MAX_EDGE = 65_535;
 export const MIN_PPI = 1;
@@ -39,14 +40,17 @@ const inPpiRange = (ppi: number): boolean =>
   Number.isInteger(ppi) && ppi >= MIN_PPI && ppi <= MAX_PPI;
 
 /** The box a setting makes, or why it makes none. */
-export function targetBox(setting: TargetSizeSetting): TargetBox | string {
+export function targetBox(
+  setting: TargetSizeSetting,
+  tr: Translator = translate,
+): TargetBox | string {
   if (setting.ppi != null && !inPpiRange(setting.ppi)) {
-    return `The PPI must be from ${MIN_PPI} to ${MAX_PPI}.`;
+    return tr('targetSize.error.ppiRange', { min: MIN_PPI, max: MAX_PPI });
   }
   if (setting.kind === 'long_edge' || setting.kind === 'width' || setting.kind === 'height') {
     const pixels = setting.pixels ?? 0;
     if (!Number.isInteger(pixels) || pixels < 1 || pixels > MAX_EDGE) {
-      return `The size must be from 1 to ${MAX_EDGE} pixels.`;
+      return tr('targetSize.error.pixelsRange', { max: MAX_EDGE });
     }
     if (setting.kind === 'long_edge') return { max_width: pixels, max_height: pixels };
     if (setting.kind === 'width') return { max_width: pixels, max_height: null };
@@ -55,17 +59,25 @@ export function targetBox(setting: TargetSizeSetting): TargetBox | string {
   if (setting.kind === 'print') {
     const ppi = setting.ppi;
     if (ppi == null || !inPpiRange(ppi)) {
-      return `A print size needs a PPI from ${MIN_PPI} to ${MAX_PPI}.`;
+      return tr('targetSize.error.printPpiRange', { min: MIN_PPI, max: MAX_PPI });
     }
-    if (setting.unit !== 'cm' && setting.unit !== 'in') return 'The unit must be cm or in.';
+    if (setting.unit !== 'cm' && setting.unit !== 'in') {
+      return tr('targetSize.error.unitInvalid');
+    }
     const perInch = setting.unit === 'in' ? 1 : 1 / 2.54;
     const side = (size: number | undefined): number | string => {
       if (size == null || !Number.isFinite(size) || size <= 0 || size > MAX_PRINT_SIDE) {
-        return 'The print size must be more than 0.';
+        return tr('targetSize.error.printPositive');
       }
       const pixels = Math.round(size * perInch * ppi);
       if (pixels < 1 || pixels > MAX_EDGE) {
-        return `A print size of ${size} ${setting.unit} at ${ppi} PPI is ${pixels} pixels; the most is ${MAX_EDGE}.`;
+        return tr('targetSize.error.printTooLarge', {
+          size,
+          unit: setting.unit ?? '',
+          ppi,
+          pixels,
+          max: MAX_EDGE,
+        });
       }
       return pixels;
     };
@@ -75,12 +87,17 @@ export function targetBox(setting: TargetSizeSetting): TargetBox | string {
     if (typeof height === 'string') return height;
     return { max_width: width, max_height: height, match_orientation: true };
   }
-  return 'The size must be a long edge, a width, a height or a print size.';
+  return tr('targetSize.error.kindInvalid');
 }
 
 /** The size of a `width` x `height` photo in `box`, and the way to it; a string says why not. */
-export function planTarget(box: TargetBox, width: number, height: number): TargetPlan | string {
-  if (!(width > 0 && height > 0)) return 'The photo has no pixels.';
+export function planTarget(
+  box: TargetBox,
+  width: number,
+  height: number,
+  tr: Translator = translate,
+): TargetPlan | string {
+  if (!(width > 0 && height > 0)) return tr('targetSize.error.noPixels');
   let boxW = box.max_width;
   let boxH = box.max_height;
   if (box.match_orientation && boxW != null && boxH != null) {
@@ -94,7 +111,7 @@ export function planTarget(box: TargetBox, width: number, height: number): Targe
   let outH: number;
   // Whole numbers throughout (products stay below 2^53), halves rounded up.
   if (boxH == null || (boxW != null && boxW * height <= boxH * width)) {
-    if (boxW == null) return 'The target size needs a width, a height or both.';
+    if (boxW == null) return tr('targetSize.error.boxEmpty');
     outW = boxW;
     outH = Math.max(1, Math.floor((2 * height * boxW + width) / (2 * width)));
   } else {
@@ -102,11 +119,16 @@ export function planTarget(box: TargetBox, width: number, height: number): Targe
     outH = boxH;
   }
   if (outW > MAX_EDGE || outH > MAX_EDGE || outW * outH > MAX_OUTPUT_PIXELS) {
-    return `A photo of ${width} × ${height} px at ${outW} × ${outH} px is larger than LocalSR writes.`;
+    return tr('targetSize.error.tooLarge', { width, height, outW, outH });
   }
   const factor = Math.max(outW / width, outH / height);
   if (factor > MAX_FACTOR) {
-    return `${outW} × ${outH} px is ${factor.toFixed(0)} times the photo's size; the most LocalSR enlarges is ${MAX_FACTOR} times.`;
+    return tr('targetSize.error.tooMuchEnlargement', {
+      outW,
+      outH,
+      factor: factor.toFixed(0),
+      max: MAX_FACTOR,
+    });
   }
   // Under 5 % above the photo on both sides: resampling alone (whole numbers, so a factor of
   // exactly 1.05 runs the model, as in the engine and the host).
@@ -126,13 +148,22 @@ export function sizeNumber(value: number): string {
 }
 
 /** What a setting says without a photo: `3000 px`, `3000 px wide`, `2000 px high`, `20 × 30 cm at 300 PPI`. */
-export function describeTarget(setting: TargetSizeSetting): string {
-  if (setting.kind === 'width') return `${setting.pixels} px wide`;
-  if (setting.kind === 'height') return `${setting.pixels} px high`;
-  if (setting.kind === 'print') {
-    return `${sizeNumber(setting.width ?? 0)} × ${sizeNumber(setting.height ?? 0)} ${setting.unit} at ${setting.ppi ?? 0} PPI`;
+export function describeTarget(setting: TargetSizeSetting, tr: Translator = translate): string {
+  if (setting.kind === 'width') {
+    return tr('targetSize.describe.wide', { pixels: setting.pixels ?? 0 });
   }
-  return `${setting.pixels} px`;
+  if (setting.kind === 'height') {
+    return tr('targetSize.describe.high', { pixels: setting.pixels ?? 0 });
+  }
+  if (setting.kind === 'print') {
+    return tr('targetSize.describe.print', {
+      width: sizeNumber(setting.width ?? 0),
+      height: sizeNumber(setting.height ?? 0),
+      unit: setting.unit ?? '',
+      ppi: setting.ppi ?? 0,
+    });
+  }
+  return tr('targetSize.describe.pixels', { pixels: setting.pixels ?? 0 });
 }
 
 /** The ending of an output file's name: `_3000px`, `_w3000px`, `_h2000px`, `_20x30cm`. */
@@ -155,18 +186,20 @@ export function targetLabel(
   sourceSizes: readonly (readonly [number, number])[] = [],
   /** No photo is enlarged, so no model runs: the row says Resize, whatever the photo count. */
   resizeOnly = false,
+  tr: Translator = translate,
 ): string {
-  const box = targetBox(setting);
+  const box = targetBox(setting, tr);
   if (typeof box !== 'string' && sourceSizes.length === 1) {
-    const plan = planTarget(box, sourceSizes[0][0], sourceSizes[0][1]);
+    const plan = planTarget(box, sourceSizes[0][0], sourceSizes[0][1], tr);
     if (typeof plan !== 'string') {
       const size = `${plan.width} × ${plan.height} px`;
       return plan.resampleOnly
-        ? `Resize to ${size}`
-        : `Upscale ×${sizeNumber(plan.factor)} to ${size}`;
+        ? tr('targetSize.label.resizeTo', { target: size })
+        : tr('targetSize.label.upscaleFactorTo', { factor: sizeNumber(plan.factor), size });
     }
   }
-  return `${resizeOnly ? 'Resize' : 'Upscale'} to ${describeTarget(setting)}`;
+  const target = describeTarget(setting, tr);
+  return tr(resizeOnly ? 'targetSize.label.resizeTo' : 'targetSize.label.upscaleTo', { target });
 }
 
 /** Whether the target only resizes every photo of the job, so no upscaling model is needed. */
@@ -214,24 +247,76 @@ export function formatMaxEdge(format: string): number {
   }
 }
 
+/** The format a `formatLimitFact` names: WebP and JPEG store less than `MAX_EDGE`; null for the rest. */
+function limitedFormatName(format: string): 'WebP' | 'JPEG' | null {
+  const lower = format.toLowerCase();
+  if (lower === 'webp') return 'WebP';
+  if (lower === 'jpg' || lower === 'jpeg') return 'JPEG';
+  return null;
+}
+
+/**
+ * Why a `width` × `height` px photo cannot become `outW` × `outH` px in `format`: the format's own
+ * limit for WebP and JPEG, otherwise (PNG, TIFF) the largest size LocalSR writes. Never names a
+ * format the output is not.
+ */
+function tooLargeFor(
+  format: string,
+  photo: readonly [number, number],
+  out: readonly [number, number],
+  tr: Translator,
+): string | null {
+  if (limitedFormatName(format)) return null;
+  return tr('targetSize.error.tooLarge', {
+    width: photo[0],
+    height: photo[1],
+    outW: out[0],
+    outH: out[1],
+  });
+}
+
 /** `A WebP image holds at most 16383 pixels on a side.` */
-export function formatLimitFact(format: string): string {
+export function formatLimitFact(format: string, tr: Translator = translate): string {
   const name = format.toLowerCase() === 'webp' ? 'WebP' : 'JPEG';
-  return `A ${name} image holds at most ${formatMaxEdge(format)} pixels on a side.`;
+  return tr('targetSize.error.formatLimitFact', { format: name, limit: formatMaxEdge(format) });
 }
 
 /** `A WebP image holds at most 16383 pixels on a side. Choose a smaller size or another format.` */
-export function formatLimitSentence(format: string): string {
-  return `${formatLimitFact(format)} Choose a smaller size or another format.`;
+export function formatLimitSentence(format: string, tr: Translator = translate): string {
+  return tr('targetSize.error.formatLimitSentence', { fact: formatLimitFact(format, tr) });
+}
+
+/** Whether `problem` is a format-limit refusal (locale-safe replacement for `'holds at most'`). */
+export function isFormatLimitProblem(
+  problem: string,
+  format: string,
+  tr: Translator = translate,
+): boolean {
+  if (problem.includes('holds at most')) return true;
+  if (problem === formatLimitSentence(format, tr)) return true;
+  const name = format.toLowerCase() === 'webp' ? 'WebP' : 'JPEG';
+  const limit = formatMaxEdge(format);
+  const subjectPrefix = tr('targetSize.error.formatLimitSubject', {
+    format: name,
+    limit,
+    subject: '\u0000',
+    width: 0,
+    height: 0,
+  }).split('\u0000')[0];
+  return Boolean(subjectPrefix && problem.startsWith(subjectPrefix));
 }
 
 /**
  * What a Format option adds to its name when the format cannot store a result with this long
  * edge: `up to 16383 px`; null when it can, or when the edge is not known.
  */
-export function formatOptionLimit(format: string, edge: number): string | null {
+export function formatOptionLimit(
+  format: string,
+  edge: number,
+  tr: Translator = translate,
+): string | null {
   const limit = formatMaxEdge(format);
-  return edge > limit ? `up to ${limit} px` : null;
+  return edge > limit ? tr('targetSize.formatOptionLimit', { limit }) : null;
 }
 
 /**
@@ -248,6 +333,7 @@ export function resultFormatWarning(
   },
   format: string,
   photo: readonly [number, number] | undefined,
+  tr: Translator = translate,
 ): string {
   if (!photo || settings.task !== 'upscale') return '';
   const target = settings.target_size;
@@ -260,13 +346,37 @@ export function resultFormatWarning(
     return '';
   }
   const edge = resultEdge(settings, photo[0], photo[1]);
-  if (edge <= limit) return '';
+  if (edge <= limit) {
+    if (!target && settings.output_scale > 1) {
+      const outW = photo[0] * settings.output_scale;
+      const outH = photo[1] * settings.output_scale;
+      if (outW * outH > MAX_OUTPUT_PIXELS) {
+        return tr('targetSize.error.tooLarge', { width: photo[0], height: photo[1], outW, outH });
+      }
+    }
+    return '';
+  }
+  if (!limitedFormatName(format)) {
+    // PNG and TIFF: no format fact to name (A-08); the size LocalSR cannot write.
+    const box = target ? targetBox(target, tr) : null;
+    const planned = box && typeof box !== 'string' ? planTarget(box, photo[0], photo[1], tr) : null;
+    const out: [number, number] =
+      planned && typeof planned !== 'string'
+        ? [planned.width, planned.height]
+        : [photo[0] * settings.output_scale, photo[1] * settings.output_scale];
+    return tooLargeFor(format, photo, out, tr) ?? '';
+  }
   const what = target
     ? target.kind === 'print'
-      ? 'The print size'
-      : describeTarget(target)
+      ? tr('targetSize.error.thePrintSize')
+      : describeTarget(target, tr)
     : `${settings.output_scale}×`;
-  return `${what} makes this photo ${edge} px ${photo[0] >= photo[1] ? 'wide' : 'tall'}. ${formatLimitFact(format)}`;
+  return tr(
+    photo[0] >= photo[1]
+      ? 'targetSize.error.resultFormatWide'
+      : 'targetSize.error.resultFormatTall',
+    { what, edge, fact: formatLimitFact(format, tr) },
+  );
 }
 
 /**
@@ -279,25 +389,32 @@ export function targetProblem(
   setting: TargetSizeSetting,
   format: string,
   photo?: readonly [number, number],
+  tr: Translator = translate,
 ): string | null {
-  const box = targetBox(setting);
+  const box = targetBox(setting, tr);
   if (typeof box === 'string') return box;
   const limit = formatMaxEdge(format);
   if (setting.kind !== 'print') {
     if (photo) {
-      const plan = planTarget(box, photo[0], photo[1]);
+      const plan = planTarget(box, photo[0], photo[1], tr);
       if (typeof plan === 'string') return plan;
       if ((setting.pixels ?? 0) <= limit && Math.max(plan.width, plan.height) > limit) {
         const name = format.toLowerCase() === 'webp' ? 'WebP' : 'JPEG';
-        return `A ${name} image holds at most ${limit} pixels on a side, and this one would be ${plan.width} × ${plan.height} px. Choose a smaller size or another format.`;
+        return tr('targetSize.error.formatLimitSubject', {
+          format: name,
+          limit,
+          subject: tr('targetSize.error.thisOne'),
+          width: plan.width,
+          height: plan.height,
+        });
       }
     }
-    return (setting.pixels ?? 0) > limit ? formatLimitSentence(format) : null;
+    return (setting.pixels ?? 0) > limit ? formatLimitSentence(format, tr) : null;
   }
   if (!photo) return null;
-  const plan = planTarget(box, photo[0], photo[1]);
+  const plan = planTarget(box, photo[0], photo[1], tr);
   if (typeof plan === 'string') return plan;
-  return Math.max(plan.width, plan.height) > limit ? formatLimitSentence(format) : null;
+  return Math.max(plan.width, plan.height) > limit ? formatLimitSentence(format, tr) : null;
 }
 
 /**
@@ -309,19 +426,73 @@ export function scaleFormatProblem(
   format: string,
   photo: readonly [number, number],
   name?: string,
+  tr: Translator = translate,
 ): string | null {
   const factor = Math.max(1, scale);
   const outW = photo[0] * factor;
   const outH = photo[1] * factor;
   const limit = formatMaxEdge(format);
-  if (Math.max(outW, outH) <= limit) return null;
+  // The target size's pixel limit holds for a native scale too (R1-08).
+  if (Math.max(outW, outH) <= limit)
+    return outW * outH > MAX_OUTPUT_PIXELS
+      ? tr('targetSize.error.tooLarge', { width: photo[0], height: photo[1], outW, outH })
+      : null;
   const lower = format.toLowerCase();
   if (lower === 'webp' || lower === 'jpg' || lower === 'jpeg') {
     const formatName = lower === 'webp' ? 'WebP' : 'JPEG';
-    const subject = name || 'this one';
-    return `A ${formatName} image holds at most ${limit} pixels on a side, and ${subject} would be ${outW} × ${outH} px. Choose a smaller size or another format.`;
+    const subject = name || tr('targetSize.error.thisOne');
+    return tr('targetSize.error.formatLimitSubject', {
+      format: formatName,
+      limit,
+      subject,
+      width: outW,
+      height: outH,
+    });
   }
-  return `A photo of ${photo[0]} × ${photo[1]} px at ${outW} × ${outH} px is larger than LocalSR writes.`;
+  return tr('targetSize.error.tooLarge', { width: photo[0], height: photo[1], outW, outH });
+}
+
+export const allReady = (items: MediaItem[]): boolean =>
+  items.length > 0 && items.every((media) => media.probe_status === 'ready');
+
+export function targetSizeProblemFor(
+  target: UiSettings['target_size'],
+  draftProblem: string,
+  format: string,
+  items: MediaItem[],
+  task: UiSettings['task'],
+  restoringNow: boolean,
+  scale: number,
+  tr: Translator = translate,
+): string {
+  const readyImages = items.filter(
+    (media) => media.kind === 'image' && media.width > 0 && media.height > 0,
+  );
+  if (!target) {
+    if (task !== 'upscale' && task !== 'denoise') return '';
+    const effectiveScale = restoringNow ? 1 : Math.max(1, scale);
+    for (const media of readyImages) {
+      const problem = scaleFormatProblem(
+        effectiveScale,
+        format,
+        [media.width, media.height],
+        readyImages.length === 1 ? undefined : media.name,
+        tr,
+      );
+      if (problem) return problem;
+    }
+    return '';
+  }
+  if (draftProblem) return draftProblem;
+  const one =
+    readyImages.length === 1 ? ([readyImages[0].width, readyImages[0].height] as const) : undefined;
+  const base = targetProblem(target, format, one, tr);
+  if (base) return base;
+  for (const media of readyImages) {
+    const problem = targetProblem(target, format, [media.width, media.height], tr);
+    if (problem) return problem;
+  }
+  return '';
 }
 
 /**
@@ -332,17 +503,22 @@ export function targetDimensions(
   setting: TargetSizeSetting,
   width: number,
   height: number,
+  tr: Translator = translate,
 ): string {
-  const box = targetBox(setting);
+  const box = targetBox(setting, tr);
   if (typeof box !== 'string') {
-    const plan = planTarget(box, width, height);
+    const plan = planTarget(box, width, height, tr);
     if (typeof plan !== 'string') {
       const size = `${plan.width} × ${plan.height}`;
-      if (plan.width === width && plan.height === height) return `${size} · original size`;
-      return plan.resampleOnly ? `${size} · resize` : `${size} · ${sizeNumber(plan.factor)}×`;
+      if (plan.width === width && plan.height === height) {
+        return tr('targetSize.dimensions.original', { size });
+      }
+      return plan.resampleOnly
+        ? tr('targetSize.dimensions.resize', { size })
+        : tr('targetSize.dimensions.scale', { size, factor: sizeNumber(plan.factor) });
     }
   }
-  return describeTarget(setting);
+  return describeTarget(setting, tr);
 }
 
 /**
@@ -399,13 +575,14 @@ export function firstTarget(longEdge: number, format: string): TargetSizeSetting
 export function targetResult(
   setting: TargetSizeSetting,
   photos: readonly (readonly [number, number])[],
+  tr: Translator = translate,
 ): string {
-  const box = targetBox(setting);
+  const box = targetBox(setting, tr);
   if (typeof box !== 'string' && photos.length === 1) {
-    const plan = planTarget(box, photos[0][0], photos[0][1]);
+    const plan = planTarget(box, photos[0][0], photos[0][1], tr);
     if (typeof plan !== 'string') return `${plan.width} × ${plan.height}`;
   }
-  return describeTarget(setting);
+  return describeTarget(setting, tr);
 }
 
 /** Validation reason of the open Custom size fields while invalid, or '' when valid/closed. */

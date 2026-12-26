@@ -10,6 +10,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from localsr.core.restore_kernels import layernorm2d
+
 
 class DropPath(nn.Module):
     """Stochastic Depth per sample (when applied in main path of residual blocks)."""
@@ -46,10 +48,7 @@ class LayerNorm(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.data_format == "channels_last":
             return F.layer_norm(x, self.normalized_shape, self.weight, self.bias, self.eps)
-        u = x.mean(1, keepdim=True)
-        s = (x - u).pow(2).mean(1, keepdim=True)
-        x = (x - u) / torch.sqrt(s + self.eps)
-        return self.weight[:, None, None] * x + self.bias[:, None, None]
+        return layernorm2d(x, self.weight, self.bias, self.eps)
 
 
 class Block(nn.Module):

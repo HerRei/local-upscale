@@ -56,6 +56,10 @@ class CustomLayerNorm(nn.Module):
             input, self.normalized_shape, self.weight, self.bias, self.eps)
 
 
+# Modified for LocalSR: share fused F.rms_norm toggle with dit_3b.
+from ..dit_3b import normalization as _dit3b_norm
+
+
 class CustomRMSNorm(nn.Module):
     """
     Custom RMSNorm implementation to replace Apex FusedRMSNorm
@@ -75,6 +79,12 @@ class CustomRMSNorm(nn.Module):
             self.register_parameter('weight', None)
 
     def forward(self, input):
+        if _dit3b_norm.FAST_FUSED_RMSNORM and hasattr(F, "rms_norm"):
+            weight = self.weight if self.elementwise_affine else None
+            if weight is not None and weight.dtype != input.dtype:
+                weight = weight.to(input.dtype)
+            return F.rms_norm(input, self.normalized_shape, weight, self.eps)
+
         # RMS normalization: x / sqrt(mean(x^2) + eps) * weight
         dims = tuple(range(-len(self.normalized_shape), 0))
         

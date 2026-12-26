@@ -1,0 +1,255 @@
+name: Windows real-app smoke (WebView2)
+
+# The T4 real-app smoke (desktop/realapp/smoke.mjs) in the real WebView2 window on a hosted
+# Windows VM, through tauri-driver and Microsoft Edge WebDriver: open a photo (probe and
+# preview), a real 2x CPU upscale exported as a PNG and checked, cancel and recovery, and the
+# devdiag invariants. The other UI tests run Playwright against a fake host on Linux, and
+# platform-acceptance.yml runs only the host handshake on Windows.
+#
+# About 45 runner-minutes, so not per pull request (platform audit OD-17): nightly on the
+# release branch, on every release tag, and by hand. A workflow can be dispatched only from
+# the default branch, so platform-acceptance.yml (windows_realapp) starts this one on a branch.
+# The nightly run checks out the LOCALSR_NIGHTLY_REF repository variable when it is set (for
+# example the release candidate branch), else the newest release/v* branch; with neither it
+# does nothing.
+
+on:
+  schedule:
+    - cron: "40 2 * * *"
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-realapp-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Pick the commit to test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ref: ${{ steps.ref.outputs.ref }}
+      run: ${{ steps.ref.outputs.run }}
+    steps:
+      - name: Nightly runs test the release branch
+        id: ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          LOCALSR_NIGHTLY_REF: ${{ vars.LOCALSR_NIGHTLY_REF }}
+        run: |
+          if [ "$EVENT" != schedule ]; then
+            # A tag, a dispatch or platform-acceptance.yml: the commit that started it.
+            echo "ref=" >> "$GITHUB_OUTPUT"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ref="$LOCALSR_NIGHTLY_REF"
+          if [ -z "$ref" ]; then
+            ref=$(gh api --paginate "repos/$GITHUB_REPOSITORY/branches?per_page=100" --jq '.[].name' |
+              grep -E '^release/v[0-9]' | sort -V | tail -n 1 || true)
+          fi
+          if [ -z "$ref" ]; then
+            echo "No LOCALSR_NIGHTLY_REF and no release/v* branch: nothing to test tonight."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Nightly real-app run on $ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
+  windows-realapp:
+    name: Windows real-app smoke (WebView2, tauri-driver)
+    needs: plan
+    if: ${{ needs.plan.outputs.run == 'true' }}
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      CARGO_BUILD_JOBS: '2'
+      PYTHONUTF8: '1'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          persist-credentials: false
+      # Torch wheel paths can exceed the default Win32 path limit.
+      - name: Enable Win32 long paths
+        run: Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name 'LongPathsEnabled' -Value 1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: stable
+      - name: Install tauri-driver
+        run: |
+          cargo install tauri-driver --version 2.2.0 --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # This worker is built from PyPI's PyAV, whose FFmpeg carries x264 and x265, so the spec's
+      # codec-policy gate would refuse it. The build never leaves the runner (no artifact holds
+      # it, only the JSON reports are kept), which is the private-build case the gate's opt-out
+      # is for; the shipped media stack is checked by windows-installers.yml.
+      - name: Install the CPU Python environment and freeze the worker
+        env:
+          LOCALSR_PRIVATE_PREVIEW_MEDIA: "1"
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir torch==2.15.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cpu
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install --disable-pip-version-check --no-cache-dir -e '.[dev,video,face,package]'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # As on Linux: the smoke runs no edit, so an empty runtime folder stands in for sd-cli.
+          New-Item -ItemType Directory -Force build/acceptance, .cache/edit-runtime | Out-Null
+          python -m PyInstaller --noconfirm --clean --distpath build/acceptance/dist --workpath build/acceptance/pyinstaller packaging/tauri_worker.spec
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python packaging/smoke_worker.py build/acceptance/dist/engine/localsr-worker.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build the devdiag-instrumented window and host
+        run: |
+          # npm on Windows runs `exec` in the caller's folder, not the --prefix one, so vite
+          # would look for index.html at the repository root.
+          Push-Location desktop
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm exec -- vite build --mode devdiag
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Pop-Location
+          python scripts/check_release_has_no_devdiag.py window desktop/dist --expect-present
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --manifest-path desktop/src-tauri/Cargo.toml --locked --features "tauri/custom-protocol,devdiag"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/check_release_has_no_devdiag.py host desktop/src-tauri/target/debug/localsr-next.exe --expect-present
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item -Recurse -Force desktop/src-tauri/target/debug/engine -ErrorAction SilentlyContinue
+          Copy-Item -Recurse build/acceptance/dist/engine desktop/src-tauri/target/debug/engine
+      # tauri-driver drives WebView2 through Microsoft Edge WebDriver, whose major version must
+      # match the WebView2 Runtime's. The runner image's driver is used when it matches;
+      # otherwise the driver of exactly the installed runtime version is fetched.
+      - name: Find the Edge WebDriver for this WebView2 Runtime
+        id: edgedriver
+        run: |
+          $client = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $runtime = @(
+            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$client",
+            "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$client",
+            "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$client"
+          ) | ForEach-Object { (Get-ItemProperty -Path $_ -ErrorAction SilentlyContinue).pv } |
+            Where-Object { $_ -and $_ -ne '0.0.0.0' } | Select-Object -First 1
+          if (-not $runtime) { throw "No WebView2 Runtime on this runner" }
+          "WebView2 Runtime $runtime"
+          $driver = $null
+          if ($env:EDGEWEBDRIVER) {
+            $candidate = Join-Path $env:EDGEWEBDRIVER 'msedgedriver.exe'
+            if (Test-Path -LiteralPath $candidate) {
+              $version = ((& $candidate --version) -split ' ' | Where-Object { $_ -match '^\d+\.' } | Select-Object -First 1)
+              "Runner's Edge WebDriver $version"
+              if ($version -and $version.Split('.')[0] -eq $runtime.Split('.')[0]) { $driver = $candidate }
+            }
+          }
+          if (-not $driver) {
+            $dir = Join-Path $env:RUNNER_TEMP 'edgedriver'
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $zip = Join-Path $dir 'edgedriver_win64.zip'
+            Invoke-WebRequest -Uri "https://msedgedriver.microsoft.com/$runtime/edgedriver_win64.zip" -OutFile $zip
+            Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
+            $driver = Join-Path $dir 'msedgedriver.exe'
+            & $driver --version
+          }
+          "path=$driver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+      - name: Run the real-app smoke in WebView2
+        run: |
+          node desktop/realapp/smoke.mjs --self-test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node desktop/realapp/smoke.mjs --portable `
+            --app desktop/src-tauri/target/debug/localsr-next.exe `
+            --native-driver "${{ steps.edgedriver.outputs.path }}" `
+            --timeout-ms 300000 `
+            --keep-tmp `
+            --report build/acceptance/windows-realapp-smoke.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # Edge WebDriver attaches through the DevToolsActivePort file WebView2 writes into its
+      # user data folder; when it reports none, show where WebView2 kept its data. The runner
+      # is thrown away, so the run keeps its profile (--keep-tmp) for this step.
+      - name: Show where WebView2 kept its data
+        if: failure()
+        run: |
+          $roots = @("desktop/src-tauri/target/debug", $env:TEMP, $env:LOCALAPPDATA) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+          foreach ($root in $roots) {
+            Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -in @('DevToolsActivePort', 'EBWebView', 'Local State') } |
+              ForEach-Object { "$($_.LastWriteTime.ToString('HH:mm:ss')) $($_.FullName)" }
+          }
+          Get-ChildItem -LiteralPath desktop/src-tauri/target/debug -Force | Select-Object Mode, Name | Format-Table -AutoSize | Out-String -Width 200
+          # Policies or registry overrides that could drop the debugging port, and whether the
+          # host runs elevated (WebView2 asks for a standard-user host).
+          foreach ($key in @(
+              'HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'HKCU:\SOFTWARE\Policies\Microsoft\Edge',
+              'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2', 'HKCU:\SOFTWARE\Policies\Microsoft\Edge\WebView2',
+              'HKLM:\SOFTWARE\Microsoft\Edge\WebView2', 'HKCU:\SOFTWARE\Microsoft\Edge\WebView2')) {
+            if (Test-Path -LiteralPath $key) {
+              "$key"
+              Get-ChildItem -LiteralPath $key -Recurse -ErrorAction SilentlyContinue | ForEach-Object { "  $($_.Name)" }
+              (Get-ItemProperty -LiteralPath $key | Out-String -Width 200).Trim()
+            }
+          }
+          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          "Elevated: $($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
+          # Then the app on its own, with the debugging port and the data folder Edge WebDriver
+          # would set: first as the portable copy the smoke runs, then as an ordinary copy.
+          # Does WebView2 take either variable, and does it write DevToolsActivePort?
+          function Test-DebugPort([string]$label, [int]$port) {
+            $udf = Join-Path $env:RUNNER_TEMP "wv2-udf-$port"
+            $env:LOCALSR_DEVDIAG = "1"
+            $env:WEBVIEW2_USER_DATA_FOLDER = $udf
+            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port"
+            $app = Start-Process -FilePath desktop/src-tauri/target/debug/localsr-next.exe -PassThru
+            Remove-Item Env:LOCALSR_DEVDIAG, Env:WEBVIEW2_USER_DATA_FOLDER, Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+            $started = Get-Date
+            $answer = $null
+            while (-not $answer -and ((Get-Date) - $started).TotalSeconds -lt 45 -and -not $app.HasExited) {
+              Start-Sleep -Seconds 5
+              try { $answer = Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/version" -TimeoutSec 3 } catch { }
+            }
+            "[$label] after $([int]((Get-Date) - $started).TotalSeconds) s: pid=$($app.Id) exited=$($app.HasExited) devtools=$($answer | ConvertTo-Json -Compress)"
+            if ($answer) {
+              try {
+                $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/list" -TimeoutSec 3
+                "[$label] devtools targets: $($targets | ConvertTo-Json -Compress)"
+              } catch { }
+            }
+            "[$label] DevToolsActivePort in WEBVIEW2_USER_DATA_FOLDER: $(@(Get-ChildItem -LiteralPath $udf -Recurse -Force -Filter DevToolsActivePort -ErrorAction SilentlyContinue).Count)"
+            Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'localsr|msedgewebview2' -and $_.CommandLine -notmatch '--type=' } |
+              ForEach-Object { "[$label] $($_.ProcessId) parent=$($_.ParentProcessId) $($_.Name) $($_.CommandLine)" }
+            Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'localsr|msedgewebview2' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Seconds 3
+          }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'localsr|msedgewebview2' } |
+            ForEach-Object { "Still running after the smoke: $($_.ProcessId) $($_.Name) $($_.CommandLine)" }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'localsr|msedgewebview2' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          Test-DebugPort 'portable' 9222
+          Get-ChildItem -LiteralPath desktop/src-tauri/target/debug/LocalSR-Data -Recurse -Force -Depth 3 -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.FullName } | Select-Object -First 40
+          Rename-Item -LiteralPath desktop/src-tauri/target/debug/LocalSR-portable.txt -NewName LocalSR-portable.off -ErrorAction SilentlyContinue
+          Test-DebugPort 'installed' 9223
+      - name: Save reports in the job log and summary
+        if: always()
+        run: |
+          foreach ($file in Get-ChildItem build/acceptance/*.json -ErrorAction SilentlyContinue) {
+            $text = Get-Content $file.FullName -Raw
+            Write-Output $text
+            Add-Content $env:GITHUB_STEP_SUMMARY "### $($file.Name)"
+            Add-Content $env:GITHUB_STEP_SUMMARY ('```json' + "`n" + $text + "`n" + '```')
+          }

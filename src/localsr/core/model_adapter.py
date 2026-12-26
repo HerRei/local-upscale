@@ -149,9 +149,48 @@ class _DirectMLDescriptor:
             return self._call(self.descriptor, image)
 
 
+class _SingleReadLoader(spandrel.ModelLoader):
+    """A loader that keeps the state dict of its last read until ``forget`` is called.
+
+    ``load_from_file`` reads the checkpoint; when Spandrel does not know the architecture
+    (DDColor, BiRefNet), the adapter needs the same state dict again to recognise it. Without
+    this the file is deserialised twice, and the second copy is hundreds of MB.
+    """
+
+    _last: tuple[str, object] | None = None
+
+    def load_state_dict_from_file(self, path):
+        last = self._last
+        if last is not None and last[0] == os.fspath(path):
+            return last[1]
+        state_dict = super().load_state_dict_from_file(path)
+        self._last = (os.fspath(path), state_dict)
+        return state_dict
+
+    def _load_pth(self, path):
+        if os.environ.get("LOCALSR_MMAP_WEIGHTS", "1").strip() != "0":
+            try:
+                return torch.load(
+                    path,
+                    map_location=self.device,
+                    weights_only=True,
+                    mmap=True,
+                )
+            except (OSError, RuntimeError, TypeError):
+                pass
+        return torch.load(
+            path,
+            map_location=self.device,
+            weights_only=True,
+        )
+
+    def forget(self) -> None:
+        self._last = None
+
+
 class ModelAdapter:
     def __init__(self, *, allow_unverified_checkpoints: bool | None = None):
-        self.loader = spandrel.ModelLoader(registry=MODEL_REGISTRY)
+        self.loader = _SingleReadLoader(registry=MODEL_REGISTRY)
         self.approved_checkpoint: tuple[str, str] | None = None
         self.parsed = None
         self.parsed_path = None
@@ -176,6 +215,7 @@ class ModelAdapter:
                 return resolved_trust, self.loader.load_from_file(path)
             except spandrel.UnsupportedModelError as error:
                 try:
+                    # Served from the read load_from_file just made (see _SingleReadLoader).
                     state_dict = self.loader.load_state_dict_from_file(path)
                 except Exception:
                     state_dict = None
@@ -203,6 +243,10 @@ class ModelAdapter:
                 if is_out_of_memory(error):
                     raise
                 raise UnreadableCheckpointError(unreadable_checkpoint_message(path)) from error
+            finally:
+                forget = getattr(self.loader, "forget", None)
+                if forget is not None:
+                    forget()
 
         deadline = time.monotonic() + MODEL_READ_SECONDS
         # A read that a cancelled preview left behind (the square moved mid-read) ends within
@@ -248,6 +292,14 @@ class ModelAdapter:
                 )
             return "catalog-verified"
         if suffix in RISKY_CHECKPOINT_SUFFIXES:
+            from .hardware import is_intel_mac_edition
+
+            if is_intel_mac_edition():
+                raise CheckpointSecurityError(
+                    "Unverified .pth, .pt, and .ckpt checkpoints are not supported in the "
+                    "Intel Mac edition (PyTorch 2.2). Use a catalog-verified model or a "
+                    ".safetensors checkpoint."
+                )
             if self.approved_checkpoint:
                 # A job that carries an approval may load exactly that file, as approved.
                 if candidate != os.path.abspath(self.approved_checkpoint[0]):
@@ -362,6 +414,7 @@ class ModelAdapter:
         *,
         onnx_route=None,
         coreml_units: tuple[str, ...] = (),
+        scoped_compact_auto: bool = False,
     ):
         normalized_path = os.path.abspath(path)
         if self.parsed is None or self.parsed_path != normalized_path:
@@ -372,7 +425,10 @@ class ModelAdapter:
         # restoration architectures such as FBCNN expose auxiliary outputs.
         # The descriptor normalizes those architecture-specific signatures to
         # the single-image tensor contract used by LocalSR.
-        descriptor = self.parsed.to(device).to(precision)
+        if os.environ.get("LOCALSR_MMAP_WEIGHTS", "1").strip() != "0":
+            descriptor = self.parsed.to(device=device, dtype=precision)
+        else:
+            descriptor = self.parsed.to(device).to(precision)
         descriptor.eval()
         if onnx_route is not None:
             from .onnx_runtime import OnnxImageDescriptor
@@ -385,13 +441,30 @@ class ModelAdapter:
             # and as the fallback for anything Core ML cannot run.
             return (
                 CoreMLImageDescriptor(
-                    descriptor, units=coreml_units, identity=checkpoint_identity(normalized_path)
+                    descriptor,
+                    units=coreml_units,
+                    identity=checkpoint_identity(normalized_path),
+                    scoped_compact_auto=scoped_compact_auto,
                 ),
                 self.parsed,
             )
         if device.type == "privateuseone":
             return _DirectMLDescriptor(descriptor), self.parsed
+        from .xpu_group_norm import configure_xpu_group_norm
+
+        configure_xpu_group_norm(descriptor, enabled=(device.type == "xpu"))
         return descriptor, self.parsed
+
+    def release_parsed(self, path: str | None = None) -> None:
+        """Drop the parsed model when it is the one at ``path`` (or any, without a path).
+
+        ``load`` moves the parsed descriptor onto the device in place, so this reference is
+        the loaded model itself: keeping it keeps the weights on the GPU after the engine let
+        go of them. The cheap ``inspect`` info cache is not touched.
+        """
+        if path is None or self.parsed_path == os.path.abspath(path):
+            self.parsed = None
+            self.parsed_path = None
 
     def release(self, *, clear_metadata: bool = False):
         self.parsed = None

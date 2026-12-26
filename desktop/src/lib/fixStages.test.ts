@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
+import type { FixKind } from './types';
 import { applyWorkerEnvelope } from './workerEvents';
-import { moveFixStage, toggleFixStage } from './fixStages';
+import { chooseFixModel, moveFixStage, rememberedFixModel, toggleFixStage } from './fixStages';
 import { pendingDownloads, resolvePlan, withKeptBytes } from './plan';
 
 describe('several fixes in one pass', () => {
@@ -9,23 +10,23 @@ describe('several fixes in one pass', () => {
   const jpeg = { fix: 'jpeg' as const, model_id: 'fbcnn_color' };
   const noise = { fix: 'noise' as const, model_id: 'scunet_color_real_psnr' };
 
-  it('turns a fix on at its place in the order blur, JPEG, noise and off again', () => {
+  it('turns a fix on at its place in the order JPEG, noise, blur and off again', () => {
     expect(toggleFixStage([], 'noise').map((stage) => stage.fix)).toEqual(['noise']);
-    expect(toggleFixStage([noise], 'blur').map((stage) => stage.fix)).toEqual(['blur', 'noise']);
-    expect(toggleFixStage([blur, noise], 'jpeg').map((stage) => stage.fix)).toEqual([
-      'blur',
-      'jpeg',
-      'noise',
-    ]);
-    // A new fix has no model yet; resolving the recipe gives it one.
-    expect(toggleFixStage([blur], 'jpeg')[1]).toEqual({ fix: 'jpeg', model_id: '' });
-    // An order the user changed stays; the new fix goes before the first that follows it.
+    expect(toggleFixStage([noise], 'blur').map((stage) => stage.fix)).toEqual(['noise', 'blur']);
     expect(toggleFixStage([noise, blur], 'jpeg').map((stage) => stage.fix)).toEqual([
       'jpeg',
       'noise',
       'blur',
     ]);
-    expect(toggleFixStage([blur, jpeg, noise], 'jpeg')).toEqual([blur, noise]);
+    // A new fix has no model yet; resolving the recipe gives it one.
+    expect(toggleFixStage([blur], 'jpeg')[0]).toEqual({ fix: 'jpeg', model_id: '' });
+    // An order the user changed stays; the new fix goes before the first that follows it.
+    expect(toggleFixStage([blur, noise], 'jpeg').map((stage) => stage.fix)).toEqual([
+      'jpeg',
+      'blur',
+      'noise',
+    ]);
+    expect(toggleFixStage([jpeg, noise, blur], 'noise')).toEqual([jpeg, blur]);
   });
 
   it('moves one fix earlier or later and leaves the ends alone', () => {
@@ -189,5 +190,66 @@ describe('bytes kept by an interrupted download', () => {
     expect(withKeptBytes(kept, 'a', 0)).toEqual({});
     expect(withKeptBytes(kept, 'a', 'not a number')).toEqual({});
     expect(kept).toEqual({ a: 1200 });
+  });
+
+  it('skips coming-soon fix models in rememberedFixModel and chooseFixModel', () => {
+    const snapshot = demoSnapshot();
+    const standIn = snapshot.catalog.models.find((model) => model.availability === 'coming_soon')!;
+    const soonBlur = {
+      ...standIn,
+      purposes: ['deblur'],
+      fixes: ['blur'] as FixKind[],
+      native_scale: 1,
+    };
+    const withSoon = {
+      ...snapshot,
+      catalog: { ...snapshot.catalog, models: [soonBlur, ...snapshot.catalog.models] },
+    };
+
+    expect(
+      rememberedFixModel(withSoon, 'blur', 'best', { 'fix/blur/best': soonBlur.model_id }),
+    ).toBeUndefined();
+
+    const picked = chooseFixModel(withSoon, 'blur', 'best', { 'fix/blur/best': soonBlur.model_id });
+    expect(picked?.model_id).not.toBe(soonBlur.model_id);
+    expect(picked?.availability).not.toBe('coming_soon');
+  });
+
+  it('never picks an impossible Fix model or impossible pin on a 2 GB GPU', () => {
+    const snapshot = demoSnapshot();
+    const gpu = (gib: number) => ({
+      id: 'cuda:0',
+      type: 'cuda',
+      name: `GPU ${gib} GB`,
+      total_memory: gib * 1024 ** 3,
+      free_memory: Math.round(Math.min(gib - 0.5, gib * 0.9) * 1024 ** 3),
+      supports_fp16: true,
+      is_integrated: false,
+      recommended_tile_sizes: [256],
+    });
+    const gpu1 = gpu(1);
+    const gpu2 = gpu(2);
+    const gpu3 = gpu(3);
+    const gpu16 = gpu(16);
+
+    expect(chooseFixModel(snapshot, 'jpeg', 'quick', {}, gpu1)).toBeUndefined();
+    expect(chooseFixModel(snapshot, 'jpeg', 'best', {}, gpu1)).toBeUndefined();
+    // FBCNN Color has a measured 1500 MiB allowance, so Quick and Best fit at 2 GB.
+    expect(chooseFixModel(snapshot, 'jpeg', 'quick', {}, gpu2)?.model_id).toBe('fbcnn_color');
+    expect(chooseFixModel(snapshot, 'jpeg', 'best', {}, gpu2)?.model_id).toBe('fbcnn_color');
+    // It also fits on a 3 GB GPU.
+    expect(chooseFixModel(snapshot, 'jpeg', 'quick', {}, gpu3)?.model_id).toBe('fbcnn_color');
+    expect(chooseFixModel(snapshot, 'jpeg', 'best', {}, gpu3)?.model_id).toBe('fbcnn_color');
+
+    // An impossible noise pin (NAFNet SIDD 4000 MiB) is ignored on a 2 GB GPU for this job
+    // while preserved in pins for the original 16 GB machine.
+    const pins = { 'fix/noise/best': 'nafnet_sidd_width64' };
+    expect(chooseFixModel(snapshot, 'noise', 'best', pins, gpu2)?.model_id).toBe(
+      'scunet_color_real_psnr',
+    );
+    expect(pins['fix/noise/best']).toBe('nafnet_sidd_width64');
+    expect(chooseFixModel(snapshot, 'noise', 'best', pins, gpu16)?.model_id).toBe(
+      'nafnet_sidd_width64',
+    );
   });
 });

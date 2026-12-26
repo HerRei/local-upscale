@@ -352,7 +352,220 @@ for (short iq = 0; iq < TQ; ++iq) {{
 }}
 """
 
+_METAL_SOURCE_FP16 = f"""
+// Adapted from MLX steel attention (Copyright (c) 2024-2026 Apple Inc., MIT License).
+// Float16 specialization: keeps Q in registers (half2 packing avoids spills on Apple7+) and
+// doubles BK to 32 (4 sub-blocks per 128-token block, halving barriers and online-softmax updates).
+constexpr short BQ = {_BQ};
+constexpr short BK = 32;
+constexpr short BD = {_HEAD_DIM};
+constexpr short WM = {_WM};
+constexpr short TGP_SIZE = {_THREADGROUP_SIZE};
+constexpr short TQ = BQ / (WM * 8);
+constexpr short TK = BK / 8;
+constexpr short TD = BD / 8;
+constexpr short padKV = 8;
+constexpr short LDKV_tgp = BD + padKV;
+
+threadgroup uint4 KV_smem_u4[(BK * LDKV_tgp) / 8];
+threadgroup T* KV_smem = reinterpret_cast<threadgroup T*>(KV_smem_u4);
+
+const uint simd_lane_id = thread_index_in_simdgroup;
+const uint simd_group_id = simdgroup_index_in_threadgroup;
+const uint lid_flat = simd_group_id * 32 + simd_lane_id;
+
+const int n_qb = q_shape[2] / {_BLOCK_SIZE};
+const int n_kb = k_shape[2] / {_BLOCK_SIZE};
+const int l_q = q_shape[2];
+const int l_kv = k_shape[2];
+
+const int n_q_tiles = l_q / BQ;
+const int local_tile = int(threadgroup_position_in_grid.x);
+const int global_tile = tile_offset[0] + local_tile;
+const int q_tile_idx = global_tile % n_q_tiles;
+const int bh_idx = global_tile / n_q_tiles;
+
+const int q_row_start = q_tile_idx * BQ;
+const int qb = q_row_start / {_BLOCK_SIZE};
+
+const int sel_row_idx = bh_idx * n_qb + qb;
+const int count = counts[sel_row_idx];
+
+const size_t qo_head_off = size_t(bh_idx) * size_t(l_q) * size_t(BD);
+device T* O_tile = out + size_t(local_tile) * size_t(BQ) * size_t(BD);
+
+if (count <= 0) {{
+  for (int idx = int(lid_flat); idx < BQ * BD; idx += TGP_SIZE) {{
+    O_tile[idx] = T(0);
+  }}
+  return;
+}}
+
+const device T* Q_tile = q + qo_head_off + size_t(q_row_start) * size_t(BD);
+const device T* K_head = k + size_t(bh_idx) * size_t(l_kv) * size_t(BD);
+const device T* V_head = v + size_t(bh_idx) * size_t(l_kv) * size_t(BD);
+const int sel_base = sel_row_idx * n_kb;
+
+using FragAcc = BaseMMAFrag8x8<float>;
+const short2 sc = FragAcc::get_coord(ushort(simd_lane_id));
+const short sm = sc.y;
+const short sn = sc.x;
+const short tm = short(simd_group_id) * (8 * TQ);
+
+MMATile8x8<T, TQ, TD> Qreg;
+BS_UNROLL
+for (short iq = 0; iq < TQ; ++iq) {{
+  int qrow = tm + sm + iq * 8;
+  BS_UNROLL
+  for (short dd = 0; dd < TD; ++dd) {{
+    int qcol = sn + dd * 8;
+    Qreg.frag_at(iq, dd)[0] = Q_tile[qrow * BD + qcol];
+    Qreg.frag_at(iq, dd)[1] = Q_tile[qrow * BD + qcol + 1];
+  }}
+}}
+
+MMATile8x8<T, 1, TK> Ktile;
+MMATile8x8<float, TQ, TK> Stile;
+MMATile8x8<T, 1, 1> Vtile;
+MMATile8x8<float, TQ, TD> Otile;
+Otile.clear();
+
+const short Ks_offset = sn * LDKV_tgp + sm;
+const short Vs_offset = sm * LDKV_tgp + sn;
+
+float max_score[TQ];
+float sum_score[TQ];
+BS_UNROLL
+for (short i = 0; i < TQ; ++i) {{
+  max_score[i] = -FLT_MAX;
+  sum_score[i] = 0.0f;
+}}
+
+const float scale_log2e = 0.08838834764831845f * M_LOG2E_F;
+constexpr int n_sub = {_BLOCK_SIZE} / BK;
+constexpr int vecs_per_row = BD / 8;
+constexpr int kv_total_vecs = BK * vecs_per_row;
+
+for (int i_blk = 0; i_blk < count; ++i_blk) {{
+  const int kb = selected_kb[sel_base + i_blk];
+  const device T* K_blk = K_head + size_t(kb) * {_BLOCK_SIZE} * size_t(BD);
+  const device T* V_blk = V_head + size_t(kb) * {_BLOCK_SIZE} * size_t(BD);
+
+  for (int sub = 0; sub < n_sub; ++sub) {{
+    const bool is_first = (i_blk == 0) && (sub == 0);
+    const device T* K_sub = K_blk + size_t(sub * BK) * size_t(BD);
+    const device T* V_sub = V_blk + size_t(sub * BK) * size_t(BD);
+
+    if (!is_first) {{
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+    }}
+    for (int v_idx = int(lid_flat); v_idx < kv_total_vecs; v_idx += TGP_SIZE) {{
+      int kr = v_idx / vecs_per_row;
+      int kc = (v_idx % vecs_per_row) * 8;
+      KV_smem_u4[(kr * LDKV_tgp + kc) / 8] = *((const device uint4*)(&K_sub[kr * BD + kc]));
+    }}
+
+    Stile.clear();
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    BS_UNROLL
+    for (short dd = 0; dd < TD; ++dd) {{
+      BS_UNROLL
+      for (short ik = 0; ik < TK; ++ik) {{
+        BaseMMAFrag8x8<T>::load(
+            Ktile.frag_at(0, ik),
+            &KV_smem[Ks_offset + ik * 8 * LDKV_tgp + dd * 8],
+            LDKV_tgp);
+      }}
+      BS_UNROLL
+      for (short iq = 0; iq < TQ; ++iq) {{
+        BS_UNROLL
+        for (short ik = 0; ik < TK; ++ik) {{
+          FragAcc::mma(
+              Stile.frag_at(iq, ik),
+              Qreg.frag_at(iq, dd),
+              Ktile.frag_at(0, ik),
+              Stile.frag_at(iq, ik));
+        }}
+      }}
+    }}
+
+    BS_UNROLL
+    for (short ii = 0; ii < MMATile8x8<float, TQ, TK>::kElemsPerTile; ++ii) {{
+      Stile.elems()[ii] *= scale_log2e;
+    }}
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (int v_idx = int(lid_flat); v_idx < kv_total_vecs; v_idx += TGP_SIZE) {{
+      int vr = v_idx / vecs_per_row;
+      int vc = (v_idx % vecs_per_row) * 8;
+      KV_smem_u4[(vr * LDKV_tgp + vc) / 8] = *((const device uint4*)(&V_sub[vr * BD + vc]));
+    }}
+
+    float new_max[TQ];
+    float factor[TQ];
+    BS_UNROLL
+    for (short iq = 0; iq < TQ; ++iq) {{
+      new_max[iq] = is_first ? -FLT_MAX : max_score[iq];
+      BS_UNROLL
+      for (short ik = 0; ik < TK; ++ik) {{
+        FragAcc::row_max(Stile.frag_at(iq, ik), &new_max[iq]);
+      }}
+      factor[iq] = is_first ? 0.0f : fast::exp2(max_score[iq] - new_max[iq]);
+      max_score[iq] = new_max[iq];
+
+      float sum_tmp = 0.0f;
+      BS_UNROLL
+      for (short ik = 0; ik < TK; ++ik) {{
+        Stile.frag_at(iq, ik)[0] = fast::exp2(Stile.frag_at(iq, ik)[0] - new_max[iq]);
+        Stile.frag_at(iq, ik)[1] = fast::exp2(Stile.frag_at(iq, ik)[1] - new_max[iq]);
+        FragAcc::row_sum(Stile.frag_at(iq, ik), &sum_tmp);
+      }}
+      sum_score[iq] = sum_score[iq] * factor[iq] + sum_tmp;
+
+      BS_UNROLL
+      for (short id = 0; id < TD; ++id) {{
+        Otile.frag_at(iq, id)[0] *= factor[iq];
+        Otile.frag_at(iq, id)[1] *= factor[iq];
+      }}
+    }}
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    BS_UNROLL
+    for (short iq = 0; iq < TQ; ++iq) {{
+      BS_UNROLL
+      for (short ik = 0; ik < TK; ++ik) {{
+        BS_UNROLL
+        for (short id = 0; id < TD; ++id) {{
+          Vtile.template load_tgp<T, LDKV_tgp, 1>(&KV_smem[Vs_offset + ik * 8 * LDKV_tgp + id * 8]);
+          FragAcc::mma(
+              Otile.frag_at(iq, id),
+              Stile.frag_at(iq, ik),
+              Vtile.frag_at(0, 0),
+              Otile.frag_at(iq, id));
+        }}
+      }}
+    }}
+  }}
+}}
+
+BS_UNROLL
+for (short iq = 0; iq < TQ; ++iq) {{
+  float inv_sum = (sum_score[iq] > 0.0f) ? (1.0f / sum_score[iq]) : 0.0f;
+  int row = tm + sm + iq * 8;
+  BS_UNROLL
+  for (short id = 0; id < TD; ++id) {{
+    int col = sn + id * 8;
+    float2 val = Otile.frag_at(iq, id) * inv_sum;
+    O_tile[row * BD + col] = static_cast<T>(val.x);
+    O_tile[row * BD + col + 1] = static_cast<T>(val.y);
+  }}
+}}
+"""
+
 _KERNEL = None
+_KERNEL_FP16 = None
 
 
 def _get_kernel():
@@ -367,6 +580,20 @@ def _get_kernel():
             ensure_row_contiguous=True,
         )
     return _KERNEL
+
+
+def _get_kernel_fp16():
+    global _KERNEL_FP16
+    if _KERNEL_FP16 is None:
+        _KERNEL_FP16 = mx.fast.metal_kernel(
+            name="flashvsr_block_sparse_attn_fp16_bk32",
+            input_names=["q", "k", "v", "selected_kb", "counts", "tile_offset"],
+            output_names=["out"],
+            header=_METAL_HEADER,
+            source=_METAL_SOURCE_FP16,
+            ensure_row_contiguous=True,
+        )
+    return _KERNEL_FP16
 
 
 def compact_block_mask(mask: mx.array) -> Tuple[mx.array, mx.array]:
@@ -446,7 +673,7 @@ def block_sparse_attention_metal(
     # Worst case per 32-row q tile: every kv block selected (QK^T and PV, 2 FLOP per MAC).
     tile_flops = 4.0 * _BQ * n_kb * _BLOCK_SIZE * _HEAD_DIM
     ranges = launches.chunk_ranges(total_tiles, tile_flops)
-    kernel = _get_kernel()
+    kernel = _get_kernel_fp16() if q.dtype == mx.float16 else _get_kernel()
     outs = []
     for start, stop in ranges:
         part = kernel(

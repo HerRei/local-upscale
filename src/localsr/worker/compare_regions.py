@@ -9,8 +9,7 @@ import threading
 import traceback
 from collections import OrderedDict
 
-from PIL import Image, ImageCms
-
+from localsr.core.image_formats import is_fits_input
 from localsr.protocol.messages import RegionFailed, RegionReady
 from localsr.worker.result_preview import (
     display_wide_grey,
@@ -36,6 +35,8 @@ def _pixel_limit_lifted():
     makes larger than that. Source images are checked against LocalSR's own pixel limit
     when they are read, and the memory of this decode is bounded by the caller.
     """
+    from PIL import Image
+
     with _LIMIT_LOCK:
         previous = Image.MAX_IMAGE_PIXELS
         Image.MAX_IMAGE_PIXELS = None
@@ -81,6 +82,8 @@ class RegionCache:
             image = image.convert("L" if grey_alpha else "RGB")
         profile = image.info.get("icc_profile")
         if profile:
+            from PIL import ImageCms
+
             try:
                 image = ImageCms.profileToProfile(
                     image,
@@ -102,8 +105,17 @@ class RegionCache:
         }
         try:
             path = identity["image_path"]
+            fits_stretch = str(data.get("fits_stretch") or "auto")
             stat = os.stat(path)
-            key = (path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            key = (
+                path,
+                stat.st_dev,
+                stat.st_ino,
+                stat.st_size,
+                stat.st_mtime_ns,
+                stat.st_ctime_ns,
+                *((fits_stretch,) if is_fits_input(path) else ()),
+            )
             cached = key in self.images
             image = self.images[key][0] if cached else None
             x, y, width, height, tw, th = (
@@ -112,7 +124,11 @@ class RegionCache:
             crop = None
             if not cached:
                 with _pixel_limit_lifted():
-                    opened = open_result_image(path)
+                    opened = (
+                        open_result_image(path, fits_stretch=fits_stretch)
+                        if is_fits_input(path)
+                        else open_result_image(path)
+                    )
                 with opened:
                     bits, miniswhite = wide_grey_parameters(opened)
                     # Pillow stores RGB pixels in four bytes per pixel internally.
@@ -151,6 +167,8 @@ class RegionCache:
                 if not self._valid(x, y, width, height, tw, th, image.size):
                     raise ValueError("Invalid Compare region")
                 crop = image.crop((x, y, x + width, y + height))
+            from PIL import Image
+
             crop = crop.resize((tw, th), Image.Resampling.LANCZOS)
             if crop.mode == "RGBA" and crop.getchannel("A").getextrema() == (255, 255):
                 # Opaque here (a screenshot is often RGBA): the viewer cuts a hole under a

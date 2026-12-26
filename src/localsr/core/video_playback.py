@@ -10,6 +10,7 @@ import os
 import sys
 import time
 import wave
+from bisect import bisect_left
 from collections.abc import Iterator, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -23,8 +24,9 @@ from PIL import Image
 
 from .media_bridge import as_bridge, decodable_source, load_media_bridge
 from .media_codecs import audio_stream_usable, stream_decodable
+from .pixel_budget import MAX_INPUT_PIXELS
 from .system_codecs import SystemCodecsError
-from .video_audio import add_opus_stream, opus_packets
+from .video_audio import add_opus_stream, decode_audio_from, opus_packets
 from .video_io import (
     TimedVideoFrame,
     decode_timed_frames,
@@ -35,6 +37,9 @@ from .video_io import (
 PLAYBACK_MAX_DIMENSION = 1280
 COMPARE_GUTTER = 4
 COMPARE_TIME_BASE = Fraction(1, 1000)
+PREVIEW_WINDOW_SECONDS = 10
+# Packets read past a section boundary, so that reordered (B-frame) timestamps sort into place.
+SECTION_REORDER_PACKETS = 32
 
 
 @dataclass(frozen=True)
@@ -44,6 +49,8 @@ class CompareSource:
     audio_path: Path | None = None
     start_frame: int | None = None
     end_frame: int | None = None
+    image_sequence: bool = False
+    sequence_fps: float | None = None
 
 
 @dataclass(frozen=True)
@@ -59,6 +66,232 @@ class CompareLayout:
     width: int
     height: int
     slots: tuple[CompareSlotRect, ...]
+
+
+def preview_stream_info(path: str | Path) -> dict:
+    with av.open(
+        str(path), options={"protocol_whitelist": "file", "max_pixels": str(MAX_INPUT_PIXELS)}
+    ) as container:
+        stream = container.streams.video[0]
+        rate = stream.average_rate or stream.guessed_rate
+        fps = float(rate) if rate else 0.0
+        duration = (
+            float(stream.duration * stream.time_base)
+            if stream.duration is not None
+            else (container.duration or 0) / 1_000_000
+        )
+        codec = getattr(getattr(stream.codec_context, "codec", None), "canonical_name", "")
+        tag = getattr(stream.codec_context, "codec_tag", "")
+        # Verify the demuxer as well as the extension (Matroska and WebM share one).
+        formats = container.format.name.split(",")
+        extension = Path(path).suffix.lower()
+        family = (
+            "mp4"
+            if "mp4" in formats and extension in {".mp4", ".m4v"}
+            else "mov"
+            if "mov" in formats and extension == ".mov"
+            else "webm"
+            if "webm" in formats and extension == ".webm"
+            else ""
+        )
+        return {
+            "codec": f"{family}:{codec}" if family else "",
+            "tag": tag,
+            "fps": fps,
+            "frames": int(stream.frames or round(duration * fps)),
+            "duration": duration,
+            "start_pts": float((stream.start_time or 0) * stream.time_base),
+        }
+
+
+def _open_compare_sequence(item: CompareSource):
+    if not (item.image_sequence or item.path.is_dir()):
+        return None
+    from .image_sequence import open_sequence
+
+    return open_sequence(str(item.path), item.sequence_fps)
+
+
+def _sequence_stream_info(sequence) -> dict:
+    frames = len(sequence.files)
+    duration = float(
+        sum(sequence.intervals) if sequence.intervals else Fraction(frames) / sequence.rate
+    )
+    return {
+        "codec": "image_sequence",
+        "tag": "",
+        "fps": float(sequence.rate),
+        "frames": frames,
+        "duration": duration,
+        "start_pts": 0.0,
+    }
+
+
+def _section_times(
+    item: CompareSource, info: dict, cancel_event=None, *, sequence=None
+) -> tuple[float, float]:
+    """Resolve frame-index section bounds before seeking on the timestamp grid."""
+    if item.start_frame is None and item.end_frame is None:
+        return info["start_pts"], info["duration"]
+    if sequence is not None:
+        first = max(0, int(item.start_frame or 0))
+        if first >= len(sequence.files):
+            raise ValueError("The preview section contains no frames.")
+        stop = (
+            len(sequence.files)
+            if item.end_frame is None
+            else min(int(item.end_frame) + 1, len(sequence.files))
+        )
+        if stop <= first:
+            raise ValueError("The preview section contains no frames.")
+        step = Fraction(1) / sequence.rate
+        start = sum(sequence.intervals[:first], Fraction(0)) if sequence.intervals else first * step
+        end = sum(sequence.intervals[:stop], Fraction(0)) if sequence.intervals else stop * step
+        return float(start), float(end - start)
+    first = item.start_frame or 0
+    last = item.end_frame
+    with av.open(
+        str(item.path), options={"protocol_whitelist": "file", "max_pixels": str(MAX_INPUT_PIXELS)}
+    ) as container:
+        stream = container.streams.video[0]
+        if not stream_decodable(stream):
+            # H.264, HEVC and ProRes MP4/MOV can expose their presentation
+            # timestamps without a decoder. Sort PTS to undo B-frame order.
+            stamps = []
+            for packet in container.demux(stream):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("video job cancelled")
+                if packet.pts is not None and packet.time_base is not None:
+                    stamps.append(float(packet.pts * packet.time_base))
+            stamps.sort()
+            if first >= len(stamps):
+                raise ValueError("The preview section contains no frames.")
+            start = stamps[first]
+            end = (
+                stamps[last + 1]
+                if last is not None and last + 1 < len(stamps)
+                else info["start_pts"] + info["duration"]
+            )
+            return start, end - start
+    try:
+        found = _seek_section_times(item.path, first, last, info, cancel_event)
+    except InterruptedError:
+        raise
+    except Exception:
+        found = None
+    if found is not None:
+        return found
+    # The decoder's indices include actual displayed frames (including VFR).
+    # Only the boundary frames are converted to RGB; intervening pictures
+    # are skipped before the window is encoded.
+    with ExitStack() as stack:
+        frames = decode_timed_frames(
+            str(item.path),
+            start_frame=first,
+            end_frame=first,
+            cancel_event=cancel_event,
+            hdr_mode="tone_map",
+        )
+        stack.callback(frames.close)
+        start = float(next(frames).timestamp)
+        frames.close()
+        if last is None:
+            end = info["start_pts"] + info["duration"]
+        else:
+            frames = decode_timed_frames(
+                str(item.path),
+                start_frame=last,
+                end_frame=last,
+                cancel_event=cancel_event,
+                hdr_mode="tone_map",
+            )
+            stack.callback(frames.close)
+            final = next(frames)
+            end = float(final.timestamp + final.duration)
+    return start, end - start
+
+
+def _seek_section_times(
+    path: Path, first: int, last: int | None, info: dict, cancel_event=None
+) -> tuple[float, float] | None:
+    """Section bounds without decoding the pictures before the section.
+
+    The packets' timestamps, read without decoding, give the time of each frame index. A
+    keyframe seek and a decode forward from that keyframe then check them at each boundary:
+    the decoder must show exactly those pictures at exactly those times. None when it does not
+    (a packet that holds no picture, or two), and the caller counts decoded frames instead.
+    """
+    end_index = last + 1 if last is not None else None
+    # Packets after the last needed one put reordered (B-frame) timestamps in place.
+    needed = (end_index if end_index is not None else first) + 1 + SECTION_REORDER_PACKETS
+    with av.open(
+        str(path), options={"protocol_whitelist": "file", "max_pixels": str(MAX_INPUT_PIXELS)}
+    ) as container:
+        stream = container.streams.video[0]
+        stamps: list[Fraction] = []
+        for packet in container.demux(stream):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("video job cancelled")
+            if packet.size == 0:
+                continue
+            if packet.pts is None or packet.time_base is None:
+                return None
+            stamps.append(packet.pts * packet.time_base)
+            if len(stamps) >= needed:
+                break
+        stamps.sort()
+        if first >= len(stamps):
+            return None
+        boundaries = [first]
+        if end_index is not None and end_index < len(stamps):
+            boundaries.append(end_index)
+        for index in boundaries:
+            if not _decoder_shows_packet_times(container, stream, stamps, index, cancel_event):
+                return None
+    start = stamps[first]
+    end = (
+        stamps[end_index]
+        if end_index is not None and end_index < len(stamps)
+        else Fraction(info["start_pts"]) + Fraction(info["duration"])
+    )
+    return float(start), float(end - start)
+
+
+def _decoder_shows_packet_times(container, stream, stamps, index, cancel_event) -> bool:
+    """Seek to the keyframe before frame ``index`` and decode forward to it: every picture
+    from the keyframe on must carry the next packet timestamp."""
+    target = stamps[index]
+    container.seek(int(target / stream.time_base), stream=stream)
+    position = None
+    for frame in container.decode(stream):
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("video job cancelled")
+        if frame.pts is None or frame.time_base is None:
+            return False
+        time = frame.pts * frame.time_base
+        if position is None:
+            # Where the seek landed: a keyframe at or before the target.
+            if time > target:
+                return False
+            position = bisect_left(stamps, time)
+        if position >= len(stamps) or stamps[position] != time:
+            return False
+        if position == index:
+            return True
+        position += 1
+    return False
+
+
+def probe_main(arguments):
+    try:
+        destination, *paths = arguments
+        Path(destination).write_text(
+            json.dumps([preview_stream_info(path) for path in paths]), encoding="utf-8"
+        )
+    except Exception as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    return 0
 
 
 def prepare_playback(
@@ -418,7 +651,7 @@ def _extract_audio_wav(
                 wav_out.setsampwidth(2)
                 wav_out.setframerate(rate)
                 first = True
-                for frame in container.decode(audio):
+                for frame in decode_audio_from(container, audio, start):
                     if cancel_event is not None and cancel_event.is_set():
                         raise InterruptedError("video job cancelled")
                     if frame.pts is None and next_input_time is not None:
@@ -503,7 +736,13 @@ def _extract_audio_webm(
             with av.open(str(source), options={"protocol_whitelist": "file"}) as probe_container:
                 out_stream = add_opus_stream(output, probe_container.streams[stream_index])
             for packet in opus_packets(
-                source, stream_index, out_stream, start_seconds, end_seconds, cancel_event
+                source,
+                stream_index,
+                out_stream,
+                start_seconds,
+                end_seconds,
+                cancel_event,
+                seek=True,
             ):
                 output.mux(packet)
                 wrote_packets = True
@@ -520,6 +759,7 @@ def prepare_compare_playback(
     destination: str | Path,
     *,
     fallback_destination: str | Path | None = None,
+    window_start: float | None = None,
     progress=None,
     cancel_event=None,
     external_ffmpeg=None,
@@ -533,18 +773,55 @@ def prepare_compare_playback(
     report = progress or (lambda _data: None)
     started = time.monotonic()
 
+    sequences = [_open_compare_sequence(item) for item in sources]
+    windows = None
+    full_duration = None
+    if window_start is not None:
+        if not 0 <= window_start < float("inf"):
+            raise ValueError("Invalid preview window.")
+        infos = [
+            _sequence_stream_info(seq) if seq is not None else preview_stream_info(item.path)
+            for item, seq in zip(sources, sequences, strict=True)
+        ]
+        durations = []
+        section_origins = []
+        own_lengths = []
+        for info, item, seq in zip(infos, sources, sequences, strict=True):
+            fps = info["fps"]
+            if fps <= 0:
+                raise ValueError("The preview source has no frame rate.")
+            origin, available = _section_times(item, info, cancel_event, sequence=seq)
+            section_origins.append(origin)
+            own_lengths.append(available)
+            if item.kept_frames:
+                available = min(available, item.kept_frames / fps)
+            durations.append(available)
+        full_duration = min(durations)
+        if full_duration <= 0:
+            raise ValueError("The preview source contains no frames.")
+        window_start = min(window_start, max(0, full_duration - min(1, full_duration)))
+        length = min(PREVIEW_WINDOW_SECONDS, full_duration - window_start)
+        windows = [
+            (
+                origin + window_start,
+                length,
+            )
+            for origin in section_origins
+        ]
+
     with ExitStack() as stack:
-        opened: list[tuple[Path, Path]] = []
-        for item in sources:
+        opened: list[tuple[object, Path | None]] = []
+        for index, (item, seq) in enumerate(zip(sources, sequences, strict=True)):
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("video job cancelled")
             frame_src, audio_src = stack.enter_context(
                 decodable_source(
-                    str(item.path),
+                    seq if seq is not None else str(item.path),
                     ffmpeg=external_ffmpeg,
                     temporary_directory=str(destination.parent),
                     cancel_event=cancel_event,
                     output_container="webm",
+                    time_window=windows[index] if windows is not None else None,
                     on_convert=lambda: report(
                         {
                             "stage": "Converting the source video",
@@ -555,9 +832,17 @@ def prepare_compare_playback(
                     ),
                 )
             )
-            opened.append((Path(frame_src), Path(audio_src)))
+            opened.append(
+                (
+                    frame_src if seq is not None else Path(frame_src),
+                    Path(audio_src) if audio_src is not None else None,
+                )
+            )
 
-        probes = [probe_video(str(frame_src)) for frame_src, _ in opened]
+        probes = [
+            probe_video(frame_src if not isinstance(frame_src, Path) else str(frame_src))
+            for frame_src, _ in opened
+        ]
         for probe in probes:
             if probe.width * probe.height > 80_000_000:
                 raise ValueError("This video's dimensions exceed the playback conversion limit.")
@@ -575,6 +860,12 @@ def prepare_compare_playback(
             item.end_frame if item.end_frame is not None and item.end_frame >= 0 else None
             for item in sources
         ]
+        if windows is not None:
+            # Frame bounds are expressed in the original files. The decoder now
+            # selects the same bounded presentation interval in each stream.
+            kept_counts = [max(1, round(length * info["fps"])) for info in infos]
+            start_frames = [0] * len(sources)
+            end_frames = [None] * len(sources)
         decode_threads = min(6, os.cpu_count() or 2)
 
         def effective_end(start: int, end: int | None, kept: int | None) -> int | None:
@@ -613,33 +904,53 @@ def prepare_compare_playback(
         origins: list[Fraction | None] = [None] * len(sources)
         total_duration = Fraction(0)
         last_report = 0.0
+        slot_counts = [0] * len(sources)
 
         def frames():
             nonlocal last_report, total_duration
             streams = [
                 decode_timed_frames(
-                    str(frame_src),
+                    frame_src if not isinstance(frame_src, Path) else str(frame_src),
                     start_frame=start if start > 0 else None,
-                    end_frame=effective_end(start, end, kept),
+                    end_frame=effective_end(start, end, kept) if windows is None else None,
                     cancel_event=cancel_event,
                     hdr_mode="tone_map",
                     decoder_threads=decode_threads,
+                    time_window=windows[index] if windows is not None else None,
                 )
-                for (frame_src, _), start, end, kept in zip(
-                    opened, start_frames, end_frames, kept_counts, strict=True
+                for index, ((frame_src, _), start, end, kept) in enumerate(
+                    zip(opened, start_frames, end_frames, kept_counts, strict=True)
                 )
             ]
             try:
                 canvas = np.zeros((layout.height, layout.width, 3), dtype=np.uint8)
                 last_indices: list[int | None] = [None] * len(sources)
                 out_index = 0
-                for ts, dur, slot_frames in pair_compare_frames(streams, kept_frames=pair_limits):
+                if (
+                    windows is not None
+                    and len(streams) == 2
+                    and abs(infos[0]["fps"] - infos[1]["fps"]) < 0.001
+                ):
+                    # Same-rate original/result: retain the frame index even when a
+                    # container rounded its timestamps differently.
+                    def aligned():
+                        elapsed = Fraction(0)
+                        for group in zip(*streams, strict=False):
+                            duration = group[-1].duration
+                            yield elapsed, duration, group
+                            elapsed += duration
+
+                    pairs = aligned()
+                else:
+                    pairs = pair_compare_frames(streams, kept_frames=pair_limits)
+                for ts, dur, slot_frames in pairs:
                     for idx, (slot_frame, rect) in enumerate(
                         zip(slot_frames, layout.slots, strict=True)
                     ):
                         if origins[idx] is None:
                             origins[idx] = slot_frame.timestamp
                         if last_indices[idx] != slot_frame.index:
+                            slot_counts[idx] += 1
                             if (
                                 slot_frame.rgb.shape[1] != rect.width
                                 or slot_frame.rgb.shape[0] != rect.height
@@ -701,6 +1012,7 @@ def prepare_compare_playback(
                     file=sys.stderr,
                 )
                 origins = [None] * len(sources)
+                slot_counts = [0] * len(sources)
                 total_duration = Fraction(0)
             finally:
                 tmp_mp4.unlink(missing_ok=True)
@@ -750,14 +1062,14 @@ def prepare_compare_playback(
                 "elapsed_seconds": time.monotonic() - started,
             }
         )
-        end_limit = float(total_duration) if has_limit else float("inf")
+        end_limit = float(total_duration) if has_limit or windows is not None else float("inf")
         slots_manifest = []
         for idx, (item, (_, audio_src), probe, rect) in enumerate(
             zip(sources, opened, probes, layout.slots, strict=True)
         ):
             has_audio = False
             audio_file = None
-            if item.audio_path is not None and probe.has_audio:
+            if item.audio_path is not None and audio_src is not None and probe.has_audio:
                 origin_seconds = float(origins[idx] or 0)
                 slot_end = origin_seconds + end_limit if end_limit != float("inf") else float("inf")
                 try:
@@ -785,8 +1097,11 @@ def prepare_compare_playback(
                     "width": rect.width,
                     "height": rect.height,
                     "fps": probe.fps,
-                    "duration": probe.duration_seconds,
-                    "frames": probe.frame_count,
+                    # In a window, each side's own length on the timeline: Compare shows when
+                    # an unfinished side ends the timeline before the longest one does.
+                    "duration": own_lengths[idx] if windows is not None else probe.duration_seconds,
+                    "frames": slot_counts[idx] if windows is not None else probe.frame_count,
+                    "start_pts": float(origins[idx] or 0),
                     "has_audio": has_audio,
                     "audio_file": audio_file,
                 }
@@ -805,6 +1120,8 @@ def prepare_compare_playback(
             "height": layout.height,
             "duration": float(total_duration),
             "slots": slots_manifest,
+            "window_start": window_start,
+            "full_duration": full_duration,
         }
 
 
@@ -823,6 +1140,8 @@ def compare_main(arguments):
                 audio_path=Path(entry["audio_path"]) if entry.get("audio_path") else None,
                 start_frame=entry.get("start_frame"),
                 end_frame=entry.get("end_frame"),
+                image_sequence=bool(entry.get("image_sequence")),
+                sequence_fps=entry.get("sequence_fps"),
             )
             for entry in request["sources"]
         ]
@@ -830,6 +1149,7 @@ def compare_main(arguments):
             sources,
             request["output_video"],
             fallback_destination=request.get("fallback_video"),
+            window_start=request.get("window_start"),
             progress=lambda value: print(json.dumps(value), flush=True),
             external_ffmpeg=load_media_bridge(None),
         )

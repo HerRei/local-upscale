@@ -1,3 +1,4 @@
+import { backendDetail, backendStageName } from './backendText';
 /**
  * Saved results of one image and the pair the preview compares.
  *
@@ -6,6 +7,8 @@
  * every target before it decodes anything (`list_media_results`,
  * `request_image_comparison`).
  */
+import { formatNumber, translate, type Translator } from './i18n';
+import { unfinishedMark, type PaneUnfinished } from './unfinished';
 import type { RegionResult } from './compareRegions';
 import type {
   ComparisonPair,
@@ -105,7 +108,10 @@ export function alignedFraming(output: Size, source: Size, rounding = 1): boolea
 }
 
 function times(value: number): string {
-  return `${Number(value.toFixed(value < 10 ? 2 : 1))}×`;
+  return formatNumber(Number(value.toFixed(value < 10 ? 2 : 1)), {
+    useGrouping: false,
+    maximumFractionDigits: 2,
+  });
 }
 
 /**
@@ -114,11 +120,23 @@ function times(value: number): string {
  * scale. Both sides are bounded previews, so neither is called enlarged. An
  * Edit is not an enlargement, so it gives the size of its file.
  */
-export function scaleLabel(result: ResultSummary, output: Size = {}, source: Size = {}): string {
+export function scaleLabel(
+  result: ResultSummary,
+  output: Size = {},
+  source: Size = {},
+  tr: Translator = translate,
+): string {
   if (result.kind === 'edit')
-    return output.width && output.height ? `${output.width} × ${output.height}` : 'Edit';
-  if (output.width && source.width) return `${times(output.width / source.width)} output`;
-  return result.scale > 0 ? `${result.scale}× output` : '';
+    return output.width && output.height
+      ? `${output.width} × ${output.height}`
+      : tr('statusBar.action.edit');
+  if (output.width && source.width)
+    return tr('viewer.results.scaleOutput', { scale: times(output.width / source.width) });
+  return result.scale > 0
+    ? tr('viewer.results.scaleOutput', {
+        scale: formatNumber(result.scale, { useGrouping: false }),
+      })
+    : '';
 }
 
 /** A divider or chip label: the model and its output scale, or Original. */
@@ -126,10 +144,19 @@ export function sideLabel(
   result: ResultSummary | undefined,
   output: Size = {},
   source: Size = {},
+  tr: Translator = translate,
 ): string {
-  if (!result) return 'Original';
-  return [result.model_label, scaleLabel(result, output, source)].filter(Boolean).join(' · ');
+  if (!result) return tr('modelExample.original');
+  return [result.model_label, scaleLabel(result, output, source, tr)].filter(Boolean).join(' · ');
 }
+
+export const paneMark = (
+  row: ResultSummary | undefined,
+  about: Parameters<typeof unfinishedMark>[1],
+): PaneUnfinished | null => {
+  const mark = unfinishedMark(row, about);
+  return row && mark ? { id: row.job_id, ...mark } : null;
+};
 
 /** What a layout draws for one side of the comparison. */
 export interface ComparisonSide {
@@ -166,11 +193,12 @@ export function describeSide(
   slot: ComparisonSlot | undefined,
   source: { width: number; height: number; preview_data_url: string },
   automatic = '',
+  tr: Translator = translate,
 ): SideView {
   if (target === ORIGINAL)
     return {
       src: source.preview_data_url,
-      label: 'Original',
+      label: tr('modelExample.original'),
       state: 'ready',
       error: '',
       width: source.width,
@@ -186,7 +214,7 @@ export function describeSide(
     previewHeight: slot?.preview_height ?? 0,
     region: slot?.region ?? null,
   };
-  const label = result ? sideLabel(result, output, source) : 'Saved result';
+  const label = result ? sideLabel(result, output, source, tr) : tr('viewer.results.savedResult');
   if (slot?.preview_data_url)
     return { src: slot.preview_data_url, label, state: 'ready', error: '', ...output };
   if (slot?.error) return { src: '', label, state: 'error', error: slot.error, ...output };
@@ -213,4 +241,21 @@ export function describeSide(
     previewHeight: 0,
     region: null,
   };
+}
+
+/** `Skipped: {Fix}, {reason}` lines for fixes skipped during a finished job (W-12, L169). */
+export function skippedFixLines(
+  result: Pick<ResultSummary, 'skipped' | 'ui'> | null | undefined,
+  tr: Translator = translate,
+): string[] {
+  const skipped = result?.skipped?.length ? result.skipped : (result?.ui?.skipped ?? []);
+  return skipped
+    .filter((entry) => entry.step.trim().length > 0)
+    .map((entry) => {
+      const step = backendStageName(entry.step.trim(), tr);
+      const reason = backendDetail(entry.reason.trim(), tr);
+      return reason
+        ? tr('viewer.results.skippedFixWithReason', { step, reason })
+        : tr('viewer.results.skippedFix', { step });
+    });
 }

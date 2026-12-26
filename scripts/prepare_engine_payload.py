@@ -47,7 +47,8 @@ from release_targets import (
 
 PART_BYTES = 1900 * 1024**2
 # desktop/src-tauri/src/engine_payload.rs accepts the same backend names.
-BACKENDS = {"CUDA", "ROCM", "CPU", "MPS", "DIRECTML"}
+# CUDA12 is the Linux CUDA 12 (Legacy) edition's engine (Pascal and Volta).
+BACKENDS = {"CUDA", "CUDA12", "ROCM", "CPU", "MPS", "DIRECTML", "XPU", "QNN"}
 OS_VALUES = {"windows", "linux", "macos"}
 ARCH_VALUES = {"x86_64", "aarch64"}
 ENGINE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -233,7 +234,7 @@ def prepare(
     resolved_os = os_name or (
         "windows" if worker.endswith(".exe") else ("macos" if backend == "MPS" else "linux")
     )
-    resolved_arch = arch or ("aarch64" if resolved_os == "macos" else "x86_64")
+    resolved_arch = arch or ("aarch64" if resolved_os == "macos" and backend == "MPS" else "x86_64")
     if resolved_os not in OS_VALUES or resolved_arch not in ARCH_VALUES:
         raise ValueError("unsupported engine payload platform")
     resolved_version = version or current_version()

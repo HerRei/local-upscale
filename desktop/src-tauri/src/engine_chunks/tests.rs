@@ -1201,3 +1201,179 @@ async fn fetch_policy_blocks_disallowed_hosts_redirects_budgets_and_hardlinked_c
     .is_err());
     assert_eq!(fs::read(&victim).unwrap(), b"do not overwrite");
 }
+
+#[test]
+fn build_chunk_store_with_threads_is_byte_identical_across_thread_counts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = make_deterministic_bytes(11, 220 * 1024);
+    let mut derived = shared.clone();
+    derived.extend_from_slice(&make_deterministic_bytes(12, 95 * 1024));
+    let compressible = b"LocalSR chunk parity fixture line 0123456789\n".repeat(4_000);
+    let extra = make_deterministic_bytes(13, 310 * 1024);
+    let worker = b"#!/bin/sh\necho worker\n".to_vec();
+
+    let (engine_dir, list_path, _list) = write_engine_fixture(
+        tmp.path(),
+        "engine-080-linux-x86_64-rocm",
+        "0.8.0-beta",
+        &[
+            (updates::worker_executable_name(), &worker, true),
+            ("lib/shared_a.bin", &shared, false),
+            ("lib/shared_b.bin", &derived, false),
+            ("lib/text_table.dat", &compressible, false),
+            ("lib/weights.bin", &extra, false),
+            ("lib/empty.txt", b"", false),
+        ],
+    );
+
+    let snapshot_hashes = |dir: &Path| -> Vec<(String, String)> {
+        let mut entries: Vec<(String, String)> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                let digest = hex_sha256(&fs::read(&path).unwrap());
+                (name, digest)
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+
+    let out_single = tmp.path().join("out-1");
+    let built_single = build_chunk_store_with_threads(
+        &engine_dir,
+        &list_path,
+        &out_single,
+        "LocalSR-parity",
+        ChunkingParams::default(),
+        19,
+        150 * 1024,
+        1,
+    )
+    .unwrap();
+    assert!(built_single.index.packs.len() >= 2);
+    let hashes_single = snapshot_hashes(&out_single);
+
+    for threads in [2usize, 4, 8] {
+        let out_par = tmp.path().join(format!("out-{threads}"));
+        let built_par = build_chunk_store_with_threads(
+            &engine_dir,
+            &list_path,
+            &out_par,
+            "LocalSR-parity",
+            ChunkingParams::default(),
+            19,
+            150 * 1024,
+            threads,
+        )
+        .unwrap();
+        assert_eq!(built_par.index_sha256, built_single.index_sha256);
+        assert_eq!(built_par.index, built_single.index);
+        assert_eq!(
+            snapshot_hashes(&out_par),
+            hashes_single,
+            "parallel build with {threads} threads must stay byte-identical to single-threaded build"
+        );
+        verify_chunk_store_files(&built_par.index_path, &list_path, &out_par).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn build_rejects_symlinked_parent_directory() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let payload = make_deterministic_bytes(11, 32 * 1024);
+    let worker = b"worker\n".to_vec();
+    let (engine_dir, list_path, _list) = write_engine_fixture(
+        tmp.path(),
+        "engine-080-linux-x86_64-cpu",
+        "0.8.0-beta",
+        &[
+            (updates::worker_executable_name(), &worker, true),
+            ("_internal/sub/libfoo.so", &payload, true),
+        ],
+    );
+
+    // Replace parent directory `_internal/sub` with a symlink to a real directory inside the engine.
+    let real_sub = engine_dir.join("_internal/real_sub");
+    fs::rename(engine_dir.join("_internal/sub"), &real_sub).unwrap();
+    symlink("real_sub", engine_dir.join("_internal/sub")).unwrap();
+
+    let err = build_chunk_store(
+        &engine_dir,
+        &list_path,
+        &tmp.path().join("out-symlink-parent"),
+        "LocalSR-test",
+        ChunkingParams::default(),
+        3,
+        120 * 1024,
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("not a plain regular file") || err.to_string().contains("symlink"),
+        "expected symlinked parent directory to be rejected, got: {err}"
+    );
+
+    // Restore real `_internal/sub`, then test passing a symlinked engine_dir root.
+    fs::remove_file(engine_dir.join("_internal/sub")).unwrap();
+    fs::rename(&real_sub, engine_dir.join("_internal/sub")).unwrap();
+    let engine_link = tmp.path().join("engine-link");
+    symlink(&engine_dir, &engine_link).unwrap();
+    let root_err = build_chunk_store(
+        &engine_link,
+        &list_path,
+        &tmp.path().join("out-symlink-root"),
+        "LocalSR-test",
+        ChunkingParams::default(),
+        3,
+        120 * 1024,
+    )
+    .unwrap_err();
+    assert!(
+        root_err.to_string().contains("symlink")
+            || root_err.to_string().contains("not a plain regular file")
+            || root_err
+                .to_string()
+                .contains("Too many levels of symbolic links")
+            || root_err.to_string().contains("loop"),
+        "expected symlinked engine root to be rejected, got: {root_err}"
+    );
+
+    // A leaf symlink whose target passes through a symlinked parent directory must also fail.
+    let (engine_dir2, list_path2, _list2) = write_engine_fixture(
+        tmp.path().join("case3").as_path(),
+        "engine-080-linux-x86_64-cpu",
+        "0.8.0-beta",
+        &[
+            (updates::worker_executable_name(), &worker, true),
+            ("_internal/real_libs/libfoo.so", &payload, true),
+            ("_internal/libfoo.so", &payload, true),
+        ],
+    );
+    symlink("real_libs", engine_dir2.join("_internal/sym_libs")).unwrap();
+    fs::remove_file(engine_dir2.join("_internal/libfoo.so")).unwrap();
+    symlink(
+        "sym_libs/libfoo.so",
+        engine_dir2.join("_internal/libfoo.so"),
+    )
+    .unwrap();
+    let indirect_err = build_chunk_store(
+        &engine_dir2,
+        &list_path2,
+        &tmp.path().join("out-symlink-indirect"),
+        "LocalSR-test",
+        ChunkingParams::default(),
+        3,
+        120 * 1024,
+    )
+    .unwrap_err();
+    assert!(
+        indirect_err
+            .to_string()
+            .contains("not a plain regular file"),
+        "expected leaf symlink traversing symlinked parent dir to be rejected, got: {indirect_err}"
+    );
+}

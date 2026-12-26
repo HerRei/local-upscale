@@ -1,7 +1,9 @@
 import { customModels, defaultCustomModelName } from './customModels';
+import { available } from './comingSoon';
 import { editFamilyLabel, editSpeedAddon, editStepsFor, editVariantName } from './editing';
 import { outputSummary } from './enhancePanel';
 import { fixStageKind, FIX_ROW_LABELS } from './fixStages';
+import { formatNumber, translate, type Translator } from './i18n';
 import { CREATIVITY_DEFAULT } from './photoBundles';
 import {
   activeStepStages,
@@ -104,8 +106,13 @@ function makePlanStage(
 }
 
 /** Plan-line summary shown beneath a recipe name in the menu and library. */
-export function recipePlanLine(recipe: Recipe, catalog: CatalogSubset): string {
-  if (recipe.task === 'edit') return editRecipeLine(recipe);
+export function recipePlanLine(
+  recipe: Recipe,
+  catalog: CatalogSubset,
+  tr: Translator = translate,
+  uncut = false,
+): string {
+  if (recipe.task === 'edit') return editRecipeLine(recipe, tr, uncut);
   const restoring = isRestoreRecipe(recipe, catalog);
   const isVideo = recipe.task === 'video';
   const temporalVideo =
@@ -144,7 +151,7 @@ export function recipePlanLine(recipe: Recipe, catalog: CatalogSubset): string {
       if (recipe.model_id === '__custom__') {
         stages.push(makePlanStage('restore', 'primary', 'Fix'));
       } else if (!recipe.stages && recipe.model_id) {
-        const model = catalog.models.find((entry) => entry.model_id === recipe.model_id);
+        const model = available(catalog.models).find((entry) => entry.model_id === recipe.model_id);
         if (model && model.native_scale === 1) {
           const fix = fixesOf(model).find(
             (candidate): candidate is Exclude<FixKind, 'faces'> => candidate !== 'faces',
@@ -160,7 +167,9 @@ export function recipePlanLine(recipe: Recipe, catalog: CatalogSubset): string {
       }
     } else {
       for (const selection of fixStages) {
-        const model = catalog.models.find((entry) => entry.model_id === selection.model_id);
+        const model = available(catalog.models).find(
+          (entry) => entry.model_id === selection.model_id,
+        );
         stages.push(
           makePlanStage(
             fixStageKind(model, selection.fix),
@@ -183,7 +192,7 @@ export function recipePlanLine(recipe: Recipe, catalog: CatalogSubset): string {
           : `Upscale ×${recipe.output_scale}`;
     const bundle = isVideo
       ? undefined
-      : catalog.photo_models?.find((entry) => entry.model_id === recipe.model_id);
+      : available(catalog.photo_models ?? []).find((entry) => entry.model_id === recipe.model_id);
     stages.push(
       bundle
         ? { ...makePlanStage(kind, 'primary', label), photoModel: bundle }
@@ -229,8 +238,10 @@ export function recipePlanLine(recipe: Recipe, catalog: CatalogSubset): string {
       primary_params: { creativity: recipeCreativity(recipe) ?? CREATIVITY_DEFAULT },
     },
     isVideo ? { kind: 'video' } : { kind: 'image' },
+    {},
+    tr,
   );
-  return names.length > 0 ? names.join(' → ') : 'Same size';
+  return names.length > 0 ? names.join(' → ') : tr('recipes.plan.sameSize');
 }
 
 /** Build the Recipes popover rows according to pins, recents, and media kind. */
@@ -342,21 +353,23 @@ function catalogModelNames(catalog: CatalogSubset, modelIds: readonly string[]):
   const names: string[] = [];
   for (const id of modelIds) {
     if (!id || id === 'frame_by_frame' || id === '__custom__') continue;
-    const image = catalog.models.find((entry) => entry.model_id === id);
+    const image = available(catalog.models).find((entry) => entry.model_id === id);
     if (image) {
       names.push(displayName(image));
       continue;
     }
-    const video = [...(catalog.video_models ?? []), ...(catalog.photo_models ?? [])].find(
-      (entry) => entry.model_id === id,
-    );
+    const video = [
+      ...available(catalog.video_models ?? []),
+      ...available(catalog.photo_models ?? []),
+    ].find((entry) => entry.model_id === id);
     if (video) {
       names.push(videoModelShortName(video));
       continue;
     }
-    const extra = [...(catalog.interpolation_models ?? []), ...(catalog.audio_models ?? [])].find(
-      (entry) => entry.model_id === id,
-    );
+    const extra = [
+      ...available(catalog.interpolation_models ?? []),
+      ...available(catalog.audio_models ?? []),
+    ].find((entry) => entry.model_id === id);
     if (extra) names.push(extra.name.split(' — ')[0]);
   }
   return names;
@@ -367,10 +380,10 @@ function isRecipeItem(item: Recipe | WorkflowEntry): item is Recipe {
 }
 
 /** The edit model's name in the library: `Qwen Image Edit 2511 · Compact`. */
-function editModelLabel(model: EditModel): string {
+function editModelLabel(model: EditModel, tr: Translator = translate): string {
   return model.model_id === '__custom__'
-    ? 'Your own edit model'
-    : `${editFamilyLabel(model.family)} · ${editVariantName(model)}`;
+    ? tr('modelLibrary.edit.yourOwnModel')
+    : `${editFamilyLabel(model.family)} · ${editVariantName(model, tr)}`;
 }
 
 /**
@@ -382,6 +395,7 @@ export function searchRecipes<T extends Recipe | WorkflowEntry>(
   query: string,
   catalog: CatalogSubset,
   editModels: readonly EditModel[] = [],
+  tr: Translator = translate,
 ): T[] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return [...items];
@@ -393,7 +407,7 @@ export function searchRecipes<T extends Recipe | WorkflowEntry>(
       text = [
         item.name,
         item.edit_prompt ?? '',
-        ...(model ? [model.name, editModelLabel(model)] : []),
+        ...(model ? [model.name, editModelLabel(model, tr)] : []),
       ]
         .join(' ')
         .toLowerCase();
@@ -408,7 +422,7 @@ export function searchRecipes<T extends Recipe | WorkflowEntry>(
       if (item.model_id) ids.add(item.model_id);
       if (item.video_model_id) ids.add(item.video_model_id);
       if (item.video_clean_audio && item.video_audio_model) ids.add(item.video_audio_model);
-      text = [item.name, recipePlanLine(item, catalog), ...catalogModelNames(catalog, [...ids])]
+      text = [item.name, recipePlanLine(item, catalog, tr), ...catalogModelNames(catalog, [...ids])]
         .join(' ')
         .toLowerCase();
     } else {
@@ -460,20 +474,56 @@ export function sortRecipes<T extends { id: string; name: string }>(
   });
 }
 
+/** Default name when opening the recipe save field: `My Recipe 1`, `My Recipe 2`, ... */
+export function nextRecipeName(
+  existing: readonly (string | { name: string })[],
+  tr: Translator = translate,
+): string {
+  const used = new Set(
+    existing.map((item) => (typeof item === 'string' ? item : item.name).trim().toLowerCase()),
+  );
+  let count = existing.length + 1;
+  while (
+    used.has(
+      tr('recipes.defaultName', {
+        count: formatNumber(count, { useGrouping: false }),
+      }).toLowerCase(),
+    )
+  ) {
+    count += 1;
+  }
+  return tr('recipes.defaultName', { count: formatNumber(count, { useGrouping: false }) });
+}
+
 /** Generate "<name> copy", "<name> copy 2", ... capped to the host's 60-character limit. */
 export function duplicateName(
   name: string,
   existing: readonly (string | { name: string })[],
+  tr: Translator = translate,
 ): string {
   const used = new Set(
     existing.map((item) => (typeof item === 'string' ? item : item.name).trim().toLowerCase()),
   );
   const trimmed = name.trim();
-  const base = trimmed.replace(/ copy(?: \d+)?$/i, '').trim() || trimmed || 'Recipe';
+  const base =
+    trimmed.replace(/ copy(?: \d+)?$/i, '').trim() || trimmed || tr('recipes.defaultBaseName');
   for (let count = 1; ; count += 1) {
-    const suffix = count === 1 ? ' copy' : ` copy ${count}`;
-    const head = base.slice(0, Math.max(1, MAX_RECIPE_NAME_LENGTH - suffix.length)).trimEnd();
-    const candidate = `${head}${suffix}`;
+    const template =
+      count === 1
+        ? tr('recipes.copyName', { name: '' })
+        : tr('recipes.copyNameNumbered', {
+            name: '',
+            count: formatNumber(count, { useGrouping: false }),
+          });
+    const maxHead = Math.max(1, MAX_RECIPE_NAME_LENGTH - template.length);
+    const head = base.slice(0, maxHead).trimEnd();
+    const candidate =
+      count === 1
+        ? tr('recipes.copyName', { name: head })
+        : tr('recipes.copyNameNumbered', {
+            name: head,
+            count: formatNumber(count, { useGrouping: false }),
+          });
     if (!used.has(candidate.toLowerCase())) return candidate;
   }
 }
@@ -536,7 +586,7 @@ function recipeStagesForDetail(
       previewSettings.selected_model_id &&
       previewSettings.selected_model_id !== '__custom__'
     ) {
-      const model = snapshot.catalog.models.find(
+      const model = available(snapshot.catalog.models).find(
         (entry) => entry.model_id === previewSettings.selected_model_id,
       );
       if (model && model.native_scale === 1) {
@@ -555,7 +605,7 @@ function recipeStagesForDetail(
     Boolean(previewSettings.selected_video_model_id) &&
     previewSettings.selected_video_model_id !== 'frame_by_frame';
   const selectedVideoModel = usingTemporalVideo
-    ? snapshot.catalog.video_models.find(
+    ? available(snapshot.catalog.video_models).find(
         (entry) => entry.model_id === previewSettings.selected_video_model_id,
       )
     : undefined;
@@ -569,10 +619,10 @@ function recipeStagesForDetail(
   return { previewSettings, stages };
 }
 
-function stageModelLabel(stage: PlanStage, previewSettings: UiSettings): string {
+function stageModelLabel(stage: PlanStage, previewSettings: UiSettings, tr: Translator): string {
   if (stage.model) return displayName(stage.model);
   if (stage.photoModel) return stage.photoModel.name;
-  if (stage.editModel) return editModelLabel(stage.editModel);
+  if (stage.editModel) return editModelLabel(stage.editModel, tr);
   if (stage.videoModel) return videoModelShortName(stage.videoModel);
   if (stage.interpolationModel) return stage.interpolationModel.name.split(' — ')[0];
   if (stage.audioModel) return stage.audioModel.name.split(' — ')[0];
@@ -580,9 +630,9 @@ function stageModelLabel(stage: PlanStage, previewSettings: UiSettings): string 
     return stage.custom
       ? (customModels(previewSettings).find((model) => model.path === stage.custom)?.name ??
           defaultCustomModelName(stage.custom))
-      : 'Your own file';
+      : tr('modelLibrary.own.label');
   }
-  if (stage.missing) return 'No model for this fix';
+  if (stage.missing) return tr('recipes.step.noModelForFix');
   return '';
 }
 
@@ -596,11 +646,15 @@ interface EditRecipeStep {
  * The one step of an Edit recipe: its bundle from `snapshot.edit` and, in Quick, the Lightning
  * add-on, with what is still to download.
  */
-function editRecipeStep(recipe: Recipe, snapshot: AppSnapshot): EditRecipeStep {
+function editRecipeStep(
+  recipe: Recipe,
+  snapshot: AppSnapshot,
+  tr: Translator = translate,
+): EditRecipeStep {
   const custom = recipe.edit_model_id === '__custom__';
   const model = custom
     ? (snapshot.edit.custom_model ?? undefined)
-    : snapshot.edit.models.find((entry) => entry.model_id === recipe.edit_model_id);
+    : available(snapshot.edit.models).find((entry) => entry.model_id === recipe.edit_model_id);
   const addon =
     recipe.edit_speed === 'lightning'
       ? editSpeedAddon(model, snapshot.edit.addons, snapshot.engine?.features ?? [])
@@ -613,12 +667,12 @@ function editRecipeStep(recipe: Recipe, snapshot: AppSnapshot): EditRecipeStep {
     model,
     addon,
     step: {
-      name: 'Edit',
+      name: tr('statusBar.action.edit'),
       modelName: custom
-        ? 'Your own edit model'
+        ? tr('modelLibrary.edit.yourOwnModel')
         : model
-          ? editModelLabel(model)
-          : 'No longer listed',
+          ? editModelLabel(model, tr)
+          : tr('recipes.step.noLongerListed'),
       downloadBytes: custom ? 0 : missing(model) + missing(addon),
       needsFile: custom && !model?.installed,
     },
@@ -626,16 +680,24 @@ function editRecipeStep(recipe: Recipe, snapshot: AppSnapshot): EditRecipeStep {
 }
 
 /** `512 px · Lightning · 4 steps · Seed 42`: the saved size, Lightning when active, the steps, the seed. */
-function editRecipeRun(recipe: Recipe, model: EditModel | undefined, addon?: EditModel): string {
+function editRecipeRun(
+  recipe: Recipe,
+  model: EditModel | undefined,
+  addon: EditModel | undefined,
+  tr: Translator,
+): string {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   const lightningOn = recipe.edit_speed === 'lightning' && Boolean(addon);
   const steps = model
     ? editStepsFor({ edit_steps: recipe.edit_steps ?? 0 }, model, recipe.edit_speed ?? null, addon)
     : recipe.edit_steps || 0;
   return [
-    recipe.edit_max_dimension ? `${recipe.edit_max_dimension} px` : '',
-    lightningOn ? 'Lightning' : '',
-    steps ? `${steps} step${steps === 1 ? '' : 's'}` : '',
-    recipe.edit_seed !== undefined ? `Seed ${recipe.edit_seed}` : '',
+    recipe.edit_max_dimension ? `${fmtInt(recipe.edit_max_dimension)} px` : '',
+    lightningOn ? tr('modelLibrary.edit.lightning') : '',
+    steps ? tr('modelExample.partnerSteps', { count: steps, formatted: fmtInt(steps) }) : '',
+    recipe.edit_seed !== undefined
+      ? tr('recipes.run.seed', { seed: fmtInt(recipe.edit_seed) })
+      : '',
   ]
     .filter(Boolean)
     .join(' · ');
@@ -657,15 +719,17 @@ export function recipeDetails(
   recipe: Recipe,
   snapshot: AppSnapshot,
   settings: UiSettings,
+  tr: Translator = translate,
 ): RecipeDetails {
+  const fmtInt = (n: number) => formatNumber(n, { useGrouping: false });
   if (recipe.task === 'edit') {
-    const { model, addon, step } = editRecipeStep(recipe, snapshot);
+    const { model, addon, step } = editRecipeStep(recipe, snapshot, tr);
     return {
       steps: [step],
       // An edit writes a PNG beside the others in Save to; a recipe does not choose it.
       output: '',
       quality: '',
-      run: editRecipeRun(recipe, model, addon),
+      run: editRecipeRun(recipe, model, addon, tr),
       downloadBytes: step.downloadBytes,
     };
   }
@@ -674,10 +738,12 @@ export function recipeDetails(
     stages,
     previewSettings,
     recipe.task === 'video' ? { kind: 'video' } : { kind: 'image' },
+    {},
+    tr,
   );
   const steps: RecipeDetailStep[] = stages.map((stage, index) => ({
     name: names[index] ?? stage.label,
-    modelName: stageModelLabel(stage, previewSettings),
+    modelName: stageModelLabel(stage, previewSettings, tr),
     downloadBytes: !stage.installed && stage.canDownload ? stage.sizeBytes : 0,
     needsFile: !stage.installed && stage.needsFile,
   }));
@@ -685,19 +751,24 @@ export function recipeDetails(
   const output = outputSummary(previewSettings, {
     includeFolder: false,
     slowMotion:
-      slowMotionName(previewSettings) !== null &&
+      slowMotionName(previewSettings, tr) !== null &&
       stages.some((stage) => stage.kind === 'interpolate'),
     preservingHdr:
       previewSettings.task === 'video' && previewSettings.video_hdr_mode === 'preserve',
   });
   const quality =
-    recipe.quality === 'quick' ? 'Quick' : recipe.quality === 'best' ? 'Best' : 'Your own choice';
-  const precision = recipe.precision === 'auto' ? 'Auto' : recipe.precision.toUpperCase();
+    recipe.quality === 'quick'
+      ? tr('benchmark.role.quick')
+      : recipe.quality === 'best'
+        ? tr('benchmark.role.best')
+        : tr('recipes.quality.custom');
+  const precision =
+    recipe.precision === 'auto' ? tr('recipes.precision.auto') : recipe.precision.toUpperCase();
   const run = [
-    `Tile ${recipe.tile_size}`,
-    `Halo ${recipe.halo}`,
+    tr('recipes.run.tile', { size: fmtInt(recipe.tile_size) }),
+    tr('recipes.run.halo', { size: fmtInt(recipe.halo) }),
     precision,
-    recipe.safe_memory ? 'Safe memory' : '',
+    recipe.safe_memory ? tr('recipes.run.safeMemory') : '',
   ]
     .filter(Boolean)
     .join(' · ');

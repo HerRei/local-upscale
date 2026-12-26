@@ -1,8 +1,24 @@
-name: Isolated Windows acceptance
+name: Platform acceptance (Windows + Linux real-app)
 
 # Runs on a disposable GitHub-hosted VM.
 on:
   workflow_dispatch:
+    inputs:
+      windows_real_checks:
+        description: Run only the Windows real checks (windows-real-checks.yml) instead of the acceptance jobs
+        type: boolean
+        required: false
+        default: false
+      installer_run:
+        description: With windows_real_checks, the Windows installers run whose CPU installer the real checks install (empty keeps the workflow's default)
+        type: string
+        required: false
+        default: ""
+      windows_realapp:
+        description: Run only the Windows real-app smoke in WebView2 (windows-realapp.yml) instead of the acceptance jobs
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -12,12 +28,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A workflow can be dispatched only once it is on the default branch; this one is, so it
+  # starts the Windows real checks of a branch whose own workflow is not there yet.
+  windows-real-checks:
+    if: ${{ inputs.windows_real_checks }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/windows-real-checks.yml
+    with:
+      installer_run: ${{ inputs.installer_run != '' && inputs.installer_run || '50975842872' }}
+
+  # The nightly and release-tag Windows real-app smoke (OD-17), started by hand on a branch.
+  windows-realapp:
+    if: ${{ inputs.windows_realapp }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows-realapp.yml
+
   windows:
+    if: ${{ !inputs.windows_real_checks && !inputs.windows_realapp }}
     runs-on: windows-2025
     timeout-minutes: 45
     env:
       CARGO_BUILD_JOBS: '2'
       PYTHONUTF8: '1'
+      # Some hosted Windows runners report AMX without a tile palette; see ci.yml.
+      ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16
     defaults:
       run:
         shell: pwsh
@@ -38,7 +75,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ffmpeg -version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m pip install --disable-pip-version-check --no-cache-dir torch==2.13.0 torchvision==0.28.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --disable-pip-version-check --no-cache-dir torch==2.15.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cpu
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pip install --disable-pip-version-check --no-cache-dir -e '.[dev,video,face,package]'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -56,12 +93,16 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm --prefix desktop run build:frontend
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/check_release_has_no_devdiag.py window desktop/dist
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked --all-targets
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Freeze and exercise installed worker
         if: success() || failure()
         run: |
           python -m PyInstaller --noconfirm --clean --distpath build/acceptance/dist --workpath build/acceptance/pyinstaller packaging/tauri_worker.spec
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/check_release_has_no_devdiag.py engine build/acceptance/dist/engine
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python packaging/smoke_worker.py build/acceptance/dist/engine/localsr-worker.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -71,6 +112,8 @@ jobs:
         if: success() || failure()
         run: |
           cargo build --manifest-path desktop/src-tauri/Cargo.toml --locked --features tauri/custom-protocol
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/check_release_has_no_devdiag.py host desktop/src-tauri/target/debug/localsr-next.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item -Recurse build/acceptance/dist/engine desktop/src-tauri/target/debug/engine
           $app = Resolve-Path desktop/src-tauri/target/debug/localsr-next.exe
@@ -94,3 +137,97 @@ jobs:
             Add-Content $env:GITHUB_STEP_SUMMARY "### $($file.Name)"
             Add-Content $env:GITHUB_STEP_SUMMARY ('```json' + "`n" + $text + "`n" + '```')
           }
+
+  linux-realapp:
+    if: ${{ !inputs.windows_real_checks && !inputs.windows_realapp }}
+    name: Linux real-app smoke (T4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '2'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Free hosted Linux disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /usr/local/share/powershell /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force > /dev/null || true
+          df -h /
+      - name: Install Linux Tauri, WebKitWebDriver and Xvfb prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ffmpeg \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            xvfb \
+            webkit2gtk-driver
+          which WebKitWebDriver
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
+        with:
+          toolchain: stable
+      - name: Install tauri-driver
+        run: cargo install tauri-driver --locked
+      # As in windows-realapp.yml: PyPI's PyAV carries x264/x265, which the spec's codec-policy
+      # gate refuses; this worker never leaves the runner (no step uploads an artifact).
+      - name: Install CPU Python environment and freeze worker
+        env:
+          LOCALSR_PRIVATE_PREVIEW_MEDIA: "1"
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir \
+            torch==2.15.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --disable-pip-version-check --no-cache-dir -e '.[dev,video,face,package]'
+          mkdir -p build/acceptance .cache/edit-runtime
+          python -m PyInstaller --noconfirm --clean \
+            --distpath build/acceptance/dist \
+            --workpath build/acceptance/pyinstaller \
+            packaging/tauri_worker.spec
+          python packaging/behaviour_worker.py build/acceptance/dist/engine/localsr-worker \
+            --report build/acceptance/linux-worker-behaviour.json
+      - name: Build devdiag-instrumented window and Tauri host
+        run: |
+          npm --prefix desktop ci
+          # npm runs `exec` in the caller's folder, not the --prefix one, so vite runs from
+          # desktop/ to find its index.html.
+          (cd desktop && npm exec -- vite build --mode devdiag)
+          python scripts/check_release_has_no_devdiag.py window desktop/dist --expect-present
+          cargo build --manifest-path desktop/src-tauri/Cargo.toml --locked \
+            --features "tauri/custom-protocol,devdiag"
+          python scripts/check_release_has_no_devdiag.py host \
+            desktop/src-tauri/target/debug/localsr-next --expect-present
+          rm -rf desktop/src-tauri/target/debug/engine
+          cp -R build/acceptance/dist/engine desktop/src-tauri/target/debug/engine
+      - name: Run T4 real-app smoke under Xvfb
+        run: |
+          node desktop/realapp/smoke.mjs --self-test
+          xvfb-run -a --server-args="-screen 0 1280x900x24" \
+            node desktop/realapp/smoke.mjs \
+              --app desktop/src-tauri/target/debug/localsr-next \
+              --report build/acceptance/linux-realapp-smoke.json
+      - name: Save reports in the job log and summary
+        if: always()
+        run: |
+          shopt -s nullglob
+          for file in build/acceptance/*.json; do
+            echo "=== ${file} ==="
+            cat "${file}"
+            {
+              echo "### $(basename "${file}")"
+              echo '```json'
+              cat "${file}"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done

@@ -22,13 +22,13 @@ it('credits the author and license with source and terms, without imposing non-c
   const p = props();
   const user = userEvent.setup();
   render(ModelCredit, p);
-  const note = screen.getByRole('note', { name: 'Model license' });
+  const note = screen.getByRole('note', { name: 'Model licence' });
   expect(note.textContent).toContain('CC BY 4.0');
   expect(note.textContent).toContain('Philip Hofmann');
   expect(note.textContent).toContain('unchanged');
   expect(note.textContent).not.toMatch(/non-commercial|clarification|unverified/);
   await user.click(screen.getByRole('button', { name: 'Model source' }));
-  await user.click(screen.getByRole('button', { name: 'License terms' }));
+  await user.click(screen.getByRole('button', { name: 'Licence terms' }));
   expect(p.openSource).toHaveBeenCalledTimes(1);
   expect(p.openLicense).toHaveBeenCalledTimes(1);
 });

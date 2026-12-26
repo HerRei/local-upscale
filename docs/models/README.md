@@ -28,8 +28,9 @@ loading. Restoration weights are not included in installers.
 | BiRefNet | 1× | Developer-only background removal | 444.5 MB | MIT |
 | MI-GAN | 1× | Fills wider marks in Dust & scratches | 28.1 MB | MIT |
 | HVI-CIDNet | 1× | Brightens dark photos in Low light · Labs | 7.9 MB | MIT |
+| TreeNet and TreeNet X-Trans | 1× | Cleans RAW sensor data before develop · Labs | 10.1 and 10.0 MB | MIT |
 | WindowSeat (Q4, Q3, Q2) | 1× | Removes reflections in Reflections · Labs | 13.5, 10.2, 7.9 GB | Apache-2.0 |
-| LocalSR Faces | 1× | Restores faces in Faces · Labs | 68.5 MB | Apache-2.0 |
+| LocalSR Faces | 1× | Restores faces in Faces · Labs | 68.5 MB | PolyForm Shield 1.0.0 |
 | DDColor (DDColor-L) | 1× | Photo colorization | 911.9 MB | Apache-2.0 |
 
 The native scale is the model's trained output scale. A smaller requested output
@@ -94,16 +95,25 @@ memory. DirectML and OpenVINO devices run it on the CPU. The preview patch shows
 photo gets at that place: it uses the analysis of the whole photo, kept while the photo is open,
 so moving the square or changing the strength does not run the model again. Photos only.
 
-## Kandinsky ImageSR 2.0 · Labs
+## Kandinsky ImageSR 2.0, VOSR 2.0 and Recover · Labs
 
 **Kandinsky ImageSR 2.0** by Kandinsky Lab is a one-step diffusion model for photos, chosen in
 **Upscale** like an upscaler. One model enhances a photo at its own size (1×) or upscales it
 2× and 4× (3× runs 4× and is resized when saved), and **Creativity** (0 to 8, 4 at first) says
-how far it may move from the photo. It comes in two variants that share their FLUX.1-schnell
-VAE: **Q8** (4.4 GB, Q8_0 weights) and **BF16** (8.1 GB, the release's weights). The
-transformer is MIT, the VAE Apache-2.0. It works in fixed 1024-pixel output tiles, so it is
-much slower than the other upscalers; see [Kandinsky ImageSR 2.0](kandinsky-imagesr.md) for
-how LocalSR runs it, where it runs and what it was measured to take. It takes no text prompt.
+how far it may move from the photo. All four variants share their Apache-2.0 FLUX.1-schnell VAE;
+Q8, BF16 and Flash also offer an optional 9.8 MB MIT `TAEF1` fast preview decoder (preview patch
+only; full exports use the original FLUX.1-schnell VAE): **Q8** (4.4 GB, 4B Q8_0 weights),
+**BF16** (8.1 GB, 4B release weights), **INT8** on AMD ROCm (4.2 GB, 4B INT8 ConvRot), and
+**Flash** (about 2.4 GB with the VAE, 2B whole-photo Q8_0 behind **Settings › Labs › Fast
+generative upscaling (Flash)**). The transformers are MIT. The 4B variants work in fixed
+1024-pixel output tiles, whereas Flash processes the whole photo in one step; see
+[Kandinsky ImageSR 2.0](kandinsky-imagesr.md) for how LocalSR runs them, where they run and what
+they were measured to take. None of them takes a text prompt.
+
+**VOSR 2.0** (Labs) is an optional generative photo upscaler with automatic low-memory plans and
+a tiled VAE default (including 8 GB and 16 GB Apple silicon Macs), and **Recover** (Labs, turned
+on in Settings › Labs) restores heavily damaged single photos in one step with SeedVR2-3B Q4
+(Apache-2.0) on 16 GB+ Macs or 6 GB+ CUDA/ROCm GPUs.
 
 A photo can also be asked for an exact size, in pixels or as a print size at a PPI, instead of a
 factor: the model runs at its own scale and the result is resized to the pixels. See
@@ -128,8 +138,7 @@ per tile, under the same memory guard as Edit, and needs a graphics card with 16
 for Large, 12 GB for Medium and 8 GB for Small (where part of the model streams from system
 memory). On a Mac, Small and Medium need 16 GB of memory (measured on a 16 GB M1 Pro: the runtime
 streams the weights from the file, so a tile took the same time with a memory limit of 2.1 and
-of 7.85 GB and LocalSR gives it 4.2 GB); Large has not been measured on a Mac and is not
-offered there. The result keeps the photo's size, bit
+of 7.85 GB and LocalSR gives it 4.2 GB); Large is not offered on a Mac. The result keeps the photo's size, bit
 depth, colour profile, metadata and transparency. Measured on a 16 GB RX 9060 XT: about 11 to 12
 seconds per tile with every size; on a 16 GB M1 Pro about 2 minutes 40 seconds per tile, most of
 it the VAE on the CPU.
@@ -143,6 +152,87 @@ detail there, against 24 to 91 percent for the model's result alone); inside the
 reflection was removed the model's 768 px result is used, so they can be softer (21 to 70 percent).
 The brightness changes a little, by up to about 15 levels darker on those photos (mostly under 6). A photo of a reflection itself (a mirror, water) is left mostly as it is. Mac and Linux only for now; Windows follows when its
 editing runtime has LocalSR's change. Photos only.
+
+## Faces and other steps
+
+These details came from [Known limitations](../../KNOWN_LIMITATIONS.md), which keeps only the
+limits most people meet.
+
+- **Unstable results.** NAFNet can produce unstable results on some scanned documents and, seen
+  once, on a noisy photo; SPAN can on some periodic high-contrast patterns. LocalSR detects this.
+  It first retries the failing region on a wider crop, then mirrored left-right, then turned 180
+  degrees, and refuses to write the output, rather than saving a broken file, only when all of
+  that also fails. Before the mirrored retry, two of eleven scans in the reproduction set were
+  rejected.
+- **Faces** (the step that restores each face with LocalSR's own face model; Labs) leaves a face
+  alone when its eyes are closer than 20 px or when it is not among the 24 largest of a picture,
+  and says so in the job's note. The detector (BlazeFace and the face mesh of Google's Face
+  Landmarker bundle) also answers to a painted or animal face now and then, to hats and heavy
+  occlusion by missing the face, and to faces turned more than about 60 degrees by giving poor
+  alignment. HDR video is not given to the step. On a video the faces are tracked (found every
+  sixth frame, followed in between, steadied and faded in and out); a face that leaves and returns
+  starts a new fade. The face model changes who a face looks like less than a generative model
+  does, but it can still alter a face on a bad source, which is why the strength can be turned
+  down.
+- **Remove background** (BiRefNet; Result > Backgr. row) is for photos only, in Upscale &
+  restore. BiRefNet is a 444 MB download with the first start that removes a background. It finds
+  one main subject and makes everything behind it transparent. It works the outline out at
+  1024 × 1024 pixels whatever the photo's size, so single hairs and other very fine edges are not
+  followed exactly; the outline is then enlarged with the picture. The subject is found after
+  Dust & scratches, Reflections and Low light, and before the other fixes and the upscale.
+  Transparency needs PNG, TIFF or WebP: a JPEG or HEIC choice is saved as PNG, and the Output line
+  says so. On the Apple GPU it runs in FP16 with Auto precision (on an M1 Pro: the same matte to
+  within 0.0002 mean alpha difference, 3.4 GiB held by the driver against 6.2 GiB in FP32, 14 %
+  faster). A Mac with 8 GB gives LocalSR's GPU memory about 3.3 GiB (2.8 GiB with Safe memory
+  mode), so there the pass sometimes does not fit; LocalSR then makes the matte on the CPU in FP32
+  and says so in the job's notes. That takes about 12 s on an M1 Pro and about 6 GiB of memory.
+- **Text** (in the Finish list; off at Same size and for resize-only targets) puts a photo's own
+  lettering back into the result after the main model, so a model that redraws the picture cannot
+  change it ("903-A" became "9035A" at Kandinsky's Creative). A small detector (PP-OCRv4, 4.7 MB,
+  downloaded on first use before the main model starts, on the CPU) finds the lines; you can paint
+  text it missed and take out what is not text; a strength mixes the lettering back toward the
+  main model's result. The character error rate of a recogniser (PaddleOCR's, a development tool
+  that is not shipped) on 163 lines of lettering from 19 CC0 photos, each enlarged 4× from a
+  quarter of its size with JPEG 75 (the recogniser read the full-size lines at 2.9 %): plain
+  bilinear resampling 19.4 %, bicubic 20.8 %, Lanczos 23.5 %, bicubic with sharpening 21.2 to
+  22.4 %, and the catalog's upscalers 23.3 % (RealWebPhoto DAT2), 24.0 (HFA2k), 24.4 (Photo S),
+  25.4 (BHI DAT2), 27.0 (NomosWebPhoto), 27.5 (Photo M), 28.9 (SPAN), 30.2 (HAT-S), 33.1 (SwinIR),
+  34.3 (Real-ESRGAN). Every upscaler redrew some letters ("which" became "wbich"), so the step
+  carries no model and remakes the text by bicubic resampling, which is sharp enough to read and
+  invents nothing. Lettering under about 10 pixels high stays hard to read whatever is done (41 %
+  of its characters wrong with bicubic, 45 to 65 % with the upscalers). Detection on photos of 640
+  pixels along the long side found about nine lines in ten (91 %), on 1280-pixel photos about 39
+  in 40 (98 %). A photo with a side above 2500 pixels is also read at its own resolution, in
+  overlapping 1920-pixel tiles: on four synthetic 6000 × 4000 and 8000 × 6000 photos the lines of
+  12 and 16 pixels cap height found went from 1 of 40 to 40 of 40, and those of 20 and 24 pixels
+  from 21 of 40 to 40 of 40, at the cost of a few seconds of CPU time. Only the small, line-shaped
+  boxes of the tiles count: on four text-free photos of 12 to 16 MP the area marked as text stayed
+  under 0.5 %. Low light left the recogniser's error rate on 863 characters of darkened photos at
+  1.4 %, against 1.6 % without it, and when Colour runs as the main step Text keeps Colour's hue
+  while taking luminance from the photo. SeedVR2 (video only) and Edit cannot carry a text mask.
+- **Suggestions** (Settings → Labs, `localsr_diagnosis_v2` with analytical pixel and file-tag
+  checks and the measured suggestion table in `desktop/src-tauri/resources/autopilot.json`)
+  inspects one item at a time, photos or videos with **Per frame**, on **Quick** or **Best** (not
+  for HDR files, inputs under 96 px on a side, Edit, custom checkpoints, Creative upscalers or
+  several items at once). For photos it checks content type, monochrome and halftone scans, the
+  scale, faces, noise, compression blocking, blur, low light, edge halos and text; for videos also
+  scan and telecine, brightness flicker and camera shake. Dust & scratches, Remove objects,
+  Reflections and Colour are never ticked by it. Held-out synthetic noise reached Spearman 0.81
+  against the 0.9 target (0.74 on texture scenes, 0.87 on others); on PolyU real camera noise pairs
+  the noise network reached AUROC 0.94; clean synthetic pictures never received a `sure` noise
+  finding (45/45); the JPEG rules reached Spearman 0.92 against leave-one-out SSIM-Y. Fix
+  suggestions fire only on calibrated `sure` findings: on held-out synthetic noise 58 % are `sure`
+  (0 % clean false), while of the 100 real PolyU noisy shots 8 read clear or strong and none of
+  them `sure`, so real camera noise rarely gets a noise fix yet. That is why it stays Labs.
+- **Preview on photo** skips the steps that act on the whole photo or change transparency (Text,
+  Remove background) and says so on the chip; Generative fill shows in the result only.
+- **Kandinsky ImageSR 2.0** with the Q8 weights used up to about 12 GB of a 16 GB Mac's memory, so
+  other programs may be swapped out meanwhile. At 4× every Creativity, 0 included, drew whole faces
+  from a few blurred pixels. Lettering too small to read turned into letter-like marks at 4 and 8.
+- **Reflections.** Small misses part of strong reflections. A tile seam was seen once. A photo
+  without a reflection still costs its tiles. WindowSeat was trained, according to its paper, on
+  the authors' rendered scenes together with photos from COCO and academic reflection-removal
+  datasets.
 
 ## Author credit and checkpoint terms
 
@@ -189,7 +279,8 @@ swapping, and at 1600 × 900 the 7B took about 77 seconds per new frame with a p
 also swapping heavily. The 3B Q4 at 1080p took about 93 seconds per new frame on that Mac
 (6.6 to 7.2 GiB; about 59 seconds per frame in an earlier 5-frame clip). The AMD seconds per frame
 are not the Mac's: different device and clip. LocalSR lists 24 GB as the smallest Mac for the 7B
-sizes; no 24 GB Mac was measured.
+sizes. In an earlier run on the RX 9060 XT with the low-memory plan, Full detail needed 15.4 GiB
+and FP8 9.1 GiB of system memory at the same graphics memory as the 3B Q4.
 
 Looking at 100 % crops of three frames (the 4th, 14th and 24th) of the 29-frame clip, input next
 to 3B, 7B and 7B Sharp: on this clip the 7B and the 3B look nearly the same, and 7B Sharp has
@@ -202,7 +293,7 @@ see [model licenses](../model-licenses.md) for the source and checkpoint details
 It does not work with SeedVR2 or HDR preservation in this version.
 
 Experimental HAT HDR preservation exports HLG/PQ, but these models were trained
-on SDR. HDR quality remains unverified. For the exact codec, engine and feature
+on SDR, so judge HDR results by eye. For the exact codec, engine and feature
 boundaries, read [video support](../video-support.md).
 
 ## Your own models
@@ -237,7 +328,9 @@ show a general unsupported architecture message.
 
 Prompt-based editing downloads optional multi-file bundles from
 `src/localsr/core/edit_catalog.json` (Qwen Image Edit 2511 under Apache-2.0,
-FLUX.2 klein 4B under Apache-2.0, and Mage-Flow-Edit-Turbo under MIT with a
-Qwen3-VL-4B-Instruct Apache-2.0 encoder). See [image editing](../image-editing.md)
+FLUX.2 klein 4B under Apache-2.0 — including an optional outpaint LoRA for **Expand** in Labs and
+a 512 px CPU path on GPU-less 16 GB+ x86-64 PCs — Kandinsky 5.0 I2I Lite INT8 in Labs, and
+Mage-Flow-Edit-Turbo in Labs under MIT with a Qwen3-VL-4B-Instruct Apache-2.0 encoder and
+Microsoft's research-only disclosure). See [image editing](../image-editing.md)
 for memory profiles and [model licenses](../model-licenses.md#image-editing-models)
 for provenance.

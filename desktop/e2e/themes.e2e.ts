@@ -5,6 +5,7 @@ import { dusty, lettered, ready, withOutputs } from './fixtures';
 
 for (const [name, appearance, colourBlind, contrast, allShots] of [
   ['light', 'light', false, undefined, true],
+  ['black', 'black', false, undefined, true],
   ['dark-colour-blind', 'dark', true, undefined, true],
   ['light-colour-blind', 'light', true, undefined, true],
   ['high-contrast-dark', 'dark', false, 'high', true],
@@ -30,7 +31,8 @@ for (const [name, appearance, colourBlind, contrast, allShots] of [
       await showPane(page, 'enhance');
       await expect(page).toHaveScreenshot(`theme-${name}-enhance.png`);
       await showPane(page, 'media');
-      await page.getByRole('button', { name: 'Clear', exact: true }).click();
+      await page.getByRole('button', { name: 'More media actions' }).click();
+      await page.getByRole('menuitem', { name: 'Clear', exact: true }).click();
       await expect(page.getByRole('dialog')).toBeVisible();
       await expect(page).toHaveScreenshot(`theme-${name}-dialog.png`);
     } else {
@@ -43,12 +45,13 @@ for (const [name, appearance, colourBlind, contrast, allShots] of [
 for (const [name, appearance, colourBlind, contrast] of [
   ['light', 'light', false, undefined],
   ['dark', 'dark', false, undefined],
+  ['black', 'black', false, undefined],
   ['dark-colour-blind', 'dark', true, undefined],
   ['light-colour-blind', 'light', true, undefined],
   ['high-contrast-dark', 'dark', false, 'high'],
   ['high-contrast-light', 'light', false, 'high'],
 ] as const) {
-  test(`the changed line and the mark have a contrast of at least 4.5 in ${name}`, async ({
+  test(`the changed line and the model name have a contrast of at least 4.5 in ${name}`, async ({
     page,
   }) => {
     await openApp(page, {
@@ -77,28 +80,8 @@ for (const [name, appearance, colourBlind, contrast] of [
     expect(await contrastOnPage(page.locator('.upscale-model-name-text'))).toBeGreaterThanOrEqual(
       4.5,
     );
-    // The dot is drawn in the text colour on the row's own background.
-    const dot = await page.locator('.upscale-model-row .pick-mark').evaluate((element) => {
-      const rgb = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number).slice(0, 3);
-      let back = [0, 0, 0];
-      for (let node = element.parentElement; node; node = node.parentElement) {
-        const parts = (getComputedStyle(node).backgroundColor.match(/[\d.]+/g) ?? []).map(Number);
-        if ((parts[3] ?? 1) >= 1 && parts.length >= 3) {
-          back = parts.slice(0, 3);
-          break;
-        }
-      }
-      const lum = (c: number[]) =>
-        c
-          .map((v) => v / 255)
-          .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
-          .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
-      const [hi, lo] = [lum(rgb(getComputedStyle(element).backgroundColor)), lum(back)].sort(
-        (x, y) => y - x,
-      );
-      return (hi + 0.05) / (lo + 0.05);
-    });
-    expect(dot).toBeGreaterThanOrEqual(4.5);
+    // No dot before the model name (GUI check 18 Dec, item 10).
+    await expect(page.locator('.upscale-model-row .pick-mark')).toHaveCount(0);
   });
 }
 
@@ -183,7 +166,7 @@ for (const appearance of ['dark', 'light'] as const) {
     await page.locator('.preview-pane .canvas-well').hover();
     await expect(page.locator('.preview-pane .zoom-hud')).toHaveCSS('opacity', '1');
     expect(
-      await contrastOnPage(page.locator('.preview-pane .zoom-hud span')),
+      await contrastOnPage(page.locator('.preview-pane .zoom-readout').first()),
     ).toBeGreaterThanOrEqual(7);
 
     await showPane(page, 'enhance');
@@ -191,7 +174,7 @@ for (const appearance of ['dark', 'light'] as const) {
       7,
     );
     expect(
-      await contrastOnPage(page.getByRole('button', { name: 'Upscale selected' })),
+      await contrastOnPage(page.getByRole('button', { name: 'Upscale', exact: true })),
     ).toBeGreaterThanOrEqual(7);
 
     await page.locator('.foot-plan').click();
@@ -220,7 +203,7 @@ for (const appearance of ['dark', 'light'] as const) {
     await showPane(page, 'enhance');
     await page.locator('.foot-plan').click();
     const state = page.locator('.plan-row .state').first();
-    await expect(state).toContainText('Needs your file');
+    await expect(state).toContainText('Needs your model file');
     expect(await contrastOnPage(state)).toBeGreaterThanOrEqual(7);
   });
 }
@@ -263,6 +246,7 @@ const contrastOf = (a: number[], b: number[]): number => {
 for (const [name, appearance, colourBlind, contrast] of [
   ['light', 'light', false, undefined],
   ['dark', 'dark', false, undefined],
+  ['black', 'black', false, undefined],
   ['dark-colour-blind', 'dark', true, undefined],
   ['light-colour-blind', 'light', true, undefined],
   ['high-contrast-dark', 'dark', false, 'high'],
@@ -285,7 +269,10 @@ for (const [name, appearance, colourBlind, contrast] of [
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
     await page.locator('.fix-value[data-paints="repair"]').click();
-    await page.getByRole('button', { name: /^Find…/ }).click();
+    await page
+      .getByRole('toolbar', { name: 'Dust & scratches' })
+      .getByRole('button', { name: '1 mark', exact: true })
+      .click();
     await page.getByRole('button', { name: 'Find marks', exact: true }).click();
     await expect(page.locator('.found-halo-dark')).toHaveCount(1);
     await page.keyboard.press('Escape');
@@ -403,3 +390,98 @@ for (const [name, appearance, colourBlind] of [
     expect(maxContrast).toBeGreaterThanOrEqual(3);
   });
 }
+
+for (const appearance of ['light', 'dark'] as const) {
+  test(`open Why this plan has no serious axe violations in ${appearance}`, async ({ page }) => {
+    const { default: AxeBuilder } = await import('@axe-core/playwright');
+    const { explanation, quicker } = await import('./apx-fixture');
+    await openApp(page, {
+      ...ready,
+      features: [...(ready.features ?? []), 'diagnosis', 'fix_strength', 'stage_params_and_masks'],
+      installed: [...(ready.installed ?? []), 'nafnet_sidd_width64', 'fbcnn_color'],
+      settings: { ...ready.settings, quality: 'best', suggestions: true, appearance },
+      suggestions: { explain: explanation, alternatives: [quicker] },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: 'Suggest', exact: true }).click();
+    await page.getByRole('button', { name: /Why this plan/ }).click();
+    const results = await new AxeBuilder({ page })
+      .include('[aria-label="Custom recipe"]')
+      .analyze();
+    expect(
+      results.violations.filter((violation) =>
+        ['critical', 'serious'].includes(violation.impact ?? ''),
+      ),
+    ).toEqual([]);
+  });
+
+  for (const colourBlind of [false, true] as const) {
+    test(`Look and both Instead rows have no serious axe violations in ${appearance}${colourBlind ? ' colour-blind' : ''}`, async ({
+      page,
+    }) => {
+      const { default: AxeBuilder } = await import('@axe-core/playwright');
+      const { explanation, moreDetail, quicker } = await import('./apx-fixture');
+      await openApp(page, {
+        ...ready,
+        features: [
+          ...(ready.features ?? []),
+          'diagnosis',
+          'fix_strength',
+          'stage_params_and_masks',
+        ],
+        installed: [...(ready.installed ?? []), 'nafnet_sidd_width64', 'fbcnn_color'],
+        settings: {
+          ...ready.settings,
+          quality: 'best',
+          suggestions: true,
+          suggest_look: 'more_detail',
+          appearance,
+          colour_blind_palette: colourBlind,
+        },
+        suggestions: {
+          explain: explanation,
+          lookAvailable: true,
+          alternatives: [quicker],
+          moreDetail,
+        },
+      });
+      await showPane(page, 'enhance');
+      await page.getByRole('button', { name: 'Not now' }).click();
+      await page.getByRole('button', { name: 'Suggest', exact: true }).click();
+      await page.getByRole('button', { name: /Why this plan/ }).click();
+      const results = await new AxeBuilder({ page })
+        .include('[aria-label="Custom recipe"]')
+        .analyze();
+      expect(
+        results.violations.filter((violation) =>
+          ['critical', 'serious'].includes(violation.impact ?? ''),
+        ),
+      ).toEqual([]);
+    });
+  }
+}
+
+test('black theme and 150% interface text scale apply from Settings', async ({ page }) => {
+  await openApp(page, withOutputs);
+  await emit(page, 'native-menu-action', 'app.settings');
+  const dialog = page.getByRole('dialog', { name: 'Settings' });
+  await dialog.getByRole('tab', { name: 'Appearance' }).click();
+
+  await dialog.getByRole('radio', { name: 'Black' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'black');
+  await expect(page.locator('html')).toHaveAttribute('data-polarity', 'dark');
+  const stageBg = await page.evaluate(() =>
+    getComputedStyle(document.documentElement).getPropertyValue('--stage').trim(),
+  );
+  expect(stageBg).toBe('#000000');
+
+  await dialog.getByRole('tab', { name: 'Accessibility' }).click();
+  const scaleSelect = dialog.getByLabel('Interface text');
+  await scaleSelect.selectOption('150');
+  await expect(scaleSelect).toHaveValue('150');
+  const uiScale = await page
+    .locator('.app-shell')
+    .evaluate((el) => getComputedStyle(el).getPropertyValue('--ui-scale').trim());
+  expect(uiScale).toBe('1.5');
+});

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
+  import { t, type Translator } from './lib/i18n';
   import {
     formatMaxEdge,
     parseTargetField,
@@ -22,11 +23,11 @@
   export let photos: readonly (readonly [number, number])[] = [];
   export let commit: (next: TargetSizeSetting) => void;
 
-  const KINDS = [
-    { value: 'long_edge', label: 'Long edge' },
-    { value: 'width', label: 'Width' },
-    { value: 'height', label: 'Height' },
-    { value: 'print', label: 'Print size' },
+  $: kinds = [
+    { value: 'long_edge', label: $t('targetSize.kind.longEdge') },
+    { value: 'width', label: $t('targetSize.kind.width') },
+    { value: 'height', label: $t('targetSize.kind.height') },
+    { value: 'print', label: $t('targetSize.kind.print') },
   ] as const;
   const DEFAULT_PRINT: TargetSizeSetting = {
     kind: 'print',
@@ -42,6 +43,23 @@
   let ppiText = '';
   let invalid: { field: 'pixels' | 'width' | 'height' | 'ppi'; message: string } | null = null;
   let first: HTMLInputElement | undefined;
+  const DEBOUNCE_MS = 400;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearDebounce(): void {
+    if (debounceTimer !== null) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+  }
+
+  function scheduleTake(field: 'pixels' | 'width' | 'height' | 'ppi'): void {
+    clearDebounce();
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      take(field, true);
+    }, DEBOUNCE_MS);
+  }
 
   function load(from: TargetSizeSetting): void {
     pixelsText = from.pixels != null ? String(from.pixels) : '';
@@ -85,12 +103,13 @@
   }
 
   function flush(): boolean {
+    clearDebounce();
     const next = draftCandidate(setting, pixelsText, widthText, heightText, ppiText, isPrint);
-    const check = targetProblem(next, format, one);
+    const check = targetProblem(next, format, one, $t);
     if (check) {
       const ppiBad =
         setting.ppi !== next.ppi &&
-        typeof targetBox({ ...setting, ...(next.ppi == null ? {} : { ppi: next.ppi }) }) ===
+        typeof targetBox({ ...setting, ...(next.ppi == null ? {} : { ppi: next.ppi }) }, $t) ===
           'string';
       const badField: 'pixels' | 'width' | 'height' | 'ppi' = ppiBad
         ? 'ppi'
@@ -128,6 +147,7 @@
   });
 
   onDestroy(() => {
+    clearDebounce();
     registerTargetSizeFlush(null);
     targetSizeDraftProblem.set('');
   });
@@ -142,7 +162,8 @@
     return next;
   }
 
-  function take(field: 'pixels' | 'width' | 'height' | 'ppi'): void {
+  function take(field: 'pixels' | 'width' | 'height' | 'ppi', fromDebounce = false): void {
+    clearDebounce();
     const text = { pixels: pixelsText, width: widthText, height: heightText, ppi: ppiText }[field];
     const saved = {
       pixels: setting.pixels != null ? String(setting.pixels) : '',
@@ -162,17 +183,19 @@
     } else {
       next = candidate({ [field]: parsed ?? 0 });
     }
-    const problem = targetProblem(next, format, one);
+    const problem = targetProblem(next, format, one, $t);
     if (problem) {
       invalid = { field, message: problem };
       return;
     }
+    invalid = null;
     commit(next);
     if (next.pixels != null && next.kind !== 'print') rememberPixels(next.pixels);
-    load(next);
+    if (!fromDebounce) load(next);
   }
 
   function restore(field: 'pixels' | 'width' | 'height' | 'ppi', event: KeyboardEvent): void {
+    clearDebounce();
     const saved = {
       pixels: setting.pixels != null ? String(setting.pixels) : '',
       width: setting.width != null ? sizeNumber(setting.width) : '',
@@ -199,6 +222,7 @@
   }
 
   function changeKind(kind: TargetSizeSetting['kind']): void {
+    clearDebounce();
     if (kind === setting.kind) return;
     let next: TargetSizeSetting;
     if (kind === 'print') {
@@ -213,7 +237,7 @@
     } else {
       next = { ...setting, kind };
     }
-    const problem = targetProblem(next, format, one);
+    const problem = targetProblem(next, format, one, $t);
     commit(next);
     load(next);
     // A number kept from another kind can make no box for this photo: the status line says why.
@@ -222,9 +246,10 @@
   }
 
   function changeUnit(unit: 'cm' | 'in'): void {
+    clearDebounce();
     if (unit === setting.unit) return;
     const next = candidate({ unit });
-    const problem = targetProblem(next, format, one);
+    const problem = targetProblem(next, format, one, $t);
     if (problem) {
       invalid = { field: 'width', message: problem };
       return;
@@ -233,39 +258,43 @@
     load(next);
   }
 
-  function statusFor(current: TargetSizeSetting, photo: typeof one): string {
-    const box = targetBox(current);
+  function statusFor(current: TargetSizeSetting, photo: typeof one, tr: Translator): string {
+    const box = targetBox(current, tr);
     if (typeof box === 'string') return box;
     if (photo) {
-      const plan = planTarget(box, photo[0], photo[1]);
+      const plan = planTarget(box, photo[0], photo[1], tr);
       if (typeof plan === 'string') return plan;
-      return `${plan.width} × ${plan.height} px · ${
-        plan.resampleOnly ? 'resize only' : `×${sizeNumber(plan.factor)}`
-      }`;
+      return plan.resampleOnly
+        ? tr('targetSize.status.resizeOnly', { width: plan.width, height: plan.height })
+        : tr('targetSize.status.scale', {
+            width: plan.width,
+            height: plan.height,
+            factor: sizeNumber(plan.factor),
+          });
     }
     if (current.kind === 'print' && box.max_width != null && box.max_height != null) {
-      return `${box.max_width} × ${box.max_height} px sheet`;
+      return tr('targetSize.status.sheet', { width: box.max_width, height: box.max_height });
     }
     return '';
   }
 
   $: draft = draftCandidate(setting, pixelsText, widthText, heightText, ppiText, isPrint);
-  $: draftProblem = targetProblem(draft, format, one);
+  $: draftProblem = targetProblem(draft, format, one, $t);
   $: if (invalid && !draftProblem) invalid = null;
-  $: problem = targetProblem(setting, format, one);
-  $: shownStatus = invalid?.message ?? problem ?? statusFor(setting, one);
+  $: problem = targetProblem(setting, format, one, $t);
+  $: shownStatus = invalid?.message ?? problem ?? statusFor(setting, one, $t);
   $: targetSizeDraftProblem.set(invalid?.message ?? draftProblem ?? problem ?? '');
 </script>
 
-<div class="fix-pop-head">Size</div>
+<div class="fix-pop-head">{$t('modelLibrary.kv.size')}</div>
 <div class="size-fields" class:print={isPrint}>
   <select
     class="size-kind"
-    aria-label="Kind of size"
+    aria-label={$t('targetSize.kindAria')}
     value={setting.kind}
     on:change={(event) => changeKind(event.currentTarget.value as TargetSizeSetting['kind'])}
   >
-    {#each KINDS as kind (kind.value)}
+    {#each kinds as kind (kind.value)}
       <option value={kind.value}>{kind.label}</option>
     {/each}
   </select>
@@ -274,11 +303,13 @@
       class="size-number"
       type="text"
       inputmode="decimal"
-      aria-label="Width"
+      aria-label={$t('targetSize.kind.width')}
       aria-invalid={invalid?.field === 'width' ? 'true' : undefined}
+      aria-describedby={invalid?.field === 'width' ? 'size-status' : undefined}
       bind:value={widthText}
       bind:this={first}
       data-autofocus
+      on:input={() => scheduleTake('width')}
       on:keydown={(event) => keydown('width', event)}
       on:blur={() => take('width')}
     />
@@ -287,15 +318,17 @@
       class="size-number"
       type="text"
       inputmode="decimal"
-      aria-label="Height"
+      aria-label={$t('targetSize.kind.height')}
       aria-invalid={invalid?.field === 'height' ? 'true' : undefined}
+      aria-describedby={invalid?.field === 'height' ? 'size-status' : undefined}
       bind:value={heightText}
+      on:input={() => scheduleTake('height')}
       on:keydown={(event) => keydown('height', event)}
       on:blur={() => take('height')}
     />
     <select
       class="size-unit"
-      aria-label="Unit"
+      aria-label={$t('targetSize.unitAria')}
       value={setting.unit ?? 'cm'}
       on:change={(event) => changeUnit(event.currentTarget.value as 'cm' | 'in')}
     >
@@ -307,11 +340,14 @@
       class="size-number"
       type="text"
       inputmode="numeric"
-      aria-label={KINDS.find((kind) => kind.value === setting.kind)?.label ?? 'Pixels'}
+      aria-label={kinds.find((kind) => kind.value === setting.kind)?.label ??
+        $t('targetSize.pixelsAria')}
       aria-invalid={invalid?.field === 'pixels' ? 'true' : undefined}
+      aria-describedby={invalid?.field === 'pixels' ? 'size-status' : undefined}
       bind:value={pixelsText}
       bind:this={first}
       data-autofocus
+      on:input={() => scheduleTake('pixels')}
       on:keydown={(event) => keydown('pixels', event)}
       on:blur={() => take('pixels')}
     />
@@ -325,13 +361,20 @@
     class="size-number"
     type="text"
     inputmode="numeric"
-    aria-label="Pixels per inch"
+    aria-label={$t('targetSize.ppiAria')}
     aria-invalid={invalid?.field === 'ppi' ? 'true' : undefined}
+    aria-describedby={invalid?.field === 'ppi' ? 'size-status' : undefined}
     bind:value={ppiText}
+    on:input={() => scheduleTake('ppi')}
     on:keydown={(event) => keydown('ppi', event)}
     on:blur={() => take('ppi')}
   />
 </div>
-<p class="size-status" class:inline-warning={Boolean(invalid ?? problem)} role="status">
+<p
+  id="size-status"
+  class="size-status"
+  class:inline-warning={Boolean(invalid ?? problem)}
+  role="status"
+>
   {shownStatus}
 </p>

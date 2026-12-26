@@ -2,6 +2,9 @@
 with a known 3:2 pulldown, known interlacing or none, and no flags saying so."""
 
 import json
+import os
+import subprocess
+import sys
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,7 +26,8 @@ from localsr.core.video_normalization import (
 from localsr.worker.server import WorkerServer
 
 pytestmark = pytest.mark.skipif(
-    not inverse_telecine_available(), reason="this media runtime lacks fieldmatch/decimate/idet"
+    not inverse_telecine_available(),
+    reason="this media runtime lacks fieldmatch/decimate/idet/copy",
 )
 
 NTSC = Fraction(30000, 1001)
@@ -235,9 +239,11 @@ def test_the_modes_are_in_the_registry_and_the_feature_follows_the_runtime(monke
     with pytest.raises(ValueError):
         validate_step_params(step, {"mode": "pulldown"})
     assert "video_inverse_telecine" in server_module._engine_features([])
-    from localsr.core import video_normalization
+    from localsr.core import media_features, video_normalization
 
     monkeypatch.setattr(video_normalization.av.filter, "filters_available", {"bwdif"})
+    # The answer is kept for a build of the media runtime; another build is asked again.
+    monkeypatch.setattr(media_features, "_media_runtime_key", lambda: "another build")
     assert "video_inverse_telecine" not in server_module._engine_features([])
 
 
@@ -467,7 +473,7 @@ def test_a_deinterlaced_double_rate_intermediate_passes_through(tmp_path):
 def test_the_shipped_media_runtime_policy_lists_the_filters():
     root = Path(__file__).resolve().parents[1]
     policy = json.loads((root / "packaging/ffmpeg/codec-policy.json").read_text())
-    assert {"fieldmatch", "decimate", "idet"} <= set(policy["filters"])
+    assert {"fieldmatch", "decimate", "idet", "copy"} <= set(policy["filters"])
 
 
 def test_a_scan_check_that_cannot_read_the_frames_keeps_the_video(clips, tmp_path, monkeypatch):
@@ -500,3 +506,330 @@ def test_the_film_rate_is_read_from_reordered_timestamps_too(tmp_path):
             output.mux(packet)
     assert frame_rate_from_timestamps(str(path)) == pytest.approx(30000 / 1001, rel=0.001)
     assert "Film found · back to 23.976 fps" in job(path, tmp_path / "out.mkv", {"mode": "detect"})
+
+
+def _comb_excess(rgb_frames):
+    values = []
+    for rgb in rgb_frames:
+        y = luma(rgb)
+        inter = np.abs(y[1:-1] - 0.5 * (y[:-2] + y[2:]))
+        intra = 0.5 * np.abs(y[2:] - y[:-2])
+        values.append(float((inter - intra).mean()))
+    return float(np.mean(values))
+
+
+def _psnr_y(a_frames, b_frames):
+    scores = []
+    for a, b in zip(a_frames, b_frames, strict=True):
+        mse = float(np.mean((luma(a) - luma(b)) ** 2))
+        scores.append(99.0 if mse <= 1e-12 else float(10.0 * np.log10(255.0 * 255.0 / mse)))
+    return float(np.mean(scores))
+
+
+def _write_unflagged_420(path, frames, rate=NTSC):
+    with av.open(str(path), "w") as container:
+        stream = container.add_stream("ffv1", rate=rate)
+        stream.width, stream.height, stream.pix_fmt = (
+            frames[0].shape[1],
+            frames[0].shape[0],
+            "yuv420p",
+        )
+        stream.codec_context.field_order = 1  # AV_FIELD_PROGRESSIVE (bad rip)
+        for index, pixels in enumerate(frames):
+            frame = av.VideoFrame.from_ndarray(pixels, format="rgb24").reformat(format="yuv420p")
+            frame.pts, frame.time_base = index, 1 / Fraction(rate)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return path
+
+
+def _auto_job(source, output):
+    import threading
+
+    from localsr.core.inference import InferenceEngine
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    engine = InferenceEngine(SimpleNamespace(load=lambda *a: None, release=lambda: None))
+    config = VideoJobConfig(
+        str(source),
+        "",
+        str(output),
+        None,
+        "cpu",
+        "fp32",
+        64,
+        4,
+        False,
+        output_scale=1,
+        video_codec="ffv1",
+        container="mkv",
+        preprocess_stages=(),
+    )
+    run_video_job(config, engine, threading.Event())
+    return " · ".join(engine.take_notes())
+
+
+def test_auto_deinterlaces_unflagged_combed_video(tmp_path):
+    moments = scene(120, step=3)
+    woven = interlace(moments, top_first=True)
+    gt_even = [moments[2 * i] for i in range(len(woven))]
+    source = _write_unflagged_420(tmp_path / "il_noflag.mkv", woven)
+    assert probe_video(str(source)).field_order == "progressive"
+
+    out_auto = tmp_path / "auto.mkv"
+    out_detect = tmp_path / "detect.mkv"
+    _auto_job(source, out_auto)
+    job(source, out_detect, {"mode": "detect"})
+
+    auto_frames = [f.rgb for f in decode_timed_frames(str(out_auto))]
+    detect_frames = [f.rgb for f in decode_timed_frames(str(out_detect))]
+    assert len(auto_frames) == len(woven)
+    assert _comb_excess(auto_frames) < _comb_excess(woven) * 0.25
+    assert _psnr_y(auto_frames, gt_even) >= _psnr_y(detect_frames, gt_even) - 0.5
+
+
+def test_auto_corrects_wrong_field_order_flag(tmp_path):
+    moments = scene(120, step=3)
+    woven_tff = interlace(moments, top_first=True)
+    gt_even = [moments[2 * i] for i in range(len(woven_tff))]
+    # Content is TFF, but bitstream flags claim BFF.
+    source = flagged(tmp_path / "wrong_flag_bff.mkv", woven_tff, order="bff")
+    assert probe_video(str(source)).field_order == "bff"
+
+    out_auto = tmp_path / "auto.mkv"
+    out_wrong = tmp_path / "wrong.mkv"
+    _auto_job(source, out_auto)
+    job(source, out_wrong, {"mode": "frame", "parity": "bff"})
+
+    auto_frames = [f.rgb for f in decode_timed_frames(str(out_auto))]
+    wrong_frames = [f.rgb for f in decode_timed_frames(str(out_wrong))]
+    assert _psnr_y(auto_frames, gt_even) > _psnr_y(wrong_frames, gt_even) + 3.0
+
+
+@pytest.mark.parametrize("top_first", [True, False])
+def test_field_auto_picks_order_from_unflagged_combed_content(tmp_path, top_first):
+    from test_video_deinterlace import BAR_SPEED, bar_positions, moving_bar
+
+    moments = [moving_bar(m, 320, 128) for m in range(48)]
+    woven = interlace(moments, top_first=top_first)
+    source = _write_unflagged_420(
+        tmp_path / f"unflagged_{'tff' if top_first else 'bff'}.mkv", woven, Fraction(25)
+    )
+    assert probe_video(str(source)).field_order == "progressive"
+
+    output = tmp_path / f"field_{'tff' if top_first else 'bff'}.mkv"
+    notes = job(source, output, {"mode": "field", "parity": "auto"})
+    assert "Already progressive" not in notes
+    out_frames = list(decode_timed_frames(str(output)))
+    assert len(out_frames) == len(moments)
+    steps = np.diff(bar_positions(out_frames))
+    assert (steps > BAR_SPEED / 2).all(), steps.round(1).tolist()
+
+
+def _flat_animation(count=84, on_twos=False, width=320, height=180):
+    frames = []
+    for i in range(count):
+        k = i // 2 if on_twos else i
+        img = np.full((height, width, 3), (220, 230, 240), np.uint8)
+        img[height // 2 :, :] = (160, 195, 140)
+        cv2.line(img, (0, height // 2), (width, height // 2), (30, 30, 30), 2)
+        cx = int(40 + k * 3.5) % (width - 40)
+        cy = int(height * 0.45 + 12 * np.sin(k * 0.25))
+        cv2.rectangle(img, (cx - 28, cy - 35), (cx + 28, cy + 35), (210, 90, 70), -1)
+        cv2.rectangle(img, (cx - 28, cy - 35), (cx + 28, cy + 35), (20, 20, 20), 2)
+        cv2.circle(img, (cx, cy - 45), 18, (245, 220, 190), -1)
+        cv2.circle(img, (cx, cy - 45), 18, (20, 20, 20), 2)
+        cv2.line(img, (cx - 10, cy - 48), (cx + 10, cy - 48), (20, 20, 20), 1)
+        cv2.line(img, (cx - 20, cy), (cx + 20, cy), (20, 20, 20), 1)
+        frames.append(img)
+    return frames
+
+
+@pytest.mark.parametrize("on_twos,top_first", [(False, True), (True, True), (False, False)])
+def test_detect_finds_3_2_pulldown_on_flat_animation(tmp_path, on_twos, top_first):
+    film = _flat_animation(84, on_twos=on_twos)
+    tc_frames = pulldown(film, top_first=top_first)
+    order = "tff" if top_first else "bff"
+    source = _write_unflagged_420(
+        tmp_path / f"anim_tc_{'2s' if on_twos else '1s'}_{order}.mkv", tc_frames
+    )
+    found = check_video_scan(str(source))
+    assert (found.kind, found.field_order) == ("film", order)
+    output = tmp_path / f"out_{'2s' if on_twos else '1s'}_{order}.mkv"
+    notes = job(source, output, {"mode": "detect"})
+    assert "Film found · back to 23.976 fps" in notes
+    assert len(list(decode_timed_frames(str(output)))) == len(film)
+
+
+def _scrolling_screen(count=120, width=1280, height=720):
+    rng = np.random.default_rng(7)
+    words = (
+        "the of and restore video frame model noise film audio field scan light colour "
+        "motion order step speed quality detail edge grain"
+    ).split()
+    page = np.full((2600, width, 3), 250, np.uint8)
+    y = 40
+    for _ in range(60):
+        if y > page.shape[0] - 40:
+            break
+        txt = " ".join(words[rng.integers(len(words))] for _ in range(14))
+        cv2.putText(
+            page, txt, (60, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (40, 40, 40), 1, cv2.LINE_AA
+        )
+        y += 26
+    off = np.zeros(count)
+    t1 = np.arange(min(90, count - 30))
+    off[30 : 30 + len(t1)] = (
+        1400
+        * (t1 - np.sin(2 * np.pi * t1 / max(1, len(t1) - 1)) * max(1, len(t1) - 1) / (2 * np.pi))
+        / max(1, len(t1) - 1)
+    )
+    return [
+        np.ascontiguousarray(page[int(round(off[t])) : int(round(off[t])) + height])
+        for t in range(count)
+    ]
+
+
+def test_detect_keeps_progressive_60fps_scrolling_screen_recording(tmp_path):
+    screen = _scrolling_screen(120, 1280, 720)
+    source = _write_unflagged_420(tmp_path / "screen60.mkv", screen, Fraction(60))
+    found = check_video_scan(str(source))
+    assert found.kind == "progressive"
+    output = tmp_path / "screen_detect.mkv"
+    notes = job(source, output, {"mode": "detect"})
+    assert "Not interlaced · kept as it is" in notes
+    in_frames = [f.rgb for f in decode_timed_frames(str(source))]
+    out_frames = [f.rgb for f in decode_timed_frames(str(output))]
+    assert _psnr_y(in_frames, out_frames) > 45.0
+
+
+def test_the_scan_check_of_a_small_vp9_video_keeps_the_process_alive(tmp_path):
+    """G9: on Windows (PyAV 18.1.1) the scan check of a 64x64 VP9 file, its frames pushed into
+    fieldmatch straight from the decoder, ended the process with an access violation. Run it
+    in a child process so a crash fails this test instead of the test run."""
+    clip = tmp_path / "small-vp9.mp4"
+    with av.open(str(clip), mode="w", format="mp4") as container:
+        stream = container.add_stream("libvpx-vp9", rate=25)
+        stream.width, stream.height, stream.pix_fmt = 64, 64, "yuv420p"
+        rng = np.random.default_rng(42)
+        for index in range(50):
+            rgb = rng.integers(0, 255, (64, 64, 3), dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            frame.pts = index
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    code = (
+        "import sys\n"
+        "from localsr.core.video_io import check_video_scan\n"
+        "print(check_video_scan(sys.argv[1]).frames)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-X", "faulthandler", "-c", code, str(clip)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")},
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert int(result.stdout.split()[-1]) > 0
+
+
+def _small_av1(path, width, height, frames=60):
+    """A small AV1 file, panning noise with two combed frames in five. dav1d hands out
+    pictures with padded rows, so frames held by the decoder (wide rows) and frames copied
+    by make_writable (narrow rows) reach the filters mixed."""
+    rng = np.random.default_rng(7)
+    texture = rng.integers(0, 256, (height, width + 4 * frames + 8, 3)).astype(np.uint8)
+    with av.open(str(path), mode="w", format="mp4") as container:
+        stream = container.add_stream("libsvtav1", rate=30)
+        stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p"
+        for index in range(frames):
+            image = np.ascontiguousarray(texture[:, index * 4 : index * 4 + width])
+            if index % 5 in (2, 3):
+                image[1::2] = np.roll(image[1::2], 5, axis=1)
+            for packet in stream.encode(av.VideoFrame.from_ndarray(image, format="rgb24")):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return path
+
+
+@pytest.mark.skipif("libsvtav1" not in av.codecs_available, reason="no AV1 encoder")
+def test_the_scan_check_gives_one_verdict_for_one_video(tmp_path):
+    """G9 (lane 464/475): FFmpeg 8.1's idet reads the frames before and after the current one
+    with the current frame's row stride (fixed upstream in 27f61c0ff5). Frames with other
+    strides then read other rows, or past the end of the picture: an access violation on
+    Windows, and a verdict that changes from run to run everywhere. Twenty checks of one file
+    must agree, in a child process so a crash fails this test instead of the test run."""
+    clips = [
+        _small_av1(tmp_path / "av1-64.mp4", 64, 64),
+        _small_av1(tmp_path / "av1.mp4", 320, 180),
+    ]
+    code = (
+        "import sys\n"
+        "from localsr.core.video_io import check_video_scan\n"
+        "for path in sys.argv[1:]:\n"
+        "    print(len({check_video_scan(path) for _ in range(20)}))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-X", "faulthandler", "-c", code, *map(str, clips)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")},
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.split() == ["1", "1"]
+
+
+def test_the_scan_checks_graphs_run_side_by_side_with_the_serial_verdicts(clips, monkeypatch):
+    # Every video job runs the scan check before its first frame; fieldmatch in both field
+    # orders took ~2 x 23 ms a 1080p frame one after the other (7.5 s for 120 frames, lane 413).
+    import threading
+    from concurrent.futures import Future
+
+    from localsr.core import video_normalization as normalization
+
+    class OneAtATime:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def submit(self, fn, *args):
+            done = Future()
+            done.set_result(fn(*args))
+            return done
+
+        def shutdown(self, *_args, **_kwargs):
+            pass
+
+    with monkeypatch.context() as serial:
+        serial.setattr(normalization, "ThreadPoolExecutor", OneAtATime, raising=False)
+        expected = {name: check_video_scan(str(path)) for name, path in clips.items()}
+
+    pushed_from: set[int] = set()
+
+    class Watched:
+        def __init__(self, graph):
+            self.graph = graph
+
+        def push(self, frame):
+            pushed_from.add(threading.get_ident())
+            self.graph.push(frame)
+
+        def pull(self):
+            return self.graph.pull()
+
+    single, chained = normalization._single_filter_graph, normalization._filter_graph_without_rate
+    monkeypatch.setattr(normalization, "_single_filter_graph", lambda *a: Watched(single(*a)))
+    monkeypatch.setattr(
+        normalization, "_filter_graph_without_rate", lambda *a: Watched(chained(*a))
+    )
+    found = {name: check_video_scan(str(path)) for name, path in clips.items()}
+    assert found == expected
+    assert len(pushed_from - {threading.get_ident()}) >= 2
