@@ -118,6 +118,8 @@ FIXED_RUN_M1_PRO_SECONDS: dict[str, float] = {
 }
 FALLBACK_RELATIVE_TIME: dict[str, float] = {
     "nafnet_reds_deblur": 6.9,
+    "winky_v2_fast_x4": 0.055,
+    "winky_v2_detailed_x4": 0.3,
 }
 NEURAL_ENGINE_ARCHS = frozenset({"SPAN", "ESRGAN", "RealESRGAN", "FBCNN", "PULSE"})
 

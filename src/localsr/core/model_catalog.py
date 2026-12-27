@@ -385,6 +385,8 @@ LIVE_TRAINING_CREDIT = (
 )
 # Release tag on HerRei/localsr-models holding Anime S and Illustration S (`v2`).
 LOCALSR_MODELS_V2_RELEASE = "v2"
+# Release tag on HerRei/localsr-models holding WinkyUpscaler 2 Fast and Detailed (`winky-v2.0`).
+WINKY_MODELS_RELEASE = "winky-v2.0"
 # Release tag on HerRei/localsr-models for Film S/M and Old Video S/M. While it is UNSET_REVISION
 # (their blind-test gates are pending) the four stay out of MODEL_CATALOG (`HELD_VINTAGE_MODELS`),
 # and Film and Old video content use the photo models.
@@ -1095,6 +1097,77 @@ MODEL_CATALOG = (
         speed_factor=0.10,
         relative_time=7.1,
         vram_estimate_mb=4000,
+        commercial_use_status="allowed",
+        preset_eligible=False,
+    ),
+    CatalogModel(
+        model_id="winky_v2_fast_x4",
+        family="winky_v2",
+        variant="Small",
+        role="Everyday photos, portraits, and small text",
+        stage="upscale",
+        name="WinkyUpscaler V2 Fast",
+        filename="WinkyUpscaler2-Fast_x4.safetensors",
+        description=(
+            "Compact ×4 photo upscaler (WinkyNet, 1.62M parameters) trained on PD12M CC0 and "
+            "public-domain photos and OFL-rendered lettering."
+        ),
+        size_bytes=6_472_940,
+        sha256="880dd0468dc697d01b96ba21b0956f4e19c5cf4b700640b698bdfc35bb89689f",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{WINKY_MODELS_RELEASE}/WinkyUpscaler2-Fast_x4.safetensors"
+        ),
+        architecture="WinkyNet",
+        native_scale=4,
+        purposes=(ModelPurpose.PHOTO, ModelPurpose.GENERAL),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=32,
+        source_url="https://github.com/zyromay/Winky",
+        license_name="Apache-2.0",
+        author="WinkyUpscaler 2 by Luca Castelli / getwinky.me",
+        memory_factor=0.55,
+        time_factor=0.06,
+        speed_factor=0.96,
+        relative_time=0.0,
+        vram_estimate_mb=800,
+        commercial_use_status="allowed",
+        preset_eligible=False,
+    ),
+    CatalogModel(
+        model_id="winky_v2_detailed_x4",
+        family="winky_v2",
+        variant="Large",
+        role="Detailed photos, portraits, and readable text",
+        stage="upscale",
+        name="WinkyUpscaler V2 Detailed",
+        filename="WinkyUpscaler2-Detailed_x4.safetensors",
+        description=(
+            "×4 photo upscaler (WinkyNet, 10.21M parameters) trained on PD12M CC0 and "
+            "public-domain photos and OFL-rendered lettering, with blur and compression "
+            "degradations."
+        ),
+        size_bytes=40_866_972,
+        sha256="fca51d75519d6b6650bdc26cc549805d29e6c6a1a63ad9909a53a052c814b231",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{WINKY_MODELS_RELEASE}/WinkyUpscaler2-Detailed_x4.safetensors"
+        ),
+        architecture="WinkyNet",
+        native_scale=4,
+        purposes=(ModelPurpose.PHOTO, ModelPurpose.GENERAL),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=48,
+        source_url="https://github.com/zyromay/Winky",
+        license_name="Apache-2.0",
+        author="WinkyUpscaler 2 by Luca Castelli / getwinky.me",
+        memory_factor=0.80,
+        time_factor=0.30,
+        speed_factor=0.82,
+        relative_time=0.0,
+        vram_estimate_mb=1200,
         commercial_use_status="allowed",
         preset_eligible=False,
     ),
