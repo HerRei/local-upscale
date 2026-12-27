@@ -605,7 +605,7 @@
   "benchmark.scope.allDevices": "全部设备",
   "benchmark.scope.aria": "基准测试设备",
   "benchmark.scope.gpuOnly": "仅 GPU",
-  "benchmark.scope.gpuOnlyNote": "跳过耗时的 CPU 测试，仅保存本地结果；提交排行榜需选择“全部设备”。",
+  "benchmark.scope.gpuOnlyNote": "跳过 CPU 计时测试，仅保存本地结果；提交排行榜需选择“全部设备”。",
   "benchmark.scoreHelp": "得分反映这台电脑放大和清理 LocalSR 测试照片的速度。{{ref}} 为固定参考得分，{{double}} 分代表在这项测试中速度快一倍。得分根据每百万像素耗时（秒）计算，且仅当输出画面与预期一致时才计入成绩。",
   "benchmark.share.appInfo": "{{appVersion}}，{{benchmarkVersion}}，{{tier}}，格式 {{schemaVersion}}",
   "benchmark.share.archSpeedsSummary_other": "{{formatted}} 种模型类型：类型、设备、精度、每输出百万像素耗时（秒）、每次运行或每个 1024 px 分块耗时、波动率",

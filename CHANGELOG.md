@@ -5,10 +5,20 @@
 ### New
 
 - **Japanese interface (`ja`).** Settings › General › Language adds a Japanese translation
-  (`日本語（機械翻訳）`) covering all 4,306 interface, Model library, Benchmark and error strings,
+  (`日本語（機械翻訳）`) covering all 4,378 interface, Model library, Benchmark and error strings,
   with native Japanese CJK font stacks on macOS, Windows and Linux, automatic system language
   detection on first launch, and full support in the offline translation editor
   (`translate/LocalSR-translate.html`).
+- **`WinkyUpscaler V2 Fast` and `WinkyUpscaler V2 Detailed` ×4 photo models.** The Model library
+  adds `WinkyUpscaler V2 Fast` (`1.62M` parameters) and `WinkyUpscaler V2 Detailed` (`10.21M`
+  parameters), two `WinkyNet` ×4 photo upscalers by Luca Castelli (`getwinky.me`, Apache-2.0;
+  trained on PD12M CC0 and public-domain photographs and SIL OFL 1.1 rendered lettering), across
+  PyTorch and ONNX Runtime with side-by-side `Small` and `Large` preview examples.
+- **Benchmark live tile progress, optional GPU-only runs and status-bar actions (#285).** Benchmark
+  reports live tile-level progress during slower CPU passes without rounding to `100%` before
+  completion, adds an **All devices** / **GPU only** toggle for quick local accelerator runs (with
+  full **All devices** runs still required for leaderboard submissions), and adds **View
+  benchmark** and **Dismiss** controls in the bottom status bar.
 - **Multiple user LoRAs and custom `MOSS-Image` support in Edit (#279).** The Edit panel adds a
   **LoRAs** row (**Add…**) that loads up to six local `.safetensors` adapters at once with
   per-adapter strength (`0.00` to `2.00`) and live unified-memory and VRAM budgeting across
@@ -40,6 +50,15 @@
   seams on large receptive-field models.
 - `UiSettings` preserves unknown keys and future custom-theme fields on save so downgrading from a
   newer release does not erase newer settings.
+- Windows CPU installs clear the `"download the CUDA edition"` notice once an in-app GPU engine is
+  active (#282), and delta engine installs track actual chunk download bytes and report
+  `"installing"` while unpacking and staging instead of stalling near `71%` (#283).
+- Stopping a job on Windows removes `.localsr-job-*` scratch directories with POSIX delete
+  semantics (`FileDispositionInfoEx`), read-only attribute clearing and bounded retry backoff so
+  closing child handles do not fail cleanup with `Access denied (os error 5)` (#284).
+- Release workflows publish GitHub artifact provenance attestations, pull requests run
+  `dependency-review-action` (#280), and Windows 11 with NVIDIA GeForce RTX 5070 Ti (`sm_120`,
+  CUDA 13.2) is recorded in the verified hardware matrix (#281).
 - Archived internal design notes and scratch assets out of the public source tree, and updated
   Tauri (`2.13.1`), `rusqlite` (`0.43.0`), `jsonschema` (`0.65.0`), `tokio` (`1.54.2`), `vite`
   (`8.4.4`), `vitest` (`5.1.2`), `svelte-check` (`4.8.1`), `pyobjc-framework-coreml` (`13.0`) and
