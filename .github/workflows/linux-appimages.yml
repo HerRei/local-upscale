@@ -94,7 +94,7 @@ jobs:
           name: webkitgtk-jammy
           path: /mnt/lsr/webkitgtk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
   nvshmem:
     name: Build NVSHMEM from its Apache-2.0 source on Ubuntu 22.04
@@ -133,7 +133,7 @@ jobs:
           name: nvshmem-jammy
           path: /mnt/lsr/nvshmem
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
   # The same NVSHMEM source, built with CUDA 12.6 for the CUDA 12 (Legacy) Labs AppImage.
   nvshmem-cu12:
@@ -171,7 +171,7 @@ jobs:
           name: nvshmem-cu12-jammy
           path: /mnt/lsr/nvshmem
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
   appimage:
     name: Build Linux x86_64 ${{ matrix.backend }} AppImage
@@ -743,7 +743,7 @@ jobs:
           name: ${{ matrix.id }}
           path: /mnt/lsr/out/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ inputs.release_tag == '' && 14 || matrix.id == 'linux-x86_64-cpu' && 7 || 3 }}
           compression-level: 0
       # The reports alone, a few MB: signing takes the packages from the draft release
       # (scripts/fetch_release_platforms.py, #180).
@@ -1180,7 +1180,7 @@ jobs:
           name: labs-${{ matrix.id }}
           path: /mnt/lsr/out/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ inputs.release_tag == '' && 14 || 3 }}
           compression-level: 0
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
