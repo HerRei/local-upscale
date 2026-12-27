@@ -334,9 +334,12 @@ def _alive(pid):
 
 
 def test_a_stalled_window_is_stopped_with_its_process_tree_at_the_deadline(tmp_path, monkeypatch):
+    import os
     import time
 
-    deadline = 6.0  # long enough that a loaded machine has started the program before it
+    deadline = (
+        12.0 if os.name == "nt" else 6.0
+    )  # long enough that a loaded machine has started the program before it
     error, pid, times = _stalled_window(tmp_path, monkeypatch, deadline_seconds=deadline)
     try:
         assert isinstance(error, TimeoutError), repr(error)

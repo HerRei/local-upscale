@@ -5492,10 +5492,10 @@ class WorkerServer:
                 raise ValueError(
                     "The Faces model must keep the size and the three colour channels."
                 )
-            from localsr.core import face_detection
+            from localsr.core.face_detection import small_face_model_path
             from localsr.core.video_pipeline import VideoFacesConfig
 
-            small_face_path = face_detection.small_face_model_path(
+            small_face_path = small_face_model_path(
                 store=None, cancel_event=self.cancel_event, allow_download=True
             )
             small_face_info = (
@@ -5802,6 +5802,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.child_processes",
     "localsr.core.dereflect",
     "localsr.core.external_ffmpeg",
+    "localsr.core.face_detection",
     "localsr.core.gpu_fallback",
     "localsr.core.gpu_guard",
     "localsr.core.hardware",

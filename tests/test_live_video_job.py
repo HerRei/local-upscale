@@ -233,7 +233,7 @@ def test_video_job_dispatches_live_requests_to_the_live_job(tmp_path, monkeypatc
         live_job, "run_live_video_job", lambda server, job_id, data: calls.append(job_id)
     )
     monkeypatch.setattr(server_module, "send_message", lambda _msg: None)
-    worker = SimpleNamespace(cancel_event=threading.Event())
+    worker = SimpleNamespace(cancel_event=threading.Event(), _engine=None)
     WorkerServer._run_video_job(
         worker, "live-7", _request(tmp_path / "in.mp4", tmp_path / "out.mp4")
     )
