@@ -37,6 +37,9 @@
 
 - Unified macOS obtainable-memory reading and a RAM-scaled swap ceiling (`3/8` of physical memory,
   clamped to `2–24 GiB`) across photo, video and edit admission.
+- `NAFNet` and `SPAN` tiles that remain unstable after GPU context and orientation retries now fall
+  back to CPU FP32 for that region (recovering automatically from GPU or FP16 kernel glitches) and
+  name `NAFNet GoPro Deblur` when `NAFNet REDS Deblur` still refuses a sharp-edged image.
 - Windows DirectML speed verdicts and crash reports record persistent adapter identity (`LUID` /
   PCI device IDs) so driver updates or multi-GPU reordering do not reuse stale verdicts.
 - CLI `--halo` enforces each model's recommended minimum tile overlap instead of allowing zero-halo

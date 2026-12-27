@@ -350,7 +350,7 @@ def test_synthetic_out_of_range_and_non_finite_values_are_still_refused(bad_valu
     assert bool(_nafnet_unstable(output, source))
 
 
-def test_nafnet_sidd_refusal_names_scunet_and_other_models_keep_generic_hint():
+def test_nafnet_sidd_and_reds_refusals_name_safer_alternatives():
     tile = next(generate_tiles(33, 35, 256, 16, 1))
     source = torch.zeros(3, 35, 33)
     with pytest.raises(
@@ -368,7 +368,7 @@ def test_nafnet_sidd_refusal_names_scunet_and_other_models_keep_generic_hint():
         )
     with pytest.raises(
         UnstableRestorationError,
-        match=r"No damaged output was saved\. Try another model\.",
+        match=r"No damaged output was saved\. Try NAFNet GoPro Deblur",
     ):
         InferenceEngine(None).run_tile(
             tile,
@@ -379,3 +379,78 @@ def test_nafnet_sidd_refusal_names_scunet_and_other_models_keep_generic_hint():
             16,
             ClippingDescriptor(CropSensitiveNetwork("fail")),
         )
+    with pytest.raises(
+        UnstableRestorationError,
+        match=r"No damaged output was saved\. Try another model\.",
+    ):
+        InferenceEngine(None).run_tile(
+            tile,
+            source,
+            replace(INFO, architecture="NAFNet", filename="NAFNet-GoPro-width64.pth"),
+            torch.device("cpu"),
+            torch.float32,
+            16,
+            ClippingDescriptor(CropSensitiveNetwork("fail")),
+        )
+
+
+class NonFp32UnstableNetwork(nn.Module):
+    """Simulates a GPU/FP16 kernel defect that produces unstable output unless run in CPU FP32."""
+
+    def __init__(self, *, also_fail_cpu_fp32: bool = False):
+        super().__init__()
+        self.also_fail_cpu_fp32 = also_fail_cpu_fp32
+        self.weight = nn.Parameter(torch.ones(1, dtype=torch.float16))
+
+    def forward(self, value: torch.Tensor) -> torch.Tensor:
+        if value.device.type != "cpu" or value.dtype != torch.float32 or self.also_fail_cpu_fp32:
+            return value * 0 + 30.0
+        return value.clamp(0.0, 1.0)
+
+
+def test_unstable_non_cpu_fp32_tile_recovers_via_cpu_fp32_fallback_and_records_note():
+    tile = next(generate_tiles(48, 40, 256, 16, 1))
+    source = torch.linspace(0.1, 0.9, 3 * 40 * 48).reshape(3, 40, 48)
+    engine = InferenceEngine(None)
+    engine.automatic_device = True
+    descriptor = ClippingDescriptor(NonFp32UnstableNetwork())
+
+    output = engine.run_tile(
+        tile,
+        source,
+        replace(INFO, architecture="NAFNet", filename="NAFNet-REDS-width64.pth"),
+        torch.device("cpu"),
+        torch.float16,
+        16,
+        descriptor,
+        float_output=True,
+    )
+    np.testing.assert_allclose(output, source.numpy(), atol=1e-6)
+    assert any("CPU in FP32" in note for note in engine.notes)
+    assert "cpu" in engine.automatic_actual_devices
+    assert len(engine._cpu_fallbacks) == 1
+    engine.release_all()
+    assert len(engine._cpu_fallbacks) == 0
+
+
+def test_cpu_fp32_fallback_still_refuses_when_image_is_unstable_in_cpu_fp32_too():
+    tile = next(generate_tiles(48, 40, 256, 16, 1))
+    source = torch.linspace(0.1, 0.9, 3 * 40 * 48).reshape(3, 40, 48)
+    engine = InferenceEngine(None)
+    descriptor = ClippingDescriptor(NonFp32UnstableNetwork(also_fail_cpu_fp32=True))
+
+    with pytest.raises(
+        UnstableRestorationError,
+        match=r"No damaged output was saved\. Try NAFNet GoPro Deblur",
+    ):
+        engine.run_tile(
+            tile,
+            source,
+            replace(INFO, architecture="NAFNet", filename="NAFNet-REDS-width64.pth"),
+            torch.device("cpu"),
+            torch.float16,
+            16,
+            descriptor,
+            float_output=True,
+        )
+    assert engine.notes == []
