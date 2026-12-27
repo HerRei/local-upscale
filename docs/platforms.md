@@ -238,7 +238,7 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   appear as `(OpenVINO)` devices and Intel Core Ultra "AI Boost" NPUs appear as `(NPU)`
   devices. Intel GPUs need Intel's graphics compute driver
   (Linux: `intel-opencl-icd`); without it the GPU device does not appear. Intel NPUs
-  run `SPAN`, `PULSE`, `ESRGAN`, `FBCNN` and `NAFNet` in FP16 with a 45 dB PSNR check
+  run `SPAN`, `PULSE`, `ESRGAN`, `FBCNN`, `NAFNet` and `WinkyNet` in FP16 with a 45 dB PSNR check
   against the CPU (`src/localsr/core/onnx_runtime.py`), compile each fixed tile shape
   once in a child process into a 2 GiB program cache (`npu-cache`), and fall back to
   the CPU for other model families or when slower than the CPU. They need the host

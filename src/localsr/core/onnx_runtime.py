@@ -148,7 +148,9 @@ NPU_MINIMUM_PSNR = 45.0
 # as do NERVE and HEART (#154), which were not tried on an NPU. On DirectML and OpenVINO
 # GPUs they take the same ONNX export and PSNR gate as Spandrel's other architectures; both
 # export cleanly and match PyTorch on ONNX Runtime's CPU provider (tests/test_nerve_heart.py).
-NPU_ARCHITECTURES = frozenset({"SPAN", "PULSE", "ESRGAN", "FBCNN", "NAFNet"})
+# WinkyNet has not been timed on an NPU: it is listed because its graph compiles for the NPU
+# 3720 and FP16 on the CPU stays above 70 dB; the first-tile check decides on each machine.
+NPU_ARCHITECTURES = frozenset({"SPAN", "PULSE", "ESRGAN", "FBCNN", "NAFNet", "WinkyNet"})
 _MAXIMUM_VERDICTS = 400
 # Above this, a model keeps two sessions instead of four (NAFNet SIDD is 465 MB).
 _LARGE_GRAPH_BYTES = 256 * 1024**2

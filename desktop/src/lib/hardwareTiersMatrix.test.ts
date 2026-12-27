@@ -225,7 +225,9 @@ function deviceForProfile(profile: MachineProfile): {
     system_ram_available: ramFree,
     devices,
     npu_architectures:
-      profile.backend === 'npu' ? ['SPAN', 'PULSE', 'ESRGAN', 'FBCNN', 'NAFNet'] : undefined,
+      profile.backend === 'npu'
+        ? ['SPAN', 'PULSE', 'ESRGAN', 'FBCNN', 'NAFNet', 'WinkyNet']
+        : undefined,
   };
   const engine: Pick<EngineInfo, 'features' | 'video_engines'> = {
     features: ['image_kandinsky_sr', 'image_vosr'],

@@ -58,8 +58,8 @@ When both a discrete GPU and an integrated GPU are present, LocalSR's **Automati
 | NPU | OS | Tier | Backend | Status and limits |
 | --- | --- | --- | --- | --- |
 | Apple Neural Engine (ANE, M1–M5) | macOS arm64 | Tier A | Core ML (`CPU_AND_NE`) | Runs `SPAN`, `ESRGAN`/`RealESRGAN`, `RealPLKSR` (the ×4 upscalers, not the 1× denoiser), `FBCNN`, `PULSE`, `localsr_faces_x1`, and scoped sustained-video `RealESRGAN Compact` (M1 Pro 16 GB+). FP16 accuracy gate >= 45 dB PSNR; other models stay on MPS. |
-| Intel NPU (Core Ultra "AI Boost") | Windows x64, Linux x64 (not the XPU edition, which has no OpenVINO) | Tier B (best effort) | OpenVINO (`onnxruntime-ep-openvino` 1.8.1) | Runs `SPAN`, `PULSE`, `ESRGAN`, `FBCNN`, `NAFNet` in FP16 (>= 45 dB PSNR gate); other models fall back to CPU. Requires the host NPU compiler (on Linux, ONNX Runtime >= 1.28 reads `/sys/class/accel`; missing compiler shows a setup hint). |
-| Qualcomm Hexagon NPU (Snapdragon X) | Windows ARM64 | **Withheld** | QNN (`onnxruntime-qnn` 2.9.0) | Source and lockfile exist for `SPAN`, `PULSE`, `ESRGAN`, `FBCNN`, `NAFNet`, but packages are withheld for licensing reasons. Not accessible under x64 emulation. |
+| Intel NPU (Core Ultra "AI Boost") | Windows x64, Linux x64 (not the XPU edition, which has no OpenVINO) | Tier B (best effort) | OpenVINO (`onnxruntime-ep-openvino` 1.8.1) | Runs `SPAN`, `PULSE`, `ESRGAN`, `FBCNN`, `NAFNet`, `WinkyNet` in FP16 (>= 45 dB PSNR gate); other models fall back to CPU. Requires the host NPU compiler (on Linux, ONNX Runtime >= 1.28 reads `/sys/class/accel`; missing compiler shows a setup hint). |
+| Qualcomm Hexagon NPU (Snapdragon X) | Windows ARM64 | **Withheld** | QNN (`onnxruntime-qnn` 2.9.0) | Source and lockfile exist for `SPAN`, `PULSE`, `ESRGAN`, `FBCNN`, `NAFNet`, `WinkyNet`, but packages are withheld for licensing reasons. Not accessible under x64 emulation. |
 | AMD XDNA / Ryzen AI NPU | Windows x64, Linux x64 | **Unsupported** | None | Not implemented; no XDNA/VitisAI execution provider is included. |
 
 ## Hardware video encode and decode engines

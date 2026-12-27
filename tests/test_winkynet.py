@@ -22,7 +22,7 @@ from localsr.core.image_io import ImageManager
 from localsr.core.inference import InferenceEngine
 from localsr.core.model_adapter import MODEL_REGISTRY, CheckpointSecurityError, ModelAdapter
 from localsr.core.model_catalog import CATALOG_BY_ID
-from localsr.core.onnx_runtime import NPU_ARCHITECTURES
+from localsr.core.onnx_runtime import NPU_MINIMUM_PSNR, _psnr, _test_pattern
 from localsr.image_models.winkynet import WinkyNet
 from localsr.worker import server as worker_server
 from localsr.worker.server import WorkerServer
@@ -187,7 +187,6 @@ def test_fp32_and_fp16_state_dicts_and_precision_preserving_forward(checkpoints)
 
     # Core ML stays opt-in to allowlisted ANE architectures; WinkyNet skips Core ML with zero delay.
     assert "WinkyNet" not in COMPUTE_UNITS
-    assert "WinkyNet" not in NPU_ARCHITECTURES
     assert coreml_units_for_checkpoint("winky_v2_fast_x4", "WinkyNet") == ()
     assert coreml_units_for_checkpoint("winky_v2_detailed_x4", "WinkyNet") == ()
 
@@ -234,6 +233,46 @@ def test_onnx_export_parity_on_even_and_odd_shapes(checkpoints):
         assert actual.shape == (1, 3, height * 4, width * 4)
         np.testing.assert_allclose(actual.numpy(), expected.numpy(), atol=1e-5)
     assert converted.execution_verified
+
+
+def test_winkynet_loads_on_the_npu_route(checkpoints, monkeypatch):
+    """The engine hands WinkyNet to the NPU route. This checks the routing only; whether an NPU
+    matches the CPU is decided by the first-tile check on the machine itself."""
+    from localsr.core import inference
+    from localsr.core.onnx_runtime import OnnxRoute
+
+    _, _, safetensors_fp32, _ = checkpoints
+    npu = OnnxRoute(
+        "OpenVINOExecutionProvider", ep_device=object(), kind="NPU", label="Intel(R) AI Boost (NPU)"
+    )
+    monkeypatch.setattr(inference, "_onnx_route", lambda device: npu)
+    loads = []
+
+    class _Adapter:
+        def load(self, path, device, precision, **kwargs):
+            loads.append(kwargs.get("onnx_route"))
+            return object(), None
+
+    engine = InferenceEngine(_Adapter())
+    messages = []
+    engine.status_callback = messages.append
+    monkeypatch.setattr(engine, "_attach_status", lambda model: None)
+    info = ModelAdapter(allow_unverified_checkpoints=False).inspect(str(safetensors_fp32))
+    engine.load_model(str(safetensors_fp32), "openvino:80d1", "fp32", info)
+    assert loads == [npu]
+    assert not any("does not run on" in message for message in messages)
+
+
+def test_winkynet_fp16_clears_the_npu_bar_on_the_gate_pattern(checkpoints):
+    """An NPU computes in FP16, so FP16 on the CPU must stay above the bar the NPU is held to."""
+    network, _, _, safetensors_fp16 = checkpoints
+    pattern = _test_pattern((1, 3, 64, 64))
+    half = WinkyNet.from_state_dict(load_file(str(safetensors_fp16)))
+    with torch.no_grad():
+        expected = network(pattern).numpy()
+        actual = half(pattern.half()).float().numpy()
+    assert np.isfinite(actual).all()
+    assert _psnr(actual, expected) >= NPU_MINIMUM_PSNR
 
 
 def test_engine_tiled_rgba_odd_dimensions_and_worker_preview_patch(
