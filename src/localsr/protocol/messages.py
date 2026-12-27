@@ -297,7 +297,6 @@ class BenchmarkRequest:
     tile: int | None = None
     # v4: the unscored architecture sweep after the score.
     estimate_all: bool | None = None
-    gpu_only: bool | None = None
 
     def to_json(self) -> str:
         data = asdict(self)
@@ -308,7 +307,6 @@ class BenchmarkRequest:
             "precision",
             "tile",
             "estimate_all",
-            "gpu_only",
         ):
             if data[key] is None:
                 del data[key]

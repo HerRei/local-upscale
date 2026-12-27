@@ -475,7 +475,6 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     # `benchmark_request` with workload "v4": the frozen score on synthetic weights (nothing
     # downloaded) and, with `estimate_all`, the unscored architecture sweep.
     features.append("benchmark_v4")
-    features.append("benchmark_gpu_only")
     features.append("image_winkynet")
     features.append("dust_find")
     features.append("video_slow_motion")
@@ -3607,7 +3606,6 @@ class WorkerServer:
 
         capabilities = get_capability_report()
         devices = benchmark_v4.enumerate_benchmark_devices(capabilities)
-        gpu_only = bool(data.get("gpu_only", False))
         sweep = None
         extra_stages = 0
         if data.get("estimate_all"):
@@ -3625,8 +3623,7 @@ class WorkerServer:
                 job_id=job_id,
                 workload_version=spec.VERSION,
                 warmup_count=0,
-                measured_frame_count=benchmark_v4.stage_total(devices, gpu_only=gpu_only)
-                + extra_stages,
+                measured_frame_count=benchmark_v4.stage_total(devices) + extra_stages,
             )
         )
         max_pct = [0.0]
@@ -3702,7 +3699,6 @@ class WorkerServer:
             tile_callback=render_tile,
             extra_stages=extra_stages,
             after_score=sweep,
-            gpu_only=gpu_only,
         )
         send_message(BenchmarkCompleted(job_id=job_id, result=result))
 
@@ -3739,11 +3735,7 @@ class WorkerServer:
 
         capabilities = get_capability_report()
         devices = enumerate_benchmark_devices(capabilities)
-        gpu_only = bool(data.get("gpu_only", False))
-        timed_devices = [d for d in devices if d["type"] != "cpu"] if gpu_only else devices
-        total_phases = len(available) * len(timed_devices) * (len(V3_SCENES) + 2) + (
-            0 if gpu_only else 1
-        )
+        total_phases = len(available) * len(devices) * (len(V3_SCENES) + 2) + 1
         send_message(
             BenchmarkStarted(
                 job_id=job_id,
@@ -3834,7 +3826,6 @@ class WorkerServer:
             include_kandinsky=bool(data.get("include_kandinsky", False)),
             speed_precision=str(data.get("precision") or "auto"),
             speed_tile=int(data.get("tile") or 256),
-            gpu_only=gpu_only,
             progress_callback=stage_progress,
             model_speed_callback=lambda measurement: send_message(
                 BenchmarkModelSpeed(job_id=job_id, measurement=measurement)

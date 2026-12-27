@@ -19,12 +19,7 @@
   import { benchmarkRuntimeDetail } from './lib/benchmarkStatus';
   import { translateRuntimeTitle } from './lib/statusText';
   import type { BenchmarkDownloadView } from './lib/benchmarkDownload';
-  import {
-    readBenchmarkGpuOnly,
-    readBenchmarkRunPrefs,
-    writeBenchmarkGpuOnly,
-    writeBenchmarkRunPrefs,
-  } from './lib/benchmarkPrefs';
+  import { readBenchmarkRunPrefs, writeBenchmarkRunPrefs } from './lib/benchmarkPrefs';
   import Dialog from './Dialog.svelte';
   import {
     backendDisplay,
@@ -43,10 +38,13 @@
     type LeaderboardOsFilter,
   } from './lib/benchmarkScore';
   import {
+    UPLOADED_BENCHMARK_STORAGE_KEY,
     fetchFailureText,
     finishedBenchmarkRun,
     leaderboardFailure,
     markBenchmarkAsked,
+    notifyBenchmarkUploaded,
+    requestedBenchmarkShare,
     submissionLines,
     submitFailureText,
     trackBenchmarkRun,
@@ -64,7 +62,6 @@
     BenchmarkModelSpeedEvent,
   } from './lib/types';
 
-  const UPLOADED_STORAGE_KEY = 'localsr.benchmark.uploaded.v1';
   const LIVE_BOARD_OPT_IN_KEY = 'localsr.benchmark.live_board.v1';
   const DEFAULT_VISIBLE_LIMIT = 12;
   const PRIVACY_URL = 'https://localsr.com/privacy/';
@@ -112,7 +109,6 @@
   $: if (running || speedRows.some((row) => row.estimate)) hasShownSpeeds = true;
   let modelSpeeds = true;
   let kandinsky = false;
-  let gpuOnly = false;
   let shareSpeeds: LeaderboardArchSpeed[] | undefined;
   let shareLoading = false;
   let shareRequest = 0;
@@ -134,12 +130,6 @@
   let frozenOrder: string[] = [];
   function saveTicks(): void {
     writeBenchmarkRunPrefs({ modelSpeeds, kandinsky });
-    writeBenchmarkGpuOnly(gpuOnly);
-  }
-  function setGpuOnly(next: boolean): void {
-    if (gpuOnly === next) return;
-    gpuOnly = next;
-    writeBenchmarkGpuOnly(gpuOnly);
   }
   async function refreshPlan(): Promise<void> {
     const request = ++planRequest;
@@ -295,29 +285,23 @@
     plan.model_speeds.models <= downloadView.installed.length &&
     !plan.kandinsky?.installed,
   );
-  $: hasAccelerator = snapshot.capabilities.devices.some(
-    (device) => device.type !== 'cpu' && device.id !== 'cpu',
-  );
-  $: supportsGpuOnly = !snapshot.engine || snapshot.engine.features.includes('benchmark_gpu_only');
-  $: canGpuOnly = hasAccelerator && supportsGpuOnly;
-  $: effectiveGpuOnly = canGpuOnly && gpuOnly;
   $: totalEstimate = plan
     ? {
         ...plan.score,
         seconds:
-          (effectiveGpuOnly ? Math.max(18, plan.score.seconds - 60) : plan.score.seconds) +
+          plan.score.seconds +
           (modelSpeeds
             ? plan.model_speeds.estimate.seconds +
               (kandinsky && plan.kandinsky?.installed ? plan.kandinsky.estimate.seconds : 0)
             : 0),
         low:
-          (effectiveGpuOnly ? Math.max(18, plan.score.low - 60) : plan.score.low) +
+          plan.score.low +
           (modelSpeeds
             ? plan.model_speeds.estimate.low +
               (kandinsky && plan.kandinsky?.installed ? plan.kandinsky.estimate.low : 0)
             : 0),
         high:
-          (effectiveGpuOnly ? Math.max(18, plan.score.high - 60) : plan.score.high) +
+          plan.score.high +
           (modelSpeeds
             ? plan.model_speeds.estimate.high +
               (kandinsky && plan.kandinsky?.installed ? plan.kandinsky.estimate.high : 0)
@@ -332,16 +316,14 @@
   // types gets the estimate for them added), else the plan's estimate; one figure, no range.
   $: lastV4Run =
     snapshot.latest_benchmark?.workload_version === 'localsr-benchmark-v4' &&
-    snapshot.latest_benchmark.total_elapsed_seconds > 0 &&
-    Boolean(snapshot.latest_benchmark.gpu_only) === effectiveGpuOnly
+    snapshot.latest_benchmark.total_elapsed_seconds > 0
       ? snapshot.latest_benchmark
       : null;
   $: v4Seconds = plan
     ? lastV4Run
       ? lastV4Run.total_elapsed_seconds +
         (lastV4Run.sweep_revision ? 0 : plan.model_speeds.estimate.seconds)
-      : (effectiveGpuOnly ? Math.max(18, plan.score.seconds - 60) : plan.score.seconds) +
-        plan.model_speeds.estimate.seconds
+      : plan.score.seconds + plan.model_speeds.estimate.seconds
     : 0;
   $: totalTime = v4
     ? $t('benchmark.speeds.axisMinutes', {
@@ -426,7 +408,7 @@
   function readPersistedUpload(): PersistedUploadRecord | null {
     let raw: string | null = null;
     try {
-      raw = localStorage.getItem(UPLOADED_STORAGE_KEY);
+      raw = localStorage.getItem(UPLOADED_BENCHMARK_STORAGE_KEY);
     } catch (err) {
       if (err instanceof Error) raw = null;
     }
@@ -455,17 +437,17 @@
   function savePersistedUpload(record: PersistedUploadRecord): void {
     persistedUpload = record;
     try {
-      localStorage.setItem(UPLOADED_STORAGE_KEY, JSON.stringify(record));
+      localStorage.setItem(UPLOADED_BENCHMARK_STORAGE_KEY, JSON.stringify(record));
       localStorage.setItem(LIVE_BOARD_OPT_IN_KEY, '1');
     } catch {
       // Storage may be unavailable in restricted contexts; in-memory state still updates.
     }
+    notifyBenchmarkUploaded();
   }
 
   onMount(() => {
     persistedUpload = readPersistedUpload();
     ({ modelSpeeds, kandinsky } = readBenchmarkRunPrefs());
-    gpuOnly = readBenchmarkGpuOnly();
     void refreshPlan();
     void refreshRows();
     let disposed = false;
@@ -559,9 +541,8 @@
     snapshot.latest_benchmark && !summary
       ? snapshot.latest_benchmark.workload_version || $t('benchmark.legacy.previousFormat')
       : '';
-  $: suiteLabel = summary?.gpuOnly
-    ? $t('benchmark.scope.gpuOnly')
-    : summary?.suiteTier === 'standard'
+  $: suiteLabel =
+    summary?.suiteTier === 'standard'
       ? $t('benchmark.suite.standard')
       : summary?.suiteTier === 'quick'
         ? $t('benchmark.suite.quick')
@@ -632,6 +613,17 @@
   // The window and this panel both watch for the end of a run: the window when this panel is
   // closed, so that the question waits here instead of opening over other work.
   $: trackBenchmarkRun(running, currentCompletedAt);
+  $: if (
+    !running &&
+    leaderboardConfigured !== null &&
+    $requestedBenchmarkShare !== null &&
+    $requestedBenchmarkShare === currentCompletedAt
+  ) {
+    requestedBenchmarkShare.set(null);
+    markBenchmarkAsked(currentCompletedAt);
+    if (leaderboardConfigured && canShare && summary?.uploadEligible && !isCurrentRunShared)
+      openShareDialog();
+  }
   $: if (
     !running &&
     leaderboardConfigured !== null &&
@@ -937,7 +929,7 @@
   })();
   $: boardFailureText = boardFailure ? fetchFailureText(boardFailure.code, $t) : '';
   $: noLeaderboard = boardFailure?.code === 'not_configured';
-  $: canShare = Boolean(summary?.overallScore || summary?.gpuOnly) && !noLeaderboard;
+  $: canShare = Boolean(summary?.overallScore) && !noLeaderboard;
   $: categoryLabel =
     activeBucket === 'overall' ? $t('benchmark.bucket.overall') : activeBucket.toUpperCase();
 </script>
@@ -955,28 +947,6 @@
         <p class="setting-desc benchmark-hw-combo">{keepUnits(hardware.display)}</p>
       </div>
       <div class="benchmark-hw-actions">
-        {#if canGpuOnly}
-          <div class="seg-inline compact" role="group" aria-label={$t('benchmark.scope.aria')}>
-            <button
-              type="button"
-              class:active={!effectiveGpuOnly}
-              aria-pressed={!effectiveGpuOnly}
-              disabled={running || busy}
-              on:click={() => setGpuOnly(false)}
-            >
-              {$t('benchmark.scope.allDevices')}
-            </button>
-            <button
-              type="button"
-              class:active={effectiveGpuOnly}
-              aria-pressed={effectiveGpuOnly}
-              disabled={running || busy}
-              on:click={() => setGpuOnly(true)}
-            >
-              {$t('benchmark.scope.gpuOnly')}
-            </button>
-          </div>
-        {/if}
         {#if running}
           <button type="button" class="button danger compact" on:click={() => void onCancel()}>
             {$t('statusBar.action.cancel')}
@@ -1091,9 +1061,6 @@
             })}
           </span>
         </div>{/if}
-    {/if}
-    {#if effectiveGpuOnly && !running}
-      <p class="setting-desc benchmark-hw-note">{$t('benchmark.scope.gpuOnlyNote')}</p>
     {/if}
     {#if legacyBenchmarkVersion && !running && !error}
       <p class="benchmark-upload-notice" role="status">
@@ -1499,10 +1466,8 @@
                     <span class="benchmark-warn-text">{task.status}</span>
                   {:else if task.psnrDb !== null}
                     {$t('benchmark.plainSummary.psnr', { db: fmtFixed(task.psnrDb, 1) })}
-                  {:else if task.deviceType === 'cpu'}
-                    {$t('benchmark.tasks.reference')}
                   {:else}
-                    —
+                    {$t('benchmark.tasks.reference')}
                   {/if}
                 </td>
               </tr>

@@ -194,7 +194,13 @@
   import SetupScreen from './SetupScreen.svelte';
   import { startUpdateWatcher, updateDialogOpen, updateState } from './lib/updates';
   import { createCrashReports, noticeCrashes } from './lib/crashReports';
-  import { trackBenchmarkRun } from './lib/leaderboardShare';
+  import {
+    persistedBenchmarkUploadRevision,
+    readUploadedBenchmarkCompletedAt,
+    requestBenchmarkShare,
+    trackBenchmarkRun,
+  } from './lib/leaderboardShare';
+  import { summarizeBenchmark } from './lib/benchmarkScore';
   import { customModels, defaultCustomModelName } from './lib/customModels';
   import CustomEditModelModal from './CustomEditModelModal.svelte';
   import * as api from './lib/api';
@@ -487,7 +493,6 @@
   import * as startReasons from './lib/startReasons';
   import {
     readBenchmarkAdded,
-    readBenchmarkGpuOnly,
     readBenchmarkRunPrefs,
     writeBenchmarkAdded,
   } from './lib/benchmarkPrefs';
@@ -3795,6 +3800,7 @@
     (Boolean(activeSavingEntry) && savingShownIds.has(snapshot.runtime.active_job_id)) ||
     bootLegacySaving;
   let dismissedBenchmarkKey = '';
+  let leaderboardConfigured = false;
   $: rawBenchmarkOutcomeKey =
     !snapshot.runtime.active_job_id &&
     statusText.isBenchmarkOutcomeTitle(snapshot.runtime.status_title, $t)
@@ -3813,6 +3819,19 @@
   }
   $: benchmarkOutcomeDismissed = Boolean(
     rawBenchmarkOutcomeKey && dismissedBenchmarkKey === rawBenchmarkOutcomeKey,
+  );
+  $: latestBenchmarkCompletedAt = snapshot.latest_benchmark?.completed_at_unix ?? 0;
+  $: latestBenchmarkAlreadyUploaded =
+    (void $persistedBenchmarkUploadRevision,
+    latestBenchmarkCompletedAt > 0 &&
+      readUploadedBenchmarkCompletedAt() === latestBenchmarkCompletedAt);
+  $: canShareBenchmark = Boolean(
+    !benchmarkOutcomeDismissed &&
+    rawBenchmarkOutcomeKey &&
+    latestBenchmarkCompletedAt > 0 &&
+    leaderboardConfigured &&
+    !latestBenchmarkAlreadyUploaded &&
+    summarizeBenchmark(snapshot.latest_benchmark, snapshot.capabilities, $t)?.uploadEligible,
   );
   $: statusSnapshot = benchmarkOutcomeDismissed
     ? {
@@ -5516,6 +5535,16 @@
     };
     const unlisteners: (() => void)[] = [];
     let disposed = false;
+    if (typeof api.benchmarkLeaderboardConfigured === 'function') {
+      void api.benchmarkLeaderboardConfigured().then(
+        (configured) => {
+          if (!disposed) leaderboardConfigured = Boolean(configured);
+        },
+        () => {
+          if (!disposed) leaderboardConfigured = true;
+        },
+      );
+    }
     unlisteners.push(
       activeLocale.subscribe((locale) => {
         if (api.isTauri()) {
@@ -11257,17 +11286,11 @@
       benchmarkSetup = 'starting';
       dismissedBenchmarkKey = '';
       const { modelSpeeds, kandinsky } = readBenchmarkRunPrefs();
-      const gpuOnly = readBenchmarkGpuOnly();
-      const hasAccelerator = snapshot.capabilities.devices.some(
-        (device) => device.type !== 'cpu' && device.id !== 'cpu',
-      );
-      const supportsGpuOnly = snapshot.engine?.features.includes('benchmark_gpu_only') === true;
       await api.startBenchmark(undefined, {
         // v4 always times the model types after the score; a tick cleared under 0.8.0's
         // earlier checkbox applies to older engines only.
         model_speeds: benchmarkV4 || modelSpeeds,
         kandinsky: modelSpeeds && kandinsky,
-        ...(hasAccelerator && supportsGpuOnly && gpuOnly ? { gpu_only: true } : {}),
       });
       await refresh();
     } catch (error) {
@@ -12217,6 +12240,12 @@
       if (rawBenchmarkOutcomeKey) dismissedBenchmarkKey = rawBenchmarkOutcomeKey;
       openSettings('benchmark');
     },
+    shareBenchmark: () => {
+      const completedAt = snapshot.latest_benchmark?.completed_at_unix ?? 0;
+      if (rawBenchmarkOutcomeKey) dismissedBenchmarkKey = rawBenchmarkOutcomeKey;
+      if (completedAt > 0) requestBenchmarkShare(completedAt);
+      openSettings('benchmark');
+    },
     dismissBenchmark: () => {
       if (rawBenchmarkOutcomeKey) dismissedBenchmarkKey = rawBenchmarkOutcomeKey;
     },
@@ -12643,6 +12672,7 @@
     queueSelection,
     startAfterDownload,
     canStart,
+    canShareBenchmark,
     expandMode: expandModeNow,
     expand:
       editExpandNow && selectedMedia

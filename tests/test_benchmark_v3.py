@@ -584,7 +584,7 @@ def test_builtin_cleanup_benchmark_produces_valid_result():
     assert res.scenes[0]["scene_id"] == "s3-cleanup"
 
 
-def test_run_benchmark_v3_gpu_only_and_tile_progress(monkeypatch, tmp_path):
+def test_run_benchmark_v3_tile_progress(monkeypatch, tmp_path):
     from localsr.core import benchmark_v3
     from localsr.core.model_catalog import CATALOG_BY_ID
 
@@ -627,12 +627,15 @@ def test_run_benchmark_v3_gpu_only_and_tile_progress(monkeypatch, tmp_path):
             },
         ],
     )
+    monkeypatch.setattr(benchmark_v3, "cpu_thread_counts", lambda: (8, 8))
     monkeypatch.setattr(benchmark_v3, "_cool_down", lambda *_a, **_kw: "nominal")
     monkeypatch.setattr(benchmark_v3, "_thermal_state", lambda *_a: "nominal")
     monkeypatch.setattr(benchmark_v3, "MEASURE_TARGET_SECONDS", 0.3)
     monkeypatch.setattr(benchmark_v3, "MEASURE_MIN_ITERATIONS", 2)
     monkeypatch.setattr(benchmark_v3, "WARMUP_MAX_SECONDS", 0.2)
     monkeypatch.setattr(benchmark_v3, "WARMUP_MIN_ITERATIONS", 1)
+    monkeypatch.setattr(benchmark_v3, "CLEANUP_MIN_SECONDS", 0.1)
+    monkeypatch.setattr(benchmark_v3, "CLEANUP_MIN_ITERATIONS", 2)
 
     mono = [10.0]
     monkeypatch.setattr(benchmark_v3.time, "monotonic", lambda: mono[0])
@@ -646,15 +649,12 @@ def test_run_benchmark_v3_gpu_only_and_tile_progress(monkeypatch, tmp_path):
         def __init__(self):
             self.neural_engine_enabled = False
             self.active_model = SimpleNamespace()
-            self.cpu_calls = 0
 
         def load_model(self, _path, device_id, _precision, _info):
             self.current = device_id
             return torch.device("cpu"), torch.float32
 
         def process_frame(self, **kwargs):
-            if self.current == "cpu":
-                self.cpu_calls += 1
             tensor = kwargs["img_tensor"]
             h, w = tensor.shape[1], tensor.shape[2]
             cb = kwargs.get("progress_callback")
@@ -674,14 +674,10 @@ def test_run_benchmark_v3_gpu_only_and_tile_progress(monkeypatch, tmp_path):
         cancel_event=threading.Event(),
         progress_callback=updates.append,
         clock=fake_clock,
-        gpu_only=True,
     )
     payload = res.to_dict()
-    assert payload["gpu_only"] is True
-    assert payload["cpu_score"] is None
-    assert [d["device"] for d in payload["device_results"]] == ["mps"]
-    # Exactly one untimed 256x256 CPU pass ran for PSNR reference verification.
-    assert engine.cpu_calls == 1
+    assert "gpu_only" not in payload
+    assert [d["device"] for d in payload["device_results"]] == ["cpu", "mps", "cpu"]
     tile_progress = [u for u in updates if u.event == "progress" and "s2-gallery" in u.stage]
     assert len(tile_progress) >= 2
     fractions = [(u.stage_index + u.fraction) / u.stage_count for u in updates]

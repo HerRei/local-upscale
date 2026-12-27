@@ -2,6 +2,7 @@
 
 import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { afterEach, expect, it, vi } from 'vitest';
+import { forgetBenchmarkAsks, markBenchmarkAsked } from './leaderboardShare';
 import { resetLocaleForTests, setLocalePreference, translate } from './i18n';
 import { sectionActionFor, type StatusBarActions, type StatusBarView } from './statusBar';
 import type { SectionPhase } from './videoSection';
@@ -11,7 +12,12 @@ import appSource from '../App.svelte?raw';
 import * as api from './api';
 import { demoSnapshot } from './demo';
 
-afterEach(() => resetLocaleForTests());
+afterEach(() => {
+  localStorage.clear();
+  forgetBenchmarkAsks();
+  vi.restoreAllMocks();
+  resetLocaleForTests();
+});
 
 it('keeps the preview-menu window listener in App and binds the status bar to it', () => {
   const windowListener = appSource.match(/<svelte:window\b[^>]*>/)?.[0];
@@ -519,4 +525,123 @@ it('rescues keyboard focus to an enabled control when dismissing a benchmark wit
   expect(document.activeElement).not.toBe(document.body);
   expect(document.activeElement instanceof HTMLButtonElement).toBe(true);
   expect((document.activeElement as HTMLButtonElement).disabled).toBe(false);
+});
+
+function eligibleV4Result(cvPercent = 6.8, completedAtUnix = 1798350000) {
+  const stable = cvPercent <= 5.0;
+  const makeRow = (
+    preset: 'quick' | 'best' | 'cleanup',
+    device: string,
+    deviceType: string,
+    modelId: string,
+    seconds: number,
+    partScore: number,
+    psnr: number | null,
+    cv: number,
+  ) => ({
+    device,
+    device_type: deviceType,
+    device_name: device === 'neural-engine' ? 'Apple Neural Engine' : 'Apple M1 Pro',
+    device_slot: 0,
+    preset,
+    model_id: modelId,
+    model_name: preset,
+    seconds_per_input_mp: seconds,
+    part_score: partScore,
+    score: 1,
+    matched_cpu: true,
+    psnr_db: psnr,
+    cv_percent: cv,
+    status: 'ok',
+    status_note: null,
+    stable: cv <= 5.0,
+    thermal_state: 'nominal',
+    warmup_iterations: 2,
+    scenes: [],
+  });
+  return {
+    workload_version: 'localsr-benchmark-v4',
+    workload_check: 'ok',
+    spec_digest: '2b39c967d1904314b1d7cdf8112e58a5d679b47e029e3643df807c2bae4aee13',
+    completed_at_unix: completedAtUnix,
+    stable,
+    cv_percent: cvPercent,
+    thermal_state: 'nominal',
+    total_elapsed_seconds: 120,
+    result_elapsed_seconds: 120,
+    recommended_device: 'mps',
+    recommended_device_name: 'Apple M1 Pro',
+    recommended_device_seconds_per_input_mp: 3.7,
+    score: 1003,
+    scores: { overall: 1003, cpu: 153, gpu: 779, npu: 1003 },
+    device_results: [
+      makeRow('quick', 'cpu', 'cpu', 'bench_v4_pulse_64x8', 3.001, 120, null, 1.21),
+      makeRow('quick', 'mps', 'mps', 'bench_v4_pulse_64x8', 0.598, 601, 104.37, cvPercent),
+      makeRow('quick', 'neural-engine', 'coreml', 'bench_v4_pulse_64x8', 0.3582, 1003, 52.41, 1.46),
+      makeRow('best', 'cpu', 'cpu', 'bench_v4_realplksr_64x28', 76.55, 101, null, 0.52),
+      makeRow('best', 'mps', 'mps', 'bench_v4_realplksr_64x28', 7.683, 1003, 99.12, 0.31),
+      makeRow('cleanup', 'cpu', 'cpu', 'bench_v4_cleanup', 0.0476, 1003, null, 2.05),
+    ],
+  };
+}
+
+it('shows Share score… on a finished 6.8% CV v4 benchmark and opens the leaderboard share dialog', async () => {
+  const snapshot = structuredClone(demoSnapshot());
+  snapshot.runtime.worker = 'ready';
+  snapshot.runtime.active_job_id = '';
+  snapshot.runtime.status_title = 'Benchmark complete';
+  snapshot.runtime.status_detail = 'Recommended: Apple M1 Pro (3.7 s / input MP).';
+  snapshot.runtime.progress = 100;
+  snapshot.latest_benchmark = eligibleV4Result(6.8, 1798350123) as never;
+  // Even if the run was already seen earlier, clicking Share score… must open the modal.
+  markBenchmarkAsked(1798350123);
+
+  vi.spyOn(api, 'bootstrap').mockResolvedValue(snapshot);
+  vi.spyOn(api, 'refreshSnapshot').mockResolvedValue(snapshot);
+  vi.spyOn(api, 'benchmarkLeaderboardConfigured').mockResolvedValue(true);
+  vi.spyOn(api, 'benchmarkShareModelSpeeds').mockResolvedValue([]);
+
+  render(App);
+  const bar = await screen.findByRole('region', { name: 'Actions' });
+  const shareBtn = await within(bar).findByRole('button', { name: 'Share score…' });
+  await fireEvent.click(shareBtn);
+
+  expect(
+    await screen.findByRole('dialog', { name: 'Share this result on the public leaderboard?' }),
+  ).toBeTruthy();
+  expect(within(bar).queryByText('Benchmark complete')).toBeNull();
+});
+
+it('hides Share score… when the latest benchmark was already shared or exceeds 10% CV', async () => {
+  const sharedSnap = structuredClone(demoSnapshot());
+  sharedSnap.runtime.worker = 'ready';
+  sharedSnap.runtime.active_job_id = '';
+  sharedSnap.runtime.status_title = 'Benchmark complete';
+  sharedSnap.runtime.status_detail = 'Recommended: Apple M1 Pro (3.7 s / input MP).';
+  sharedSnap.runtime.progress = 100;
+  sharedSnap.latest_benchmark = eligibleV4Result(4.2, 1798350999) as never;
+  localStorage.setItem(
+    'localsr.benchmark.uploaded.v1',
+    JSON.stringify({ completedAtUnix: 1798350999, message: 'ok' }),
+  );
+  vi.spyOn(api, 'bootstrap').mockResolvedValue(sharedSnap);
+  vi.spyOn(api, 'refreshSnapshot').mockResolvedValue(sharedSnap);
+  vi.spyOn(api, 'benchmarkLeaderboardConfigured').mockResolvedValue(true);
+
+  const first = render(App);
+  const bar = await screen.findByRole('region', { name: 'Actions' });
+  expect(await within(bar).findByRole('button', { name: 'View benchmark' })).toBeTruthy();
+  expect(within(bar).queryByRole('button', { name: 'Share score…' })).toBeNull();
+  first.unmount();
+
+  localStorage.clear();
+  const highCvSnap = structuredClone(sharedSnap);
+  highCvSnap.latest_benchmark = eligibleV4Result(11.4, 1798351000) as never;
+  vi.spyOn(api, 'bootstrap').mockResolvedValue(highCvSnap);
+  vi.spyOn(api, 'refreshSnapshot').mockResolvedValue(highCvSnap);
+
+  render(App);
+  const bar2 = await screen.findByRole('region', { name: 'Actions' });
+  expect(await within(bar2).findByRole('button', { name: 'View benchmark' })).toBeTruthy();
+  expect(within(bar2).queryByRole('button', { name: 'Share score…' })).toBeNull();
 });

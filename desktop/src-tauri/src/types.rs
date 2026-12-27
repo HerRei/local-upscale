@@ -2263,8 +2263,6 @@ pub struct BenchmarkResult {
     pub sweep_revision: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub golden_delta: Option<BTreeMap<String, f64>>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub gpu_only: bool,
 }
 
 impl BenchmarkResult {
@@ -2847,8 +2845,6 @@ pub struct StartBenchmarkInput {
     pub kandinsky: Option<bool>,
     #[serde(default)]
     pub device: Option<String>,
-    #[serde(default)]
-    pub gpu_only: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize)]

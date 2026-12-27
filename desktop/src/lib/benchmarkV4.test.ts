@@ -101,22 +101,47 @@ describe('benchmark v4', () => {
     }
   });
 
-  it.each(stability.cases)('checks the v4 upload limit at $cv_percent%', (sample) => {
-    const result = m1ProResult();
-    result.cv_percent = sample.cv_percent;
-    result.device_results![0].cv_percent = sample.cv_percent;
-    const summary = summarizeBenchmark(result, CAPS)!;
-    expect(summary.stable).toBe(sample.stable);
-    expect(summary.uploadEligible).toBe(sample.stable);
-  });
+  it.each(stability.cases)(
+    'checks v4 stability ($stable) and upload limit ($upload_eligible) at $cv_percent%',
+    (sample) => {
+      const result = m1ProResult();
+      result.stable = sample.stable;
+      result.cv_percent = sample.cv_percent;
+      result.device_results![0].stable = sample.stable;
+      result.device_results![0].cv_percent = sample.cv_percent;
+      const summary = summarizeBenchmark(result, CAPS)!;
+      expect(summary.stable).toBe(sample.stable);
+      expect(summary.uploadEligible).toBe(sample.upload_eligible);
+    },
+  );
 
-  it('requires measured CVs and respects the engine verdict before rounding', () => {
+  it('requires measured CVs and enforces the 5% steady badge vs 10% upload limit', () => {
     const result = m1ProResult();
     result.device_results![0].cv_percent = null;
     expect(summarizeBenchmark(result, CAPS)!.uploadEligible).toBe(false);
     result.device_results![0].cv_percent = 5;
     result.cv_percent = 5;
     result.stable = false;
+    const roundedFiveUnsteady = summarizeBenchmark(result, CAPS)!;
+    expect(roundedFiveUnsteady.stable).toBe(false);
+    expect(roundedFiveUnsteady.uploadEligible).toBe(true);
+    result.device_results![0].cv_percent = 8.44;
+    result.cv_percent = 8.44;
+    const desktopRun = summarizeBenchmark(result, CAPS)!;
+    expect(desktopRun.stable).toBe(false);
+    expect(desktopRun.uploadEligible).toBe(true);
+    const sub = buildLeaderboardSubmission(desktopRun, '0.8.1-beta', true)!;
+    expect(sub.integrity.stable).toBe(false);
+    expect(sub.integrity.max_cv_percent).toBe(8.44);
+    // Forged stability flags in either direction are rejected locally just like the server.
+    result.stable = true;
+    expect(summarizeBenchmark(result, CAPS)!.uploadEligible).toBe(false);
+    result.device_results![0].cv_percent = 4.99;
+    result.cv_percent = 4.99;
+    result.stable = false;
+    expect(summarizeBenchmark(result, CAPS)!.uploadEligible).toBe(false);
+    result.device_results![0].cv_percent = 10.01;
+    result.cv_percent = 10.01;
     expect(summarizeBenchmark(result, CAPS)!.uploadEligible).toBe(false);
   });
 

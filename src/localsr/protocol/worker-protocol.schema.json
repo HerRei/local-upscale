@@ -860,7 +860,6 @@
                 "device": { "type": "string", "minLength": 1 },
                 "workload": { "enum": ["v1", "v2", "v3", "v4"] },
                 "estimate_all": { "type": "boolean", "description": "v4 only: after the score, time a stand-in of every model architecture LocalSR ships (synthetic weights, nothing downloaded), so every model gets an estimate. Not part of the score." },
-                "gpu_only": { "type": "boolean", "description": "Skip timed CPU benchmark passes and run accelerators only. Local/unscored: omits CPU and overall leaderboard scores." },
                 "skip_model_speeds": { "type": "boolean", "description": "v3 only: leave out the unscored phase that times every installed model." },
                 "include_kandinsky": { "type": "boolean", "description": "v3 only: the model-speeds phase also times installed Kandinsky bundles (about a minute on an M1 Pro)." },
                 "precision": { "enum": ["fp32", "fp16", "bf16", "auto"], "description": "v3 only: the precision the model-speeds phase times at (the score's own phase stays fp32). Default auto." },

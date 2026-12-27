@@ -61,6 +61,10 @@ export function isBenchmarkRunningTitle(title: string, tr: Translator = translat
   );
 }
 
+export function isBenchmarkCompleteTitle(title: string, tr: Translator = translate): boolean {
+  return title === 'Benchmark complete' || title === tr('statusBar.status.benchmarkComplete');
+}
+
 export function isBenchmarkFailedTitle(title: string, tr: Translator = translate): boolean {
   return title === 'Benchmark failed' || title === tr('statusBar.status.benchmarkFailed');
 }

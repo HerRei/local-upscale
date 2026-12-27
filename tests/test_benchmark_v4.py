@@ -819,35 +819,6 @@ def test_worker_benchmark_v4_passes_app_work_directory_to_sweep(monkeypatch, tmp
     assert captured["work_directory"] == app_work
 
 
-def test_v4_gpu_only_skips_cpu_passes_and_omits_overall_and_cpu_scores(fast, with_devices):
-    with_devices(CPU, MPS, NE)
-    clock = FakeClock()
-    engine = FakeEngine(clock)
-    result = run([CPU, MPS, NE], engine, clock, fast, gpu_only=True)
-    rows = rows_by(result)
-    assert result["gpu_only"] is True
-    assert result["workload_check"] == "gpu_only"
-    assert set(rows) == {
-        ("quick", "mps"),
-        ("quick", "neural-engine"),
-        ("best", "mps"),
-    }
-    assert not [entry for entry in engine.seen if entry[0] == "load" and entry[1] == "cpu"]
-    assert result["scores"]["cpu"] is None
-    assert result["scores"]["overall"] is None
-    assert result["scores"]["gpu"] is not None and result["scores"]["gpu"] > 0
-    assert result["scores"]["npu"] is not None and result["scores"]["npu"] > 0
-    assert result["recommended_device"] in {"mps", "neural-engine"}
-    assert result["cpu_threads"]["tested"] is False
-
-
-def test_v4_gpu_only_requires_an_accelerator(fast, with_devices):
-    with_devices(CPU)
-    clock = FakeClock()
-    with pytest.raises(ValueError, match="GPU-only"):
-        run([CPU], FakeEngine(clock), clock, fast, gpu_only=True)
-
-
 def test_v4_forwards_tile_level_progress_monotonically_under_100_percent(
     fast, with_devices, monkeypatch
 ):

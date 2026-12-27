@@ -170,7 +170,7 @@ describe('benchmark v4 in the window', () => {
       minimum_protocol_version: 1,
       engine_id: 'fixture',
       engine_version: '0',
-      features: [...(snap.engine?.features ?? []), 'benchmark_v4', 'benchmark_gpu_only'],
+      features: [...(snap.engine?.features ?? []), 'benchmark_v4'],
       model_formats: [],
       video_engines: [],
     } as unknown as AppSnapshot['engine'];
@@ -1198,85 +1198,11 @@ it('does not retry a failed board request when the panel is reopened', async () 
   expect(onFetchLeaderboard).toHaveBeenCalledTimes(1);
 });
 
-describe('GPU-only local benchmark option', () => {
-  it('shows the All devices / GPU only choice only when a non-CPU accelerator exists', async () => {
-    const cpuOnly = makeSnapshot(false);
-    cpuOnly.capabilities.devices = cpuOnly.capabilities.devices.filter((d) => d.type === 'cpu');
-    const first = render(BenchmarkPanel, { snapshot: cpuOnly });
-    expect(screen.queryByRole('group', { name: 'Benchmark devices' })).toBeNull();
-    first.unmount();
-
-    render(BenchmarkPanel, { snapshot: makeSnapshot(false) });
-    const group = screen.getByRole('group', { name: 'Benchmark devices' });
-    const allBtn = within(group).getByRole('button', { name: 'All devices' });
-    const gpuBtn = within(group).getByRole('button', { name: 'GPU only' });
-    expect(allBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(gpuBtn.getAttribute('aria-pressed')).toBe('false');
-
-    await fireEvent.click(gpuBtn);
-    expect(gpuBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(localStorage.getItem('localsr.benchmark.gpu-only')).toBe('true');
-    expect(screen.getByText(/Skips the timed CPU passes/)).toBeTruthy();
-  });
-
-  it('shows GPU/NPU scores, hides the share dialog, and disables leaderboard sharing on a GPU-only result', async () => {
-    const snap = makeSnapshot(true);
-    snap.latest_benchmark = {
-      ...snap.latest_benchmark!,
-      gpu_only: true,
-      workload_check: 'gpu_only',
-      device_results: snap
-        .latest_benchmark!.device_results!.filter(
-          (row) => row.device_type !== 'cpu' && row.preset !== 'cleanup',
-        )
-        .map((row) => ({ ...row, matched_cpu: null, psnr_db: null })),
-    };
-
-    const view = render(BenchmarkPanel, { snapshot: makeSnapshot(false), running: true });
-    await view.rerender({ snapshot: snap, running: false });
-
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(view.container.querySelector('.benchmark-hero-score')?.textContent?.trim()).toBe('—');
-    const accelGrid = view.container.querySelector('.benchmark-accel-grid') as HTMLElement;
-    expect(within(accelGrid).getByText('1,045')).toBeTruthy();
-    expect(within(accelGrid).getByText('1,091')).toBeTruthy();
-    expect(
-      accelGrid
-        .querySelector('.benchmark-accel-card.absent .benchmark-accel-score')
-        ?.textContent?.trim(),
-    ).toBe('—');
-
-    const shareBtn = screen.getByRole('button', {
-      name: 'Share this result…',
-    }) as HTMLButtonElement;
-    expect(shareBtn.disabled).toBe(true);
-    expect(view.container.querySelector('.benchmark-share-reason')?.textContent).toContain(
-      'Leaderboard scores require a full CPU and GPU run',
-    );
-  });
-
-  it('caps displayed running percentage at 99% while passes are still in flight', () => {
-    const snap = makeSnapshot(false);
-    snap.runtime.progress = 99.7;
-    snap.runtime.benchmark = { phase: 'best', phases: [{ id: 'best', state: 'running' }] };
-    render(BenchmarkPanel, { snapshot: snap, running: true });
-    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('99');
-    expect(screen.getByText(/99%/)).toBeTruthy();
-  });
-
-  it('hides the GPU-only scope toggle when connected to an older 0.8.0 v4 engine without benchmark_gpu_only', () => {
-    const snap = makeSnapshot(false);
-    snap.engine = {
-      protocol_version: 1,
-      minimum_protocol_version: 1,
-      engine_id: 'fixture',
-      engine_version: '0.8.0-beta',
-      features: ['benchmark_v1', 'benchmark_v4'],
-      model_formats: [],
-      video_engines: [],
-    } as unknown as AppSnapshot['engine'];
-    render(BenchmarkPanel, { snapshot: snap });
-    expect(screen.queryByRole('group', { name: 'Benchmark devices' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'GPU only' })).toBeNull();
-  });
+it('caps displayed running percentage at 99% while passes are still in flight', () => {
+  const snap = makeSnapshot(false);
+  snap.runtime.progress = 99.7;
+  snap.runtime.benchmark = { phase: 'best', phases: [{ id: 'best', state: 'running' }] };
+  render(BenchmarkPanel, { snapshot: snap, running: true });
+  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('99');
+  expect(screen.getByText(/99%/)).toBeTruthy();
 });

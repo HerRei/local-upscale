@@ -82,7 +82,6 @@ export interface FairBenchmarkSummary {
   /** Benchmark v4: the digest of the frozen spec the engine ran (null before 19 Dec). */
   specDigest: string | null;
   sweepRevision: number | null;
-  gpuOnly: boolean;
 }
 
 export type LeaderboardOsFilter = 'all' | 'macOS' | 'Windows' | 'Linux';
@@ -266,6 +265,9 @@ export const V4_BUCKET_PARTS: Record<'cpu' | 'gpu' | 'npu', string[]> = {
 
 /** v4: the thermal states a leaderboard result may report. */
 const V4_THERMAL_STATES = new Set(['nominal', 'fair', 'unknown', 'not exposed by this backend']);
+
+/** v4: maximum rounded robust CV (%) accepted for public leaderboard uploads. */
+export const V4_UPLOAD_MAX_CV_PERCENT = 10.0;
 
 const PRESET_WEIGHTS: Record<string, number> = {
   quick: 0.42,
@@ -473,11 +475,10 @@ export function scoreForTask(
   return Math.max(1, Math.round((1000 * ref) / secondsPerInputMp));
 }
 
-function isRowVerified(row: BenchmarkDeviceResult, gpuOnly = false): boolean {
+function isRowVerified(row: BenchmarkDeviceResult): boolean {
   if (row.status && row.status !== 'ok') return false;
   const bucket = classifyDeviceBucket(row.device_type, row.device);
-  if (bucket !== 'cpu' && !gpuOnly && row.matched_cpu !== true) return false;
-  if (gpuOnly && row.matched_cpu === false) return false;
+  if (bucket !== 'cpu' && row.matched_cpu !== true) return false;
   return Boolean(row.seconds_per_input_mp && row.seconds_per_input_mp > 0);
 }
 
@@ -502,13 +503,12 @@ export function summarizeBenchmark(
   const hardware = extractHardwareCombo(capabilities, result);
   if (rows.length === 0) return null;
   const v4 = result.workload_version === BENCHMARK_V4;
-  const gpuOnly = Boolean(result.gpu_only);
 
   const tasks: BenchmarkTaskScore[] = rows.map((row) => {
     const preset = row.preset || 'quick';
     const modelId = row.model_id || result.model_id || '';
     const modelName = row.model_name || result.model_name || tr('benchmark.task.defaultModel');
-    const verified = isRowVerified(row, gpuOnly);
+    const verified = isRowVerified(row);
     const taskScore = verified
       ? scoreForTask(
           preset,
@@ -640,7 +640,7 @@ export function summarizeBenchmark(
     if (!prev || t.score > (prev.score ?? 0)) bestPerPreset.set(t.preset, t);
   }
   const overallScore =
-    gpuOnly || (v4 && !V4_BUCKET_PARTS.cpu.every((part) => bestPerPreset.has(part)))
+    v4 && !V4_BUCKET_PARTS.cpu.every((part) => bestPerPreset.has(part))
       ? null
       : weightedGeometricMean(
           [...bestPerPreset.values()].map((t) => ({
@@ -660,13 +660,16 @@ export function summarizeBenchmark(
     result.cv_percent ?? 0,
     ...tasks.filter((t) => t.verified && t.cvPercent !== null).map((t) => t.cvPercent!),
   );
-  // The engine checks unrounded robust CV. A rounded 5.00% can still be unstable.
+  const hasVerifiedCvs =
+    result.cv_percent != null &&
+    tasks.every((t) => !t.verified || (t.cvPercent !== null && Number.isFinite(t.cvPercent)));
+  // The engine checks unrounded robust CV against the frozen 5% steady target.
   const stable = v4
-    ? result.stable === true &&
-      result.cv_percent != null &&
-      tasks.every((t) => !t.verified || t.cvPercent !== null) &&
-      maxCvPercent <= 5.0
+    ? result.stable === true && hasVerifiedCvs && maxCvPercent <= 5.0
     : result.stable !== false && maxCvPercent <= 8.0;
+  const cvConsistent =
+    (result.stable === true && maxCvPercent <= 5.0) ||
+    (result.stable === false && maxCvPercent >= 5.0);
   const thermalState = result.thermal_state || 'nominal';
   const throttled = v4
     ? !V4_THERMAL_STATES.has(thermalState)
@@ -676,10 +679,7 @@ export function summarizeBenchmark(
 
   let uploadEligible = true;
   let ineligibleReason = '';
-  if (gpuOnly) {
-    uploadEligible = false;
-    ineligibleReason = tr('benchmark.ineligible.gpuOnly');
-  } else if (!overallScore) {
+  if (!overallScore) {
     uploadEligible = false;
     ineligibleReason = tr('benchmark.ineligible.noVerified');
   } else if (!v4 || !specDigest) {
@@ -692,7 +692,9 @@ export function summarizeBenchmark(
   } else if (suiteTier === 'cpu_only') {
     uploadEligible = false;
     ineligibleReason = tr('benchmark.ineligible.cpuOnly');
-  } else if (!stable) {
+  } else if (
+    v4 ? !hasVerifiedCvs || !cvConsistent || maxCvPercent > V4_UPLOAD_MAX_CV_PERCENT : !stable
+  ) {
     uploadEligible = false;
     ineligibleReason = tr('benchmark.ineligible.highVariance', {
       cv: formatFixed(maxCvPercent, 1),
@@ -724,7 +726,6 @@ export function summarizeBenchmark(
     workloadCheck,
     specDigest,
     sweepRevision: result.sweep_revision ?? null,
-    gpuOnly,
   };
 }
 
@@ -737,12 +738,7 @@ export function buildLeaderboardSubmission(
   cpuAvx2 = false,
   archSpeeds?: LeaderboardArchSpeed[],
 ): LeaderboardSubmission | null {
-  if (
-    summary.gpuOnly ||
-    !summary.overallScore ||
-    summary.benchmarkVersion !== BENCHMARK_V4 ||
-    !summary.specDigest
-  )
+  if (!summary.overallScore || summary.benchmarkVersion !== BENCHMARK_V4 || !summary.specDigest)
     return null;
   const verifiedWorkloads = summary.tasks
     .filter((t) => t.verified && t.score !== null && t.secondsPerInputMp !== null)

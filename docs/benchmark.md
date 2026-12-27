@@ -18,11 +18,11 @@ the reference Mac is listed in the drift log below.
 **Run benchmark** in Settings > Benchmark needs no download. LocalSR writes three fixed
 workloads into its cache and times them on every device it finds:
 
-| Part | Workload | Runs on | Weight | Reference (s per input MP) |
-|---|---|---|---|---|
-| Quick | `bench_v4_pulse_64x8`: the shapes of LocalSR Quick ×4 (PULSE 64×8) | CPU, GPU, NPU | 0.42 | 0.3591 |
-| Best | `bench_v4_realplksr_64x28`: the shapes of RealPLKSR NomosWebPhoto ×4 | CPU, GPU | 0.43 | 7.706 |
-| Clean-up | `bench_v4_cleanup`: a frozen copy of the dehalo and sharpen steps | CPU | 0.15 | 0.047743 |
+| Part     | Workload                                                             | Runs on       | Weight | Reference (s per input MP) |
+| -------- | -------------------------------------------------------------------- | ------------- | ------ | -------------------------- |
+| Quick    | `bench_v4_pulse_64x8`: the shapes of LocalSR Quick ×4 (PULSE 64×8)   | CPU, GPU, NPU | 0.42   | 0.3591                     |
+| Best     | `bench_v4_realplksr_64x28`: the shapes of RealPLKSR NomosWebPhoto ×4 | CPU, GPU      | 0.43   | 7.706                      |
+| Clean-up | `bench_v4_cleanup`: a frozen copy of the dehalo and sharpen steps    | CPU           | 0.15   | 0.047743                   |
 
 - The weights are generated, not downloaded: SplitMix64 numbers, LeCun-scaled, and the output
   layer calibrated so the picture keeps its brightness (`synthetic_weights.py`,
@@ -57,9 +57,11 @@ For each scene, including clean-up, the engine computes the robust coefficient o
 limits the effect of an isolated stall in a long run while still detecting a slowdown that
 affects 40% of passes.
 
-A run is stable when every scene in every verified row has an unrounded robust CV of at
+A run is marked stable when every scene in every verified row has an unrounded robust CV of at
 most 5%. Each row reports its worst scene and the run reports its worst verified row in
-`cv_percent`, rounded to two decimal places. A slow scene may time only two or three passes;
+`cv_percent`, rounded to two decimal places. The public leaderboard accepts runs with a rounded
+worst CV of at most 10% so short millisecond GPU passes with OS scheduling jitter can still be
+shared. A slow scene may time only two or three passes;
 for those the CV is the population CV (`pstdev / mean`), so a slow machine can still have a
 stable run. With fewer than two passes, or a nonpositive median or mean, the CV is infinite
 and reported as `null`.
@@ -103,9 +105,9 @@ The frozen v4 `spec_digest` is
 
 ### Drift log (reference Mac: M1 Pro, 16 GB)
 
-| Date | Runtime | Overall | CPU | GPU | NPU | Note |
-|---|---|---|---|---|---|---|
-| 2026-12-18 | PyTorch 2.13, macOS 27.2 | 1003 | 153 | 779 | 1003 | Reference timings of v3.1 (quiet Mac) on the v4 scale |
+| Date       | Runtime                  | Overall | CPU | GPU | NPU  | Note                                                  |
+| ---------- | ------------------------ | ------- | --- | --- | ---- | ----------------------------------------------------- |
+| 2026-12-18 | PyTorch 2.13, macOS 27.2 | 1003    | 153 | 779 | 1003 | Reference timings of v3.1 (quiet Mac) on the v4 scale |
 
 ## Workload v1 (command line)
 

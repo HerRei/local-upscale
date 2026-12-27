@@ -5,7 +5,7 @@
 ### New
 
 - **Japanese interface (`ja`).** Settings › General › Language adds a Japanese translation
-  (`日本語（機械翻訳）`) covering all 4,378 interface, Model library, Benchmark and error strings,
+  (`日本語（機械翻訳）`) covering all 4,374 interface, Model library, Benchmark and error strings,
   with native Japanese CJK font stacks on macOS, Windows and Linux, automatic system language
   detection on first launch, and full support in the offline translation editor
   (`translate/LocalSR-translate.html`).
@@ -14,11 +14,11 @@
   parameters), two `WinkyNet` ×4 photo upscalers by Luca Castelli (`getwinky.me`, Apache-2.0;
   trained on PD12M CC0 and public-domain photographs and SIL OFL 1.1 rendered lettering), across
   PyTorch and ONNX Runtime with side-by-side `Small` and `Large` preview examples.
-- **Benchmark live tile progress, optional GPU-only runs and status-bar actions (#285).** Benchmark
-  reports live tile-level progress during slower CPU passes without rounding to `100%` before
-  completion, adds an **All devices** / **GPU only** toggle for quick local accelerator runs (with
-  full **All devices** runs still required for leaderboard submissions), and adds **View
-  benchmark** and **Dismiss** controls in the bottom status bar.
+- **Benchmark live tile progress, status-bar sharing and 10% CV leaderboard threshold (#285).**
+  Benchmark reports live tile-level progress during slower CPU passes without rounding to `100%`
+  before completion, adds **Share score…**, **View benchmark** and **Dismiss** controls in the
+  bottom status bar when a run finishes, and accepts public leaderboard submissions up to `10%`
+  robust CV while keeping the frozen Benchmark v4 spec and `5%` steady target unchanged.
 - **Multiple user LoRAs and custom `MOSS-Image` support in Edit (#279).** The Edit panel adds a
   **LoRAs** row (**Add…**) that loads up to six local `.safetensors` adapters at once with
   per-adapter strength (`0.00` to `2.00`) and live unified-memory and VRAM budgeting across
@@ -1188,8 +1188,8 @@
   Content, Size/Upscaler, fixes (Blur, JPEG/Compression, Noise with models and strengths), Finish
   steps (Faces, Low light, Dehalo, Text), and video Scan, Stabilise and De-flicker — with
   **Preview**, **Apply recipe** / **Use**, **Undo** and optional **Run Suggest automatically on
-  open** *(corrected from an earlier draft line that described the stage-A single-fix **Check this
-  photo** pilot)*.
+  open** _(corrected from an earlier draft line that described the stage-A single-fix **Check this
+  photo** pilot)_.
 - **Downloads show in one place, with size and time left.** Model downloads live in the
   status bar (and the library’s tray) with how much has arrived and how long is left,
   without repeating percentages across the panel. Interrupted downloads stay in the
@@ -2037,7 +2037,7 @@ The Neural Engine, and videos twice as fast.
   status bar names the unit the selected model will use.
 - Videos upscale about twice as fast on the Neural Engine: Quick runs each frame in
   one call instead of tiles, and decoding, upscaling and encoding overlap.
-- A new *Automatic* video format, now the default, hands frames straight to the
+- A new _Automatic_ video format, now the default, hands frames straight to the
   Mac's hardware HEVC encoder while the next ones are upscaled, and uses AV1
   elsewhere. A 15-second iPhone clip at 4× took 2 minutes instead of 5 on an
   M1 Pro.

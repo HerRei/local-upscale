@@ -1640,8 +1640,6 @@ export interface BenchmarkResult {
   sweep_revision?: number | null;
   /** Benchmark v4: largest difference from the frozen CPU block means, per part. */
   golden_delta?: Record<string, number> | null;
-  /** True when timed CPU passes were skipped for a local accelerator-only run. */
-  gpu_only?: boolean;
 }
 
 export interface VideoComparisonProgress {

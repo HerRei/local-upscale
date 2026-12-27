@@ -335,14 +335,11 @@ class BenchmarkV3Result:
     # How long each installed model takes on this computer, not part of the score. Only
     # present when the phase ran (a benchmark request can skip it).
     model_speeds: list[dict] | None = None
-    gpu_only: bool = False
 
     def to_dict(self) -> dict[str, object]:
         payload = asdict(self)
         if self.model_speeds is None:
             del payload["model_speeds"]
-        if not self.gpu_only:
-            del payload["gpu_only"]
         valid_results = [
             d
             for d in self.device_results
@@ -1004,7 +1001,6 @@ def run_benchmark_v3(
     include_kandinsky: bool = False,
     speed_precision: str = "auto",
     speed_tile: int = 256,
-    gpu_only: bool = False,
 ) -> BenchmarkV3Result:
     """Run localsr-benchmark-v3.1 across every available device and installed preset model.
 
@@ -1021,13 +1017,9 @@ def run_benchmark_v3(
     devices = enumerate_benchmark_devices(capabilities)
     if not devices:
         raise RuntimeError("No compute devices are available for benchmarking.")
-    timed_devices = [d for d in devices if d["type"] != "cpu"] if gpu_only else devices
-    if gpu_only and not timed_devices:
-        raise ValueError("GPU-only benchmark requires a supported GPU or NPU.")
 
     stages_per_device = len(V3_SCENES) + 2
-    cleanup_stages = 0 if gpu_only else 1
-    scored_stages = len(available_models) * len(timed_devices) * stages_per_device + cleanup_stages
+    scored_stages = len(available_models) * len(devices) * stages_per_device + 1
     speed_store = store or ModelStore()
     total_stages = scored_stages
     if include_model_speeds:
@@ -1069,7 +1061,7 @@ def run_benchmark_v3(
             scale = int(getattr(model_info, "scale", model.native_scale))
             cpu_reference: np.ndarray | None = None
 
-            if not gpu_only and not probed_threads:
+            if not probed_threads:
                 probed_threads = True
                 if physical_cores < logical_cores:
                     engine.neural_engine_enabled = False
@@ -1085,32 +1077,11 @@ def run_benchmark_v3(
                     )
                     torch.set_num_threads(int(cpu_threads_info["recommended_threads"]))
 
-            if gpu_only and any(d["type"] == "cpu" for d in devices):
-                # Single untimed 256x256 CPU pass for accelerator PSNR verification.
-                engine.neural_engine_enabled = False
-                ref_device, _ = engine.load_model(
-                    model_entry["model_path"], "cpu", PRECISION, model_info
-                )
-                ref_tensor = _scene_tensor(V3_SCENES[0]).contiguous(
-                    memory_format=cpu_memory_format()
-                )
-                ref_out = engine.process_frame(
-                    img_tensor=ref_tensor,
-                    model_info=model_info,
-                    tile_size=V3_SCENES[0].tile_size,
-                    halo=HALO,
-                    cancel_event=cancel_event,
-                    progress_callback=lambda *_args: None,
-                    safe_memory=False,
-                    device=ref_device,
-                )
-                cpu_reference = ref_out.astype(np.float32) / 255.0
-
             model_device_results: list[V3DeviceResult] = []
-            for dev_index, device_entry in enumerate(timed_devices):
+            for dev_index, device_entry in enumerate(devices):
                 if cancel_event.is_set():
                     raise InterruptedError("benchmark cancelled")
-                stage_offset = (model_index * len(timed_devices) + dev_index) * stages_per_device
+                stage_offset = (model_index * len(devices) + dev_index) * stages_per_device
                 result, cpu_reference = _run_v3_device_model(
                     engine=engine,
                     model_info=model_info,
@@ -1165,7 +1136,7 @@ def run_benchmark_v3(
         engine.neural_engine_enabled = previous_neural_engine
 
     # Zero-download deterministic CPU pipeline & cleanup task (sharpen + dehalo + tiling).
-    if not gpu_only and not cancel_event.is_set():
+    if not cancel_event.is_set():
         cleanup_result = _run_v3_builtin_cleanup(
             devices=devices,
             recommended_threads=int(cpu_threads_info["recommended_threads"]),
@@ -1287,7 +1258,6 @@ def run_benchmark_v3(
         model_name=primary_model.name,
         scale=int(primary_model.native_scale),
         model_speeds=model_speeds,
-        gpu_only=gpu_only,
     )
 
 

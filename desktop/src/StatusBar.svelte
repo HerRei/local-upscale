@@ -19,6 +19,7 @@
     type StatusBarView,
   } from './lib/statusBar';
   import {
+    isBenchmarkCompleteTitle,
     isBenchmarkFailedTitle,
     isBenchmarkOutcomeTitle,
     isBenchmarkRunningTitle,
@@ -537,6 +538,14 @@
   // While a result is shown, Save as…, Use as input, and the preview toggle move into More.
   // If extra controls (running, Edit rest, download cancel, engine retry) would push non-primary
   // buttons over 3, secondary items overflow cleanly into More.
+  $: showBenchmarkShare = Boolean(
+    !isRunning &&
+    !view.preparing &&
+    !sectionRunning &&
+    view.canShareBenchmark &&
+    actions.shareBenchmark &&
+    isBenchmarkCompleteTitle(view.effectiveStatusTitle, $t),
+  );
   $: nonPrimaryBeforeResult = sectionRunning
     ? 1
     : isRunning && !view.sectionOn
@@ -545,7 +554,8 @@
         : (view.addLabel.pair ? 1 : 0) + (view.canCancelSelectedImage ? 1 : 0) + 1
       : view.preparing
         ? 1 + (view.sectionOn ? 1 : 0)
-        : (view.scopeChoice ? (view.offerEditRest ? 2 : 1) : 0) +
+        : (showBenchmarkShare ? 1 : 0) +
+          (view.scopeChoice ? (view.offerEditRest ? 2 : 1) : 0) +
           (view.sectionOn || (hasPreview && !view.resultActionsVisible) ? 1 : 0);
 
   $: showEngineRetryDirect = Boolean(view.runtime.engine_retry && nonPrimaryBeforeResult < 3);
@@ -699,6 +709,10 @@
   afterUpdate(() => {
     const lost = focusedAction;
     if (!lost || !barEl) return;
+    if (document.querySelector('[role="dialog"]')) {
+      focusedAction = null;
+      return;
+    }
     const active = document.activeElement;
     if (active && active !== document.body && active !== lost) {
       if (!barEl.contains(active)) focusedAction = null;
@@ -838,6 +852,13 @@
         {view.cancellingDownloads
           ? $t('statusBar.action.cancelling')
           : $t('statusBar.action.cancelDownload', { count: cancellableDownloadCount })}
+      </button>{/if}
+    {#if showBenchmarkShare}<button
+        type="button"
+        class="button"
+        on:click={() => actions.shareBenchmark?.()}
+      >
+        {$t('statusBar.action.shareScore')}
       </button>{/if}
     {#if view.sectionOn || (!isRunning && !view.preparing && hasPreview && !view.resultActionsVisible)}
       <span class="pop-anchor" bind:this={anchor}>

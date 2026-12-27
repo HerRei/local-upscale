@@ -67,9 +67,6 @@ GOLDEN_DELTA_WORST = 255.0
 # How a bit-identical accelerator output (infinite PSNR) is reported: every accelerator row
 # carries a number, and real differences on s1 and s2 stay below about 118 dB.
 PSNR_IDENTICAL_DB = 200.0
-# Sanity ceiling on 8x8 block-mean difference from the frozen CPU golden output during an
-# unscored GPU-only run (FP32 GPUs stay near 0.0002, FP16 Neural Engine near 0.08).
-GPU_ONLY_GOLDEN_TOLERANCE = 2.0
 # Shown in brackets after the part's name ("Quick Upscale (PULSE 64×8)"); display only.
 PART_LABELS = {
     "quick": "PULSE 64×8",
@@ -617,7 +614,6 @@ def run_part_on_device(
     device_entry: dict,
     slot: int,
     references: dict[str, np.ndarray] | None,
-    gpu_only: bool = False,
 ) -> tuple[PartRow, dict[str, np.ndarray] | None]:
     """Load, check, warm up and time one part on one device.
 
@@ -639,7 +635,7 @@ def run_part_on_device(
     stage = f"{part}:{device_id}"
     if not spec.part_allowed(part, device_type):
         return row.failed("unsupported", "This part does not run on this kind of device."), None
-    if device_type != "cpu" and references is None and not gpu_only:
+    if device_type != "cpu" and references is None:
         return row.failed("unavailable", "The CPU reference did not run."), None
     _check(ctx.cancel_event)
     scale = int(getattr(model_info, "scale", 4))
@@ -732,24 +728,8 @@ def run_part_on_device(
                     return row.failed("mismatch", "", matched_cpu=False), None
             references = outputs
             row.matched_cpu = True
-        elif references is None:
-            workload = spec.workloads()["workloads"][row.model_id]
-            expected_scale = workload["scale"]
-            for scene in spec.SCENES:
-                expected_shape = (3, scene.height * expected_scale, scene.width * expected_scale)
-                got = outputs[scene.scene_id]
-                if got.shape != expected_shape or not np.isfinite(got).all():
-                    return row.failed("mismatch", "did not match the CPU", matched_cpu=False), None
-            s2 = spec.SCENES[1]
-            delta = golden_delta(
-                outputs[s2.scene_id],
-                workload["golden_s2"],
-                (3, s2.height * expected_scale, s2.width * expected_scale),
-            )
-            if not math.isfinite(delta) or delta > GPU_ONLY_GOLDEN_TOLERANCE:
-                return row.failed("mismatch", "did not match the CPU", matched_cpu=False), None
-            row.matched_cpu, row.psnr_db = None, None
         else:
+            assert references is not None
             values = []
             for scene in spec.SCENES:
                 got, want = outputs[scene.scene_id], references[scene.scene_id]
@@ -1133,15 +1113,12 @@ def probe_threads(ctx: RunContext, path: Path, model_info, cpu_entry: dict) -> d
 # ------------------------------------------------------------------ the whole run
 
 
-def stage_total(devices: list[dict], *, gpu_only: bool = False) -> int:
+def stage_total(devices: list[dict]) -> int:
     per_device = 1 + len(spec.SCENES)
     rows = sum(
-        1
-        for part in ("quick", "best")
-        for d in devices
-        if (not gpu_only or str(d["type"]) != "cpu") and spec.part_allowed(part, str(d["type"]))
+        1 for part in ("quick", "best") for d in devices if spec.part_allowed(part, str(d["type"]))
     )
-    return rows * per_device + (0 if gpu_only else 1)
+    return rows * per_device + 1
 
 
 def run_benchmark_v4(
@@ -1157,7 +1134,6 @@ def run_benchmark_v4(
     directory: Path | None = None,
     extra_stages: int = 0,
     after_score: Callable[[RunContext, list[dict]], dict] | None = None,
-    gpu_only: bool = False,
 ) -> dict:
     """Run the frozen score on every device, then ``after_score`` (the unscored architecture
     sweep, which can never change a score row: it gets copies and runs last)."""
@@ -1165,8 +1141,6 @@ def run_benchmark_v4(
     devices = enumerate_benchmark_devices(capabilities)
     if not devices or devices[0]["type"] != "cpu":
         raise RuntimeError("The benchmark needs the CPU as its reference device.")
-    if gpu_only and not any(str(d["type"]) != "cpu" for d in devices):
-        raise ValueError("GPU-only benchmark requires a supported GPU or NPU.")
     slots = device_slots(devices)
     ctx = RunContext(
         engine=engine,
@@ -1176,7 +1150,7 @@ def run_benchmark_v4(
         progress_callback=progress_callback,
         preview_callback=preview_callback,
         tile_callback=tile_callback,
-        stage_count=stage_total(devices, gpu_only=gpu_only) + extra_stages,
+        stage_count=stage_total(devices) + extra_stages,
         started_at=started_at,
     )
     workload_ok = True
@@ -1197,21 +1171,8 @@ def run_benchmark_v4(
             # (cpu_threads) lowers it between CPU tiles while other work runs; not here.
             engine._cpu_threads = None
             infos = {part: model_adapter.inspect(str(paths[part])) for part in paths}
-            if gpu_only:
-                physical, logical = cpu_thread_counts()
-                threads_info: dict[str, object] = {
-                    "physical_cores": physical,
-                    "logical_cores": logical,
-                    "recommended_threads": logical,
-                    "tested": False,
-                    "physical_seconds_per_input_mp": None,
-                    "logical_seconds_per_input_mp": None,
-                    "model_id": spec.WORKLOAD_IDS["quick"],
-                    "model_name": PART_LABELS["quick"],
-                }
-            else:
-                threads_info = probe_threads(ctx, paths["quick"], infos["quick"], devices[0])
-            threads = int(threads_info["recommended_threads"])  # type: ignore[arg-type]
+            threads_info = probe_threads(ctx, paths["quick"], infos["quick"], devices[0])
+            threads = int(threads_info["recommended_threads"])
             torch.set_num_threads(threads)
             # The clean-up part is OpenCV, which keeps its own count: the same frozen rule.
             cv2.setNumThreads(threads)
@@ -1220,8 +1181,6 @@ def run_benchmark_v4(
                 references: dict[str, np.ndarray] | None = None
                 for device_entry in devices:
                     _check(cancel_event)
-                    if gpu_only and str(device_entry["type"]) == "cpu":
-                        continue
                     if not spec.part_allowed(part, str(device_entry["type"])):
                         continue
                     ctx.stage_index = done * (1 + len(spec.SCENES))
@@ -1234,7 +1193,6 @@ def run_benchmark_v4(
                         device_entry=device_entry,
                         slot=slots[str(device_entry["id"])],
                         references=references,
-                        gpu_only=gpu_only,
                     )
                     if device_entry["type"] == "cpu":
                         references = cpu_outputs
@@ -1249,29 +1207,23 @@ def run_benchmark_v4(
                             )
                     rows.append(row)
                     engine.release_model(str(paths[part]))
-            if not gpu_only:
-                ctx.stage_index = done * (1 + len(spec.SCENES))
-                cleanup_row, golden["cleanup"] = run_cleanup(ctx, devices[0])
-                rows.append(cleanup_row)
+            ctx.stage_index = done * (1 + len(spec.SCENES))
+            cleanup_row, golden["cleanup"] = run_cleanup(ctx, devices[0])
+            rows.append(cleanup_row)
     finally:
         torch.set_num_threads(previous_threads)
         cv2.setNumThreads(previous_cv_threads)
         engine.neural_engine_enabled = previous_neural_engine
         engine._cpu_threads = previous_governor
 
-    if gpu_only:
-        workload_check = "gpu_only" if workload_ok else "failed"
-    else:
-        golden_ok = all(
-            math.isfinite(golden.get(part, math.inf)) and golden[part] <= spec.GOLDEN_TOLERANCE
-            for part in spec.PARTS
-        )
-        workload_check = "ok" if workload_ok and golden_ok else "failed"
+    golden_ok = all(
+        math.isfinite(golden.get(part, math.inf)) and golden[part] <= spec.GOLDEN_TOLERANCE
+        for part in spec.PARTS
+    )
+    workload_check = "ok" if workload_ok and golden_ok else "failed"
     serialized = [asdict(row) for row in rows]
     verified = [
-        r
-        for r in serialized
-        if r["status"] == "ok" and (r["matched_cpu"] or gpu_only) and r["part_score"]
+        r for r in serialized if r["status"] == "ok" and r["matched_cpu"] and r["part_score"]
     ]
     scores = scores_for(verified)
     # The fastest device for the two upscalers (the one most parts verified on, then the
@@ -1327,8 +1279,6 @@ def run_benchmark_v4(
         "model_name": PART_LABELS["quick"],
         "scale": 4,
     }
-    if gpu_only:
-        result["gpu_only"] = True
     if after_score is not None and not cancel_event.is_set():
         # The score is finished: a cancel or an error in the unscored work after it ends that
         # work only. Its rows already went out one by one (model_speed_callback).

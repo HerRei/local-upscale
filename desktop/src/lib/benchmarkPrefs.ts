@@ -1,29 +1,10 @@
 const BENCHMARK_MODEL_SPEEDS_KEY = 'localsr.benchmark.model-speeds';
 const BENCHMARK_KANDINSKY_KEY = 'localsr.benchmark.kandinsky';
-const BENCHMARK_GPU_ONLY_KEY = 'localsr.benchmark.gpu-only';
 const BENCHMARK_ADDED_KEY = 'localsr.benchmark.added-models.v1';
 
 export interface BenchmarkRunPrefs {
   modelSpeeds: boolean;
   kandinsky: boolean;
-}
-
-export function readBenchmarkGpuOnly(): boolean {
-  try {
-    return localStorage.getItem(BENCHMARK_GPU_ONLY_KEY) === 'true';
-  } catch (error) {
-    if (error instanceof DOMException) return false;
-    throw error;
-  }
-}
-
-export function writeBenchmarkGpuOnly(gpuOnly: boolean): void {
-  try {
-    localStorage.setItem(BENCHMARK_GPU_ONLY_KEY, String(gpuOnly));
-  } catch (error) {
-    if (error instanceof DOMException) return;
-    throw error;
-  }
 }
 
 export function readBenchmarkRunPrefs(): BenchmarkRunPrefs {
