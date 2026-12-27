@@ -227,12 +227,16 @@
 
   $: activeUpdateStatus = updateStatus ?? $updateState;
   $: storeBuild = Boolean(activeUpdateStatus.managed_by_store);
-  // A switch left on by another engine stays reachable, so it can be turned off. Once the page is
-  // open the section stays, also after the switch went off.
+  // An opt-in switch left on by another engine stays reachable, so it can be turned off; while the
+  // user stays on Labs for the same engine capabilities, keep the section mounted after toggling off.
   let labsKept = false;
-  let suggestionsKept = false;
-  $: if (section === 'labs' && (suggestionsAvailable || settings.suggestions))
-    suggestionsKept = true;
+  let lastLabsCapabilityKey = '';
+  $: labsCapabilityKey = `${snapshot?.engine?.engine_id ?? ''}\0${(snapshot?.engine?.features ?? []).join(',')}\0${suggestionsAvailable}`;
+  $: if (labsCapabilityKey !== lastLabsCapabilityKey) {
+    lastLabsCapabilityKey = labsCapabilityKey;
+    labsKept = false;
+  }
+  $: if (section !== 'labs') labsKept = false;
   $: labs = labsVisibility(snapshot?.engine?.features, settings, suggestionsAvailable);
   $: hardwareEncodeShown = labs.hardwareEncodeShown;
   $: hardwareDecodeShown = labs.hardwareDecodeShown;
@@ -249,6 +253,7 @@
     : $t('settings.labs.photoRecover.needsGpu');
   $: if (section === 'labs' && labs.labsAvailable) labsKept = true;
   $: labsShown = labs.labsAvailable || labsKept;
+  $: activeSection = section === 'labs' && !labsShown ? 'general' : section;
   $: sections = [
     { id: 'general' as const, label: $t('settings.section.general') },
     { id: 'appearance' as const, label: $t('settings.section.appearance') },
@@ -413,7 +418,7 @@
   }
 
   async function selectSection(next: SettingsSection): Promise<void> {
-    if (section === next) return;
+    if (activeSection === next && section === next) return;
     section = next;
     await tick();
     if (panelEl) panelEl.scrollTop = 0;
@@ -493,13 +498,13 @@
         <button
           type="button"
           class="rail-item"
-          class:active={section === item.id}
+          class:active={activeSection === item.id}
           id={`settings-tab-${item.id}`}
           role="tab"
-          aria-selected={section === item.id}
+          aria-selected={activeSection === item.id}
           aria-controls={`settings-panel-${item.id}`}
-          tabindex={section === item.id ? 0 : -1}
-          data-autofocus={section === item.id && !focusTarget ? '' : undefined}
+          tabindex={activeSection === item.id ? 0 : -1}
+          data-autofocus={activeSection === item.id && !focusTarget ? '' : undefined}
           bind:this={tabButtons[index]}
           on:click={() => void selectSection(item.id)}
           on:keydown={(event) => void onTabKeydown(event, index)}
@@ -512,9 +517,9 @@
     <div
       class="settings-panel"
       bind:this={panelEl}
-      id={`settings-panel-${section}`}
+      id={`settings-panel-${activeSection}`}
       role="tabpanel"
-      aria-labelledby={`settings-tab-${section}`}
+      aria-labelledby={`settings-tab-${activeSection}`}
     >
       {#if actionError}
         {@const activeError = actionError}
@@ -535,7 +540,7 @@
         </p>
       {/if}
 
-      {#if section === 'general'}
+      {#if activeSection === 'general'}
         <h3 class="settings-section-heading">{$t('settings.section.general')}</h3>
         <div class="setting-row">
           <div class="setting-copy">
@@ -1842,7 +1847,7 @@
               role="switch"
               aria-label={$t('settings.labs.photoRecover.label')}
               aria-describedby="settings-photo-recover-desc"
-              checked={settings.photo_recover ?? false}
+              checked={settings.photo_recover ?? true}
               on:change={(event) => savePreference('photo_recover', event.currentTarget.checked)}
             />
           </div>
@@ -1866,7 +1871,7 @@
               role="switch"
               aria-label={$t('settings.labs.photoFlash.label')}
               aria-describedby="settings-photo-flash-desc"
-              checked={settings.photo_flash ?? false}
+              checked={settings.photo_flash ?? true}
               on:change={(event) => savePreference('photo_flash', event.currentTarget.checked)}
             />
           </div>
@@ -1888,7 +1893,7 @@
               role="switch"
               aria-label={$t('settings.labs.liveVideo.label')}
               aria-describedby="settings-live-video-desc"
-              checked={settings.live_video ?? false}
+              checked={settings.live_video ?? true}
               on:change={(event) => savePreference('live_video', event.currentTarget.checked)}
             />
           </div>
@@ -1958,12 +1963,12 @@
               role="switch"
               aria-label={$t('settings.labs.expand.label')}
               aria-describedby="settings-expand-desc"
-              checked={settings.expand ?? false}
+              checked={settings.expand ?? true}
               on:change={(event) => savePreference('expand', event.currentTarget.checked)}
             />
           </div>
         {/if}
-        {#if suggestionsAvailable || settings.suggestions || suggestionsKept}
+        {#if suggestionsAvailable}
           <div class="setting-row">
             <div class="setting-copy">
               <label class="setting-label" for="settings-suggestions">
@@ -1980,7 +1985,7 @@
               role="switch"
               aria-label={$t('settings.labs.suggestions.label')}
               aria-describedby="settings-suggestions-desc"
-              checked={settings.suggestions ?? false}
+              checked={settings.suggestions ?? true}
               on:change={(event) => savePreference('suggestions', event.currentTarget.checked)}
             />
           </div>
@@ -1991,7 +1996,7 @@
                 {$t('settings.labs.autoRecipe.label')}
               </label>
               <p class="setting-desc" id="settings-auto-recipe-open-desc">
-                {settings.suggestions
+                {(settings.suggestions ?? true)
                   ? $t('settings.labs.autoRecipe.descOn')
                   : $t('settings.labs.autoRecipe.descOff')}
               </p>
@@ -2003,8 +2008,8 @@
               role="switch"
               aria-label={$t('settings.labs.autoRecipe.label')}
               aria-describedby="settings-auto-recipe-open-desc"
-              disabled={!settings.suggestions}
-              checked={Boolean(settings.suggestions && settings.auto_recipe_on_open)}
+              disabled={!(settings.suggestions ?? true)}
+              checked={Boolean((settings.suggestions ?? true) && settings.auto_recipe_on_open)}
               on:change={(event) =>
                 savePreference('auto_recipe_on_open', event.currentTarget.checked)}
             />

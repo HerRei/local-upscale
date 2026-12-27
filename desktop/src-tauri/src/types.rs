@@ -999,27 +999,31 @@ pub struct UiSettings {
     /// The preview patch was turned on once, so it stays on.
     #[serde(default)]
     pub preview_patch_shown: bool,
-    /// Suggestions (Settings › Labs): `Check this photo` and the plan it suggests. Off until
-    /// the user turns it on.
-    #[serde(default)]
+    /// Suggestions (Settings › Labs): `Check this photo` and the plan it suggests. On by
+    /// default; while off, nothing is checked or suggested.
+    #[serde(default = "default_true")]
     pub suggestions: bool,
-    /// Recover (Settings › Labs): SeedVR2-3B Q4 on single photos. Off until the user turns it
-    /// on; while off, the window neither lists the model nor starts a job with it.
-    #[serde(default)]
+    /// Recover (Settings › Labs): SeedVR2-3B Q4 on single photos. On by default; while off, the
+    /// window neither lists the model nor starts a job with it.
+    #[serde(default = "default_true")]
     pub photo_recover: bool,
-    /// Kandinsky ImageSR 2.0 Flash (Settings › Labs): fast one-step generative upscaling. Off
-    /// until the user turns it on; while off, the window offers the model only as off in Labs
-    /// and no job starts with it.
-    #[serde(default)]
+    /// Kandinsky ImageSR 2.0 Flash (Settings › Labs): fast one-step generative upscaling. On by
+    /// default; while off, the window offers the model only as off in Labs and no job starts
+    /// with it.
+    #[serde(default = "default_true")]
     pub photo_flash: bool,
-    /// Live ×2 (Settings › Labs): fast 2× video upscaling on the Neural Engine. Off until the
-    /// user turns it on; while off, the window neither lists the model nor starts a job with it.
-    #[serde(default)]
+    /// Live ×2 (Settings › Labs): fast 2× video upscaling on the Neural Engine. On by default;
+    /// while off, the window neither lists the model nor starts a job with it.
+    #[serde(default = "default_true")]
     pub live_video: bool,
     /// Expand (Settings › Labs): make a photo larger and let the editing model fill the new
-    /// area. Off until the user turns it on; nothing of it runs or shows while it is off.
-    #[serde(default)]
+    /// area. On by default; nothing of it runs or shows while it is off.
+    #[serde(default = "default_true")]
     pub expand: bool,
+    /// Set once the 0.8.1 default-on Labs switches have been adopted for an older settings file;
+    /// kept so a later explicit off choice stays off.
+    #[serde(default)]
+    pub labs_v081_defaults_adopted: bool,
     /// Opt into driver-probed AV1 encoding and royalty-free hardware decoding.
     #[serde(default)]
     pub hardware_video_encode: bool,
@@ -1400,11 +1404,12 @@ impl Default for UiSettings {
             recipe_recent: Vec::new(),
             preview_patch: default_preview_patch(),
             preview_patch_shown: false,
-            suggestions: false,
-            photo_recover: false,
-            photo_flash: false,
-            live_video: false,
-            expand: false,
+            suggestions: true,
+            photo_recover: true,
+            photo_flash: true,
+            live_video: true,
+            expand: true,
+            labs_v081_defaults_adopted: true,
             hardware_video_encode: false,
             hardware_video_decode: false,
             suggest_look: SuggestLook::Natural,

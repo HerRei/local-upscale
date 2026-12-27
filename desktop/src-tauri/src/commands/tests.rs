@@ -10700,8 +10700,9 @@ mod lowlight {
     fn expand_is_refused_until_labs_has_it_on_the_engine_lists_it_and_the_add_on_is_there() {
         let (_directory, state) = estimate_state();
         let family = "flux2-klein-4b";
-        // 1. Settings > Labs > Expand is off by default: nothing resolves, whatever else is true.
-        assert!(!lock(&state.settings).unwrap().expand);
+        assert!(UiSettings::default().expand);
+        // 1. When Settings > Labs > Expand is turned off: nothing resolves, whatever else is true.
+        lock(&state.settings).unwrap().expand = false;
         let error = expand_lora_path(&state, family).unwrap_err().to_string();
         assert!(error.contains("Expand is off"), "{error}");
         // 2. On, but an engine without the feature.
@@ -20666,7 +20667,7 @@ mod flash {
         apply_preference(&state, "photo_flash", &serde_json::json!(true)).unwrap();
         assert!(lock(&state.settings).unwrap().photo_flash);
         assert!(apply_preference(&state, "photo_flash", &serde_json::json!("yes")).is_err());
-        assert!(!UiSettings::default().photo_flash);
+        assert!(UiSettings::default().photo_flash);
     }
 }
 
@@ -20831,7 +20832,7 @@ mod recover {
         apply_preference(&state, "photo_recover", &serde_json::json!(true)).unwrap();
         assert!(lock(&state.settings).unwrap().photo_recover);
         assert!(apply_preference(&state, "photo_recover", &serde_json::json!("yes")).is_err());
-        assert!(!UiSettings::default().photo_recover);
+        assert!(UiSettings::default().photo_recover);
     }
 
     #[test]
@@ -20913,23 +20914,24 @@ mod live_video {
     fn a_live_job_starts_only_while_the_switch_is_on() {
         let catalog = crate::catalog::bundled_catalog().unwrap();
         let mut settings = UiSettings::default();
-        assert!(!settings.live_video);
+        assert!(settings.live_video);
+        assert!(validate_live_labs(&catalog, &live_input(), &settings).is_ok());
+        settings.live_video = false;
         let refused = validate_live_labs(&catalog, &live_input(), &settings)
             .unwrap_err()
             .to_string();
         assert!(refused.contains("Settings › Labs"), "{refused}");
-        settings.live_video = true;
-        assert!(validate_live_labs(&catalog, &live_input(), &settings).is_ok());
         // Other video models never ask for the switch.
         let mut other = input("video");
         other.video_model_id = "seedvr2_3b".into();
-        assert!(validate_live_labs(&catalog, &other, &UiSettings::default()).is_ok());
+        assert!(validate_live_labs(&catalog, &other, &settings).is_ok());
     }
 
     #[test]
     fn starting_a_live_job_with_the_switch_off_is_refused() {
         // Start, Try others, the estimate and the preview patch all check through here.
         let (_directory, state) = estimate_state();
+        lock(&state.settings).unwrap().live_video = false;
         for scope in [StartScope::Job, StartScope::Patch] {
             let refused = prepare_start_input(&state, &mut live_input(), scope)
                 .unwrap_err()
@@ -20948,6 +20950,14 @@ mod live_video {
             .video_engines
             .push(LIVE_ENGINE_KIND.into());
         let engine = state.snapshot().unwrap().engine.unwrap();
+        assert!(engine
+            .video_engines
+            .iter()
+            .any(|kind| kind == LIVE_ENGINE_KIND));
+        assert!(engine.features.iter().any(|f| f == LIVE_LABS_FEATURE));
+
+        apply_preference(&state, "live_video", &serde_json::json!(false)).unwrap();
+        let engine = state.snapshot().unwrap().engine.unwrap();
         assert!(!engine
             .video_engines
             .iter()
@@ -20960,7 +20970,6 @@ mod live_video {
             .video_engines
             .iter()
             .any(|kind| kind == LIVE_ENGINE_KIND));
-        assert!(engine.features.iter().any(|f| f == LIVE_LABS_FEATURE));
 
         // An engine without the live mode (not Apple silicon) offers no switch at all.
         lock(&state.engine)
@@ -20990,10 +20999,17 @@ mod live_video {
             .video_models
             .iter()
             .any(|model| model.model_id == LIVE_MODEL_ID));
+        // An engine without live_ane (Windows, Linux, Intel Mac) hides Live ×2 even with the default on.
         assert!(!listed(&state));
-        apply_preference(&state, "live_video", &serde_json::json!(true)).unwrap();
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .video_engines
+            .push(LIVE_ENGINE_KIND.into());
         assert!(listed(&state));
         apply_preference(&state, "live_video", &serde_json::json!(false)).unwrap();
+        assert!(!listed(&state));
         for model in &mut lock(&state.catalog).unwrap().video_models {
             if model.model_id == LIVE_MODEL_ID {
                 model.installed = true;
@@ -21006,11 +21022,15 @@ mod live_video {
     fn saving_settings_keeps_the_live_switch_the_user_set_in_labs() {
         let (_directory, state) = estimate_state();
         let mut incoming = lock(&state.settings).unwrap().clone();
+        incoming.live_video = false;
+        save_settings_checked(&state, incoming).unwrap();
+        assert!(lock(&state.settings).unwrap().live_video);
+        apply_preference(&state, "live_video", &serde_json::json!(false)).unwrap();
+        assert!(!lock(&state.settings).unwrap().live_video);
+        let mut incoming = lock(&state.settings).unwrap().clone();
         incoming.live_video = true;
         save_settings_checked(&state, incoming).unwrap();
         assert!(!lock(&state.settings).unwrap().live_video);
-        apply_preference(&state, "live_video", &serde_json::json!(true)).unwrap();
-        assert!(lock(&state.settings).unwrap().live_video);
         assert!(apply_preference(&state, "live_video", &serde_json::json!("yes")).is_err());
     }
 }

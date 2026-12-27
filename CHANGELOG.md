@@ -39,6 +39,10 @@
 
 ### Fixed and changed
 
+- **Settings › Labs** now enables **Expand**, **Recover damaged photos**, **Fast generative
+  upscaling (Flash)**, **Live ×2 for videos** and **Suggestions** by default on supporting engines
+  (including once when upgrading from `0.8.0-beta` or earlier), while **Run Suggest automatically
+  on open**, **Hardware video decoding** and **Hardware AV1 encoding** stay opt-in.
 - Unified macOS obtainable-memory reading and a RAM-scaled swap ceiling (`3/8` of physical memory,
   clamped to `2–24 GiB`) across photo, video and edit admission.
 - `NAFNet` and `SPAN` tiles that remain unstable after GPU context and orientation retries now fall

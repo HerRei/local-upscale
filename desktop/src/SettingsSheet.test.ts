@@ -988,32 +988,91 @@ describe('SettingsSheet', () => {
       expect(props.setPreference).toHaveBeenCalledWith('hardware_video_decode', true);
     });
 
-    it('offers Suggestions, off by default, and saves the switch as a host preference', async () => {
+    it('offers Suggestions, on by default, keeps auto-Suggest on open off by default, and saves the switch as a host preference', async () => {
       const user = userEvent.setup();
       const { props } = renderSheet({ section: 'labs', suggestionsAvailable: true });
       expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
       const row = screen.getByRole('switch', { name: 'Suggestions' }) as HTMLInputElement;
-      expect(row.checked).toBe(false);
-      await user.click(row);
-      expect(props.setPreference).toHaveBeenCalledWith('suggestions', true);
-    });
-
-    it('keeps the switch reachable when it is on and the engine cannot check photos', async () => {
-      const user = userEvent.setup();
-      const { props } = renderSheet({
-        section: 'labs',
-        suggestionsAvailable: false,
-        settings: { ...demoSnapshot().settings, suggestions: true },
-      });
-      expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
-      const row = screen.getByRole('switch', { name: 'Suggestions' }) as HTMLInputElement;
+      const autoOpen = screen.getByRole('switch', {
+        name: 'Run Suggest automatically on open',
+      }) as HTMLInputElement;
       expect(row.checked).toBe(true);
-      expect(row.disabled).toBe(false);
+      expect(autoOpen.checked).toBe(false);
       await user.click(row);
       expect(props.setPreference).toHaveBeenCalledWith('suggestions', false);
     });
 
-    it('offers Recover, off by default, where the engine runs it, and saves the switch', async () => {
+    it('hides Suggestions when the engine cannot check photos even with the default on, including after switching engines', async () => {
+      renderSheet({
+        section: 'labs',
+        suggestionsAvailable: false,
+        settings: { ...demoSnapshot().settings, suggestions: true },
+      });
+      expect(screen.queryByRole('tab', { name: 'Labs' })).toBeNull();
+      expect(screen.queryByRole('switch', { name: 'Suggestions' })).toBeNull();
+      cleanup();
+
+      const supporting = demoSnapshot();
+      supporting.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'cuda-engine',
+        engine_version: '0.8.1-beta',
+        features: ['diagnosis', 'hardware_video_encode_labs'],
+        model_formats: [],
+        video_engines: [],
+      };
+      const view = renderSheet({
+        section: 'labs',
+        suggestionsAvailable: true,
+        snapshot: supporting,
+      });
+      expect(screen.getByRole('switch', { name: 'Suggestions' })).toBeTruthy();
+
+      const withoutDiagnosis = demoSnapshot();
+      withoutDiagnosis.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'minimal-engine',
+        engine_version: '0.8.1-beta',
+        features: ['hardware_video_encode_labs'],
+        model_formats: [],
+        video_engines: [],
+      };
+      await view.rerender({
+        ...view.props,
+        section: 'labs',
+        suggestionsAvailable: false,
+        snapshot: withoutDiagnosis,
+      });
+      expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
+      expect(screen.queryByRole('switch', { name: 'Suggestions' })).toBeNull();
+      expect(
+        screen.queryByRole('switch', { name: 'Run Suggest automatically on open' }),
+      ).toBeNull();
+
+      const noLabsEngine = demoSnapshot();
+      noLabsEngine.engine = {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: 'legacy-engine',
+        engine_version: '0.8.1-beta',
+        features: [],
+        model_formats: [],
+        video_engines: [],
+      };
+      await view.rerender({
+        ...view.props,
+        suggestionsAvailable: false,
+        snapshot: noLabsEngine,
+      });
+      expect(screen.queryByRole('tab', { name: 'Labs' })).toBeNull();
+      expect(screen.getByRole('tab', { name: 'General' }).getAttribute('aria-selected')).toBe(
+        'true',
+      );
+    });
+
+    it('offers Recover, on by default, where the engine runs it, and saves the switch', async () => {
       const user = userEvent.setup();
       const snapshot = demoSnapshot();
       snapshot.engine = {
@@ -1030,10 +1089,10 @@ describe('SettingsSheet', () => {
       const row = screen.getByRole('switch', {
         name: 'Recover damaged photos',
       }) as HTMLInputElement;
-      expect(row.checked).toBe(false);
+      expect(row.checked).toBe(true);
       expect(screen.getByText(/SeedVR2-3B Q4/)).toBeTruthy();
       await user.click(row);
-      expect(props.setPreference).toHaveBeenCalledWith('photo_recover', true);
+      expect(props.setPreference).toHaveBeenCalledWith('photo_recover', false);
     });
 
     it('says on Recover, Flash and Expand that a computer without a usable GPU cannot run them, separated by a space (GUI R2 C2-12, C3-09)', () => {
@@ -1093,7 +1152,7 @@ describe('SettingsSheet', () => {
       }
     });
 
-    it('offers Kandinsky ImageSR Flash, off by default, where the engine runs it, and saves the switch', async () => {
+    it('offers Kandinsky ImageSR Flash and Expand, on by default, where the engine runs them, and saves the switches', async () => {
       const user = userEvent.setup();
       const snapshot = demoSnapshot();
       snapshot.engine = {
@@ -1101,7 +1160,7 @@ describe('SettingsSheet', () => {
         minimum_protocol_version: 1,
         engine_id: 'test',
         engine_version: '0.8.0',
-        features: ['image_kandinsky_sr', 'image_kandinsky_sr_flash_labs'],
+        features: ['image_kandinsky_sr', 'image_kandinsky_sr_flash_labs', 'edit_expand'],
         model_formats: [],
         video_engines: [],
       };
@@ -1110,43 +1169,38 @@ describe('SettingsSheet', () => {
       const row = screen.getByRole('switch', {
         name: 'Fast generative upscaling (Flash)',
       }) as HTMLInputElement;
-      expect(row.checked).toBe(false);
+      const expandRow = screen.getByRole('switch', { name: 'Expand' }) as HTMLInputElement;
+      expect(row.checked).toBe(true);
+      expect(expandRow.checked).toBe(true);
       expect(screen.getByText(/Kandinsky ImageSR 2\.0 Flash in the photo models/)).toBeTruthy();
       await user.click(row);
-      expect(props.setPreference).toHaveBeenCalledWith('photo_flash', true);
+      expect(props.setPreference).toHaveBeenCalledWith('photo_flash', false);
+      await user.click(expandRow);
+      expect(props.setPreference).toHaveBeenCalledWith('expand', false);
     });
 
-    it('does not offer Flash on an engine without it, unless it is still on', () => {
-      renderSheet({ section: 'labs', suggestionsAvailable: true });
+    it('does not offer Flash or Expand on an engine without them', () => {
+      renderSheet({
+        section: 'labs',
+        suggestionsAvailable: true,
+        settings: { ...demoSnapshot().settings, photo_flash: true, expand: true },
+      });
       expect(
         screen.queryByRole('switch', { name: 'Fast generative upscaling (Flash)' }),
       ).toBeNull();
-      cleanup();
-      renderSheet({
-        section: 'labs',
-        settings: { ...demoSnapshot().settings, photo_flash: true },
-      });
-      const row = screen.getByRole('switch', {
-        name: 'Fast generative upscaling (Flash)',
-      }) as HTMLInputElement;
-      expect(row.checked).toBe(true);
+      expect(screen.queryByRole('switch', { name: 'Expand' })).toBeNull();
     });
 
-    it('does not offer Recover on an engine without SeedVR2, unless it is still on', () => {
-      renderSheet({ section: 'labs', suggestionsAvailable: true });
-      expect(screen.queryByRole('switch', { name: 'Recover damaged photos' })).toBeNull();
-      cleanup();
+    it('does not offer Recover on an engine without SeedVR2', () => {
       renderSheet({
         section: 'labs',
+        suggestionsAvailable: true,
         settings: { ...demoSnapshot().settings, photo_recover: true },
       });
-      const row = screen.getByRole('switch', {
-        name: 'Recover damaged photos',
-      }) as HTMLInputElement;
-      expect(row.checked).toBe(true);
+      expect(screen.queryByRole('switch', { name: 'Recover damaged photos' })).toBeNull();
     });
 
-    it('offers Live ×2, off by default, where the engine runs it, and saves the switch', async () => {
+    it('offers Live ×2, on by default, where the engine runs it, and saves the switch', async () => {
       const user = userEvent.setup();
       const snapshot = demoSnapshot();
       snapshot.engine = {
@@ -1161,22 +1215,19 @@ describe('SettingsSheet', () => {
       const { props } = renderSheet({ section: 'labs', snapshot });
       expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
       const row = screen.getByRole('switch', { name: 'Live ×2 for videos' }) as HTMLInputElement;
-      expect(row.checked).toBe(false);
+      expect(row.checked).toBe(true);
       expect(screen.getByText(/Neural Engine/)).toBeTruthy();
       await user.click(row);
-      expect(props.setPreference).toHaveBeenCalledWith('live_video', true);
+      expect(props.setPreference).toHaveBeenCalledWith('live_video', false);
     });
 
-    it('does not offer Live ×2 on an engine without it, unless it is still on', () => {
-      renderSheet({ section: 'labs', suggestionsAvailable: true });
-      expect(screen.queryByRole('switch', { name: 'Live ×2 for videos' })).toBeNull();
-      cleanup();
+    it('does not offer Live ×2 on an engine without it', () => {
       renderSheet({
         section: 'labs',
+        suggestionsAvailable: true,
         settings: { ...demoSnapshot().settings, live_video: true },
       });
-      const row = screen.getByRole('switch', { name: 'Live ×2 for videos' }) as HTMLInputElement;
-      expect(row.checked).toBe(true);
+      expect(screen.queryByRole('switch', { name: 'Live ×2 for videos' })).toBeNull();
     });
 
     it('says what Suggestions do in the copy words', () => {

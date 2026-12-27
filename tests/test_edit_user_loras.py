@@ -297,7 +297,7 @@ def test_run_edit_job_stages_catalog_and_multiple_user_loras_and_strips_prompt_i
         scratch_directory=str(tmp_path / "scratch"),
         speed="lightning",
         lightning_lora_path=str(models_dir / LORA_NAME),
-        prompt="Warm sunset <lora:/etc/passwd:9.9> <LoRA:evil:2>",
+        prompt="Warm sunset <lora:/etc/hosts:9.9> <LoRA:evil:2>",
         user_loras=[
             {"path": str(lora_a), "weight": 0.75},
             {"path": str(lora_b), "weight": 1.25},
@@ -341,7 +341,7 @@ def test_run_edit_job_stages_catalog_and_multiple_user_loras_and_strips_prompt_i
 
     native = captured["command"]
     sent_prompt = native[native.index("-p") + 1]
-    assert "/etc/passwd" not in sent_prompt
+    assert "/etc/hosts" not in sent_prompt
     assert "evil" not in sent_prompt
     assert sent_prompt.startswith("Warm sunset ")
     assert "<lora:catalog_lora_0_Qwen-Image-Edit-2511-Lightning-4steps-V1_0-bf16:1>" in sent_prompt

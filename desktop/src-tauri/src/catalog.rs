@@ -115,13 +115,20 @@ pub const LIVE_ENGINE_KIND: &str = "live_ane";
 /// What the window sees while the engine runs Live ×2: its Labs switch can be offered.
 pub const LIVE_LABS_FEATURE: &str = "video_live_ane_labs";
 
-/// The catalog as the window sees it: Live ×2 (Labs) only while the user's switch is on, or
-/// once it is installed (so it can still be read about and removed).
+/// The catalog as the window sees it: Live ×2 (Labs) only on an engine that runs it while the
+/// user's switch is on, or once it is installed (so it can still be read about and removed).
 pub fn catalog_for_window(
     mut catalog: CatalogManifest,
     settings: &crate::types::UiSettings,
+    engine: Option<&crate::types::EngineInfo>,
 ) -> CatalogManifest {
-    if !settings.live_video {
+    let live_supported = engine.is_some_and(|engine| {
+        engine
+            .video_engines
+            .iter()
+            .any(|kind| kind == LIVE_ENGINE_KIND)
+    });
+    if !settings.live_video || !live_supported {
         catalog
             .video_models
             .retain(|model| model.engine_kind != LIVE_ENGINE_KIND || model.installed);

@@ -3663,6 +3663,7 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.photo_flash = current.photo_flash;
     incoming.live_video = current.live_video;
     incoming.expand = current.expand;
+    incoming.labs_v081_defaults_adopted = current.labs_v081_defaults_adopted;
     incoming.hardware_video_encode = current.hardware_video_encode;
     incoming.hardware_video_decode = current.hardware_video_decode;
     incoming.auto_detect_content = current.auto_detect_content;

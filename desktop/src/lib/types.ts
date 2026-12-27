@@ -857,16 +857,18 @@ export interface UiSettings {
   preview_patch?: PreviewPatchSetting;
   /** The remembered on/off of the viewer's Preview button. */
   preview_patch_shown?: boolean;
-  /** Suggestions (Settings › Labs), off by default; host-owned like `preview_patch`. */
+  /** Suggestions (Settings › Labs), on by default; host-owned like `preview_patch`. */
   suggestions?: boolean;
-  /** Labs: Recover (SeedVR2-3B Q4) for single photos; off until the user turns it on. */
+  /** Labs: Recover (SeedVR2-3B Q4) for single photos; on by default. */
   photo_recover?: boolean;
-  /** Labs: Kandinsky ImageSR 2.0 Flash, fast one-step generative upscaling; off by default. */
+  /** Labs: Kandinsky ImageSR 2.0 Flash, fast one-step generative upscaling; on by default. */
   photo_flash?: boolean;
-  /** Labs: Live ×2, fast 2× video on the Neural Engine; off until the user turns it on. */
+  /** Labs: Live ×2, fast 2× video on the Neural Engine; on by default. */
   live_video?: boolean;
-  /** Settings › Labs › Expand: make a photo larger and fill the new area. Off by default. */
+  /** Settings › Labs › Expand: make a photo larger and fill the new area. On by default. */
   expand?: boolean;
+  /** Set once pre-0.8.1 settings adopted the five default-on Labs switches. */
+  labs_v081_defaults_adopted?: boolean;
   hardware_video_encode?: boolean;
   hardware_video_decode?: boolean;
   suggest_look?: 'strict' | 'natural' | 'more_detail';

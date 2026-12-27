@@ -39,13 +39,12 @@ export function labsVisibility(
     has('hardware_video_decode_labs') || settings.hardware_video_decode,
   );
   const hardwareVideoShown = hardwareEncodeShown || hardwareDecodeShown;
-  const photoRecoverShown = Boolean(has('image_seedvr2_recover_labs') || settings.photo_recover);
-  const photoFlashShown = Boolean(has('image_kandinsky_sr_flash_labs') || settings.photo_flash);
-  const liveVideoShown = Boolean(has('video_live_ane_labs') || settings.live_video);
-  const expandShown = Boolean(has('edit_expand') || settings.expand);
+  const photoRecoverShown = has('image_seedvr2_recover_labs');
+  const photoFlashShown = has('image_kandinsky_sr_flash_labs');
+  const liveVideoShown = has('video_live_ane_labs');
+  const expandShown = has('edit_expand');
   const labsAvailable =
     suggestionsAvailable ||
-    Boolean(settings.suggestions) ||
     hardwareVideoShown ||
     photoRecoverShown ||
     photoFlashShown ||
