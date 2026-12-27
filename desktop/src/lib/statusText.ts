@@ -52,6 +52,30 @@ export function isReadyTitle(title: string, tr: Translator = translate): boolean
   return title === 'Ready' || title === tr('statusBar.status.ready');
 }
 
+export function isBenchmarkRunningTitle(title: string, tr: Translator = translate): boolean {
+  return (
+    title === 'Benchmark preparing' ||
+    title === 'Benchmark running' ||
+    title === tr('statusBar.status.benchmarkPreparing') ||
+    title === tr('statusBar.status.benchmarkRunning')
+  );
+}
+
+export function isBenchmarkFailedTitle(title: string, tr: Translator = translate): boolean {
+  return title === 'Benchmark failed' || title === tr('statusBar.status.benchmarkFailed');
+}
+
+export function isBenchmarkOutcomeTitle(title: string, tr: Translator = translate): boolean {
+  return (
+    title === 'Benchmark complete' ||
+    title === 'Benchmark failed' ||
+    title === 'Benchmark cancelled' ||
+    title === tr('statusBar.status.benchmarkComplete') ||
+    title === tr('statusBar.status.benchmarkFailed') ||
+    title === tr('statusBar.status.benchmarkCancelled')
+  );
+}
+
 export function isBatchFailureText(title: string, tr: Translator = translate): boolean {
   if (/^\d+ of \d+ could not be saved$/.test(title)) return true;
   const template = tr('statusBar.status.batchFailedTitle', { failed: 11111, total: 22222 });

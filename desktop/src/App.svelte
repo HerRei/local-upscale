@@ -491,6 +491,7 @@
   import * as startReasons from './lib/startReasons';
   import {
     readBenchmarkAdded,
+    readBenchmarkGpuOnly,
     readBenchmarkRunPrefs,
     writeBenchmarkAdded,
   } from './lib/benchmarkPrefs';
@@ -3797,7 +3798,38 @@
   $: savingShown =
     (Boolean(activeSavingEntry) && savingShownIds.has(snapshot.runtime.active_job_id)) ||
     bootLegacySaving;
-  $: localizedRuntimeDetail = benchmarkRuntimeDetail(snapshot.runtime, $t);
+  let dismissedBenchmarkKey = '';
+  $: rawBenchmarkOutcomeKey =
+    !snapshot.runtime.active_job_id &&
+    statusText.isBenchmarkOutcomeTitle(snapshot.runtime.status_title, $t)
+      ? `${snapshot.latest_benchmark?.completed_at_unix ?? 0}|${snapshot.runtime.status_title}|${snapshot.runtime.status_detail}`
+      : '';
+  $: if (benchmarkRunning) {
+    dismissedBenchmarkKey = '';
+  } else if (
+    rawBenchmarkOutcomeKey &&
+    ((settingsOpen && settingsSection === 'benchmark') ||
+      startingJob ||
+      Boolean(optimisticRun) ||
+      Boolean(snapshot.runtime.active_job_id))
+  ) {
+    dismissedBenchmarkKey = rawBenchmarkOutcomeKey;
+  }
+  $: benchmarkOutcomeDismissed = Boolean(
+    rawBenchmarkOutcomeKey && dismissedBenchmarkKey === rawBenchmarkOutcomeKey,
+  );
+  $: statusSnapshot = benchmarkOutcomeDismissed
+    ? {
+        ...snapshot,
+        runtime: {
+          ...snapshot.runtime,
+          status_title: 'Ready',
+          status_detail:
+            snapshot.runtime.worker === 'ready' ? 'The isolated inference engine is ready.' : '',
+        },
+      }
+    : snapshot;
+  $: localizedRuntimeDetail = benchmarkRuntimeDetail(statusSnapshot.runtime, $t);
   $: runningStatusDetail =
     saving || !showProgressNumbers
       ? stripEtaDetail(localizedRuntimeDetail)
@@ -4907,10 +4939,13 @@
     snapshot,
     excludeJobIds: sectionJobIds,
   });
-  $: completedMediaId = statusText.completedMediaId({ lastCompletedMediaId, snapshot });
+  $: completedMediaId = statusText.completedMediaId({
+    lastCompletedMediaId,
+    snapshot: statusSnapshot,
+  });
   $: completeBelongsElsewhere = statusText.completeBelongsElsewhere(
     {
-      snapshot,
+      snapshot: statusSnapshot,
       selectedOutputPath,
       selectedMedia,
       completedMediaId,
@@ -5022,27 +5057,31 @@
   ) {
     resumedQueueNote = '';
   }
-  $: batchFailureTitle = statusText.batchFailureTitle({ snapshot }, $t);
+  $: batchFailureTitle = statusText.batchFailureTitle({ snapshot: statusSnapshot }, $t);
   $: selectedPinned = statusText.selectedPinned({ selectedMedia, videoChoice, pairChoices });
   $: selectedCancelled = statusText.selectedCancelled({
-    snapshot,
+    snapshot: statusSnapshot,
     selectedLatestJob,
     selectedPinned,
     outcomeFromOtherTask,
   });
-  $: latestJobFailed = statusText.latestJobFailed({ snapshot, selectedLatestJob, pairChoices });
+  $: latestJobFailed = statusText.latestJobFailed({
+    snapshot: statusSnapshot,
+    selectedLatestJob,
+    pairChoices,
+  });
   $: selectedFailed = statusText.selectedFailed(
     {
       latestJobFailed,
       outcomeFromOtherTask,
-      snapshot,
+      snapshot: statusSnapshot,
       batchFailureTitle,
     },
     $t,
   );
   $: selectedInterrupted = statusText.selectedInterrupted(
     {
-      snapshot,
+      snapshot: statusSnapshot,
       selectedLatestJob,
       selectedPinned,
       outcomeFromOtherTask,
@@ -5050,14 +5089,14 @@
     $t,
   );
   $: runtimeIsSectionOutcome = Boolean(
-    !snapshot.runtime.active_job_id &&
-    ((snapshot.runtime.last_output_path &&
-      sectionOutputPaths.has(snapshot.runtime.last_output_path)) ||
+    !statusSnapshot.runtime.active_job_id &&
+    ((statusSnapshot.runtime.last_output_path &&
+      sectionOutputPaths.has(statusSnapshot.runtime.last_output_path)) ||
       (lastFailureJobId && sectionJobIds.has(lastFailureJobId)) ||
-      (statusText.isCompleteTitle(snapshot.runtime.status_title, $t) &&
+      (statusText.isCompleteTitle(statusSnapshot.runtime.status_title, $t) &&
         !selectedOutputPath &&
         selectedMedia &&
-        snapshot.jobs.some(
+        statusSnapshot.jobs.some(
           (job) =>
             job.media_id === selectedMedia.id &&
             sectionJobIds.has(job.id) &&
@@ -5068,13 +5107,13 @@
     statusText.statusOutcomeElsewhere(
       {
         completeBelongsElsewhere,
-        snapshot,
+        snapshot: statusSnapshot,
         failureBelongsElsewhere,
         selectedCancelled,
       },
       $t,
     ) ||
-    (runtimeIsSectionOutcome && statusText.outcomeTitleOnRuntime({ snapshot }, $t));
+    (runtimeIsSectionOutcome && statusText.outcomeTitleOnRuntime({ snapshot: statusSnapshot }, $t));
   $: selectedKeptTitle = statusText.selectedKeptTitle(
     {
       selectedOutputPath,
@@ -5085,14 +5124,14 @@
     },
     $t,
   );
-  $: outcomeTitleOnRuntime = statusText.outcomeTitleOnRuntime({ snapshot }, $t);
+  $: outcomeTitleOnRuntime = statusText.outcomeTitleOnRuntime({ snapshot: statusSnapshot }, $t);
   $: rawEffectiveStatusTitle = statusText.effectiveStatusTitle(
     {
       selectedCancelled,
       selectedInterrupted,
       selectedFailed,
       batchFailureTitle,
-      snapshot,
+      snapshot: statusSnapshot,
       outcomeFromOtherTask,
       outcomeTitleOnRuntime,
       selectedKeptTitle,
@@ -5107,7 +5146,7 @@
       selectedLatestJob,
       selectedInterrupted,
       selectedFailed,
-      snapshot,
+      snapshot: statusSnapshot,
       outcomeFromOtherTask,
       outcomeTitleOnRuntime,
       batchFailureTitle,
@@ -5123,7 +5162,7 @@
   $: silentEngineStartup =
     engineBooting &&
     !startingEngine &&
-    !snapshot.runtime.active_job_id &&
+    !statusSnapshot.runtime.active_job_id &&
     !selectedFailed &&
     !selectedCancelled &&
     !selectedInterrupted &&
@@ -5134,18 +5173,18 @@
       rawEffectiveStatusTitle === $t('statusBar.status.startingEngine') ||
       rawEffectiveStatusTitle === 'Checking engine' ||
       rawEffectiveStatusTitle === $t('statusBar.status.checkingEngine') ||
-      rawEffectiveStatusTitle === snapshot.runtime.status_title ||
+      rawEffectiveStatusTitle === statusSnapshot.runtime.status_title ||
       rawEffectiveStatusTitle ===
-        statusText.translateRuntimeTitle(snapshot.runtime.status_title, $t))
+        statusText.translateRuntimeTitle(statusSnapshot.runtime.status_title, $t))
       ? $t('statusBar.status.ready')
       : rawEffectiveStatusTitle;
   $: effectiveStatusDetail =
     silentEngineStartup &&
     (rawEffectiveStatusDetail === 'The inference process is loading.' ||
       rawEffectiveStatusDetail === 'Negotiating a compatible inference protocol.' ||
-      rawEffectiveStatusDetail === snapshot.runtime.status_detail ||
+      rawEffectiveStatusDetail === statusSnapshot.runtime.status_detail ||
       rawEffectiveStatusDetail ===
-        statusText.translateRuntimeDetail(snapshot.runtime.status_detail, $t))
+        statusText.translateRuntimeDetail(statusSnapshot.runtime.status_detail, $t))
       ? ''
       : rawEffectiveStatusDetail;
   // A finished job keeps its own message while its result is selected.
@@ -5858,6 +5897,7 @@
     )
       return;
     if (message.type === 'benchmark_started') {
+      dismissedBenchmarkKey = '';
       benchmarkRenders = [];
       benchmarkTile = undefined;
     }
@@ -11306,12 +11346,18 @@
       )
         return;
       benchmarkSetup = 'starting';
+      dismissedBenchmarkKey = '';
       const { modelSpeeds, kandinsky } = readBenchmarkRunPrefs();
+      const gpuOnly = readBenchmarkGpuOnly();
+      const hasAccelerator = snapshot.capabilities.devices.some(
+        (device) => device.type !== 'cpu' && device.id !== 'cpu',
+      );
       await api.startBenchmark(undefined, {
         // v4 always times the model types after the score; a tick cleared under 0.8.0's
         // earlier checkbox applies to older engines only.
         model_speeds: benchmarkV4 || modelSpeeds,
         kandinsky: modelSpeeds && kandinsky,
+        ...(hasAccelerator && gpuOnly ? { gpu_only: true } : {}),
       });
       await refresh();
     } catch (error) {
@@ -12257,6 +12303,13 @@
     armStartAfterDownload,
     start,
     tryAnother: expandTryAnotherRun,
+    openBenchmark: () => {
+      if (rawBenchmarkOutcomeKey) dismissedBenchmarkKey = rawBenchmarkOutcomeKey;
+      openSettings('benchmark');
+    },
+    dismissBenchmark: () => {
+      if (rawBenchmarkOutcomeKey) dismissedBenchmarkKey = rawBenchmarkOutcomeKey;
+    },
   };
 
   const enhanceActions: EnhancePanelActions = {
@@ -12561,8 +12614,8 @@
 {#snippet statusBar()}
   {@const statusBarView = {
     runtime: {
-      ...snapshot.runtime,
-      status_title: statusText.translateRuntimeTitle(snapshot.runtime.status_title, $t),
+      ...statusSnapshot.runtime,
+      status_title: statusText.translateRuntimeTitle(statusSnapshot.runtime.status_title, $t),
     },
     settings,
     booting,

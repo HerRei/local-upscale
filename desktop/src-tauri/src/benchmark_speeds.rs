@@ -361,14 +361,21 @@ pub struct BenchmarkProgress {
 }
 
 impl BenchmarkProgress {
+    #[cfg(test)]
     pub fn new(model_speeds: bool) -> Self {
+        Self::new_with_options(model_speeds, false)
+    }
+
+    pub fn new_with_options(model_speeds: bool, gpu_only: bool) -> Self {
         Self {
             phase: "quick".into(),
             phases: ["quick", "best", "cleanup", "model_speeds"]
                 .into_iter()
                 .map(|id| BenchmarkPhase {
                     id: id.into(),
-                    state: if id == "model_speeds" && !model_speeds {
+                    state: if (id == "model_speeds" && !model_speeds)
+                        || (id == "cleanup" && gpu_only)
+                    {
                         "skipped"
                     } else {
                         "waiting"

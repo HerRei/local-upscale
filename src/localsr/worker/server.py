@@ -3448,7 +3448,7 @@ class WorkerServer:
                     job_id=job_id,
                     completed_frames=completed,
                     total_frames=total,
-                    percentage=completed / max(1, total) * 100.0,
+                    percentage=min(99.0, completed / max(1, total) * 100.0),
                 )
             )
 
@@ -3507,6 +3507,7 @@ class WorkerServer:
 
         started_at = time.monotonic()
         device_results: list[dict] = []
+        max_pct = [0.0]
         for device_index, device in enumerate(ordered):
             if self.cancel_event.is_set():
                 raise InterruptedError("benchmark cancelled")
@@ -3519,7 +3520,9 @@ class WorkerServer:
                 current_device_id: str = device_id,
             ) -> None:
                 stage_index = current_device_index * stages_per_device + update.stage_index
-                percentage = (stage_index + update.fraction) / max(1, total_phases) * 100.0
+                raw_pct = (stage_index + update.fraction) / max(1, total_phases) * 100.0
+                percentage = max(max_pct[0], min(99.0, raw_pct))
+                max_pct[0] = percentage
                 # Older hosts read this aggregate event; current hosts read the v2 envelope below.
                 send_message(
                     BenchmarkProgress(
@@ -3602,6 +3605,7 @@ class WorkerServer:
 
         capabilities = get_capability_report()
         devices = benchmark_v4.enumerate_benchmark_devices(capabilities)
+        gpu_only = bool(data.get("gpu_only", False))
         sweep = None
         extra_stages = 0
         if data.get("estimate_all"):
@@ -3619,12 +3623,16 @@ class WorkerServer:
                 job_id=job_id,
                 workload_version=spec.VERSION,
                 warmup_count=0,
-                measured_frame_count=benchmark_v4.stage_total(devices) + extra_stages,
+                measured_frame_count=benchmark_v4.stage_total(devices, gpu_only=gpu_only)
+                + extra_stages,
             )
         )
+        max_pct = [0.0]
 
         def stage_progress(update) -> None:
-            percentage = (update.stage_index + update.fraction) / max(1, update.stage_count) * 100.0
+            raw_pct = (update.stage_index + update.fraction) / max(1, update.stage_count) * 100.0
+            percentage = max(max_pct[0], min(99.0, raw_pct))
+            max_pct[0] = percentage
             send_message(
                 BenchmarkProgress(
                     job_id=job_id,
@@ -3692,6 +3700,7 @@ class WorkerServer:
             tile_callback=render_tile,
             extra_stages=extra_stages,
             after_score=sweep,
+            gpu_only=gpu_only,
         )
         send_message(BenchmarkCompleted(job_id=job_id, result=result))
 
@@ -3728,7 +3737,11 @@ class WorkerServer:
 
         capabilities = get_capability_report()
         devices = enumerate_benchmark_devices(capabilities)
-        total_phases = len(available) * len(devices) * (len(V3_SCENES) + 2)
+        gpu_only = bool(data.get("gpu_only", False))
+        timed_devices = [d for d in devices if d["type"] != "cpu"] if gpu_only else devices
+        total_phases = len(available) * len(timed_devices) * (len(V3_SCENES) + 2) + (
+            0 if gpu_only else 1
+        )
         send_message(
             BenchmarkStarted(
                 job_id=job_id,
@@ -3737,9 +3750,12 @@ class WorkerServer:
                 measured_frame_count=total_phases,
             )
         )
+        max_pct = [0.0]
 
         def stage_progress(update) -> None:
-            percentage = (update.stage_index + update.fraction) / max(1, update.stage_count) * 100.0
+            raw_pct = (update.stage_index + update.fraction) / max(1, update.stage_count) * 100.0
+            percentage = max(max_pct[0], min(99.0, raw_pct))
+            max_pct[0] = percentage
             send_message(
                 BenchmarkProgress(
                     job_id=job_id,
@@ -3816,6 +3832,7 @@ class WorkerServer:
             include_kandinsky=bool(data.get("include_kandinsky", False)),
             speed_precision=str(data.get("precision") or "auto"),
             speed_tile=int(data.get("tile") or 256),
+            gpu_only=gpu_only,
             progress_callback=stage_progress,
             model_speed_callback=lambda measurement: send_message(
                 BenchmarkModelSpeed(job_id=job_id, measurement=measurement)

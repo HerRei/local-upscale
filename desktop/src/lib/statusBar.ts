@@ -177,6 +177,10 @@ export interface StatusBarActions {
   start: () => Promise<boolean>;
   /** Expand: the next seed, same settings. */
   tryAnother?: () => Promise<boolean>;
+  /** Open Settings > Benchmark directly from the bottom status bar. */
+  openBenchmark?: () => void;
+  /** Clear a finished, failed, or cancelled benchmark message from the bottom status bar. */
+  dismissBenchmark?: () => void;
 }
 
 export function sectionNeedsDownload(phase: SectionPhase): boolean {

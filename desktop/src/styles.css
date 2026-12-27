@@ -9865,6 +9865,7 @@ label.setting-label {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--space-5);
 }
 .benchmark-hw-combo {
@@ -9876,7 +9877,11 @@ label.setting-label {
   margin-top: var(--space-3);
 }
 .benchmark-hw-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   flex: none;
+  gap: var(--space-3);
 }
 .benchmark-live-head {
   display: flex;

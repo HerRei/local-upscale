@@ -82,6 +82,7 @@ export interface FairBenchmarkSummary {
   /** Benchmark v4: the digest of the frozen spec the engine ran (null before 19 Dec). */
   specDigest: string | null;
   sweepRevision: number | null;
+  gpuOnly: boolean;
 }
 
 export type LeaderboardOsFilter = 'all' | 'macOS' | 'Windows' | 'Linux';
@@ -472,10 +473,11 @@ export function scoreForTask(
   return Math.max(1, Math.round((1000 * ref) / secondsPerInputMp));
 }
 
-function isRowVerified(row: BenchmarkDeviceResult): boolean {
+function isRowVerified(row: BenchmarkDeviceResult, gpuOnly = false): boolean {
   if (row.status && row.status !== 'ok') return false;
   const bucket = classifyDeviceBucket(row.device_type, row.device);
-  if (bucket !== 'cpu' && row.matched_cpu !== true) return false;
+  if (bucket !== 'cpu' && !gpuOnly && row.matched_cpu !== true) return false;
+  if (gpuOnly && row.matched_cpu === false) return false;
   return Boolean(row.seconds_per_input_mp && row.seconds_per_input_mp > 0);
 }
 
@@ -500,12 +502,13 @@ export function summarizeBenchmark(
   const hardware = extractHardwareCombo(capabilities, result);
   if (rows.length === 0) return null;
   const v4 = result.workload_version === BENCHMARK_V4;
+  const gpuOnly = Boolean(result.gpu_only);
 
   const tasks: BenchmarkTaskScore[] = rows.map((row) => {
     const preset = row.preset || 'quick';
     const modelId = row.model_id || result.model_id || '';
     const modelName = row.model_name || result.model_name || tr('benchmark.task.defaultModel');
-    const verified = isRowVerified(row);
+    const verified = isRowVerified(row, gpuOnly);
     const taskScore = verified
       ? scoreForTask(
           preset,
@@ -637,7 +640,7 @@ export function summarizeBenchmark(
     if (!prev || t.score > (prev.score ?? 0)) bestPerPreset.set(t.preset, t);
   }
   const overallScore =
-    v4 && !V4_BUCKET_PARTS.cpu.every((part) => bestPerPreset.has(part))
+    gpuOnly || (v4 && !V4_BUCKET_PARTS.cpu.every((part) => bestPerPreset.has(part)))
       ? null
       : weightedGeometricMean(
           [...bestPerPreset.values()].map((t) => ({
@@ -673,7 +676,10 @@ export function summarizeBenchmark(
 
   let uploadEligible = true;
   let ineligibleReason = '';
-  if (!overallScore) {
+  if (gpuOnly) {
+    uploadEligible = false;
+    ineligibleReason = tr('benchmark.ineligible.gpuOnly');
+  } else if (!overallScore) {
     uploadEligible = false;
     ineligibleReason = tr('benchmark.ineligible.noVerified');
   } else if (!v4 || !specDigest) {
@@ -718,6 +724,7 @@ export function summarizeBenchmark(
     workloadCheck,
     specDigest,
     sweepRevision: result.sweep_revision ?? null,
+    gpuOnly,
   };
 }
 
@@ -730,7 +737,12 @@ export function buildLeaderboardSubmission(
   cpuAvx2 = false,
   archSpeeds?: LeaderboardArchSpeed[],
 ): LeaderboardSubmission | null {
-  if (!summary.overallScore || summary.benchmarkVersion !== BENCHMARK_V4 || !summary.specDigest)
+  if (
+    summary.gpuOnly ||
+    !summary.overallScore ||
+    summary.benchmarkVersion !== BENCHMARK_V4 ||
+    !summary.specDigest
+  )
     return null;
   const verifiedWorkloads = summary.tasks
     .filter((t) => t.verified && t.score !== null && t.secondsPerInputMp !== null)

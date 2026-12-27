@@ -161,9 +161,7 @@ def after_score(
     work_directory: Path | None = None,
 ) -> tuple[Callable, int]:
     """The ``after_score`` step for run_benchmark_v4 and the number of stages it adds."""
-    count = sum(
-        2 if any(d.get("neural_engine") for d in devices) else 1 for _ in profiles()["profiles"]
-    )
+    count = len(plan([], devices))
 
     def sweep(ctx, rows: list[dict]) -> dict:
         return run_sweep(
@@ -275,6 +273,9 @@ def run_sweep(
                 clock=ctx.clock,
                 minimum_seconds=MINIMUM_SECONDS,
                 cap_seconds=CAP_SECONDS,
+                progress_callback=lambda done, frac, stage=stage: ctx.emit(
+                    "progress", stage, completed=done, fraction=frac
+                ),
             )
             if item.neural_engine:
                 from .coreml_runtime import NEURAL_ENGINE

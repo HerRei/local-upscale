@@ -8053,13 +8053,24 @@ fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) ->
     let engine = lock(&state.engine)?.clone();
     let workload = benchmark_workload(engine.as_ref())?;
     let is_v4 = workload == BENCHMARK_V4_WORKLOAD;
+    let gpu_only = input.gpu_only.unwrap_or(false);
+    if gpu_only {
+        let has_accelerator = lock(&state.capabilities)?.devices.iter().any(|d| {
+            !d.device_type.eq_ignore_ascii_case("cpu") && !d.id.eq_ignore_ascii_case("cpu")
+        });
+        if !has_accelerator {
+            return Err(AppError::Validation(
+                "a GPU-only benchmark requires a supported GPU or NPU".into(),
+            ));
+        }
+    }
     // The scored phase always compares all available devices.
     let _requested_device = input.device;
 
     let job_id = format!("benchmark-{}", Uuid::new_v4());
     let (include_speeds, mut message) = if is_v4 {
         // Every v4 run includes the unscored phase, even for callers with the old option.
-        let message = json!({"type":"benchmark_request", "data": {
+        let mut message = json!({"type":"benchmark_request", "data": {
             "job_id": job_id,
             "model_path": BENCHMARK_V4_MODEL_ID,
             "model_id": BENCHMARK_V4_MODEL_ID,
@@ -8068,6 +8079,9 @@ fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) ->
             "device": "cpu",
             "estimate_all": true,
         }});
+        if gpu_only {
+            message["data"]["gpu_only"] = json!(true);
+        }
         (true, message)
     } else {
         let model_speeds_supported = engine
@@ -8112,6 +8126,9 @@ fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) ->
             "device": "all",
             "models": installed_models,
         }});
+        if gpu_only {
+            message["data"]["gpu_only"] = json!(true);
+        }
         if model_speeds_supported {
             let settings = lock(&state.settings)?;
             message["data"]["skip_model_speeds"] = json!(!include_speeds);
@@ -8134,8 +8151,9 @@ fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) ->
         }
         cancellation.prepare(&job_id, &mut message)?;
         runtime.begin_active_job(job_id.clone());
-        runtime.benchmark = Some(crate::benchmark_speeds::BenchmarkProgress::new(
+        runtime.benchmark = Some(crate::benchmark_speeds::BenchmarkProgress::new_with_options(
             include_speeds,
+            gpu_only,
         ));
         runtime.status_title = "Benchmark preparing".into();
         runtime.status_detail = if is_v4 {
