@@ -1179,6 +1179,80 @@ fn walk_dir(
     }
 }
 
+#[cfg(any(windows, test))]
+const WIN32_ERROR_INVALID_FUNCTION: i32 = 1;
+#[cfg(any(windows, test))]
+const WIN32_ERROR_ACCESS_DENIED: i32 = 5;
+#[cfg(any(windows, test))]
+const WIN32_ERROR_SHARING_VIOLATION: i32 = 32;
+#[cfg(any(windows, test))]
+const WIN32_ERROR_LOCK_VIOLATION: i32 = 33;
+#[cfg(any(windows, test))]
+const WIN32_ERROR_NOT_SUPPORTED: i32 = 50;
+#[cfg(any(windows, test))]
+const WIN32_ERROR_INVALID_PARAMETER: i32 = 87;
+#[cfg(any(windows, test))]
+const WIN32_ERROR_DIR_NOT_EMPTY: i32 = 145;
+
+#[cfg(any(windows, test))]
+const WINDOWS_CLEANUP_RETRY_DELAYS_MS: [u64; 5] = [15, 30, 60, 100, 150];
+
+#[cfg(any(windows, test))]
+fn is_transient_windows_cleanup_error(err: &Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(
+            WIN32_ERROR_ACCESS_DENIED
+                | WIN32_ERROR_SHARING_VIOLATION
+                | WIN32_ERROR_LOCK_VIOLATION
+                | WIN32_ERROR_DIR_NOT_EMPTY
+        )
+    )
+}
+
+#[cfg(any(windows, test))]
+fn should_fallback_to_classic_disposition(err: &Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(
+            WIN32_ERROR_INVALID_FUNCTION
+                | WIN32_ERROR_NOT_SUPPORTED
+                | WIN32_ERROR_INVALID_PARAMETER
+        )
+    )
+}
+
+#[cfg(any(windows, test))]
+fn retry_transient_cleanup_with_sleep<T, F, S>(
+    delays_ms: &[u64],
+    mut op: F,
+    mut sleep: S,
+) -> io::Result<T>
+where
+    F: FnMut() -> io::Result<T>,
+    S: FnMut(std::time::Duration),
+{
+    let mut attempt = 0usize;
+    loop {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(err) if attempt < delays_ms.len() && is_transient_windows_cleanup_error(&err) => {
+                sleep(std::time::Duration::from_millis(delays_ms[attempt]));
+                attempt += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn retry_transient_cleanup<T, F>(op: F) -> io::Result<T>
+where
+    F: FnMut() -> io::Result<T>,
+{
+    retry_transient_cleanup_with_sleep(&WINDOWS_CLEANUP_RETRY_DELAYS_MS, op, std::thread::sleep)
+}
+
 #[cfg(windows)]
 mod win {
     use super::*;
@@ -1189,6 +1263,7 @@ mod win {
         io::{AsRawHandle, FromRawHandle, RawHandle},
     };
 
+    const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
     const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
     const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
@@ -1200,6 +1275,7 @@ mod win {
     const FILE_LIST_DIRECTORY: u32 = 0x0000_0001;
     const FILE_TRAVERSE: u32 = 0x0000_0020;
     const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
     const FILE_GENERIC_READ: u32 = 0x0012_0089;
     const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
     const FILE_SHARE_READ: u32 = 0x1;
@@ -1212,12 +1288,38 @@ mod win {
     const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
     const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
     const FILE_OPEN_REPARSE_POINT_OPT: u32 = 0x0020_0000;
+    const FILE_BASIC_INFO: i32 = 0;
     const FILE_DISPOSITION_INFO: i32 = 4;
+    const FILE_DISPOSITION_INFO_EX: i32 = 21;
+    const FILE_DISPOSITION_FLAG_DELETE: u32 = 0x0000_0001;
+    const FILE_DISPOSITION_FLAG_POSIX_SEMANTICS: u32 = 0x0000_0002;
     const FILE_RENAME_INFORMATION: u32 = 10;
     const FILE_NAMES_INFORMATION: u32 = 12;
+    const STATUS_ACCESS_DENIED: i32 = 0xC000_0022_u32 as i32;
     const STATUS_OBJECT_NAME_NOT_FOUND: i32 = -1_073_741_772;
     const STATUS_OBJECT_NAME_COLLISION: i32 = -1_073_741_771;
+    const STATUS_SHARING_VIOLATION: i32 = 0xC000_0043_u32 as i32;
+    const STATUS_FILE_LOCK_CONFLICT: i32 = 0xC000_0054_u32 as i32;
+    const STATUS_LOCK_NOT_GRANTED: i32 = 0xC000_0055_u32 as i32;
+    const STATUS_DELETE_PENDING: i32 = 0xC000_0056_u32 as i32;
+    const STATUS_DIRECTORY_NOT_EMPTY: i32 = 0xC000_0101_u32 as i32;
+    const STATUS_CANNOT_DELETE: i32 = 0xC000_0121_u32 as i32;
     const STATUS_NO_MORE_FILES: i32 = -2_147_483_642;
+
+    #[repr(C)]
+    pub(super) struct FileBasicInfo {
+        creation_time: i64,
+        last_access_time: i64,
+        last_write_time: i64,
+        change_time: i64,
+        file_attributes: u32,
+        _padding: u32,
+    }
+
+    #[repr(C)]
+    pub(super) struct FileDispositionInfoEx {
+        flags: u32,
+    }
 
     #[repr(C)]
     struct Filetime {
@@ -1344,6 +1446,14 @@ mod win {
         match status {
             STATUS_OBJECT_NAME_NOT_FOUND => Error::new(ErrorKind::NotFound, context),
             STATUS_OBJECT_NAME_COLLISION => Error::new(ErrorKind::AlreadyExists, context),
+            STATUS_ACCESS_DENIED | STATUS_CANNOT_DELETE | STATUS_DELETE_PENDING => {
+                Error::from_raw_os_error(WIN32_ERROR_ACCESS_DENIED)
+            }
+            STATUS_SHARING_VIOLATION => Error::from_raw_os_error(WIN32_ERROR_SHARING_VIOLATION),
+            STATUS_FILE_LOCK_CONFLICT | STATUS_LOCK_NOT_GRANTED => {
+                Error::from_raw_os_error(WIN32_ERROR_LOCK_VIOLATION)
+            }
+            STATUS_DIRECTORY_NOT_EMPTY => Error::from_raw_os_error(WIN32_ERROR_DIR_NOT_EMPTY),
             other => Error::other(format!("{context} (NTSTATUS 0x{:08x})", other as u32)),
         }
     }
@@ -1486,6 +1596,26 @@ mod win {
     }
 
     fn set_delete_on_close(file: &File) -> io::Result<()> {
+        // Prefer POSIX delete semantics so entries leave the directory namespace immediately
+        // on handle close even while AV or cloud-sync filters still hold a scan handle.
+        let info = FileDispositionInfoEx {
+            flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        };
+        if unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FILE_DISPOSITION_INFO_EX,
+                (&info as *const FileDispositionInfoEx).cast(),
+                std::mem::size_of::<FileDispositionInfoEx>() as u32,
+            )
+        } != 0
+        {
+            return Ok(());
+        }
+        let err = Error::last_os_error();
+        if !should_fallback_to_classic_disposition(&err) {
+            return Err(err);
+        }
         let delete_flag: u8 = 1;
         if unsafe {
             SetFileInformationByHandle(
@@ -1499,6 +1629,143 @@ mod win {
             return Err(Error::last_os_error());
         }
         Ok(())
+    }
+
+    fn clear_readonly_on_writable_handle(handle: &File, current_attrs: u32) -> io::Result<()> {
+        let cleared = current_attrs & !FILE_ATTRIBUTE_READONLY;
+        let basic = FileBasicInfo {
+            creation_time: 0,
+            last_access_time: 0,
+            last_write_time: 0,
+            change_time: 0,
+            // Zero tells `FileBasicInfo` to leave attributes untouched; pass
+            // `FILE_ATTRIBUTE_NORMAL` when clearing the last set attribute bit.
+            file_attributes: if cleared == 0 {
+                FILE_ATTRIBUTE_NORMAL
+            } else {
+                cleared
+            },
+            _padding: 0,
+        };
+        if unsafe {
+            SetFileInformationByHandle(
+                handle.as_raw_handle(),
+                FILE_BASIC_INFO,
+                (&basic as *const FileBasicInfo).cast(),
+                std::mem::size_of::<FileBasicInfo>() as u32,
+            )
+        } == 0
+        {
+            return Err(Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn clear_readonly_on_handle(file: &File, is_dir: bool) -> io::Result<bool> {
+        let info = info_of(file)?;
+        if (info.dw_file_attributes & FILE_ATTRIBUTE_READONLY) == 0
+            || (info.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        {
+            return Ok(false);
+        }
+        let flags = if is_dir {
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+        } else {
+            FILE_FLAG_OPEN_REPARSE_POINT
+        };
+        let writable = reopen_handle(file, FILE_WRITE_ATTRIBUTES, flags)?;
+        clear_readonly_on_writable_handle(&writable, info.dw_file_attributes)?;
+        Ok(true)
+    }
+
+    fn try_clear_readonly_relative(
+        parent: &File,
+        wide: &[u16],
+        is_dir: bool,
+        expected_id: Option<FileIdentity>,
+    ) -> io::Result<bool> {
+        let create_options = if is_dir {
+            FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_OPT | FILE_SYNCHRONOUS_IO_NONALERT
+        } else {
+            FILE_OPEN_REPARSE_POINT_OPT | FILE_SYNCHRONOUS_IO_NONALERT
+        };
+        let handle = match nt_create_relative_wide(
+            parent,
+            wide,
+            FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+            if is_dir {
+                FILE_ATTRIBUTE_DIRECTORY
+            } else {
+                FILE_ATTRIBUTE_NORMAL
+            },
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_OPEN,
+            create_options,
+        ) {
+            Ok(h) => h,
+            Err(_) => return Ok(false),
+        };
+        if let Some(expected) = expected_id {
+            let actual = verify_dir_handle(&handle)?;
+            if actual != expected {
+                return Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    "scratch directory identity changed before cleanup",
+                ));
+            }
+        }
+        let info = info_of(&handle)?;
+        if (info.dw_file_attributes & FILE_ATTRIBUTE_READONLY) == 0
+            || (info.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        {
+            return Ok(false);
+        }
+        clear_readonly_on_writable_handle(&handle, info.dw_file_attributes)?;
+        Ok(true)
+    }
+
+    fn set_delete_on_close_clearing_readonly(file: &File, is_dir: bool) -> io::Result<()> {
+        match set_delete_on_close(file) {
+            Ok(()) => Ok(()),
+            Err(err) if err.raw_os_error() == Some(WIN32_ERROR_ACCESS_DENIED) => {
+                if clear_readonly_on_handle(file, is_dir).unwrap_or(false) {
+                    set_delete_on_close(file)
+                } else {
+                    Err(err)
+                }
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn run_cleanup_op<T, F>(retry: bool, mut op: F) -> io::Result<T>
+    where
+        F: FnMut() -> io::Result<T>,
+    {
+        if retry {
+            retry_transient_cleanup(op)
+        } else {
+            op()
+        }
+    }
+
+    fn delete_dir_after_sweep<R>(dir: &File, mut resweep: R) -> io::Result<()>
+    where
+        R: FnMut(),
+    {
+        let mut need_resweep = false;
+        retry_transient_cleanup(|| {
+            if need_resweep {
+                resweep();
+            }
+            match set_delete_on_close_clearing_readonly(dir, true) {
+                Ok(()) => Ok(()),
+                Err(err) => {
+                    need_resweep = err.raw_os_error() == Some(WIN32_ERROR_DIR_NOT_EMPTY);
+                    Err(err)
+                }
+            }
+        })
     }
 
     fn reopen_handle(file: &File, access: u32, flags: u32) -> io::Result<File> {
@@ -1517,7 +1784,10 @@ mod win {
     }
 
     pub(super) fn delete_open_handle(file: &File) -> io::Result<()> {
-        set_delete_on_close(&reopen_handle(file, DELETE, 0)?)
+        retry_transient_cleanup(|| {
+            let reopened = reopen_handle(file, DELETE, 0)?;
+            set_delete_on_close_clearing_readonly(&reopened, false)
+        })
     }
 
     pub(super) fn rename_open_file(parent: &File, file: &File, name: &str) -> io::Result<()> {
@@ -1718,17 +1988,38 @@ mod win {
 
     pub(super) fn unlink_relative_file(parent: &File, name: &str) -> io::Result<()> {
         let wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
-        let file = nt_create_relative_wide(
-            parent,
-            &wide,
-            DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-            FILE_ATTRIBUTE_NORMAL,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            FILE_OPEN,
-            FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_OPT | FILE_SYNCHRONOUS_IO_NONALERT,
-        )
-        .map_err(|s| ntstatus_to_io_error(s, "could not open relative file for deletion"))?;
-        set_delete_on_close(&file)
+        retry_transient_cleanup(|| {
+            let open = || {
+                nt_create_relative_wide(
+                    parent,
+                    &wide,
+                    DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                    FILE_ATTRIBUTE_NORMAL,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    FILE_OPEN,
+                    FILE_NON_DIRECTORY_FILE
+                        | FILE_OPEN_REPARSE_POINT_OPT
+                        | FILE_SYNCHRONOUS_IO_NONALERT,
+                )
+            };
+            let file = match open() {
+                Ok(file) => file,
+                Err(STATUS_ACCESS_DENIED)
+                    if try_clear_readonly_relative(parent, &wide, false, None)? =>
+                {
+                    open().map_err(|s| {
+                        ntstatus_to_io_error(s, "could not open relative file for deletion")
+                    })?
+                }
+                Err(s) => {
+                    return Err(ntstatus_to_io_error(
+                        s,
+                        "could not open relative file for deletion",
+                    ));
+                }
+            };
+            set_delete_on_close_clearing_readonly(&file, false)
+        })
     }
 
     pub(super) fn claim_and_consume_relative_file(
@@ -1758,6 +2049,14 @@ mod win {
     pub(super) fn sweep_relative_dir_handle(
         dir: &File,
         keep: &dyn Fn(&OsStr) -> bool,
+    ) -> io::Result<()> {
+        sweep_relative_dir_handle_inner(dir, keep, true)
+    }
+
+    fn sweep_relative_dir_handle_inner(
+        dir: &File,
+        keep: &dyn Fn(&OsStr) -> bool,
+        retry: bool,
     ) -> io::Result<()> {
         use std::os::windows::ffi::OsStringExt;
 
@@ -1821,26 +2120,98 @@ mod win {
             }
         }
         for wide in child_names {
-            let child = match nt_create_relative_wide(
-                dir,
-                &wide,
-                DELETE | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | FILE_TRAVERSE | SYNCHRONIZE,
-                FILE_ATTRIBUTE_NORMAL,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                FILE_OPEN,
-                FILE_OPEN_REPARSE_POINT_OPT | FILE_SYNCHRONOUS_IO_NONALERT,
-            ) {
-                Ok(h) => h,
-                Err(STATUS_OBJECT_NAME_NOT_FOUND) => continue,
-                Err(s) => return Err(ntstatus_to_io_error(s, "could not open scratch entry")),
+            // Request only `DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE` initially so regular
+            // files are not opened with `FILE_READ_DATA | FILE_EXECUTE` (which share bit values
+            // with `FILE_LIST_DIRECTORY | FILE_TRAVERSE` and can trigger AV/ACL denials).
+            let Some(child) = run_cleanup_op(retry, || {
+                let open = || {
+                    nt_create_relative_wide(
+                        dir,
+                        &wide,
+                        DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                        FILE_ATTRIBUTE_NORMAL,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        FILE_OPEN,
+                        FILE_OPEN_REPARSE_POINT_OPT | FILE_SYNCHRONOUS_IO_NONALERT,
+                    )
+                };
+                match open() {
+                    Ok(h) => Ok(Some(h)),
+                    Err(STATUS_OBJECT_NAME_NOT_FOUND) => Ok(None),
+                    Err(STATUS_ACCESS_DENIED)
+                        if try_clear_readonly_relative(dir, &wide, false, None)? =>
+                    {
+                        match open() {
+                            Ok(h) => Ok(Some(h)),
+                            Err(STATUS_OBJECT_NAME_NOT_FOUND) => Ok(None),
+                            Err(s) => Err(ntstatus_to_io_error(s, "could not open scratch entry")),
+                        }
+                    }
+                    Err(s) => Err(ntstatus_to_io_error(s, "could not open scratch entry")),
+                }
+            })?
+            else {
+                continue;
             };
             let info = info_of(&child)?;
             let is_real_dir = (info.dw_file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0
                 && (info.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
             if is_real_dir {
-                sweep_relative_dir_handle(&child, &|_| false)?;
+                let child_id = to_identity(&info);
+                let Some(list_handle) =
+                    run_cleanup_op(retry, || {
+                        match nt_open_relative_dir_wide(
+                            dir,
+                            &wide,
+                            FILE_READ_ATTRIBUTES
+                                | FILE_LIST_DIRECTORY
+                                | FILE_TRAVERSE
+                                | SYNCHRONIZE,
+                            FILE_OPEN,
+                        ) {
+                            Ok(h) => Ok(Some(h)),
+                            Err(STATUS_OBJECT_NAME_NOT_FOUND) => Ok(None),
+                            Err(s) => Err(ntstatus_to_io_error(
+                                s,
+                                "could not list scratch subdirectory",
+                            )),
+                        }
+                    })?
+                else {
+                    continue;
+                };
+                if verify_dir_handle(&list_handle)? != child_id {
+                    return Err(Error::new(
+                        ErrorKind::PermissionDenied,
+                        "scratch subdirectory identity changed before cleanup",
+                    ));
+                }
+                sweep_relative_dir_handle_inner(&list_handle, &|_| false, retry)?;
+                drop(list_handle);
+                if retry {
+                    delete_dir_after_sweep(&child, || {
+                        if let Ok(relist) = nt_open_relative_dir_wide(
+                            dir,
+                            &wide,
+                            FILE_READ_ATTRIBUTES
+                                | FILE_LIST_DIRECTORY
+                                | FILE_TRAVERSE
+                                | SYNCHRONIZE,
+                            FILE_OPEN,
+                        ) {
+                            if verify_dir_handle(&relist).ok() == Some(child_id) {
+                                let _ = sweep_relative_dir_handle_inner(&relist, &|_| false, false);
+                            }
+                        }
+                    })?;
+                } else {
+                    set_delete_on_close_clearing_readonly(&child, true)?;
+                }
+            } else {
+                run_cleanup_op(retry, || {
+                    set_delete_on_close_clearing_readonly(&child, false)
+                })?;
             }
-            set_delete_on_close(&child)?;
         }
         Ok(())
     }
@@ -1851,15 +2222,36 @@ mod win {
         expected_child_id: Option<FileIdentity>,
     ) -> io::Result<()> {
         let wide: Vec<u16> = OsStr::new(child_name).encode_wide().collect();
-        let child = match nt_open_relative_dir_wide(
-            parent,
-            &wide,
-            DELETE | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | FILE_TRAVERSE | SYNCHRONIZE,
-            FILE_OPEN,
-        ) {
-            Ok(h) => h,
-            Err(STATUS_OBJECT_NAME_NOT_FOUND) => return Ok(()),
-            Err(s) => return Err(ntstatus_to_io_error(s, "could not open scratch directory")),
+        let Some(child) = retry_transient_cleanup(|| {
+            let open = || {
+                nt_open_relative_dir_wide(
+                    parent,
+                    &wide,
+                    DELETE
+                        | FILE_READ_ATTRIBUTES
+                        | FILE_LIST_DIRECTORY
+                        | FILE_TRAVERSE
+                        | SYNCHRONIZE,
+                    FILE_OPEN,
+                )
+            };
+            match open() {
+                Ok(h) => Ok(Some(h)),
+                Err(STATUS_OBJECT_NAME_NOT_FOUND) => Ok(None),
+                Err(STATUS_ACCESS_DENIED)
+                    if try_clear_readonly_relative(parent, &wide, true, expected_child_id)? =>
+                {
+                    match open() {
+                        Ok(h) => Ok(Some(h)),
+                        Err(STATUS_OBJECT_NAME_NOT_FOUND) => Ok(None),
+                        Err(s) => Err(ntstatus_to_io_error(s, "could not open scratch directory")),
+                    }
+                }
+                Err(s) => Err(ntstatus_to_io_error(s, "could not open scratch directory")),
+            }
+        })?
+        else {
+            return Ok(());
         };
         let actual = verify_dir_handle(&child)?;
         if let Some(expected) = expected_child_id {
@@ -1871,7 +2263,9 @@ mod win {
             }
         }
         sweep_relative_dir_handle(&child, &|_| false)?;
-        set_delete_on_close(&child)
+        delete_dir_after_sweep(&child, || {
+            let _ = sweep_relative_dir_handle_inner(&child, &|_| false, false);
+        })
     }
 
     pub(super) fn windows_walk_dir(
@@ -2150,6 +2544,133 @@ mod tests {
         }
     }
 
+    #[test]
+    fn transient_windows_cleanup_error_classifier_matches_expected_codes() {
+        for code in [
+            WIN32_ERROR_ACCESS_DENIED,
+            WIN32_ERROR_SHARING_VIOLATION,
+            WIN32_ERROR_LOCK_VIOLATION,
+            WIN32_ERROR_DIR_NOT_EMPTY,
+        ] {
+            assert!(is_transient_windows_cleanup_error(
+                &Error::from_raw_os_error(code)
+            ));
+        }
+        for code in [
+            WIN32_ERROR_INVALID_FUNCTION,
+            2,
+            3,
+            WIN32_ERROR_NOT_SUPPORTED,
+            WIN32_ERROR_INVALID_PARAMETER,
+        ] {
+            assert!(!is_transient_windows_cleanup_error(
+                &Error::from_raw_os_error(code)
+            ));
+        }
+        let identity_mismatch = Error::new(
+            ErrorKind::PermissionDenied,
+            "scratch directory identity changed before cleanup",
+        );
+        assert!(!is_transient_windows_cleanup_error(&identity_mismatch));
+    }
+
+    #[test]
+    fn classic_disposition_fallback_classifier_matches_unsupported_codes() {
+        for code in [
+            WIN32_ERROR_INVALID_FUNCTION,
+            WIN32_ERROR_NOT_SUPPORTED,
+            WIN32_ERROR_INVALID_PARAMETER,
+        ] {
+            assert!(should_fallback_to_classic_disposition(
+                &Error::from_raw_os_error(code)
+            ));
+        }
+        for code in [
+            WIN32_ERROR_ACCESS_DENIED,
+            WIN32_ERROR_SHARING_VIOLATION,
+            WIN32_ERROR_LOCK_VIOLATION,
+            WIN32_ERROR_DIR_NOT_EMPTY,
+        ] {
+            assert!(!should_fallback_to_classic_disposition(
+                &Error::from_raw_os_error(code)
+            ));
+        }
+        assert!(!should_fallback_to_classic_disposition(&Error::new(
+            ErrorKind::PermissionDenied,
+            "denied",
+        )));
+    }
+
+    #[test]
+    fn retry_transient_cleanup_succeeds_after_transient_errors_with_expected_backoff() {
+        let mut sequence = vec![
+            Err(Error::from_raw_os_error(WIN32_ERROR_ACCESS_DENIED)),
+            Err(Error::from_raw_os_error(WIN32_ERROR_SHARING_VIOLATION)),
+            Err(Error::from_raw_os_error(WIN32_ERROR_DIR_NOT_EMPTY)),
+            Ok("cleaned"),
+        ]
+        .into_iter();
+        let mut sleeps = Vec::new();
+        let mut calls = 0usize;
+
+        let result = retry_transient_cleanup_with_sleep(
+            &WINDOWS_CLEANUP_RETRY_DELAYS_MS,
+            || {
+                calls += 1;
+                sequence.next().unwrap()
+            },
+            |delay| sleeps.push(delay.as_millis() as u64),
+        );
+
+        assert_eq!(result.unwrap(), "cleaned");
+        assert_eq!(calls, 4);
+        assert_eq!(sleeps, vec![15, 30, 60]);
+    }
+
+    #[test]
+    fn retry_transient_cleanup_exhausts_six_attempts_with_bounded_backoff() {
+        let mut sleeps = Vec::new();
+        let mut calls = 0usize;
+
+        let err = retry_transient_cleanup_with_sleep(
+            &WINDOWS_CLEANUP_RETRY_DELAYS_MS,
+            || -> io::Result<()> {
+                calls += 1;
+                Err(Error::from_raw_os_error(WIN32_ERROR_ACCESS_DENIED))
+            },
+            |delay| sleeps.push(delay.as_millis() as u64),
+        )
+        .unwrap_err();
+
+        assert_eq!(err.raw_os_error(), Some(WIN32_ERROR_ACCESS_DENIED));
+        assert_eq!(calls, 6);
+        assert_eq!(sleeps, vec![15, 30, 60, 100, 150]);
+        assert_eq!(sleeps.iter().sum::<u64>(), 355);
+    }
+
+    #[test]
+    fn retry_transient_cleanup_does_not_retry_non_transient_errors() {
+        let mut sleeps = Vec::new();
+        let mut calls = 0usize;
+
+        let err = retry_transient_cleanup_with_sleep(
+            &WINDOWS_CLEANUP_RETRY_DELAYS_MS,
+            || -> io::Result<()> {
+                calls += 1;
+                Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    "scratch directory identity changed before cleanup",
+                ))
+            },
+            |delay| sleeps.push(delay.as_millis() as u64),
+        )
+        .unwrap_err();
+
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+        assert_eq!(calls, 1);
+        assert!(sleeps.is_empty());
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_file_rename_info_header_matches_abi_offset() {
@@ -2159,6 +2680,62 @@ mod tests {
             expected_offset
         );
         assert_eq!(std::mem::size_of::<win::FileNamesInfoHeader>(), 12);
+        assert_eq!(std::mem::size_of::<win::FileDispositionInfoEx>(), 4);
+        assert_eq!(std::mem::size_of::<win::FileBasicInfo>(), 40);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_remove_child_dir_tree_removes_readonly_nested_files() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = VerifiedDirHandle::open_existing(root.path()).unwrap();
+        let sub = dir.create_subdir("scratch-ro", 0o700).unwrap();
+        let nested = sub.create_subdir("inner", 0o700).unwrap();
+        let (mut f, _) = nested.create_new_rw_file("readonly.tmp").unwrap();
+        f.write_all(b"partial").unwrap();
+        drop(f);
+        let file_path = root
+            .path()
+            .join("scratch-ro")
+            .join("inner")
+            .join("readonly.tmp");
+        let mut perms = fs::metadata(&file_path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&file_path, perms).unwrap();
+        let sub_id = sub.identity();
+        drop(nested);
+        drop(sub);
+
+        dir.remove_child_dir_tree("scratch-ro", Some(sub_id))
+            .unwrap();
+        assert!(!root.path().join("scratch-ro").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_remove_child_dir_tree_unlinks_entry_while_shared_reader_handle_is_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = VerifiedDirHandle::open_existing(root.path()).unwrap();
+        let sub = dir.create_subdir("scratch-shared", 0o700).unwrap();
+        let (mut f, _) = sub.create_new_rw_file("frame.tmp").unwrap();
+        f.write_all(b"partial frame").unwrap();
+        drop(f);
+        let sub_id = sub.identity();
+        drop(sub);
+
+        // Hold a shared read handle like AV or cloud-sync scanners do during job cancellation.
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2 | 0x4)
+            .open(root.path().join("scratch-shared").join("frame.tmp"))
+            .unwrap();
+
+        dir.remove_child_dir_tree("scratch-shared", Some(sub_id))
+            .unwrap();
+        assert!(!root.path().join("scratch-shared").exists());
+        drop(reader);
     }
 
     #[cfg(windows)]
