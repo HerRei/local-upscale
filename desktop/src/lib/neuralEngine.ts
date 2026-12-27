@@ -59,7 +59,15 @@ function coreMlUnit(model: RouteModel): 'Neural Engine' | 'Apple GPU' | undefine
 // Default catalog architectures an NPU runs when the engine does not report `npu_architectures`,
 // mirroring NPU_ARCHITECTURES in src/localsr/core/onnx_runtime.py (tests/test_onnx_runtime.py
 // and engineParity.test.ts check it).
-const NPU_ARCHITECTURES = new Set(['SPAN', 'PULSE', 'ESRGAN', 'RealESRGAN', 'FBCNN', 'NAFNet']);
+const NPU_ARCHITECTURES = new Set([
+  'SPAN',
+  'PULSE',
+  'ESRGAN',
+  'RealESRGAN',
+  'FBCNN',
+  'NAFNet',
+  'WinkyNet',
+]);
 
 /** Whether a model runs on the detected NPU; a custom model (no architecture) may. */
 function npuRuns(capabilities: CapabilityInfo, architecture?: string): boolean {

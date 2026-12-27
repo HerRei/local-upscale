@@ -1320,7 +1320,7 @@ def _detect_qnn(devices: list[dict], total_ram: int, available_ram: int) -> None
         )
 
 
-_NPU_ARCHITECTURE_ORDER = ("SPAN", "PULSE", "ESRGAN", "FBCNN", "NAFNet")
+_NPU_ARCHITECTURE_ORDER = ("SPAN", "PULSE", "ESRGAN", "FBCNN", "NAFNet", "WinkyNet")
 
 
 def _npu_architectures() -> list[str]:
