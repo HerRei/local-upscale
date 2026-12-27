@@ -360,6 +360,64 @@ impl StoredEditReference {
     }
 }
 
+/// The engine feature for `user_loras` on an edit request.
+pub const EDIT_USER_LORAS_FEATURE: &str = "edit_user_loras";
+pub const MAX_USER_LORAS: usize = 6;
+pub const MIN_USER_LORA_WEIGHT: f64 = 0.0;
+pub const MAX_USER_LORA_WEIGHT: f64 = 2.0;
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct EditUserLora {
+    pub id: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub weight: f64,
+    #[serde(default)]
+    pub missing: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct StoredEditUserLora {
+    pub id: String,
+    pub path: String,
+    pub canonical_path: PathBuf,
+    pub name: String,
+    pub size_bytes: u64,
+    pub weight: f64,
+}
+
+impl StoredEditUserLora {
+    pub fn to_public(&self) -> EditUserLora {
+        let missing = !std::fs::metadata(&self.canonical_path)
+            .is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+        EditUserLora {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            size_bytes: self.size_bytes,
+            weight: self.weight,
+            missing,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct StartEditLoraInput {
+    pub id: String,
+    pub weight: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct EditUserLoraError {
+    pub code: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct AddEditUserLorasResult {
+    pub added: Vec<EditUserLora>,
+    pub errors: Vec<EditUserLoraError>,
+}
+
 /// Model family hint for a kind of editing instruction (`remove`, `restyle`, `light`, C9).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EditKindRule {
@@ -387,6 +445,8 @@ pub struct EditSetup {
     pub custom_model: Option<EditModel>,
     #[serde(default)]
     pub references: Vec<EditReference>,
+    #[serde(default)]
+    pub user_loras: Vec<EditUserLora>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -434,6 +494,9 @@ pub struct StartEditInput {
     /// Expand (Labs): pixels to add on each side of the photo. Absent for an ordinary edit.
     #[serde(default)]
     pub expand: Option<ExpandInput>,
+    /// User-selected LoRA adapters for this edit, in display order.
+    #[serde(default)]
+    pub user_loras: Vec<StartEditLoraInput>,
 }
 
 /// Pixels added on each side of the photo by Expand, in the photo's own pixels.
@@ -893,6 +956,7 @@ pub fn recommended_cpu_edit_size(
 
 /// Pre-start memory check for CPU-run edit models (sized by available system RAM) and custom GGUF
 /// models (estimated from file sizes before Start, #219).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn validate_edit_memory(
     model: &EditModel,
     capabilities: &CapabilityInfo,
@@ -901,6 +965,27 @@ pub fn validate_edit_memory(
     allow_any_size: bool,
     allow_over_minimum: bool,
 ) -> Result<(), String> {
+    validate_edit_memory_with_loras(
+        model,
+        capabilities,
+        device,
+        max_dimension,
+        allow_any_size,
+        allow_over_minimum,
+        0,
+    )
+}
+
+/// Pre-start memory check accounting for any user-selected LoRA bytes alongside the bundle.
+pub fn validate_edit_memory_with_loras(
+    model: &EditModel,
+    capabilities: &CapabilityInfo,
+    device: &DeviceInfo,
+    max_dimension: u32,
+    allow_any_size: bool,
+    allow_over_minimum: bool,
+    extra_lora_bytes: u64,
+) -> Result<(), String> {
     let limit = u64::from(max_dimension);
     let unified = device.id == "mps";
     let effective_ram = if capabilities.system_ram_available > 0 {
@@ -908,10 +993,16 @@ pub fn validate_edit_memory(
     } else {
         capabilities.system_ram_total
     };
+    let unified_lora_extra = ((extra_lora_bytes as f64) * 2.14 * 1.1) as u64;
 
     if model.cpu_only || (device.id == "cpu" && model.cpu_fallback) {
         if effective_ram > 0 && !allow_any_size {
-            let required = cpu_edit_host_memory(model, limit);
+            let required =
+                cpu_edit_host_memory(model, limit).saturating_add(if model.cpu_fallback {
+                    extra_lora_bytes
+                } else {
+                    unified_lora_extra
+                });
             let reserve = reserve_for(capabilities.system_ram_total.max(effective_ram), unified);
             let needed = required.saturating_add(reserve);
             if required > 0 && needed > effective_ram {
@@ -928,7 +1019,8 @@ pub fn validate_edit_memory(
     if model.model_id == CUSTOM_EDIT_MODEL_ID && !model.files.is_empty() {
         if unified {
             if effective_ram > 0 && !allow_over_minimum {
-                let required = estimate_edit_memory(&model.files, true, limit);
+                let required = estimate_edit_memory(&model.files, true, limit)
+                    .saturating_add(unified_lora_extra);
                 let reserve = reserve_for(capabilities.system_ram_total.max(effective_ram), true);
                 let needed = required.saturating_add(reserve);
                 if needed > effective_ram {
@@ -945,7 +1037,8 @@ pub fn validate_edit_memory(
                 .iter()
                 .filter(|file| file.role == "diffusion")
                 .map(|file| file.size_bytes)
-                .sum();
+                .sum::<u64>()
+                .saturating_add(extra_lora_bytes);
             let vram_need = diffusion.saturating_add(activation_memory(false, limit));
             if device.total_memory > 0
                 && !allow_over_minimum
@@ -1691,6 +1784,24 @@ pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String>
         };
         return Err(format!("This model takes {phrase}. Remove one first."));
     }
+    if !input.user_loras.is_empty() {
+        if model.runtime.as_deref() == Some("kandinsky5_i2i") {
+            return Err("LoRAs are unavailable for this model.".into());
+        }
+        if input.expand.is_some() {
+            return Err("Expand cannot be combined with user LoRAs.".into());
+        }
+        if input.user_loras.len() > MAX_USER_LORAS {
+            return Err(format!("You can add up to {MAX_USER_LORAS} LoRAs."));
+        }
+        for entry in &input.user_loras {
+            if !entry.weight.is_finite()
+                || !(MIN_USER_LORA_WEIGHT..=MAX_USER_LORA_WEIGHT).contains(&entry.weight)
+            {
+                return Err("LoRA strength must be between 0 and 2.".into());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -2211,6 +2322,7 @@ mod tests {
             speed: "full".into(),
             reference_ids: Vec::new(),
             expand: None,
+            user_loras: Vec::new(),
         };
         assert!(validate(&input, model).unwrap_err().contains("license"));
         input.accepted_terms = true;
@@ -2372,6 +2484,7 @@ mod tests {
             speed: "full".into(),
             reference_ids: Vec::new(),
             expand: None,
+            user_loras: Vec::new(),
         };
         assert!(validate(&input, &klein).is_ok());
         input.prompt = String::new();
@@ -2447,6 +2560,7 @@ mod tests {
             speed: "full".into(),
             reference_ids: Vec::new(),
             expand: None,
+            user_loras: Vec::new(),
         };
         // Without expand an empty prompt is still refused.
         assert!(validate(&input, &klein).unwrap_err().contains("Describe"));
@@ -2933,6 +3047,7 @@ mod tests {
                 runtime_path: String::new(),
                 custom_model: None,
                 references: Vec::new(),
+                user_loras: Vec::new(),
             })
             .unwrap()
         };

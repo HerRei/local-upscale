@@ -114,7 +114,10 @@ settings.
 
 LocalSR is only published on [GitHub Releases](https://github.com/HerRei/local-upscale/releases), on
 [localsr.com](https://localsr.com/) and through the Homebrew cask, and all three use the same files.
-Each file has a SHA-256 next to it, and `SHA256SUMS` lists them all. The Mac app is signed as
+Each file has a SHA-256 next to it, and `SHA256SUMS` lists them all. Windows and Linux release assets
+built by GitHub Actions also carry Sigstore build provenance attestations. With the GitHub CLI
+installed, run `gh attestation verify <file> --repo HerRei/local-upscale` to check that a file came
+from this repository's release workflow. The Mac app is signed as
 `Developer ID Application: Hermes Reisner (Z2TU844D84)`, and `spctl -a -vv /Applications/LocalSR.app`
 shows it.
 

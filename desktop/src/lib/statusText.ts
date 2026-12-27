@@ -27,9 +27,13 @@ export function isCompleteTitle(title: string, tr: Translator = translate): bool
 export function isStoppedKeptTitle(title: string, tr: Translator = translate): boolean {
   if (title.startsWith('Stopped, kept ')) return true;
   const sample = tr('statusBar.status.stoppedKept', { part: '\u0000' });
-  const [prefix, suffix] = sample.split('\u0000');
-  if (!prefix) return false;
-  return title.startsWith(prefix) && (!suffix || title.endsWith(suffix));
+  const [prefix = '', suffix = ''] = sample.split('\u0000');
+  if (!prefix && !suffix) return false;
+  return (
+    title.startsWith(prefix) &&
+    title.endsWith(suffix) &&
+    title.length >= prefix.length + suffix.length
+  );
 }
 
 export function isCouldNotFinishTitle(title: string, tr: Translator = translate): boolean {
@@ -46,6 +50,34 @@ export function isWarningTitle(title: string, tr: Translator = translate): boole
 
 export function isReadyTitle(title: string, tr: Translator = translate): boolean {
   return title === 'Ready' || title === tr('statusBar.status.ready');
+}
+
+export function isBenchmarkRunningTitle(title: string, tr: Translator = translate): boolean {
+  return (
+    title === 'Benchmark preparing' ||
+    title === 'Benchmark running' ||
+    title === tr('statusBar.status.benchmarkPreparing') ||
+    title === tr('statusBar.status.benchmarkRunning')
+  );
+}
+
+export function isBenchmarkCompleteTitle(title: string, tr: Translator = translate): boolean {
+  return title === 'Benchmark complete' || title === tr('statusBar.status.benchmarkComplete');
+}
+
+export function isBenchmarkFailedTitle(title: string, tr: Translator = translate): boolean {
+  return title === 'Benchmark failed' || title === tr('statusBar.status.benchmarkFailed');
+}
+
+export function isBenchmarkOutcomeTitle(title: string, tr: Translator = translate): boolean {
+  return (
+    title === 'Benchmark complete' ||
+    title === 'Benchmark failed' ||
+    title === 'Benchmark cancelled' ||
+    title === tr('statusBar.status.benchmarkComplete') ||
+    title === tr('statusBar.status.benchmarkFailed') ||
+    title === tr('statusBar.status.benchmarkCancelled')
+  );
 }
 
 export function isBatchFailureText(title: string, tr: Translator = translate): boolean {

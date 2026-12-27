@@ -19,6 +19,10 @@
     type StatusBarView,
   } from './lib/statusBar';
   import {
+    isBenchmarkCompleteTitle,
+    isBenchmarkFailedTitle,
+    isBenchmarkOutcomeTitle,
+    isBenchmarkRunningTitle,
     isCompleteTitle,
     isCouldNotFinishTitle,
     isReadyTitle,
@@ -77,6 +81,10 @@
   $: isRunning = Boolean(
     view.runtime.active_job_id || view.queueStuck || view.optimisticRun || view.startingEngine,
   );
+  $: isBenchmarkJob = view.runtime.active_job_id.startsWith('benchmark-');
+  $: isBenchmarkRunning =
+    isBenchmarkJob ||
+    (Boolean(view.runtime.active_job_id) && isBenchmarkRunningTitle(view.runtime.status_title, $t));
   $: effectiveInflightCount = Math.max(
     view.inflightJobCount,
     view.optimisticRun ? view.optimisticRunCount : 0,
@@ -159,12 +167,14 @@
     : line1Text;
 
   // Line 2: single-line detail with ellipsis; highest-priority note wins so the bar keeps its height (D78).
+  type Line2Action = { label: string; title?: string; onClick: () => void };
   type Line2 = {
     text: string;
     title?: string;
     role?: 'status' | 'alert';
     isError?: boolean;
-    action?: { label: string; title?: string; onClick: () => void };
+    action?: Line2Action;
+    secondaryAction?: Line2Action;
   };
 
   function actionErrorLine2(err: ActionError): Line2 {
@@ -274,7 +284,12 @@
       const dlPrefix = dlParts[0] ?? '';
       const dlSuffix = dlParts[1] ?? '';
       const dlModelName = (title: string): string => {
-        if (dlPrefix && title.startsWith(dlPrefix) && (!dlSuffix || title.endsWith(dlSuffix))) {
+        if (
+          (dlPrefix || dlSuffix) &&
+          title.startsWith(dlPrefix) &&
+          title.endsWith(dlSuffix) &&
+          title.length >= dlPrefix.length + dlSuffix.length
+        ) {
           return title.slice(dlPrefix.length, dlSuffix ? -dlSuffix.length : undefined);
         }
         return title.startsWith('Downloading ') ? title.slice('Downloading '.length) : title;
@@ -339,6 +354,13 @@
         text,
         title: titleParts || undefined,
         role: view.activityDetail ? 'status' : undefined,
+        action:
+          isBenchmarkRunning && actions.openBenchmark
+            ? {
+                label: $t('statusBar.action.viewBenchmark'),
+                onClick: () => actions.openBenchmark?.(),
+              }
+            : undefined,
       };
     }
     if (view.downloadStatus || view.preparing) {
@@ -387,7 +409,8 @@
     const isFailureLine = Boolean(
       view.runtime.engine_retry ||
       view.runtime.worker === 'failed' ||
-      isCouldNotFinishTitle(view.effectiveStatusTitle, $t),
+      isCouldNotFinishTitle(view.effectiveStatusTitle, $t) ||
+      isBenchmarkFailedTitle(view.effectiveStatusTitle, $t),
     );
     // Under "11 done · 1 failed": which photo failed, and why (A2-14).
     if (showingQueueSummary && view.queueEndFailure)
@@ -428,6 +451,29 @@
         : '';
     if (finishedNote && !view.runtime.active_job_id) {
       return { text: finishedNote, title: finishedNote, role: 'status' };
+    }
+    if (!view.runtime.active_job_id && isBenchmarkOutcomeTitle(view.effectiveStatusTitle, $t)) {
+      const failed = isBenchmarkFailedTitle(view.effectiveStatusTitle, $t);
+      const raw = view.effectiveStatusDetail;
+      const text = failed && raw ? plainError(raw, '', $t).message : raw;
+      return {
+        text,
+        title: text || undefined,
+        role: failed ? 'alert' : 'status',
+        isError: failed,
+        action: actions.openBenchmark
+          ? {
+              label: $t('statusBar.action.viewBenchmark'),
+              onClick: () => actions.openBenchmark?.(),
+            }
+          : undefined,
+        secondaryAction: actions.dismissBenchmark
+          ? {
+              label: $t('statusBar.action.dismiss'),
+              onClick: () => actions.dismissBenchmark?.(),
+            }
+          : undefined,
+      };
     }
     if (view.hardwareNote) {
       const text = [
@@ -492,13 +538,24 @@
   // While a result is shown, Save as…, Use as input, and the preview toggle move into More.
   // If extra controls (running, Edit rest, download cancel, engine retry) would push non-primary
   // buttons over 3, secondary items overflow cleanly into More.
+  $: showBenchmarkShare = Boolean(
+    !isRunning &&
+    !view.preparing &&
+    !sectionRunning &&
+    view.canShareBenchmark &&
+    actions.shareBenchmark &&
+    isBenchmarkCompleteTitle(view.effectiveStatusTitle, $t),
+  );
   $: nonPrimaryBeforeResult = sectionRunning
     ? 1
     : isRunning && !view.sectionOn
-      ? (view.addLabel.pair ? 1 : 0) + (view.canCancelSelectedImage ? 1 : 0) + 1
+      ? isBenchmarkJob
+        ? 1
+        : (view.addLabel.pair ? 1 : 0) + (view.canCancelSelectedImage ? 1 : 0) + 1
       : view.preparing
         ? 1 + (view.sectionOn ? 1 : 0)
-        : (view.scopeChoice ? (view.offerEditRest ? 2 : 1) : 0) +
+        : (showBenchmarkShare ? 1 : 0) +
+          (view.scopeChoice ? (view.offerEditRest ? 2 : 1) : 0) +
           (view.sectionOn || (hasPreview && !view.resultActionsVisible) ? 1 : 0);
 
   $: showEngineRetryDirect = Boolean(view.runtime.engine_retry && nonPrimaryBeforeResult < 3);
@@ -625,6 +682,7 @@
 
   // A start or cancel swaps or disables the button that had the keyboard focus; the focus then
   // moves to the bar's next action instead of falling to the page (GUI campaign A-21).
+  let barEl: HTMLElement | undefined;
   let actionsEl: HTMLElement | undefined;
   let focusedAction: HTMLElement | null = null;
   function rememberActionFocus(event: FocusEvent): void {
@@ -643,34 +701,48 @@
       target instanceof HTMLButtonElement &&
       target.isConnected &&
       !target.disabled &&
-      !(event.relatedTarget instanceof Node && actionsEl?.contains(event.relatedTarget))
+      !(event.relatedTarget instanceof Node && barEl?.contains(event.relatedTarget))
     ) {
       focusedAction = null;
     }
   }
   afterUpdate(() => {
     const lost = focusedAction;
-    if (!lost || !actionsEl) return;
+    if (!lost || !barEl) return;
+    if (document.querySelector('[role="dialog"]')) {
+      focusedAction = null;
+      return;
+    }
     const active = document.activeElement;
     if (active && active !== document.body && active !== lost) {
-      if (!actionsEl.contains(active)) focusedAction = null;
+      if (!barEl.contains(active)) focusedAction = null;
       return;
     }
     const gone = !lost.isConnected || (lost as HTMLButtonElement).disabled;
     if (!gone) return;
     const next =
-      actionsEl.querySelector<HTMLElement>('button.danger:not(:disabled)') ??
-      actionsEl.querySelector<HTMLElement>('button.primary:not(:disabled)') ??
-      actionsEl.querySelector<HTMLElement>('button:not(:disabled)');
-    if (next && next !== lost) next.focus();
+      actionsEl?.querySelector<HTMLElement>('button.danger:not(:disabled)') ??
+      actionsEl?.querySelector<HTMLElement>('button.primary:not(:disabled)') ??
+      actionsEl?.querySelector<HTMLElement>('button:not(:disabled)') ??
+      barEl.querySelector<HTMLElement>('button:not(:disabled)') ??
+      document.querySelector<HTMLElement>(
+        '.media-actions button:not(:disabled), main button:not(:disabled), header button:not(:disabled)',
+      );
+    if (next && next !== lost) {
+      focusedAction = barEl.contains(next) ? next : null;
+      next.focus();
+    }
   });
 </script>
 
 <div
   class="status-bar"
+  bind:this={barEl}
   data-section-open={view.sectionOn ? 'true' : undefined}
   role="region"
   aria-label={$t('shell.actions.paneAria')}
+  on:focusin={rememberActionFocus}
+  on:focusout={forgetActionFocus}
 >
   <div class="status-copy">
     {#if showingQueueSummary}
@@ -683,13 +755,16 @@
     {/if}
     <div>
       <strong title={runningRouteTitle || undefined}>{line1Text}</strong>
-      <div class="status-line-2" role={line2.action ? line2.role : undefined}>
+      <div
+        class="status-line-2"
+        role={line2.action || line2.secondaryAction ? line2.role : undefined}
+      >
         {#if line2.isError}<span class="status-alert-icon" aria-hidden="true">
             <Icon name="alert" size={12} />
           </span>{/if}<span
           class="status-detail"
           class:is-error={line2.isError}
-          role={line2.action ? undefined : line2.role}
+          role={line2.action || line2.secondaryAction ? undefined : line2.role}
           title={line2.title}
         >
           {line2.text}
@@ -700,6 +775,13 @@
             on:click={line2.action.onClick}
           >
             {line2.action.label}
+          </button>{/if}{#if line2.secondaryAction}<button
+            class="link-button status-detail-action"
+            type="button"
+            title={line2.secondaryAction.title}
+            on:click={line2.secondaryAction.onClick}
+          >
+            {line2.secondaryAction.label}
           </button>{/if}
       </div>
     </div>
@@ -724,12 +806,7 @@
         .filter(Boolean)
         .join(', ')}
     />{/if}
-  <div
-    class="status-actions"
-    bind:this={actionsEl}
-    on:focusin={rememberActionFocus}
-    on:focusout={forgetActionFocus}
-  >
+  <div class="status-actions" bind:this={actionsEl}>
     {#if showEngineRetryDirect}<button
         type="button"
         class="button"
@@ -775,6 +852,13 @@
         {view.cancellingDownloads
           ? $t('statusBar.action.cancelling')
           : $t('statusBar.action.cancelDownload', { count: cancellableDownloadCount })}
+      </button>{/if}
+    {#if showBenchmarkShare}<button
+        type="button"
+        class="button"
+        on:click={() => actions.shareBenchmark?.()}
+      >
+        {$t('statusBar.action.shareScore')}
       </button>{/if}
     {#if view.sectionOn || (!isRunning && !view.preparing && hasPreview && !view.resultActionsVisible)}
       <span class="pop-anchor" bind:this={anchor}>
@@ -837,46 +921,48 @@
       </span>
     {/if}
     {#if isRunning && !view.sectionOn}
-      <!-- The button stays for the whole run, so the bar keeps its width (EQ-2). -->
-      {#if view.addLabel.pair}<button
-          type="button"
-          class="button queue-more"
-          disabled={view.addSingleDisabled}
-          title={view.addSingleTitle}
-          on:click={() => void actions.addToQueue(false)}
-        >
-          {$t('statusBar.action.addThisOne')}
-        </button><button
-          type="button"
-          class="button primary queue-more"
-          disabled={!view.canAddMore}
-          title={view.addMoreTitle}
-          on:click={() => void actions.addToQueue(true)}
-        >
-          {view.addLabel.rest}
-        </button>{:else}<button
-          type="button"
-          class="button primary queue-more"
-          disabled={view.addSingleDisabled}
-          title={view.addSingleTitle}
-          on:click={() => void actions.addToQueue(false)}
-        >
-          {$t('statusBar.action.addToQueue')}
-        </button>{/if}
-      {#if view.canCancelSelectedImage}
-        <button
-          type="button"
-          class="button"
-          disabled={view.cancelling || view.cancellingImage || view.selectedIsSaving}
-          title={view.selectedIsSaving
-            ? $t('statusBar.action.cancelSelectedSavingTitle')
-            : view.selectedIsRunning
-              ? $t('statusBar.action.cancelSelectedRunningTitle')
-              : $t('statusBar.action.cancelSelectedWaitingTitle')}
-          on:click={() => void actions.cancelSelectedImage()}
-        >
-          {$t('statusBar.action.removeFromQueue')}
-        </button>
+      {#if !isBenchmarkJob}
+        <!-- The button stays for the whole run, so the bar keeps its width (EQ-2). -->
+        {#if view.addLabel.pair}<button
+            type="button"
+            class="button queue-more"
+            disabled={view.addSingleDisabled}
+            title={view.addSingleTitle}
+            on:click={() => void actions.addToQueue(false)}
+          >
+            {$t('statusBar.action.addThisOne')}
+          </button><button
+            type="button"
+            class="button primary queue-more"
+            disabled={!view.canAddMore}
+            title={view.addMoreTitle}
+            on:click={() => void actions.addToQueue(true)}
+          >
+            {view.addLabel.rest}
+          </button>{:else}<button
+            type="button"
+            class="button primary queue-more"
+            disabled={view.addSingleDisabled}
+            title={view.addSingleTitle}
+            on:click={() => void actions.addToQueue(false)}
+          >
+            {$t('statusBar.action.addToQueue')}
+          </button>{/if}
+        {#if view.canCancelSelectedImage}
+          <button
+            type="button"
+            class="button"
+            disabled={view.cancelling || view.cancellingImage || view.selectedIsSaving}
+            title={view.selectedIsSaving
+              ? $t('statusBar.action.cancelSelectedSavingTitle')
+              : view.selectedIsRunning
+                ? $t('statusBar.action.cancelSelectedRunningTitle')
+                : $t('statusBar.action.cancelSelectedWaitingTitle')}
+            on:click={() => void actions.cancelSelectedImage()}
+          >
+            {$t('statusBar.action.removeFromQueue')}
+          </button>
+        {/if}
       {/if}
       {#key 'cancel-action'}
         <button

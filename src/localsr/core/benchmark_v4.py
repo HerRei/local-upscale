@@ -228,6 +228,7 @@ def warm_up(
     *,
     clock: Callable[[], float],
     cancel_event: threading.Event,
+    on_pass: Callable[[int, float], None] | None = None,
 ) -> int:
     """At least WARMUP_MIN_PASSES passes; then stop at WARMUP_MAX_SECONDS or once the last
     WARMUP_STABLE_WINDOWS windows of WARMUP_WINDOW passes each had a robust CV under TARGET_CV."""
@@ -247,6 +248,15 @@ def warm_up(
         timings.append(run_pass())
         if len(timings) >= spec.WARMUP_WINDOW:
             window_cvs.append(coefficient_of_variation(timings[-spec.WARMUP_WINDOW :]))
+        if on_pass is not None:
+            elapsed = max(0.0, clock() - started)
+            target_passes = max(minimum, spec.WARMUP_WINDOW + spec.WARMUP_STABLE_WINDOWS - 1)
+            frac = (
+                1.0
+                if spec.WARMUP_MAX_SECONDS <= 0
+                else max(elapsed / spec.WARMUP_MAX_SECONDS, len(timings) / target_passes)
+            )
+            on_pass(len(timings), min(1.0, frac))
     return len(timings)
 
 
@@ -276,7 +286,12 @@ def measure(
         elapsed = clock() - started
         needed = slow_minimum if elapsed >= slow_seconds else minimum
         if on_pass is not None:
-            on_pass(len(timings), min(elapsed / target_seconds, len(timings) / needed))
+            frac = (
+                len(timings) / max(1, needed)
+                if target_seconds <= 0
+                else min(elapsed / target_seconds, len(timings) / max(1, needed))
+            )
+            on_pass(len(timings), frac)
         if elapsed >= target_seconds and len(timings) >= needed:
             return timings
 
@@ -548,8 +563,14 @@ class RunContext:
     stage_count: int
     stage_index: int = 0
     started_at: float = 0.0
+    _high_water: float = 0.0
 
     def emit(self, event, stage, *, completed=0, total=0, fraction=0.0) -> None:
+        limit = 1.0 if event == "completed" else 0.99
+        clamped = max(0.0, min(limit, fraction))
+        units = max(self._high_water, self.stage_index + clamped)
+        self._high_water = units
+        effective = max(0.0, min(limit, units - self.stage_index))
         if self.progress_callback is not None:
             self.progress_callback(
                 StageUpdate(
@@ -559,7 +580,7 @@ class RunContext:
                     stage_count=self.stage_count,
                     completed_units=completed,
                     total_units=total,
-                    fraction=max(0.0, min(1.0, fraction)),
+                    fraction=effective,
                 )
             )
 
@@ -569,13 +590,14 @@ def score_frame(
 ) -> np.ndarray:
     """One scene as the score runs it: at the scene's frozen tile, which the CPU's
     memory-sized video tile must not change (it moves the output and the time)."""
+    progress_callback = extra.pop("progress_callback", None) or (lambda *_args: None)
     return engine.process_frame(
         img_tensor=tensor,
         model_info=model_info,
         tile_size=scene.tile_size,
         halo=spec.HALO,
         cancel_event=cancel_event,
-        progress_callback=lambda *_args: None,
+        progress_callback=progress_callback,
         safe_memory=False,
         device=device,
         pinned_tile=True,
@@ -652,12 +674,29 @@ def run_part_on_device(
 
         # Accuracy first, on both scenes (this also compiles every tile shape untimed).
         ctx.emit("started", f"{stage}:warmup")
+        warm_last = [time.monotonic()]
         ran_out_of_memory(engine)  # notes of earlier work
         outputs: dict[str, np.ndarray] = {}
+        acc_ranges = ((0.15, 0.25), (0.25, 0.55))
         try:
-            for scene in spec.SCENES:
+            for scene_idx, scene in enumerate(spec.SCENES):
                 _check(ctx.cancel_event)
-                outputs[scene.scene_id] = frame(scene, torch_device)
+                lo, hi = acc_ranges[min(scene_idx, len(acc_ranges) - 1)]
+
+                def on_acc_tile(
+                    done_tiles: int, total_tiles: int, *_rest: object, lo=lo, hi=hi
+                ) -> None:
+                    now = time.monotonic()
+                    if now - warm_last[0] < PROGRESS_INTERVAL_SECONDS:
+                        return
+                    warm_last[0] = now
+                    ctx.emit(
+                        "progress",
+                        f"{stage}:warmup",
+                        fraction=lo + (hi - lo) * (done_tiles / max(1, total_tiles)),
+                    )
+
+                outputs[scene.scene_id] = frame(scene, torch_device, progress_callback=on_acc_tile)
                 synchronize(torch_device)
         except InterruptedError:
             raise
@@ -709,11 +748,18 @@ def run_part_on_device(
                 )
             row.matched_cpu, row.psnr_db = True, shown
 
-        def timed(scene: spec.Scene) -> Callable[[], float]:
+        def timed(
+            scene: spec.Scene,
+            on_tile: Callable[[int, int, int], None] | None = None,
+        ) -> Callable[[], float]:
             def run() -> float:
                 synchronize(torch_device)
                 started = ctx.clock()
-                frame(scene, torch_device)
+                frame(
+                    scene,
+                    torch_device,
+                    **({"progress_callback": on_tile} if on_tile is not None else {}),
+                )
                 synchronize(torch_device)
                 return max(1e-9, ctx.clock() - started)
 
@@ -722,8 +768,52 @@ def run_part_on_device(
         # A device error after the accuracy pass (DirectML "device removed", an MPS
         # command-buffer error, out of memory at the smallest tile) fails this row only.
         try:
+            warm_started = ctx.clock()
+            warm_passes = [0]
+
+            def on_warm_tile(done_tiles: int, total_tiles: int, *_rest: object) -> None:
+                now = time.monotonic()
+                if now - warm_last[0] < PROGRESS_INTERVAL_SECONDS:
+                    return
+                warm_last[0] = now
+                elapsed = max(0.0, ctx.clock() - warm_started)
+                target_passes = max(
+                    spec.WARMUP_MIN_PASSES,
+                    spec.WARMUP_WINDOW + spec.WARMUP_STABLE_WINDOWS - 1,
+                )
+                tile_frac = done_tiles / max(1, total_tiles)
+                frac = (
+                    1.0
+                    if spec.WARMUP_MAX_SECONDS <= 0
+                    else max(
+                        elapsed / spec.WARMUP_MAX_SECONDS,
+                        (warm_passes[0] + tile_frac) / target_passes,
+                    )
+                )
+                ctx.emit(
+                    "progress",
+                    f"{stage}:warmup",
+                    completed=warm_passes[0],
+                    fraction=0.55 + 0.44 * min(1.0, frac),
+                )
+
+            def on_warm_pass(count: int, frac: float) -> None:
+                warm_passes[0] = count
+                now = time.monotonic()
+                if now - warm_last[0] >= PROGRESS_INTERVAL_SECONDS:
+                    warm_last[0] = now
+                    ctx.emit(
+                        "progress",
+                        f"{stage}:warmup",
+                        completed=count,
+                        fraction=0.55 + 0.44 * min(1.0, frac),
+                    )
+
             row.warmup_iterations = warm_up(
-                timed(spec.CHECK_SCENE), clock=ctx.clock, cancel_event=ctx.cancel_event
+                timed(spec.CHECK_SCENE, on_warm_tile),
+                clock=ctx.clock,
+                cancel_event=ctx.cancel_event,
+                on_pass=on_warm_pass,
             )
             ctx.emit("completed", f"{stage}:warmup", completed=row.warmup_iterations, fraction=1.0)
             ctx.stage_index += 1
@@ -733,11 +823,29 @@ def run_part_on_device(
             with _PeakMemorySampler(torch_device) as memory:
                 for scene in spec.SCENES:
                     ctx.emit("started", f"{stage}:{scene.scene_id}")
-                    extra = {}
+                    last = [time.monotonic()]
+                    extra: dict[str, object] = {}
                     if ctx.tile_callback is not None:
                         extra["tile_callback"] = lambda *args, scene=scene: ctx.tile_callback(
                             row.model_name, device_entry, scene, scale, *args
                         )
+
+                    def on_preview_tile(
+                        done_tiles: int, total_tiles: int, *_rest: object, scene=scene, last=last
+                    ) -> None:
+                        now = time.monotonic()
+                        if now - last[0] < PROGRESS_INTERVAL_SECONDS:
+                            return
+                        last[0] = now
+                        ctx.emit(
+                            "progress",
+                            f"{stage}:{scene.scene_id}",
+                            completed=0,
+                            total=spec.MEASURE_MIN_PASSES,
+                            fraction=0.15 * (done_tiles / max(1, total_tiles)),
+                        )
+
+                    extra["progress_callback"] = on_preview_tile
                     # One untimed pass right before the scene is timed (it draws the preview).
                     rendered = frame(scene, torch_device, **extra)
                     synchronize(torch_device)
@@ -753,21 +861,74 @@ def run_part_on_device(
                             row.model_name,
                         )
                         ctx.preview_callback(preview)
-                    last = [0.0]
+                    last[0] = time.monotonic()
+                    measured_started = [ctx.clock()]
+                    passes_done = [0]
 
-                    def progress(count: int, fraction: float, scene=scene, last=last) -> None:
+                    def on_measure_tile(
+                        done_tiles: int,
+                        total_tiles: int,
+                        *_rest: object,
+                        scene=scene,
+                        last=last,
+                        measured_started=measured_started,
+                        passes_done=passes_done,
+                    ) -> None:
+                        now = time.monotonic()
+                        if now - last[0] < PROGRESS_INTERVAL_SECONDS:
+                            return
+                        last[0] = now
+                        elapsed = max(0.0, ctx.clock() - measured_started[0])
+                        needed = (
+                            spec.MEASURE_SLOW_MIN_PASSES
+                            if elapsed >= spec.MEASURE_SLOW_SECONDS
+                            else spec.MEASURE_MIN_PASSES
+                        )
+                        tile_frac = done_tiles / max(1, total_tiles)
+                        frac = (
+                            (passes_done[0] + tile_frac) / max(1, needed)
+                            if spec.MEASURE_TARGET_SECONDS <= 0
+                            else min(
+                                elapsed / spec.MEASURE_TARGET_SECONDS,
+                                (passes_done[0] + tile_frac) / max(1, needed),
+                            )
+                        )
+                        ctx.emit(
+                            "progress",
+                            f"{stage}:{scene.scene_id}",
+                            completed=passes_done[0],
+                            total=needed,
+                            fraction=0.15 + 0.84 * min(1.0, frac),
+                        )
+
+                    def progress(
+                        count: int,
+                        fraction: float,
+                        scene=scene,
+                        last=last,
+                        measured_started=measured_started,
+                        passes_done=passes_done,
+                    ) -> None:
+                        passes_done[0] = count
                         now = time.monotonic()
                         if now - last[0] >= PROGRESS_INTERVAL_SECONDS:
                             last[0] = now
+                            elapsed = max(0.0, ctx.clock() - measured_started[0])
+                            needed = (
+                                spec.MEASURE_SLOW_MIN_PASSES
+                                if elapsed >= spec.MEASURE_SLOW_SECONDS
+                                else spec.MEASURE_MIN_PASSES
+                            )
                             ctx.emit(
                                 "progress",
                                 f"{stage}:{scene.scene_id}",
                                 completed=count,
-                                fraction=fraction,
+                                total=needed,
+                                fraction=0.15 + 0.84 * min(1.0, fraction),
                             )
 
                     timings = measure(
-                        timed(scene),
+                        timed(scene, on_measure_tile),
                         clock=ctx.clock,
                         cancel_event=ctx.cancel_event,
                         on_pass=progress,
@@ -841,6 +1002,20 @@ def run_cleanup(ctx: RunContext, device_entry: dict | None) -> tuple[PartRow, fl
         float(cleanup_pass(tensor).mean())
         return max(1e-9, ctx.clock() - started)
 
+    last = [time.monotonic()]
+
+    def cleanup_progress(count: int, fraction: float) -> None:
+        now = time.monotonic()
+        if now - last[0] >= PROGRESS_INTERVAL_SECONDS:
+            last[0] = now
+            ctx.emit(
+                "progress",
+                "cleanup:cpu:s3",
+                completed=count,
+                total=spec.CLEANUP_MIN_PASSES,
+                fraction=min(0.99, fraction),
+            )
+
     timings = measure(
         run,
         clock=ctx.clock,
@@ -849,6 +1024,7 @@ def run_cleanup(ctx: RunContext, device_entry: dict | None) -> tuple[PartRow, fl
         minimum=spec.CLEANUP_MIN_PASSES,
         slow_seconds=math.inf,
         slow_minimum=spec.CLEANUP_MIN_PASSES,
+        on_pass=cleanup_progress,
     )
     record = _scene_record(scene, 1, timings, None)
     record["purpose"] = "cleanup"
@@ -890,13 +1066,27 @@ def probe_threads(ctx: RunContext, path: Path, model_info, cpu_entry: dict) -> d
     tensor = spec.scene_tensor(scene).contiguous()
     input_mp = scene.width * scene.height / 1_000_000.0
     results: dict[int, float] = {}
-    for count in (physical, logical):
+    last = [time.monotonic()]
+    for phase_idx, count in enumerate((physical, logical)):
         torch.set_num_threads(count)
+        lo = 0.075 * phase_idx
 
         def run() -> float:
             started = ctx.clock()
             score_frame(engine, tensor, model_info, scene, torch_device, ctx.cancel_event)
             return max(1e-9, ctx.clock() - started)
+
+        def on_probe_pass(done: int, frac: float, lo=lo) -> None:
+            now = time.monotonic()
+            if now - last[0] >= PROGRESS_INTERVAL_SECONDS:
+                last[0] = now
+                ctx.emit(
+                    "progress",
+                    "quick:cpu:warmup",
+                    completed=done,
+                    total=spec.THREAD_PROBE_MIN_PASSES,
+                    fraction=lo + 0.075 * min(1.0, frac),
+                )
 
         run()
         timings = measure(
@@ -907,6 +1097,7 @@ def probe_threads(ctx: RunContext, path: Path, model_info, cpu_entry: dict) -> d
             minimum=spec.THREAD_PROBE_MIN_PASSES,
             slow_seconds=math.inf,
             slow_minimum=spec.THREAD_PROBE_MIN_PASSES,
+            on_pass=on_probe_pass,
         )
         results[count] = statistics.median(timings) / input_mp
     info.update(
@@ -981,7 +1172,7 @@ def run_benchmark_v4(
             engine._cpu_threads = None
             infos = {part: model_adapter.inspect(str(paths[part])) for part in paths}
             threads_info = probe_threads(ctx, paths["quick"], infos["quick"], devices[0])
-            threads = int(threads_info["recommended_threads"])  # type: ignore[arg-type]
+            threads = int(threads_info["recommended_threads"])
             torch.set_num_threads(threads)
             # The clean-up part is OpenCV, which keeps its own count: the same frozen rule.
             cv2.setNumThreads(threads)

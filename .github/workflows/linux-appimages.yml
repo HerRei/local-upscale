@@ -229,7 +229,7 @@ jobs:
           } >> "$GITHUB_ENV"
           df -h / /mnt
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -810,6 +810,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -827,6 +829,7 @@ jobs:
           pattern: linux-*
           merge-multiple: true
       - name: Upload the AppImages, the .deb and their checksums
+        id: upload
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
@@ -855,6 +858,13 @@ jobs:
             assets/*-source-and-notices.tar.gz)
           test "${#files[@]}" -gt 0
           python3 scripts/upload_release_assets.py "$GITHUB_REPOSITORY" "$RELEASE_TAG" "${files[@]}"
+          (cd assets && sha256sum "${files[@]#assets/}") > "$RUNNER_TEMP/attest-checksums.txt"
+          echo "has_files=true" >> "$GITHUB_OUTPUT"
+      - name: Attest build provenance for release assets
+        if: ${{ github.event_name != 'pull_request' && !github.event.repository.fork && steps.upload.outputs.has_files == 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/attest-checksums.txt
 
   # B-tier (Labs) Linux targets: built and attached independently so a Labs failure never
   # blocks Tier A releases or hotfixes (set labs=false for hotfixes). Licence, codec, smoke
@@ -920,7 +930,7 @@ jobs:
           } >> "$GITHUB_ENV"
           df -h / /mnt
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -1191,6 +1201,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -1206,6 +1218,7 @@ jobs:
           pattern: labs-linux-*
           merge-multiple: true
       - name: Upload verified Labs AppImages and checksums
+        id: upload
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
@@ -1233,3 +1246,10 @@ jobs:
             assets/*.engine-chunks.json.zst assets/*.engine-chunks.pack-* \
             assets/*-source-and-notices.tar.gz)
           python3 scripts/upload_release_assets.py "$GITHUB_REPOSITORY" "$RELEASE_TAG" "${files[@]}"
+          (cd assets && sha256sum "${files[@]#assets/}") > "$RUNNER_TEMP/attest-checksums.txt"
+          echo "has_files=true" >> "$GITHUB_OUTPUT"
+      - name: Attest build provenance for Labs release assets
+        if: ${{ github.event_name != 'pull_request' && !github.event.repository.fork && steps.upload.outputs.has_files == 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/attest-checksums.txt

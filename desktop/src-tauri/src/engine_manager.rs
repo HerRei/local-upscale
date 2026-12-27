@@ -85,6 +85,8 @@ pub struct EngineControl {
     file_list_errors: Mutex<HashMap<String, String>>,
     #[cfg(test)]
     terminal_events: Mutex<Vec<EngineDownloadStatus>>,
+    #[cfg(test)]
+    status_history: Mutex<Vec<EngineDownloadStatus>>,
 }
 
 impl EngineControl {
@@ -830,13 +832,21 @@ pub(crate) fn end_engine_after_move(next_root: &Path, backend: Option<&str>) {
 
 fn publish_engine_status(state: &AppState, app: Option<&AppHandle>, status: &EngineDownloadStatus) {
     #[cfg(test)]
-    if matches!(status.stage.as_str(), "error" | "cancelled" | "installed") {
+    {
         state
             .engines
-            .terminal_events
+            .status_history
             .lock()
             .unwrap()
             .push(status.clone());
+        if matches!(status.stage.as_str(), "error" | "cancelled" | "installed") {
+            state
+                .engines
+                .terminal_events
+                .lock()
+                .unwrap()
+                .push(status.clone());
+        }
     }
     if let Ok(mut stored) = state.engines.status.lock() {
         *stored = status.clone();
@@ -1187,10 +1197,26 @@ pub(crate) async fn install_engine_for(
     fs::create_dir_all(&cache_dir)?;
 
     let delta_eligible = engine.has_delta_store();
-    let already_present = engine
-        .downloads()
-        .map(|file| file_on_disk_progress(&cache_dir, file))
-        .sum::<u64>();
+    let already_present = if delta_eligible {
+        file_on_disk_progress(&cache_dir, &engine.manifest)
+            .saturating_add(
+                engine
+                    .files
+                    .as_ref()
+                    .map_or(0, |file| file_on_disk_progress(&cache_dir, file)),
+            )
+            .saturating_add(
+                engine
+                    .chunks
+                    .as_ref()
+                    .map_or(0, |file| file_on_disk_progress(&cache_dir, file)),
+            )
+    } else {
+        engine
+            .downloads()
+            .map(|file| file_on_disk_progress(&cache_dir, file))
+            .sum::<u64>()
+    };
     let total = entry.size;
     let remaining_download = total.saturating_sub(already_present);
     if !delta_eligible {
@@ -1202,7 +1228,7 @@ pub(crate) async fn install_engine_for(
         )?;
     }
 
-    let mut status = EngineDownloadStatus {
+    let initial_status = EngineDownloadStatus {
         stage: "downloading".into(),
         backend: backend.into(),
         engine_id: engine_id.clone(),
@@ -1210,22 +1236,29 @@ pub(crate) async fn install_engine_for(
         total,
         error: None,
     };
-    publish_engine_status(state, app, &status);
+    publish_engine_status(state, app, &initial_status);
+    let progress_state = Arc::new(Mutex::new((initial_status, std::time::Instant::now())));
+
+    let record_progress = {
+        let progress_state = progress_state.clone();
+        move |delta: i64| {
+            let mut guard = progress_state.lock().unwrap_or_else(|e| e.into_inner());
+            let (st, last_emit) = &mut *guard;
+            if delta >= 0 {
+                st.downloaded = st.downloaded.saturating_add(delta as u64).min(st.total);
+            } else {
+                st.downloaded = st.downloaded.saturating_sub((-delta) as u64);
+            }
+            if last_emit.elapsed() >= Duration::from_millis(100) || st.downloaded >= st.total {
+                publish_engine_status(state, app, st);
+                *last_emit = std::time::Instant::now();
+            }
+        }
+    };
 
     let result = async {
         let download_result = async {
-            let mut last_emit = std::time::Instant::now();
-            let mut on_progress = |delta: i64| {
-                if delta >= 0 {
-                    status.downloaded = status.downloaded.saturating_add(delta as u64).min(total);
-                } else {
-                    status.downloaded = status.downloaded.saturating_sub((-delta) as u64);
-                }
-                if last_emit.elapsed() >= Duration::from_millis(100) || status.downloaded >= total {
-                    publish_engine_status(state, app, &status);
-                    last_emit = std::time::Instant::now();
-                }
-            };
+            let mut on_progress = |delta: i64| record_progress(delta);
 
             download_file_resumable(
                 &engine.manifest,
@@ -1277,7 +1310,14 @@ pub(crate) async fn install_engine_for(
             }
             let delta_build_dir = cache_dir.join("delta-build").join("engine");
             let mut built_with_delta = false;
+            let mut had_delta_attempt = false;
             if let Some(chunks_file) = engine.chunks.as_ref().filter(|_| engine.has_delta_store()) {
+                had_delta_attempt = true;
+                let meta_bytes = engine
+                    .manifest
+                    .size
+                    .saturating_add(list_file.size)
+                    .saturating_add(chunks_file.size);
                 let delta_attempt: AppResult<()> = async {
                     download_file_resumable(
                         chunks_file,
@@ -1303,40 +1343,84 @@ pub(crate) async fn install_engine_for(
                     );
                     let delta_cache = cache_dir.join("delta-cache");
                     let stop = Arc::new(AtomicBool::new(false));
-                    let progress_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
-                    let progress_writer = progress_bytes.clone();
                     let policy = updates::delta_fetch_policy(config);
-                    let mut fut = Box::pin(crate::engine_chunks::download_and_build_delta_engine(
-                        &index_bytes,
-                        &list,
-                        &engine.packs,
-                        &local_sources,
-                        &delta_cache,
-                        &delta_build_dir,
-                        parsed_manifest.unpacked_bytes,
-                        &policy,
-                        stop.clone(),
-                        Arc::new(move |n| {
-                            progress_writer.fetch_add(n, Ordering::SeqCst);
-                        }),
-                    ));
+                    let progress_for_plan = progress_state.clone();
+                    let mut on_planned = |cached_pack_bytes: u64, planned_range_bytes: u64| {
+                        let mut guard = progress_for_plan.lock().unwrap_or_else(|e| e.into_inner());
+                        let (st, last_emit) = &mut *guard;
+                        st.stage = "downloading".into();
+                        st.downloaded = meta_bytes.saturating_add(cached_pack_bytes);
+                        st.total = st.downloaded.saturating_add(planned_range_bytes);
+                        publish_engine_status(state, app, st);
+                        *last_emit = std::time::Instant::now();
+                    };
+                    let progress_for_extra = progress_state.clone();
+                    let mut on_extra_download = |extra_bytes: u64| {
+                        let mut guard =
+                            progress_for_extra.lock().unwrap_or_else(|e| e.into_inner());
+                        let (st, last_emit) = &mut *guard;
+                        st.stage = "downloading".into();
+                        st.total = st.total.saturating_add(extra_bytes);
+                        publish_engine_status(state, app, st);
+                        *last_emit = std::time::Instant::now();
+                    };
+                    let progress_for_assemble = progress_state.clone();
+                    let mut on_assembling = || {
+                        let mut guard = progress_for_assemble
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let (st, last_emit) = &mut *guard;
+                        st.stage = "installing".into();
+                        st.downloaded = st.total;
+                        publish_engine_status(state, app, st);
+                        *last_emit = std::time::Instant::now();
+                    };
+                    let progress_for_stream = progress_state.clone();
+                    let state_for_stream = state.clone();
+                    let app_for_stream = app.cloned();
+                    let mut fut =
+                        Box::pin(crate::engine_chunks::download_and_build_delta_engine_with(
+                            &index_bytes,
+                            &list,
+                            &engine.packs,
+                            &local_sources,
+                            &delta_cache,
+                            &delta_build_dir,
+                            parsed_manifest.unpacked_bytes,
+                            &policy,
+                            stop.clone(),
+                            crate::engine_chunks::DeltaProgressHooks {
+                                on_planned: &mut on_planned,
+                                on_extra_download: &mut on_extra_download,
+                                on_assembling: &mut on_assembling,
+                            },
+                            Arc::new(move |n| {
+                                let mut guard = progress_for_stream
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
+                                let (st, last_emit) = &mut *guard;
+                                st.downloaded = st.downloaded.saturating_add(n).min(st.total);
+                                if last_emit.elapsed() >= Duration::from_millis(100)
+                                    || st.downloaded >= st.total
+                                {
+                                    publish_engine_status(
+                                        &state_for_stream,
+                                        app_for_stream.as_ref(),
+                                        st,
+                                    );
+                                    *last_emit = std::time::Instant::now();
+                                }
+                            }),
+                        ));
                     let outcome = loop {
                         if state.engines.cancel.load(Ordering::SeqCst) {
                             stop.store(true, Ordering::SeqCst);
-                        }
-                        let flushed = progress_bytes.swap(0, Ordering::SeqCst);
-                        if flushed > 0 {
-                            on_progress(flushed as i64);
                         }
                         match tokio::time::timeout(Duration::from_millis(200), &mut fut).await {
                             Err(_) => continue,
                             Ok(res) => break res,
                         }
                     };
-                    let flushed = progress_bytes.swap(0, Ordering::SeqCst);
-                    if flushed > 0 {
-                        on_progress(flushed as i64);
-                    }
                     outcome.map(|_| ())
                 }
                 .await;
@@ -1355,6 +1439,19 @@ pub(crate) async fn install_engine_for(
                 }
             }
             if !built_with_delta {
+                if had_delta_attempt {
+                    let fallback_present = engine
+                        .downloads()
+                        .map(|file| file_on_disk_progress(&cache_dir, file))
+                        .sum::<u64>();
+                    let mut guard = progress_state.lock().unwrap_or_else(|e| e.into_inner());
+                    let (st, last_emit) = &mut *guard;
+                    st.stage = "downloading".into();
+                    st.total = entry.size;
+                    st.downloaded = fallback_present.min(entry.size);
+                    publish_engine_status(state, app, st);
+                    *last_emit = std::time::Instant::now();
+                }
                 let parts_remaining = engine
                     .parts
                     .iter()
@@ -1384,14 +1481,20 @@ pub(crate) async fn install_engine_for(
 
         let built_with_delta = download_result?;
 
-        status.stage = "installing".into();
-        status.downloaded = total;
-        publish_engine_status(state, app, &status);
+        {
+            let mut guard = progress_state.lock().unwrap_or_else(|e| e.into_inner());
+            let (st, last_emit) = &mut *guard;
+            if st.stage != "installing" || st.downloaded != st.total {
+                st.stage = "installing".into();
+                st.downloaded = st.total;
+                publish_engine_status(state, app, st);
+                *last_emit = std::time::Instant::now();
+            }
+        }
 
-        status.stage = "handshaking".into();
-        publish_engine_status(state, app, &status);
         let state_for_commit = state.clone();
         let app_for_commit = app.cloned();
+        let progress_for_commit = progress_state.clone();
         let next_root = state.paths.next_root.clone();
         let engine_id_for_install = engine_id.clone();
         let cache_dir_clone = cache_dir.clone();
@@ -1413,6 +1516,23 @@ pub(crate) async fn install_engine_for(
                 return Err(invalid("Update channel changed during engine installation"));
             }
             recover_before_staging(&state_for_commit, &engine_id_for_install)?;
+            let handshake_after_staging = {
+                let state_for_handshake = state_for_commit.clone();
+                let app_for_handshake = app_for_commit.clone();
+                move |exe: &Path| -> AppResult<()> {
+                    {
+                        let mut guard = progress_for_commit
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let (st, last_emit) = &mut *guard;
+                        st.stage = "handshaking".into();
+                        st.downloaded = st.total;
+                        publish_engine_status(&state_for_handshake, app_for_handshake.as_ref(), st);
+                        *last_emit = std::time::Instant::now();
+                    }
+                    handshake(exe)
+                }
+            };
             let staged = if built_with_delta {
                 let build_dir = cache_dir_clone.join("delta-build").join("engine");
                 updates::stage_engine_with(
@@ -1445,7 +1565,7 @@ pub(crate) async fn install_engine_for(
                         )?;
                         Ok((files, list))
                     },
-                    handshake,
+                    handshake_after_staging,
                 )?
             } else {
                 updates::stage_verified_engine(
@@ -1456,7 +1576,7 @@ pub(crate) async fn install_engine_for(
                     &public_key,
                     &os_owned,
                     &arch_owned,
-                    handshake,
+                    handshake_after_staging,
                 )?
             };
             let meta = EngineMeta {
@@ -1481,9 +1601,13 @@ pub(crate) async fn install_engine_for(
             state.choose_device.store(true, Ordering::SeqCst);
         }
 
-        status.stage = "installed".into();
-        status.error = None;
-        publish_engine_status(state, app, &status);
+        {
+            let mut guard = progress_state.lock().unwrap_or_else(|e| e.into_inner());
+            let (st, _) = &mut *guard;
+            st.stage = "installed".into();
+            st.error = None;
+            publish_engine_status(state, app, st);
+        }
         if let Some(app) = app {
             emit_state_changed(app);
         }
@@ -1491,14 +1615,16 @@ pub(crate) async fn install_engine_for(
     }
     .await;
     if let Err(error) = &result {
-        status.stage = if matches!(error, AppError::Validation(message) if message == "Engine download cancelled")
+        let mut guard = progress_state.lock().unwrap_or_else(|e| e.into_inner());
+        let (st, _) = &mut *guard;
+        st.stage = if matches!(error, AppError::Validation(message) if message == "Engine download cancelled")
         {
             "cancelled".into()
         } else {
             "error".into()
         };
-        status.error = Some(error.to_string());
-        publish_engine_status(state, app, &status);
+        st.error = Some(error.to_string());
+        publish_engine_status(state, app, st);
     }
     result
 }

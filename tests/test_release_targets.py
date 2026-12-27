@@ -797,7 +797,11 @@ def test_btier_workflow_jobs_hotfix_skip_and_isolation() -> None:
     assert linux_jobs["appimage-labs"].get("continue-on-error") is True
     assert "inputs.labs" in str(linux_jobs["appimage-labs"].get("if", ""))
     assert linux_jobs["attach-labs"].get("continue-on-error") is True
-    assert linux_jobs["attach-labs"].get("permissions") == {"contents": "write"}
+    assert linux_jobs["attach-labs"].get("permissions") == {
+        "contents": "write",
+        "id-token": "write",
+        "attestations": "write",
+    }
 
     linux_attach = linux_jobs["attach"]
     linux_attach_needs = (
@@ -822,7 +826,11 @@ def test_btier_workflow_jobs_hotfix_skip_and_isolation() -> None:
     assert win_jobs["installer-labs"].get("continue-on-error") is True
     assert "inputs.labs" in str(win_jobs["installer-labs"].get("if", ""))
     assert win_jobs["attach-labs"].get("continue-on-error") is True
-    assert win_jobs["attach-labs"].get("permissions") == {"contents": "write"}
+    assert win_jobs["attach-labs"].get("permissions") == {
+        "contents": "write",
+        "id-token": "write",
+        "attestations": "write",
+    }
 
     win_attach = win_jobs["attach"]
     win_attach_needs = (

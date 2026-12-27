@@ -2545,6 +2545,67 @@ std::string encoder_refusal(const VideoSettings& settings) {
            std::to_string(settings.height);
 }
 
+// Pick the highest byte rate the Windows AAC encoder MFT offers for (rate, channels) not
+// above the scaled wish (stereo rate per channel pair, so 5.1 gets 576 kbps = 72000 B/s).
+UINT32 supported_aac_bytes_per_second(UINT32 aac_bitrate, UINT32 rate, UINT32 channels, UINT32 mask) {
+    const uint64_t scaled_bps =
+        channels > 2 ? static_cast<uint64_t>(aac_bitrate) * (channels / 2) : static_cast<uint64_t>(aac_bitrate);
+    const UINT32 wanted_bytes = static_cast<UINT32>(std::min<uint64_t>(scaled_bps / 8, 0xFFFFFFFFu));
+
+    ComPtr<IMFMediaType> pcm = media_type(MFMediaType_Audio, MFAudioFormat_PCM);
+    pcm->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+    pcm->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, rate);
+    pcm->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, channels);
+    pcm->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, channels * 2);
+    pcm->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * channels * 2);
+    pcm->SetUINT32(MF_MT_ALL_SAMPLES_INDEPENDENT, TRUE);
+    if (channels == 6) pcm->SetUINT32(MF_MT_AUDIO_CHANNEL_MASK, mask ? mask : 0x3F);
+
+    MFT_REGISTER_TYPE_INFO out_info = {MFMediaType_Audio, MFAudioFormat_AAC};
+    const UINT32 flags = MFT_ENUM_FLAG_SORTANDFILTER | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT |
+                         MFT_ENUM_FLAG_HARDWARE;
+    IMFActivate** found = nullptr;
+    UINT32 count = 0;
+    std::vector<UINT32> accepted;
+    if (SUCCEEDED(mf.TEnumEx(MFT_CATEGORY_AUDIO_ENCODER, flags, nullptr, &out_info, &found, &count))) {
+        for (UINT32 i = 0; i < count && accepted.empty(); ++i) {
+            ComPtr<IMFTransform> transform;
+            if (SUCCEEDED(found[i]->ActivateObject(IID_PPV_ARGS(&transform))) &&
+                SUCCEEDED(transform->SetInputType(0, pcm.Get(), 0))) {
+                for (DWORD idx = 0;; ++idx) {
+                    ComPtr<IMFMediaType> avail;
+                    const HRESULT hr = transform->GetOutputAvailableType(0, idx, &avail);
+                    if (hr == MF_E_NO_MORE_TYPES || FAILED(hr)) break;
+                    GUID sub = GUID{};
+                    avail->GetGUID(MF_MT_SUBTYPE, &sub);
+                    if (sub != MFAudioFormat_AAC) continue;
+                    if (MFGetAttributeUINT32(avail.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0) != rate) continue;
+                    if (MFGetAttributeUINT32(avail.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0) != channels) continue;
+                    if (MFGetAttributeUINT32(avail.Get(), MF_MT_AAC_PAYLOAD_TYPE, 0) != 0) continue;
+                    const UINT32 avg = MFGetAttributeUINT32(avail.Get(), MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 0);
+                    if (avg > 0) accepted.push_back(avg);
+                }
+            }
+            found[i]->ShutdownObject();
+        }
+        for (UINT32 i = 0; i < count; ++i) found[i]->Release();
+        CoTaskMemFree(found);
+    }
+    if (accepted.empty()) {
+        if (channels == 6) {
+            accepted = {40000u, 48000u, 56000u, 64000u, 72000u};
+        } else {
+            accepted = {12000u, 16000u, 20000u, 24000u};
+        }
+    }
+    std::sort(accepted.begin(), accepted.end());
+    UINT32 best = accepted.front();
+    for (UINT32 candidate : accepted) {
+        if (candidate <= wanted_bytes) best = candidate;
+    }
+    return best;
+}
+
 class AudioFeed {
 public:
     AudioFeed(IMFSinkWriter* writer, const std::string& wav, UINT32 aac_bitrate) : reader_(wav) {
@@ -2554,11 +2615,8 @@ public:
                               " has " + std::to_string(reader_.rate) + " Hz and " + std::to_string(reader_.channels) +
                               " channels");
         }
-        // The AAC encoder accepts 96, 128, 160 and 192 kbit/s; take the highest not above the wish.
-        UINT32 bytes_per_second = 12000;
-        for (UINT32 candidate : {16000u, 20000u, 24000u}) {
-            if (candidate * 8 <= aac_bitrate) bytes_per_second = candidate;
-        }
+        const UINT32 bytes_per_second =
+            supported_aac_bytes_per_second(aac_bitrate, reader_.rate, reader_.channels, reader_.mask);
         ComPtr<IMFMediaType> aac = media_type(MFMediaType_Audio, MFAudioFormat_AAC);
         aac->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
         aac->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, reader_.rate);
@@ -3140,7 +3198,7 @@ bool probe_aac(UINT32 rate, UINT32 channels) {
     try {
         TemporaryFile wav(L".wav");
         {
-            WavWriter pcm(wav.utf8(), rate, channels);
+            WavWriter pcm(wav.utf8(), rate, channels, channels == 6 ? 0x3Fu : 0u);
             std::vector<uint8_t> silence(static_cast<size_t>(rate / 5) * channels * 2, 0);
             pcm.write(silence.data(), silence.size());
             pcm.finish();

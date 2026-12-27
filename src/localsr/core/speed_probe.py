@@ -24,7 +24,13 @@ from typing import Any, Protocol
 import numpy as np
 import torch
 
-from .benchmark_v2 import SceneSpec, _scene_tensor, _synchronize, coefficient_of_variation
+from .benchmark_v2 import (
+    PROGRESS_INTERVAL_SECONDS,
+    SceneSpec,
+    _scene_tensor,
+    _synchronize,
+    coefficient_of_variation,
+)
 from .model_catalog import file_stamp
 from .tiling import generate_tiles
 
@@ -314,6 +320,7 @@ def _probe_loaded_model(
     cap_seconds: float,
     tile_callback: Callable[..., None] | None,
     preview_callback: ProbePreview | None,
+    progress_callback: Callable[[int, float], None] | None = None,
 ) -> dict[str, Any]:
     info = model_adapter.inspect(path)
     scale = int(getattr(info, "scale", 1) or 1)
@@ -343,24 +350,43 @@ def _probe_loaded_model(
         units = (side * scale) ** 2 / 1e6
     source = _scene_tensor(scene)
 
-    def run_pass(tile_events: Callable[..., None] | None = None) -> Any:
+    def run_pass(
+        tile_events: Callable[..., None] | None = None,
+        tile_progress: Callable[[int, int, int], None] | None = None,
+    ) -> Any:
         if fixed and architecture == "BiRefNet":
             rgb = source.unsqueeze(0).to(device=torch_device, dtype=dtype)
             with torch.inference_mode():
-                return engine.active_model(rgb)
+                out = engine.active_model(rgb)
+            if tile_progress is not None:
+                tile_progress(1, 1, scene.tile_size)
+            return out
         return engine.process_frame(
             img_tensor=source,
             model_info=info,
             tile_size=scene.tile_size,
             halo=0 if fixed else item.halo,
             cancel_event=cancel_event,
-            progress_callback=lambda *_args: None,
+            progress_callback=tile_progress or (lambda *_args: None),
             safe_memory=False,
             device=torch_device,
             **({"tile_callback": tile_events} if tile_events is not None else {}),
         )
 
     render_seconds = 0.0
+    last_progress_at = time.monotonic()
+    high_water = 0.0
+
+    def emit_progress(completed: int, fraction: float) -> None:
+        nonlocal last_progress_at, high_water
+        if progress_callback is None:
+            return
+        now = time.monotonic()
+        if now - last_progress_at < PROGRESS_INTERVAL_SECONDS:
+            return
+        last_progress_at = now
+        high_water = max(high_water, min(0.99, fraction))
+        progress_callback(completed, high_water)
 
     def render_tile(*args) -> None:
         assert tile_callback is not None
@@ -377,7 +403,18 @@ def _probe_loaded_model(
         _show_single_tile(tile_callback, scene, scale)
     sync()
     warm_started = clock()
-    output = run_pass(render_tile if tile_callback is not None and not fixed else None)
+    output = run_pass(
+        render_tile if tile_callback is not None and not fixed else None,
+        (
+            lambda done, total, *_rest: (
+                emit_progress(0, 0.25 * (done / max(1, total)))
+                if progress_callback is not None
+                else None
+            )
+        )
+        if progress_callback is not None
+        else None,
+    )
     sync()
     warm = max(1e-9, clock() - warm_started - render_seconds)
     if fixed and architecture == "BiRefNet" and (tile_callback or preview_callback):
@@ -388,6 +425,7 @@ def _probe_loaded_model(
     if preview_callback is not None:
         preview_callback(scene, source, output)
     del output
+    last_progress_at = time.monotonic()
     if warm >= cap_seconds and not fixed:
         timings = [warm]
     elif fixed:
@@ -400,8 +438,29 @@ def _probe_loaded_model(
             minimum_seconds=0.0,
         )
     else:
+        timed_started = clock()
+        passes_done = 0
+
+        def run_timed_pass() -> None:
+            nonlocal passes_done
+
+            def on_tile(done: int, total: int, *_rest: object) -> None:
+                elapsed = max(0.0, clock() - timed_started)
+                tile_frac = done / max(1, total)
+                frac = max(
+                    min(1.0, elapsed / max(1e-9, cap_seconds)),
+                    min(
+                        elapsed / max(1e-9, minimum_seconds),
+                        (passes_done + tile_frac) / max(1, MIN_PASSES),
+                    ),
+                )
+                emit_progress(passes_done, 0.25 + 0.74 * min(1.0, frac))
+
+            run_pass(tile_progress=on_tile if progress_callback is not None else None)
+            passes_done += 1
+
         timings = timed_passes(
-            run_pass,
+            run_timed_pass,
             clock=clock,
             cancel_event=cancel_event,
             sync=sync,
@@ -436,6 +495,7 @@ def _probe_kandinsky(
     clock: Callable[[], float],
     tile_callback: Callable[..., None] | None,
     preview_callback: ProbePreview | None,
+    progress_callback: Callable[[int, float], None] | None = None,
 ) -> dict[str, Any]:
     started = clock()
     handle = runner.load(item, directory)
@@ -480,6 +540,7 @@ def probe_item(
     cap_seconds: float = CAP_SECONDS,
     tile_callback: Callable[..., None] | None = None,
     preview_callback: ProbePreview | None = None,
+    progress_callback: Callable[[int, float], None] | None = None,
 ) -> dict[str, Any]:
     """The message data for one item. Cancelling raises InterruptedError; a failure that
     ``fatal`` names (the device was lost) is raised too, every other one is a row."""
@@ -514,6 +575,7 @@ def probe_item(
             cap_seconds=cap_seconds,
             tile_callback=tile_callback,
             preview_callback=preview_callback,
+            progress_callback=progress_callback,
         )
     except InterruptedError:
         raise

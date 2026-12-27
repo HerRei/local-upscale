@@ -779,15 +779,21 @@ def test_v4_stability_matches_engine_and_desktop(sample):
         scene = benchmark_v4._scene_record(spec.SCENES[0], 4, case["seconds"], None)
         assert scene["cv_percent"] == case["cv_percent"]
         assert (scene["_cv"] <= spec.TARGET_CV) is case["stable"]
-        # Even a submission claiming stability must pass the server's numeric check.
         sub = copy.deepcopy(sample)
         sub["workloads"][0]["cv_percent"] = case["cv_percent"]
-        sub["integrity"]["max_cv_percent"] = case["cv_percent"]
-        if case["stable"]:
-            lb.validate(sub)
+        sub["integrity"]["max_cv_percent"] = max(w["cv_percent"] for w in sub["workloads"])
+        sub["integrity"]["stable"] = case["stable"]
+        if case["upload_eligible"]:
+            stored = lb.validate(sub)
+            assert stored["integrity"]["stable"] is case["stable"]
         else:
             with pytest.raises(lb.Invalid, match="cv_percent"):
                 lb.validate(sub)
+        if not case["stable"] and case["upload_eligible"]:
+            forged = copy.deepcopy(sub)
+            forged["integrity"]["stable"] = True
+            with pytest.raises(lb.Invalid, match="integrity.stable"):
+                lb.validate(forged)
 
 
 def test_v4_pins_the_spec_digest(served, sample):

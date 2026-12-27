@@ -817,3 +817,82 @@ def test_worker_benchmark_v4_passes_app_work_directory_to_sweep(monkeypatch, tmp
     )
     module.WorkerServer._run_benchmark(worker, "bench-v4", {"workload": "v4", "estimate_all": True})
     assert captured["work_directory"] == app_work
+
+
+def test_v4_forwards_tile_level_progress_monotonically_under_100_percent(
+    fast, with_devices, monkeypatch
+):
+    from localsr.worker import server as module
+
+    with_devices(CPU, MPS)
+    mono = [100.0]
+    monkeypatch.setattr(benchmark_v4.time, "monotonic", lambda: mono[0])
+
+    class TileSlowCpuEngine(FakeEngine):
+        def process_frame(self, *, img_tensor, device, progress_callback=None, **kwargs):
+            out = super().process_frame(img_tensor=img_tensor, device=device, **kwargs)
+            total_tiles = 4 if img_tensor.shape[2] > 256 else 1
+            for tile_idx in range(1, total_tiles + 1):
+                if self.device == "cpu":
+                    mono[0] += 0.25
+                if progress_callback is not None:
+                    progress_callback(tile_idx, total_tiles, 256)
+            return out
+
+    clock = FakeClock()
+    engine = TileSlowCpuEngine(clock)
+    events = []
+    monkeypatch.setattr(
+        module, "send_message", lambda msg: events.append(json.loads(msg.to_json()))
+    )
+    monkeypatch.setattr(
+        "localsr.core.hardware.get_capability_report",
+        lambda: {"devices": [CPU, MPS]},
+    )
+
+    def fake_after_score(_devices, **_kwargs):
+        def sweep(ctx, _rows):
+            ctx.stage_index = ctx.stage_count - 1
+            ctx.emit("started", "models:mps:arch-span")
+            ctx.emit("progress", "models:mps:arch-span", completed=1, fraction=0.5)
+            ctx.emit("completed", "models:mps:arch-span", completed=3, fraction=1.0)
+            return {"model_speeds": [], "sweep_revision": 1}
+
+        return sweep, 1
+
+    monkeypatch.setattr("localsr.core.benchmark_sweep.after_score", fake_after_score)
+    monkeypatch.setattr(
+        benchmark_v4,
+        "prepare_workload",
+        lambda workload_id, _dir=None: (
+            benchmark_v4.prepare_workload.__wrapped__(workload_id, fast)
+            if hasattr(benchmark_v4.prepare_workload, "__wrapped__")
+            else (fast / f"{workload_id}.safetensors", True)
+        ),
+    )
+    for part in ("quick", "best"):
+        (fast / f"{spec.WORKLOAD_IDS[part]}.safetensors").write_bytes(b"stub")
+
+    worker = SimpleNamespace(
+        cancel_event=threading.Event(),
+        engine=engine,
+        model_adapter=ADAPTER,
+        model_store=SimpleNamespace(),
+    )
+    module.WorkerServer._run_benchmark(
+        worker, "bench-progress", {"workload": "v4", "estimate_all": True}
+    )
+
+    progress_events = [
+        e for e in events if e["type"] in {"benchmark_progress", "benchmark_stage_progress"}
+    ]
+    best_cpu_s2 = [
+        e
+        for e in events
+        if e["type"] == "benchmark_stage_progress" and e["data"]["stage"] == "best:cpu:s2"
+    ]
+    assert len(best_cpu_s2) >= 4
+    percentages = [e["data"]["percentage"] for e in progress_events]
+    assert percentages == sorted(percentages)
+    assert max(percentages) <= 99.0
+    assert events[-1]["type"] == "benchmark_completed"

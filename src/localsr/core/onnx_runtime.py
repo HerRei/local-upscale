@@ -444,6 +444,8 @@ class OnnxRoute:
     kind: str = "GPU"
     backend_path: str = ""
     integrated: bool = False
+    # Persistent DirectML adapter identity (vendor:device:subsys:rev|name[#N]) across DXGI reorders.
+    adapter_identity: str = ""
 
     def __post_init__(self):
         if self.provider not in ROUTE_CONFIGS or self.device_index < 0:
@@ -547,6 +549,8 @@ class _OnnxImage(torch.nn.Module):
         self.fixed_shape: tuple[int, int] | None = None
         # The NPU cache files of the program being opened, which the cache trim leaves alone.
         self.programs: frozenset[str] = frozenset()
+        # Whether the last export is the opt-in INT8 graph (npu_int8).
+        self.int8_graph = False
         # Gate-measured GPU tile time (ms) for scaling the OpenVINO GPU tile watchdog.
         self._measured_gpu_ms: float | None = None
         # Whether the one cold-job spot re-gate on OpenVINO GPU has already been armed.
@@ -562,6 +566,7 @@ class _OnnxImage(torch.nn.Module):
             "session_limit": self.session_limit,
             "measured_gpu_ms": self._measured_gpu_ms,
             "spot_regate_armed": self._spot_regate_armed,
+            "int8_graph": self.int8_graph,
         }
 
     def restore_state(self, saved: dict) -> None:
@@ -571,6 +576,7 @@ class _OnnxImage(torch.nn.Module):
         self.session_limit = int(saved["session_limit"])
         self._measured_gpu_ms = saved.get("measured_gpu_ms")
         self._spot_regate_armed = bool(saved.get("spot_regate_armed", False))
+        self.int8_graph = bool(saved.get("int8_graph", False))
 
     def _check_cancelled(self):
         if self.cancel_event is not None and self.cancel_event.is_set():
@@ -594,8 +600,10 @@ class _OnnxImage(torch.nn.Module):
     def _crash_key(self) -> str:
         # The whole GPU, not one configuration: a driver that crashes on one setting is
         # not trusted with the others.
-        # The device as well: two identical cards share an identity.
-        return "|".join((self.route.identity, self.route.device, self.provider, _localsr_version()))
+        # DirectML keys by persistent adapter identity so DXGI enumeration swaps do not move
+        # crash or preflight records onto another adapter.
+        target = gpu_guard.crash_target_id(self.route.device, self.route.adapter_identity or None)
+        return "|".join((self.route.identity, target, self.provider, _localsr_version()))
 
     def _prepare(
         self,
@@ -653,6 +661,7 @@ class _OnnxImage(torch.nn.Module):
             self.crashes.watch(
                 self._crash_key(),
                 device_id=self.route.device or None,
+                device_identity=self.route.adapter_identity or None,
                 device_name=self._label(),
                 driver=self.route.identity or None,
                 app_version=_localsr_version(),
@@ -695,7 +704,35 @@ class _OnnxImage(torch.nn.Module):
             )
         graph = buffer.getvalue()
         onnx.checker.check_model(graph)
-        return graph
+        return self._npu_int8(graph)
+
+    def _npu_int8(self, graph: bytes) -> bytes:
+        """Opt-in (LOCALSR_NPU_INT8=1): the W8A8 graph of npu_int8 on an Intel OpenVINO NPU.
+        It is a different graph, so it gets its own compile, cache entry and first-tile check;
+        once that check rejected it, the FP16 graph is used again."""
+        from . import npu_int8
+
+        self.int8_graph = False
+        if not npu_int8.enabled():
+            return graph
+        quantized, applied = npu_int8.maybe_quantize(
+            graph,
+            self._descriptor.model,
+            self.architecture,
+            self.route.kind,
+            self.provider,
+        )
+        if not applied:
+            return graph
+        verdict = self.verdicts.get(
+            self._verdict_key(hashlib.sha256(quantized).hexdigest()[:24], NPU_ROUTE_CONFIGS[0][0])
+        )
+        if verdict is not None and not verdict.get("accepted"):
+            logger.info("The INT8 graph failed the NPU check before; using the FP16 graph")
+            return graph
+        logger.info("Using the INT8 (W8A8) graph on %s", self._label())
+        self.int8_graph = True
+        return quantized
 
     def _create(self, graph: bytes, config: tuple, graph_hash: str = ""):
         import onnxruntime as ort
@@ -841,6 +878,7 @@ class _OnnxImage(torch.nn.Module):
                 key,
                 "preflight",
                 device_id=self.route.device or None,
+                device_identity=self.route.adapter_identity or None,
                 device_name=self._label(),
                 driver=self.route.identity or None,
                 app_version=_localsr_version(),
@@ -895,6 +933,7 @@ class _OnnxImage(torch.nn.Module):
                 self._crash_key(),
                 "preflight",
                 device_id=self.route.device or None,
+                device_identity=self.route.adapter_identity or None,
                 device_name=self._label(),
                 driver=self.route.identity or None,
                 app_version=_localsr_version(),
@@ -1161,6 +1200,7 @@ class _OnnxImage(torch.nn.Module):
             self._crash_key(),
             "tile-timeout",
             device_id=self.route.device or None,
+            device_identity=self.route.adapter_identity or None,
             device_name=self._label(),
             driver=self.route.identity or None,
             app_version=_localsr_version(),
@@ -1176,6 +1216,11 @@ class _OnnxImage(torch.nn.Module):
                     "architecture": self.architecture,
                     "device": self._label(),
                     "device_id": self.route.device,
+                    **(
+                        {"device_identity": self.route.adapter_identity}
+                        if self.route.adapter_identity
+                        else {}
+                    ),
                 },
             )
         logger.warning(
@@ -1430,6 +1475,11 @@ class _OnnxImage(torch.nn.Module):
                 "architecture": self.architecture,
                 "device": self._label(),
                 "device_id": self.route.device,
+                **(
+                    {"device_identity": self.route.adapter_identity}
+                    if self.route.adapter_identity
+                    else {}
+                ),
                 "placement": state.get("placement"),
             },
         )
@@ -1501,6 +1551,11 @@ class _OnnxImage(torch.nn.Module):
                 "architecture": self.architecture,
                 "device": self._label(),
                 "device_id": self.route.device,
+                **(
+                    {"device_identity": self.route.adapter_identity}
+                    if self.route.adapter_identity
+                    else {}
+                ),
                 "placement": state.get("placement"),
             },
         )

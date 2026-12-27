@@ -148,6 +148,8 @@ pub struct AppState {
     pub edit_runtime: Mutex<String>,
     /// Session-only reference images attached to the Edit composer.
     pub edit_references: Mutex<Vec<crate::editing::StoredEditReference>>,
+    /// Session-only user LoRA adapters attached to the Edit panel.
+    pub edit_user_loras: Mutex<Vec<crate::editing::StoredEditUserLora>>,
     pub reference_copies: crate::reference_copies::ReferenceCopies,
     pub bundled_engine_path: Mutex<Option<PathBuf>>,
     pub worker: WorkerControl,
@@ -356,6 +358,7 @@ impl AppState {
             latest_benchmark: Mutex::new(latest_benchmark),
             edit_runtime: Mutex::new(String::new()),
             edit_references: Mutex::new(Vec::new()),
+            edit_user_loras: Mutex::new(Vec::new()),
             reference_copies: Default::default(),
             bundled_engine_path: Mutex::new(None),
             worker,
@@ -515,11 +518,11 @@ impl AppState {
             }
         }
         let settings = lock(&self.settings)?.clone();
-        // Live ×2 (Labs) is offered only while its switch is on, or once it is installed.
-        let catalog = crate::catalog::catalog_for_window(catalog, &settings);
         let recipes = lock(&self.recipes)?.clone();
         let capabilities = lock(&self.capabilities)?.clone();
         let engine = lock(&self.engine)?.clone();
+        // Live ×2 (Labs) is offered only on an engine that runs it while its switch is on, or once installed.
+        let catalog = crate::catalog::catalog_for_window(catalog, &settings, engine.as_ref());
         crate::estimate::attach_queue_estimates(
             self,
             &catalog,
@@ -555,6 +558,10 @@ impl AppState {
                 .iter()
                 .map(crate::editing::StoredEditReference::to_public)
                 .collect(),
+            user_loras: lock(&self.edit_user_loras)?
+                .iter()
+                .map(crate::editing::StoredEditUserLora::to_public)
+                .collect(),
         };
         // A portable copy does not offer to add itself to this account's menu; the
         // switch in Settings still can.
@@ -583,13 +590,7 @@ impl AppState {
             busy,
         );
 
-        let recommendation = &engines.recommendation;
-        let gpu_download_notice = if recommendation.cuda_fallback() == Some(&engines.active_backend)
-        {
-            None
-        } else {
-            self.gpu_download_notice(&settings, &capabilities)
-        };
+        let gpu_download_notice = self.gpu_download_notice(&settings, &capabilities, &engines);
 
         // What the host itself does on top of the engine: a photo's paint for the area of a step
         // needs an engine that lets any step take a mask.
@@ -675,32 +676,24 @@ impl AppState {
         &self,
         settings: &UiSettings,
         capabilities: &CapabilityInfo,
+        engines: &crate::types::EngineManagerSnapshot,
     ) -> Option<String> {
-        let backend = option_env!("LOCALSR_UPDATE_BACKEND").unwrap_or("");
-        if !crate::gpu_notice::should_show_windows_cpu_notice(
+        let settled = crate::gpu_notice::engine_recommendation_settled();
+        resolve_gpu_download_notice(
             cfg!(windows),
-            backend,
-            capabilities,
+            option_env!("LOCALSR_UPDATE_BACKEND").unwrap_or(""),
             settings.gpu_download_notice_dismissed,
-        ) {
-            return None;
-        }
-        let mut cached = self
-            .gpu_download_notice_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(notice) = cached.as_ref() {
-            return notice.clone();
-        }
-        // Not remembered, and not shown, until the graphics card check has finished.
-        let recommendation = crate::gpu_notice::engine_recommendation_settled()?;
-        let detected = recommendation.cuda_unavailable_reason.clone().or_else(|| {
-            crate::gpu_notice::download_notice_for_adapters(
-                &crate::gpu_notice::detect_dxgi_adapters(),
-            )
-        });
-        *cached = Some(detected.clone());
-        detected
+            capabilities,
+            &engines.active_backend,
+            settled.unwrap_or(&engines.recommendation),
+            settled,
+            &self.gpu_download_notice_cache,
+            || {
+                crate::gpu_notice::download_notice_for_adapters(
+                    &crate::gpu_notice::detect_dxgi_adapters(),
+                )
+            },
+        )
     }
 
     pub(crate) fn resolve_portable_output_mode(
@@ -764,6 +757,45 @@ pub(crate) fn effective_model_root(paths: &AppPaths, settings: &UiSettings) -> P
     } else {
         PathBuf::from(&settings.model_directory)
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_gpu_download_notice(
+    is_windows: bool,
+    update_backend: &str,
+    dismissed: bool,
+    capabilities: &CapabilityInfo,
+    active_backend: &str,
+    recommendation: &crate::types::EngineRecommendation,
+    settled_recommendation: Option<&crate::types::EngineRecommendation>,
+    cache: &Mutex<Option<Option<String>>>,
+    detect_adapter_notice: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if !crate::gpu_notice::should_show_windows_cpu_notice(
+        is_windows,
+        update_backend,
+        active_backend,
+        recommendation,
+        capabilities,
+        dismissed,
+    ) {
+        return None;
+    }
+    // Not remembered, and not shown, until the graphics card check has finished.
+    let settled = settled_recommendation?;
+    if crate::gpu_notice::backend_satisfies_recommendation(active_backend, settled) {
+        return None;
+    }
+    let mut cached = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(notice) = cached.as_ref() {
+        return notice.clone();
+    }
+    let detected = settled
+        .cuda_unavailable_reason
+        .clone()
+        .or_else(detect_adapter_notice);
+    *cached = Some(detected.clone());
+    detected
 }
 
 pub fn lock<T>(mutex: &Mutex<T>) -> AppResult<MutexGuard<'_, T>> {
@@ -1892,5 +1924,187 @@ mod tests {
         .unwrap();
         let clean_state = AppState::from_paths(clean_paths).unwrap();
         assert!(clean_state.take_startup_notices().is_empty());
+    }
+
+    #[test]
+    fn windows_cpu_gpu_download_notice_clears_after_in_app_gpu_engine_activation() {
+        use crate::types::{DeviceInfo, EngineRecommendation};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        let win_cpu_config = crate::updates::UpdateConfig {
+            public_key: crate::engine_files::test_signing::public_key(),
+            feed: "https://updates.localsr.example/beta.json".into(),
+            backend: "cpu".into(),
+            engine_id: "windows-x86_64-cpu-080".into(),
+            kind: "native".into(),
+        };
+        let cpu_caps = CapabilityInfo {
+            devices: vec![DeviceInfo {
+                id: "cpu".into(),
+                device_type: "cpu".into(),
+                name: "CPU".into(),
+                ..DeviceInfo::default()
+            }],
+            ..CapabilityInfo::default()
+        };
+
+        let host_os = std::env::consts::OS;
+        let host_arch = std::env::consts::ARCH;
+        let install_and_activate = |backend: &str, rec: &EngineRecommendation| -> String {
+            let id = format!("windows-x86_64-{backend}-080");
+            let exe_name = crate::updates::worker_executable_name();
+            let engine_dir = paths.next_root.join("engines").join(&id).join("engine");
+            std::fs::create_dir_all(&engine_dir).unwrap();
+            let payload = format!("{backend}-worker");
+            std::fs::write(engine_dir.join(exe_name), payload.as_bytes()).unwrap();
+            let sha = crate::engine_chunks::hex_sha256(payload.as_bytes());
+            let files = vec![crate::engine_payload::InstalledEngineFile {
+                path: exe_name.into(),
+                size: payload.len() as u64,
+                sha256: sha,
+            }];
+            let meta = crate::updates::EngineMeta {
+                id: id.clone(),
+                backend: backend.into(),
+                os: host_os.into(),
+                arch: host_arch.into(),
+                protocol_version: PROTOCOL_VERSION,
+                handshake_passed: true,
+                verified_install: true,
+                version: "0.8.0-beta".into(),
+                files: files.clone(),
+            };
+            crate::updates::write_engine_meta(&paths.next_root, &meta).unwrap();
+            crate::engine_files::test_signing::write_list_on(
+                &paths.next_root,
+                &id,
+                &files,
+                host_os,
+                host_arch,
+            );
+            std::fs::write(paths.next_root.join("active-engine.txt"), &id).unwrap();
+            crate::engine_manager::snapshot_for(&state, &win_cpu_config, rec.clone()).active_backend
+        };
+
+        // 1. RTX 5070 Ti on Windows CPU portable build (`update_backend == "cpu"`).
+        let cuda_rec = EngineRecommendation {
+            backend: "cuda".into(),
+            adapter_name: Some("NVIDIA GeForce RTX 5070 Ti".into()),
+            cuda_unavailable_reason: None,
+        };
+        let cuda_banner =
+            "Your NVIDIA GeForce RTX 5070 Ti can run LocalSR much faster with the CUDA edition.";
+
+        // While GPU probe is unsettled, notice is None and cache stays empty.
+        assert_eq!(
+            resolve_gpu_download_notice(
+                true,
+                "cpu",
+                false,
+                &cpu_caps,
+                "cpu",
+                &EngineRecommendation::default(),
+                None,
+                &state.gpu_download_notice_cache,
+                || Some(cuda_banner.into()),
+            ),
+            None
+        );
+        assert!(state.gpu_download_notice_cache.lock().unwrap().is_none());
+
+        // Before CUDA engine install (`active_backend == "cpu"`), notice is returned and cached.
+        let initial_engines =
+            crate::engine_manager::snapshot_for(&state, &win_cpu_config, cuda_rec.clone());
+        assert_eq!(initial_engines.active_backend, "cpu");
+        assert_eq!(
+            resolve_gpu_download_notice(
+                true,
+                "cpu",
+                false,
+                &cpu_caps,
+                &initial_engines.active_backend,
+                &cuda_rec,
+                Some(&cuda_rec),
+                &state.gpu_download_notice_cache,
+                || Some(cuda_banner.into()),
+            )
+            .as_deref(),
+            Some(cuda_banner)
+        );
+        assert_eq!(
+            state
+                .gpu_download_notice_cache
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|v| v.as_deref()),
+            Some(cuda_banner)
+        );
+
+        // Activate CUDA engine in-app: `gpu_download_notice` MUST become None despite the
+        // cached notice and compile-time `update_backend == "cpu"`.
+        let active_cuda = install_and_activate("cuda", &cuda_rec);
+        assert_eq!(active_cuda, "cuda");
+        assert_eq!(
+            resolve_gpu_download_notice(
+                true,
+                "cpu",
+                false,
+                &cpu_caps,
+                &active_cuda,
+                &cuda_rec,
+                Some(&cuda_rec),
+                &state.gpu_download_notice_cache,
+                || panic!("must not probe DXGI when active engine satisfies recommendation"),
+            ),
+            None
+        );
+
+        // 2. AMD / Intel GPUs (`recommendation.backend == "directml"`): satisfied after
+        // activating `directml`, `rocm`, or `xpu` in-app on a Windows CPU build.
+        *state.gpu_download_notice_cache.lock().unwrap() = None;
+        let directml_rec = EngineRecommendation {
+            backend: "directml".into(),
+            adapter_name: Some("AMD Radeon RX 7900 XT".into()),
+            cuda_unavailable_reason: None,
+        };
+        let dml_banner =
+            "Your AMD Radeon RX 7900 XT can run LocalSR much faster with the DirectML edition.";
+        assert_eq!(
+            resolve_gpu_download_notice(
+                true,
+                "cpu",
+                false,
+                &cpu_caps,
+                "cpu",
+                &directml_rec,
+                Some(&directml_rec),
+                &state.gpu_download_notice_cache,
+                || Some(dml_banner.into()),
+            )
+            .as_deref(),
+            Some(dml_banner)
+        );
+        for backend in ["directml", "rocm", "xpu"] {
+            let active = install_and_activate(backend, &directml_rec);
+            assert_eq!(active, backend);
+            assert_eq!(
+                resolve_gpu_download_notice(
+                    true,
+                    "cpu",
+                    false,
+                    &cpu_caps,
+                    &active,
+                    &directml_rec,
+                    Some(&directml_rec),
+                    &state.gpu_download_notice_cache,
+                    || panic!("must not probe DXGI when {backend} is active"),
+                ),
+                None,
+                "expected None after in-app {backend} activation"
+            );
+        }
     }
 }

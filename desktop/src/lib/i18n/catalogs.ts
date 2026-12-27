@@ -1,5 +1,6 @@
 import de from '../../locales/de.json';
 import en from '../../locales/en.json';
+import ja from '../../locales/ja.json';
 import zhCN from '../../locales/zh-CN.json';
 import type { ShippedLocale } from './detect';
 
@@ -20,11 +21,13 @@ export const SHIPPED_LOCALES: readonly LocaleOption[] = [
   { id: 'en', nativeName: 'English', dir: 'ltr' },
   { id: 'de', nativeName: 'Deutsch', dir: 'ltr', machineTranslated: true },
   { id: 'zh-CN', nativeName: '简体中文', dir: 'ltr', machineTranslated: true },
+  { id: 'ja', nativeName: '日本語', dir: 'ltr', machineTranslated: true },
 ] as const;
 
 const MACHINE_TRANSLATED_OPTION_LABELS: Partial<Record<ShippedLocale, string>> = {
   'zh-CN': '简体中文（机器翻译）',
   de: 'Deutsch (maschinell übersetzt)',
+  ja: '日本語（機械翻訳）',
 };
 
 /** Option label shown in Settings > General > Language regardless of the active UI language. */
@@ -50,6 +53,7 @@ export const CATALOGS: Record<ShippedLocale, Catalog> = {
   en,
   'zh-CN': zhCN,
   de,
+  ja,
 };
 
 /** Minimum fraction of en.json keys a catalog must translate before appearing in Settings or System default. */

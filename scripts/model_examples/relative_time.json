@@ -212,6 +212,22 @@
       "rocm_runs": 0,
       "relative_time": 0.0,
       "reason": "not measured yet: same network and size as nafnet_gopro_deblur (6.9); measure it with scripts/make_model_examples.py --measure on the Mac and the AMD card"
+    },
+    "winky_v2_detailed_x4": {
+      "mps": 0.3,
+      "mps_runs": 3,
+      "rocm": null,
+      "rocm_runs": 0,
+      "relative_time": 0.0,
+      "reason": "Mac only: measured 0.250 s/out_MP on Apple M1 Pro MPS (halo=48); measure on the AMD ROCm card with scripts/make_model_examples.py --measure"
+    },
+    "winky_v2_fast_x4": {
+      "mps": 0.055,
+      "mps_runs": 3,
+      "rocm": null,
+      "rocm_runs": 0,
+      "relative_time": 0.0,
+      "reason": "Mac only: measured 0.046 s/out_MP on Apple M1 Pro MPS (halo=32); measure on the AMD ROCm card with scripts/make_model_examples.py --measure"
     }
   }
 }

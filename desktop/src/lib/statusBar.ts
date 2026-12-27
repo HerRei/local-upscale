@@ -130,6 +130,8 @@ export interface StatusBarView {
   queueSelection: readonly MediaItem[];
   startAfterDownload: string;
   canStart: boolean;
+  /** Latest finished benchmark is eligible and not yet uploaded to the public leaderboard. */
+  canShareBenchmark?: boolean;
   /**
    * Expand (Labs): an expansion is set on the open photo. Its sizes make the Ready line;
    * `tryAnotherSeed` is set while the last finished expand equals the settings now.
@@ -176,6 +178,12 @@ export interface StatusBarActions {
   start: () => Promise<boolean>;
   /** Expand: the next seed, same settings. */
   tryAnother?: () => Promise<boolean>;
+  /** Open Settings > Benchmark directly from the bottom status bar. */
+  openBenchmark?: () => void;
+  /** Open Settings > Benchmark with the public leaderboard share dialog open. */
+  shareBenchmark?: () => void;
+  /** Clear a finished, failed, or cancelled benchmark message from the bottom status bar. */
+  dismissBenchmark?: () => void;
 }
 
 export function sectionNeedsDownload(phase: SectionPhase): boolean {

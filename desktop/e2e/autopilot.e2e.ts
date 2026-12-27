@@ -335,21 +335,15 @@ test('Edit draws no Custom recipe card or Suggest button', async ({ page }) => {
   await expect(suggestButton(page)).toHaveCount(0);
 });
 
-test('a switch left on by an engine without the check stays in Labs and can be turned off', async ({
+test('without the check in the engine there is no Labs tab even with Suggestions defaulted on', async ({
   page,
-}, testInfo) => {
+}) => {
   await openApp(page, { ...ready, settings: { ...ready.settings, suggestions: true } });
+  await expect(suggestButton(page)).toHaveCount(0);
   await emit(page, 'native-menu-action', 'app.settings');
   const settings = page.getByRole('dialog', { name: 'Settings' });
-  await settings.getByRole('tab', { name: 'Labs' }).click();
-  const toggle = settings.getByRole('switch', { name: 'Suggestions' });
-  await expect(toggle).toBeChecked();
-  await shot(page, '12-labs-engine-without-check', testInfo);
-  await toggle.uncheck();
-  expect((await hostCalls(page, 'set_preference')).map((call) => call.args)).toContainEqual({
-    name: 'suggestions',
-    value: false,
-  });
+  await expect(settings.getByRole('tab', { name: 'Labs' })).toHaveCount(0);
+  await expect(settings.getByRole('switch', { name: 'Suggestions' })).toHaveCount(0);
 });
 
 const QUICK = 'localsr_quick_x4_v1';

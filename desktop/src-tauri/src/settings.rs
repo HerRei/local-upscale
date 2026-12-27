@@ -52,6 +52,7 @@ pub fn load_at_start(paths: &AppPaths) -> (UiSettings, Vec<Recipe>, Option<Strin
     let loaded = effective_document_path(paths).and_then(|path| read_document_with_notice(&path));
     if let Some((mut document, faces_notice)) = loaded {
         adopt_automatic_video_format(&mut document.ui);
+        adopt_v081_labs_defaults(&mut document.ui);
         adopt_legacy_photo_bit_depth(&mut document.ui);
         let catalog = crate::catalog::bundled_catalog().unwrap_or_else(|_| CatalogManifest {
             schema_version: 0,
@@ -109,6 +110,20 @@ fn adopt_automatic_video_format(settings: &mut UiSettings) {
             settings.video_codec = "auto".into();
         }
         settings.automatic_video_format = true;
+    }
+}
+
+/// Expand, Recover, Kandinsky ImageSR 2.0 Flash, Live ×2 and Suggestions became on by
+/// default in 0.8.1 while automatic Suggest on open and hardware video decoding/encoding stay
+/// opt-in. Adopt those five once for pre-0.8.1 settings files; a later explicit off choice stays.
+fn adopt_v081_labs_defaults(settings: &mut UiSettings) {
+    if !settings.labs_v081_defaults_adopted {
+        settings.suggestions = true;
+        settings.photo_recover = true;
+        settings.photo_flash = true;
+        settings.live_video = true;
+        settings.expand = true;
+        settings.labs_v081_defaults_adopted = true;
     }
 }
 
@@ -248,7 +263,15 @@ fn parse_document_with_notice(contents: &str) -> Option<(SettingsDocument, Optio
     read_domain_content(&mut value);
     read_v070_format_and_edit_shims(&mut value);
     let faces_notice = drop_the_old_faces_step(&mut value);
-    let doc = serde_json::from_value(value).ok()?;
+    let preserved_appearance = value
+        .get("ui")
+        .and_then(Value::as_object)
+        .and_then(|ui| ui.get("appearance"))
+        .and_then(Value::as_str)
+        .filter(|appearance| !crate::types::is_known_appearance(appearance))
+        .map(str::to_owned);
+    let mut doc: SettingsDocument = serde_json::from_value(value).ok()?;
+    doc.ui.preserved_appearance = preserved_appearance;
     Some((doc, faces_notice))
 }
 
@@ -879,6 +902,28 @@ pub fn save(paths: &AppPaths, settings: &UiSettings, recipes: &[Recipe]) -> AppR
         recipes: recipes.to_vec(),
     };
     let mut value = serde_json::to_value(&document)?;
+    if let (Some(raw), Some(ui_obj)) = (
+        settings
+            .preserved_appearance
+            .as_deref()
+            .filter(|_| settings.appearance == "system"),
+        value.get_mut("ui").and_then(Value::as_object_mut),
+    ) {
+        ui_obj.insert("appearance".into(), Value::String(raw.to_owned()));
+    }
+    if let Some(existing_top) = effective_document_path(paths)
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|contents| serde_json::from_str::<Value>(&contents).ok())
+        .and_then(|existing| existing.as_object().cloned())
+    {
+        if let Some(target_top) = value.as_object_mut() {
+            for (key, entry) in existing_top {
+                if !matches!(key.as_str(), "schema_version" | "ui" | "recipes") {
+                    target_top.entry(key).or_insert(entry);
+                }
+            }
+        }
+    }
     write_automatic_precision(&mut value);
     write_domain_content(&mut value);
     write_v070_format_and_edit_shims(&mut value);
@@ -1124,7 +1169,76 @@ mod tests {
         assert_eq!(restored.appearance, "system");
         assert!(restored.colour_blind_palette);
         let unknown: UiSettings = serde_json::from_str(r#"{"appearance":"sepia"}"#).unwrap();
-        assert_eq!(unknown.appearance, "dark");
+        assert_eq!(unknown.appearance, "system");
+    }
+
+    #[test]
+    fn custom_themes_from_090_load_as_system_and_survive_round_trip_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(dir.path());
+        fs::create_dir_all(&paths.next_root).unwrap();
+
+        let theme_id = "11111111-2222-4333-8444-555555555555";
+        let custom_themes = serde_json::json!([
+            {
+                "id": theme_id,
+                "format": "localsr-theme",
+                "version": 1,
+                "name": "Harbour night",
+                "based_on": "dark",
+                "colours": {
+                    "background": "#0d1420",
+                    "panels": "#131c2b",
+                    "text": "#e6ecf5",
+                    "accent": "#e0a030"
+                },
+                "contrast": "standard",
+                "shape": { "corners": "default", "edges": "flat", "density": "default" },
+                "font_hint": "plex"
+            }
+        ]);
+        let doc_090 = serde_json::json!({
+            "schema_version": SCHEMA_VERSION,
+            "future_top_level": { "flag": true },
+            "ui": {
+                "appearance": "custom",
+                "custom_theme_id": theme_id,
+                "custom_themes": custom_themes,
+                "tile_size": 256
+            },
+            "recipes": []
+        });
+        fs::write(
+            &paths.settings,
+            serde_json::to_vec_pretty(&doc_090).unwrap(),
+        )
+        .unwrap();
+
+        let (mut loaded, recipes) = load(&paths);
+        assert_eq!(loaded.appearance, "system");
+        assert_eq!(loaded.preserved_appearance.as_deref(), Some("custom"));
+        assert_eq!(loaded.extra["custom_theme_id"], theme_id);
+        assert_eq!(loaded.extra["custom_themes"], custom_themes);
+
+        // Saving an unrelated setting keeps appearance="custom", custom_themes and top-level keys.
+        loaded.tile_size = 512;
+        save(&paths, &loaded, &recipes).unwrap();
+        let raw_after: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        assert_eq!(
+            raw_after["future_top_level"],
+            serde_json::json!({ "flag": true })
+        );
+        assert_eq!(raw_after["ui"]["appearance"], "custom");
+        assert_eq!(raw_after["ui"]["custom_theme_id"], theme_id);
+        assert_eq!(raw_after["ui"]["custom_themes"], custom_themes);
+        assert_eq!(raw_after["ui"]["tile_size"], 512);
+
+        // A second load still treats the unknown appearance as Match system.
+        let (reloaded, _) = load(&paths);
+        assert_eq!(reloaded.appearance, "system");
+        assert_eq!(reloaded.preserved_appearance.as_deref(), Some("custom"));
+        assert_eq!(reloaded.extra["custom_themes"], custom_themes);
     }
 
     #[test]
@@ -1158,6 +1272,13 @@ mod tests {
         let restored: UiSettings =
             serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert_eq!(restored.language, "de");
+        let ja_settings = UiSettings {
+            language: "ja".into(),
+            ..restored
+        };
+        let restored_ja: UiSettings =
+            serde_json::from_str(&serde_json::to_string(&ja_settings).unwrap()).unwrap();
+        assert_eq!(restored_ja.language, "ja");
         let unknown: UiSettings = serde_json::from_str(r#"{"language":"klingon"}"#).unwrap();
         assert_eq!(unknown.language, "system");
     }
@@ -1770,6 +1891,58 @@ mod tests {
         adopt_automatic_video_format(&mut vp9);
         assert_eq!(vp9.video_codec, "vp9");
         assert_eq!(UiSettings::default().video_codec, "auto");
+    }
+
+    #[test]
+    fn pre_081_labs_defaults_become_on_once_and_later_off_choices_stay() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        fs::create_dir_all(paths.settings.parent().unwrap()).unwrap();
+        fs::write(
+            &paths.settings,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": SCHEMA_VERSION,
+                "ui": {
+                    "suggestions": false,
+                    "photo_recover": false,
+                    "photo_flash": false,
+                    "live_video": false,
+                    "expand": false,
+                    "auto_recipe_on_open": false,
+                    "hardware_video_encode": false,
+                    "hardware_video_decode": false
+                },
+                "recipes": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let (mut upgraded, recipes) = load(&paths);
+        assert!(upgraded.suggestions);
+        assert!(upgraded.photo_recover);
+        assert!(upgraded.photo_flash);
+        assert!(upgraded.live_video);
+        assert!(upgraded.expand);
+        assert!(upgraded.labs_v081_defaults_adopted);
+        assert!(!upgraded.auto_recipe_on_open);
+        assert!(!upgraded.hardware_video_encode);
+        assert!(!upgraded.hardware_video_decode);
+
+        upgraded.suggestions = false;
+        upgraded.photo_recover = false;
+        upgraded.photo_flash = false;
+        upgraded.live_video = false;
+        upgraded.expand = false;
+        save(&paths, &upgraded, &recipes).unwrap();
+
+        let (reloaded, _) = load(&paths);
+        assert!(!reloaded.suggestions);
+        assert!(!reloaded.photo_recover);
+        assert!(!reloaded.photo_flash);
+        assert!(!reloaded.live_video);
+        assert!(!reloaded.expand);
+        assert!(reloaded.labs_v081_defaults_adopted);
     }
 
     #[test]

@@ -999,27 +999,31 @@ pub struct UiSettings {
     /// The preview patch was turned on once, so it stays on.
     #[serde(default)]
     pub preview_patch_shown: bool,
-    /// Suggestions (Settings › Labs): `Check this photo` and the plan it suggests. Off until
-    /// the user turns it on.
-    #[serde(default)]
+    /// Suggestions (Settings › Labs): `Check this photo` and the plan it suggests. On by
+    /// default; while off, nothing is checked or suggested.
+    #[serde(default = "default_true")]
     pub suggestions: bool,
-    /// Recover (Settings › Labs): SeedVR2-3B Q4 on single photos. Off until the user turns it
-    /// on; while off, the window neither lists the model nor starts a job with it.
-    #[serde(default)]
+    /// Recover (Settings › Labs): SeedVR2-3B Q4 on single photos. On by default; while off, the
+    /// window neither lists the model nor starts a job with it.
+    #[serde(default = "default_true")]
     pub photo_recover: bool,
-    /// Kandinsky ImageSR 2.0 Flash (Settings › Labs): fast one-step generative upscaling. Off
-    /// until the user turns it on; while off, the window offers the model only as off in Labs
-    /// and no job starts with it.
-    #[serde(default)]
+    /// Kandinsky ImageSR 2.0 Flash (Settings › Labs): fast one-step generative upscaling. On by
+    /// default; while off, the window offers the model only as off in Labs and no job starts
+    /// with it.
+    #[serde(default = "default_true")]
     pub photo_flash: bool,
-    /// Live ×2 (Settings › Labs): fast 2× video upscaling on the Neural Engine. Off until the
-    /// user turns it on; while off, the window neither lists the model nor starts a job with it.
-    #[serde(default)]
+    /// Live ×2 (Settings › Labs): fast 2× video upscaling on the Neural Engine. On by default;
+    /// while off, the window neither lists the model nor starts a job with it.
+    #[serde(default = "default_true")]
     pub live_video: bool,
     /// Expand (Settings › Labs): make a photo larger and let the editing model fill the new
-    /// area. Off until the user turns it on; nothing of it runs or shows while it is off.
-    #[serde(default)]
+    /// area. On by default; nothing of it runs or shows while it is off.
+    #[serde(default = "default_true")]
     pub expand: bool,
+    /// Set once the 0.8.1 default-on Labs switches have been adopted for an older settings file;
+    /// kept so a later explicit off choice stays off.
+    #[serde(default)]
+    pub labs_v081_defaults_adopted: bool,
     /// Opt into driver-probed AV1 encoding and royalty-free hardware decoding.
     #[serde(default)]
     pub hardware_video_encode: bool,
@@ -1045,6 +1049,14 @@ pub struct UiSettings {
     /// Show subtle falling snow while the Christmas theme is active.
     #[serde(default = "default_true")]
     pub festive_snow: bool,
+    /// Unknown appearance value from a newer LocalSR (e.g. 0.9.0 `"custom"` or `"retro"`),
+    /// kept so settings writes in 0.8.x preserve it until the user picks an appearance here.
+    #[serde(skip)]
+    pub(crate) preserved_appearance: Option<String>,
+    /// Unknown UI settings from a newer LocalSR (e.g. 0.9.0 `custom_themes`, `custom_theme_id`),
+    /// carried through loads and saves unchanged.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 pub const MAX_RECIPES: usize = 100;
@@ -1166,7 +1178,7 @@ fn deserialize_language<'de, D: serde::Deserializer<'de>>(
 ) -> Result<String, D::Error> {
     let value = String::deserialize(deserializer)?;
     Ok(
-        if matches!(value.as_str(), "system" | "en" | "zh-CN" | "de") {
+        if matches!(value.as_str(), "system" | "en" | "zh-CN" | "de" | "ja") {
             value
         } else {
             default_language()
@@ -1207,20 +1219,19 @@ fn deserialize_stopped_job_result<'de, D: serde::Deserializer<'de>>(
     })
 }
 
+pub(crate) fn is_known_appearance(value: &str) -> bool {
+    matches!(value, "dark" | "black" | "light" | "system" | "christmas")
+}
+
 fn deserialize_appearance<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<String, D::Error> {
     let value = String::deserialize(deserializer)?;
-    Ok(
-        if matches!(
-            value.as_str(),
-            "dark" | "black" | "light" | "system" | "christmas"
-        ) {
-            value
-        } else {
-            default_appearance()
-        },
-    )
+    Ok(if is_known_appearance(&value) {
+        value
+    } else {
+        "system".into()
+    })
 }
 
 fn deserialize_contrast<'de, D: serde::Deserializer<'de>>(
@@ -1393,11 +1404,12 @@ impl Default for UiSettings {
             recipe_recent: Vec::new(),
             preview_patch: default_preview_patch(),
             preview_patch_shown: false,
-            suggestions: false,
-            photo_recover: false,
-            photo_flash: false,
-            live_video: false,
-            expand: false,
+            suggestions: true,
+            photo_recover: true,
+            photo_flash: true,
+            live_video: true,
+            expand: true,
+            labs_v081_defaults_adopted: true,
             hardware_video_encode: false,
             hardware_video_decode: false,
             suggest_look: SuggestLook::Natural,
@@ -1407,6 +1419,8 @@ impl Default for UiSettings {
             open_output_on_finish: false,
             auto_recipe_on_open: false,
             festive_snow: true,
+            preserved_appearance: None,
+            extra: serde_json::Map::new(),
         }
     }
 }
@@ -3095,6 +3109,7 @@ mod tests {
                 || model.model_id == "localsr_anime_x4_v1"
                 || model.model_id == "localsr_illustration_x4_v1"
                 || model.model_id == "nafnet_reds_deblur"
+                || model.model_id.starts_with("winky_v2_")
                 || model.model_id.starts_with("rawdenoise_treenet");
             assert_eq!(model.preset_eligible, !excluded, "{}", model.model_id);
             let mut older = entry.clone();

@@ -42,8 +42,8 @@ class EditMemory:
     gpu_free: int = 0
     unified: bool = False
     pressure: str = "unknown"
-    # macOS's own free level (kern.memorystatus_level) as bytes: what the system can
-    # hand out without pressure, counting reclaimable file cache and compression.
+    # What macOS can free below its swap ceiling (hardware.macos_obtainable_memory):
+    # reclaimable pages plus bounded compression and swap room.
     obtainable_ram: int | None = None
     # Free space on the system volume, where macOS swaps to, and the part of it that
     # must stay free. 0 and 0 when unknown, which never stops an edit.
@@ -133,6 +133,7 @@ def runs_on_cpu(model: dict) -> bool:
 
 # The engine feature that says an edit asked for the CPU runs a ``cpu_fallback`` bundle there.
 CPU_FALLBACK_FEATURE = "edit_cpu_fallback"
+EDIT_USER_LORAS_FEATURE = "edit_user_loras"
 # The automatic size of an edit on the CPU route: at 512 px one edit takes minutes on the CPU,
 # and each larger size about doubles that. A larger size chosen by hand still runs.
 CPU_FALLBACK_AUTO_EDGE = 512
@@ -241,16 +242,41 @@ UNIFIED_8GB_PROCESS_LIMIT = 4 * GIB
 def _unified_8gb_need(model: dict, memory: EditMemory, limit: int) -> int | None:
     if not memory.unified or memory.total_ram > MAC_8GB_LIMIT_BYTES or limit > 512:
         return None
-    return MEASURED_UNIFIED_8GB_NEED.get(model.get("model_id", ""))
+    base = MEASURED_UNIFIED_8GB_NEED.get(model.get("model_id", ""))
+    if base is None:
+        return None
+    extra = lora_footprint(model, True)
+    return base + int(extra * 1.1) if extra else base
+
+
+LORA_ROLES: frozenset[str] = frozenset({"lora", "edit_lora"})
+
+
+def _role_sizes(model: dict) -> dict[str, int]:
+    sizes: dict[str, int] = {}
+    for entry in model["files"]:
+        role = entry["role"]
+        sizes[role] = sizes.get(role, 0) + entry["size_bytes"]
+    return sizes
+
+
+def catalog_lora_size(model: dict) -> int:
+    """Bytes of catalog or model edit/speed LoRAs a run applies, 0 when none."""
+    return sum(f["size_bytes"] for f in model["files"] if f["role"] in LORA_ROLES)
+
+
+def user_lora_size(model: dict) -> int:
+    """Bytes of user-selected LoRAs a run applies, 0 when none."""
+    return sum(f["size_bytes"] for f in model["files"] if f["role"] == "user_lora")
 
 
 def lora_size(model: dict) -> int:
-    """Bytes of the speed LoRA a run applies, 0 for a run without one."""
-    return sum(f["size_bytes"] for f in model["files"] if f["role"] == "lora")
+    """Total bytes of all active catalog, edit and user LoRAs a run applies, 0 when none."""
+    return catalog_lora_size(model) + user_lora_size(model)
 
 
 def lora_footprint(model: dict, unified: bool) -> int:
-    """What the speed LoRA adds to the transformer's memory while it samples."""
+    """What all active LoRAs add to the transformer's memory while it samples."""
     size = lora_size(model)
     return int(size * LORA_UNIFIED_SHARE) if unified else size
 
@@ -278,6 +304,24 @@ def with_expand_photo_model(plan: EditPlan) -> EditPlan:
 def with_addon(model: dict, addon: dict) -> dict:
     """The bundle as it runs with a speed add-on: its own files and the add-on's."""
     return {**model, "files": [*model["files"], *addon["files"]]}
+
+
+def with_user_loras(model: dict, loras: list[dict] | tuple[dict, ...]) -> dict:
+    """The bundle as it runs with user LoRA adapters appended as `user_lora` files."""
+    if not loras:
+        return model
+    extra = [
+        {
+            "role": "user_lora",
+            "filename": str(entry.get("filename") or Path(str(entry.get("path", "lora"))).name),
+            "size_bytes": int(entry["size_bytes"]),
+        }
+        for entry in loras
+        if int(entry.get("size_bytes", 0)) > 0
+    ]
+    if not extra:
+        return model
+    return {**model, "files": [*model["files"], *extra]}
 
 
 def estimate_edit_memory(
@@ -316,16 +360,20 @@ def estimate_edit_memory(
         return int(KANDINSKY_I2I_HOST_STREAM_BYTES * 1.1)
     if unified and on_cpu_route(model):
         return cpu_route_memory(model, limit)
-    sizes = {f["role"]: f["size_bytes"] for f in model["files"]}
+    sizes = _role_sizes(model)
     activations = activation_memory(unified, limit)
-    conditioning = (
+    conditioning = sizes.get("tokenizer", 0) + (
         0 if text_encoder == "gpu" else sizes.get("text_encoder", 0) + sizes.get("vision", 0)
     )
     measured = MEASURED_UNIFIED_PEAKS.get(model.get("model_id", "")) if unified else None
     if measured is not None:
-        peak = measured[1] if lora_size(model) else measured[0]
+        peak = measured[1] if catalog_lora_size(model) else measured[0]
+        extra_user = int(user_lora_size(model) * LORA_UNIFIED_SHARE)
         larger = max(0, activations - activation_memory(True, 512))
-        return max(int(conditioning * 1.1), int(peak * MEASURED_MARGIN + larger * 1.1))
+        return max(
+            int(conditioning * 1.1),
+            int(peak * MEASURED_MARGIN + (larger + extra_user) * 1.1),
+        )
     vae_host = 0 if vae == "gpu" else sizes.get("vae", 0)
     transformer = sizes["diffusion"] + lora_footprint(model, True) if unified else 0
     sampling = vae_host + activations + transformer
@@ -345,9 +393,13 @@ def minimum_unified_memory_gb(model: dict) -> int:
     if is_kandinsky_i2i(model):
         sampling = KANDINSKY_I2I_INT8_RESIDENT_BYTES + activation_memory(True, 512)
     else:
-        diffusion = next((f["size_bytes"] for f in model["files"] if f["role"] == "diffusion"), 0)
-        vae = next((f["size_bytes"] for f in model["files"] if f["role"] == "vae"), 0)
-        sampling = diffusion + vae + activation_memory(True, 512)
+        sizes = _role_sizes(model)
+        sampling = (
+            sizes.get("diffusion", 0)
+            + lora_footprint(model, True)
+            + sizes.get("vae", 0)
+            + activation_memory(True, 512)
+        )
     for tier in MAC_TIERS:
         if (
             needed + reserve_for(tier * GIB, True) <= 0.70 * tier * GIB
@@ -361,10 +413,11 @@ def minimum_unified_memory_gb(model: dict) -> int:
 
 
 def minimum_vram_gb(model: dict) -> int:
-    """Smallest dedicated GPU memory size (in GiB) that holds the diffusion weights."""
+    """Smallest dedicated GPU memory size (in GiB) that holds the diffusion weights and LoRAs."""
     if is_kandinsky_i2i(model):
         return KANDINSKY_I2I_MIN_VRAM_GB
-    diffusion = next((f["size_bytes"] for f in model["files"] if f["role"] == "diffusion"), 0)
+    sizes = _role_sizes(model)
+    diffusion = sizes.get("diffusion", 0) + lora_footprint(model, False)
     for tier in GPU_TIERS:
         if diffusion <= 0.87 * tier * GIB:
             return tier
@@ -425,11 +478,11 @@ def read_host_memory(unified: bool = False) -> EditMemory:
     pressure = "unknown"
     obtainable = None
     if unified:
-        level = _sysctl_int("kern.memorystatus_vm_pressure_level")
-        free_percent = _sysctl_int("kern.memorystatus_level")
+        from localsr.core import hardware
+
+        level = hardware.macos_vm_pressure_level()
         pressure = {1: "low", 2: "warning", 4: "critical"}.get(level, "unknown")
-        if free_percent is not None:
-            obtainable = int(ram.total) * min(100, max(0, free_percent)) // 100
+        obtainable = hardware.macos_obtainable_memory()
     disk_free = disk_reserve = 0
     if unified:
         from localsr.core import disk_space
@@ -807,8 +860,8 @@ def plan_edit(
         )
     reserve = reserve_for(memory.total_ram, memory.unified)
     requested_limit = min(1024, max_dimension)
-    sizes = {f["role"]: f["size_bytes"] for f in model["files"]}
-    # The speed LoRA samples with the transformer, so it is placed and budgeted with it.
+    sizes = _role_sizes(model)
+    # Edit and speed LoRAs sample with the transformer, so they are placed and budgeted with it.
     diffusion_bytes = sizes.get("diffusion", 0) + lora_footprint(model, memory.unified)
     vae_bytes = sizes.get("vae", 0)
     encoder_bytes = sizes.get("text_encoder", 0) + sizes.get("vision", 0)
@@ -821,6 +874,8 @@ def plan_edit(
         min_unified = model.get("min_unified_memory_gb")
         if min_unified is None:
             min_unified = minimum_unified_memory_gb(model)
+        elif user_lora_size(model) > 0:
+            min_unified = max(min_unified, minimum_unified_memory_gb(model))
         if memory.total_ram < min_unified * GIB:
             if is_kandinsky_i2i(model):
                 peak_gb = estimate_edit_memory(model, True, 512) / GIB
@@ -907,6 +962,8 @@ def plan_edit(
     min_vram = model.get("min_vram_gb")
     if min_vram is None:
         min_vram = minimum_vram_gb(model)
+    elif user_lora_size(model) > 0:
+        min_vram = max(min_vram, minimum_vram_gb(model))
     over_minimum = capacity < min_vram * GIB
     if over_minimum and not allow_over_minimum:
         raise EditAdmissionError("gpu_minimum", f"Needs {min_vram} GB GPU.", min_vram * GIB)

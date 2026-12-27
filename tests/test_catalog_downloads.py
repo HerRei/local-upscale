@@ -50,6 +50,8 @@ def test_catalog_has_pinned_optional_downloads():
         "scunet_color_real_psnr",
         "bhi_dat2_real_x4",
         "realwebphoto_v4_dat2_x4",
+        "winky_v2_fast_x4",
+        "winky_v2_detailed_x4",
         "ddcolor_modelscope",
         "birefnet_general",
         "migan",
@@ -59,7 +61,7 @@ def test_catalog_has_pinned_optional_downloads():
         "rawdenoise_treenet_xtrans",
         "localsr_diagnosis_v2",
     ]
-    assert len({model.filename for model in MODEL_CATALOG}) == 30
+    assert len({model.filename for model in MODEL_CATALOG}) == 32
     upstream_hat = [
         model
         for model in MODEL_CATALOG

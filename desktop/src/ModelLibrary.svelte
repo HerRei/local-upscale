@@ -3,7 +3,13 @@
   import { isIntelMacEdition } from './lib/buildEdition';
   import Progress from './Progress.svelte';
   import { onMount, tick } from 'svelte';
-  import { available, comingSoon, comingSoonTip, isComingSoon } from './lib/comingSoon';
+  import {
+    available,
+    comingSoon,
+    comingSoonTip,
+    engineSupportsImageModel,
+    isComingSoon,
+  } from './lib/comingSoon';
   import { customModels } from './lib/customModels';
   import InlineMessage from './InlineMessage.svelte';
   import { plainError } from './lib/plainError';
@@ -402,11 +408,15 @@
   $: fmtInt = (n: number) => formatNumber(n, { useGrouping: false }, $activeLocale);
   $: fmtBytes = (bytes: number, decimals?: number) => formatBytes(bytes, decimals, $activeLocale);
   $: resolvedTryOnLabel = tryOnLabel ?? $t('modelLibrary.action.tryOnPhoto');
-  $: models = available(snapshot.catalog.models).filter((model) => !isStepModel(model));
+  $: models = available(snapshot.catalog.models).filter(
+    (model) => !isStepModel(model) && engineSupportsImageModel(model, snapshot.engine),
+  );
   // A step's own model (MI-GAN for Dust & scratches, BiRefNet for the background) is nothing to
-  // choose: it is listed under Installed, where it can be read about and removed.
+  // choose: it is listed under Installed, where it can be read about and removed. An installed
+  // model that an older active engine does not yet recognise stays there too.
   $: installedStepModels = available(snapshot.catalog.models).filter(
-    (model) => isStepModel(model) && model.installed,
+    (model) =>
+      model.installed && (isStepModel(model) || !engineSupportsImageModel(model, snapshot.engine)),
   );
   $: videoModels = available(snapshot.catalog.video_models);
   // The Intel Mac edition has no editing runtime and runs no temporal video engine.

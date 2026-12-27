@@ -4052,3 +4052,161 @@ describe('ModelLibrary in the Intel Mac edition', () => {
     expect(screen.getByRole('button', { name: /^Edit with a prompt/ })).toBeTruthy();
   });
 });
+
+describe('ModelLibrary WinkyUpscaler V2 Fast and Detailed integration', () => {
+  it('renders both WinkyUpscaler V2 sizes across groups with family switcher, examples, credits, actions, and clean time estimates', async () => {
+    const user = userEvent.setup();
+    const useForJob = vi.fn();
+    const download = vi.fn(async () => {});
+    const { openLicense, openSource } = renderLibrary(
+      (snapshot) => {
+        snapshot.capabilities.devices = [
+          {
+            id: 'mps',
+            type: 'mps',
+            name: 'Apple GPU (Metal)',
+            chip: 'Apple M1 Pro',
+            total_memory: 16 * 1024 ** 3,
+            free_memory: 12 * 1024 ** 3,
+            supports_fp16: true,
+            is_integrated: true,
+            recommended_tile_sizes: [256, 512],
+            neural_engine: true,
+          },
+        ];
+        snapshot.capabilities.system_ram_total = 16 * 1024 ** 3;
+        snapshot.settings.device_id = 'mps';
+      },
+      { task: 'upscale', content: 'photo', quality: 'best', slot: 'primary' },
+      { useForJob, download },
+    );
+
+    const list = screen.getByRole('region', { name: 'Models' });
+    for (const groupName of [/^For this job/, /^Upscale photos/]) {
+      await user.click(screen.getByRole('button', { name: groupName }));
+      const fastItem = within(list).getByRole('button', { name: /^WinkyUpscaler V2 Fast/ });
+      const detailedItem = within(list).getByRole('button', { name: /^WinkyUpscaler V2 Detailed/ });
+      expect(fastItem.textContent).not.toMatch(/NaN|undefined/);
+      expect(detailedItem.textContent).not.toMatch(/NaN|undefined/);
+    }
+
+    await user.click(screen.getByRole('button', { name: /^Upscale photos/ }));
+    const fastRow = within(list).getByRole('button', { name: /WinkyUpscaler V2 Fast/ });
+    await user.click(fastRow);
+
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByRole('heading', { name: 'WinkyUpscaler V2 Fast' })).toBeTruthy();
+    expect(within(detail).getByText('WinkyUpscaler2-Fast_x4.safetensors')).toBeTruthy();
+    expect(detail.textContent).toContain('WinkyNet');
+    expect(within(detail).getByText('Allowed · attribution kept')).toBeTruthy();
+    expect(detail.textContent).not.toMatch(/NaN|undefined/);
+
+    // Sizes of this model lists Small (Fast) and Large (Detailed), and switches cleanly.
+    const sizes = within(detail).getByRole('list', { name: 'Sizes of this model' });
+    expect(
+      within(sizes).getByRole('button', { name: /Small, WinkyUpscaler V2 Fast/ }),
+    ).toBeTruthy();
+    const largeBtn = within(sizes).getByRole('button', {
+      name: /Large, WinkyUpscaler V2 Detailed/,
+    });
+    expect(largeBtn).toBeTruthy();
+
+    // Example picture switcher offers Before, Small, and Large on the shared source crop.
+    const exampleGroup = within(detail).getByRole('radiogroup', { name: 'Example picture' });
+    expect(
+      within(exampleGroup)
+        .getAllByRole('radio')
+        .map((radio) => radio.textContent?.trim()),
+    ).toEqual(['Original', 'Small', 'Large']);
+
+    await user.click(within(detail).getByRole('button', { name: 'Apache-2.0 ↗' }));
+    await user.click(
+      within(detail).getByRole('button', {
+        name: 'WinkyUpscaler 2 by Luca Castelli / getwinky.me · model source',
+      }),
+    );
+    expect(openLicense).toHaveBeenCalledWith('winky_v2_fast_x4');
+    expect(openSource).toHaveBeenCalledWith('winky_v2_fast_x4');
+
+    await user.click(largeBtn);
+    expect(within(detail).getByRole('heading', { name: 'WinkyUpscaler V2 Detailed' })).toBeTruthy();
+    expect(within(detail).getByText('WinkyUpscaler2-Detailed_x4.safetensors')).toBeTruthy();
+    expect(detail.textContent).not.toMatch(/NaN|undefined/);
+
+    const downloadBtn = within(detail).getByRole('button', { name: /^Download / });
+    await user.click(downloadBtn);
+    expect(download).toHaveBeenCalledWith(
+      expect.objectContaining({ model_id: 'winky_v2_detailed_x4' }),
+      false,
+    );
+
+    const useBtn = within(detail).getByRole('button', { name: /Use for this job/i });
+    await user.click(useBtn);
+    expect(useForJob).toHaveBeenCalledWith(
+      expect.objectContaining({ model_id: 'winky_v2_detailed_x4' }),
+    );
+  });
+
+  it('lists installed WinkyUpscaler V2 models in Installed and supports Try on this photo', async () => {
+    const user = userEvent.setup();
+    const tryOnPhoto = vi.fn();
+    renderLibrary(
+      (snapshot) => {
+        for (const id of ['winky_v2_fast_x4', 'winky_v2_detailed_x4']) {
+          const entry = snapshot.catalog.models.find((m) => m.model_id === id)!;
+          entry.installed = true;
+        }
+      },
+      { task: 'upscale', content: 'photo', quality: 'quick', slot: 'primary' },
+      { tryOnPhoto, tryOnFix: 'upscale', tryOnPhotoOpen: true },
+    );
+
+    await user.click(screen.getByRole('button', { name: /^Installed/ }));
+    const list = screen.getByRole('region', { name: 'Models' });
+    const fastRow = within(list).getByRole('button', { name: /^WinkyUpscaler V2 Fast/ });
+    expect(within(list).getByRole('button', { name: /^WinkyUpscaler V2 Detailed/ })).toBeTruthy();
+
+    await user.click(fastRow);
+    const detail = screen.getByLabelText('Model details');
+    const tryBtn = within(detail).getByRole('button', { name: /Try on this photo/i });
+    await user.click(tryBtn);
+    expect(tryOnPhoto).toHaveBeenCalledWith(
+      expect.objectContaining({ model_id: 'winky_v2_fast_x4' }),
+      'upscale',
+      false,
+    );
+  });
+
+  it('hides WinkyUpscaler V2 from selectable job lists on an older 0.8.0 engine lacking image_winkynet while keeping installed files removable', async () => {
+    const user = userEvent.setup();
+    renderLibrary(
+      (snapshot) => {
+        snapshot.engine = {
+          protocol_version: 1,
+          minimum_protocol_version: 1,
+          engine_id: 'cuda',
+          engine_version: '0.8.0-beta',
+          features: ['image', 'image_multi_fix', 'benchmark_v4'],
+          model_formats: ['.safetensors', '.pth'],
+          video_engines: ['spandrel_image'],
+        };
+        const fast = snapshot.catalog.models.find((m) => m.model_id === 'winky_v2_fast_x4')!;
+        fast.installed = true;
+      },
+      { task: 'upscale', content: 'photo', quality: 'best', slot: 'primary' },
+    );
+
+    const list = screen.getByRole('region', { name: 'Models' });
+    for (const groupName of [/^For this job/, /^Upscale photos/]) {
+      await user.click(screen.getByRole('button', { name: groupName }));
+      expect(within(list).queryByRole('button', { name: /WinkyUpscaler V2/ })).toBeNull();
+    }
+
+    await user.click(screen.getByRole('button', { name: /^Installed/ }));
+    const fastRow = within(list).getByRole('button', { name: /^WinkyUpscaler V2 Fast/ });
+    await user.click(fastRow);
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).queryByRole('button', { name: /Use for this job/i })).toBeNull();
+    expect(within(detail).getByRole('button', { name: /Remove from this computer/i })).toBeTruthy();
+  });
+});

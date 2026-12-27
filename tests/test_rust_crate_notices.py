@@ -576,7 +576,7 @@ def test_080_catalog_locales_and_docs_hardware_facts_stay_accurate() -> None:
     assert "under Linux only" not in _unsupported_backend_refusal(int8)
     assert "supported AMD graphics cards with ROCm only" in _unsupported_backend_refusal(int8)
 
-    for locale_name in ("en.json", "de.json", "zh-CN.json"):
+    for locale_name in ("en.json", "de.json", "zh-CN.json", "ja.json"):
         loc = json.loads(
             (ROOT / "desktop" / "src" / "locales" / locale_name).read_text(encoding="utf-8")
         )

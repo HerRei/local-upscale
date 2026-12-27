@@ -242,6 +242,7 @@ for (const theme of ['dark', 'light'] as const) {
       'English',
       'Deutsch (maschinell übersetzt)',
       '简体中文（机器翻译）',
+      '日本語（機械翻訳）',
     ]);
     await expect(settingsDialog.locator('#settings-language-machine-note')).toHaveText(
       '界面文本由机器翻译生成，部分措辞可能不准确。',

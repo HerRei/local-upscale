@@ -10,6 +10,19 @@ export function comingSoonTip(tr: Translator = translate): string {
 
 type AvailabilityEntry = { availability?: ModelAvailability };
 
+export const WINKYNET_ENGINE_FEATURE = 'image_winkynet';
+
+export function engineSupportsImageModel(
+  model: { architecture?: string | null },
+  engine: { features: readonly string[] } | null | undefined,
+): boolean {
+  if (!engine) return true;
+  if (model.architecture === 'WinkyNet') {
+    return engine.features.includes(WINKYNET_ENGINE_FEATURE);
+  }
+  return true;
+}
+
 export function isComingSoon(model: AvailabilityEntry | null | undefined): boolean {
   return model?.availability === 'coming_soon';
 }

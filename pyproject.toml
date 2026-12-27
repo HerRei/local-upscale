@@ -1,6 +1,6 @@
 [project]
 name = "localsr"
-version = "0.8.0-beta"
+version = "0.8.1-beta"
 description = "A local-first desktop application for image and video restoration using Tauri, PyTorch, and Spandrel."
 authors = [{name = "Hermes Reisner"}]
 readme = "README.md"
@@ -133,6 +133,7 @@ where = ["src"]
     "diagnosis_calibration.json",
     "edit_catalog.json",
     "fp16_gate.json",
+    "npu_int8_qparams.json",
 ]
 "localsr.protocol" = ["worker-protocol.schema.json"]
 "localsr.image_models.ddcolor" = ["*.md"]

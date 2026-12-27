@@ -20,7 +20,8 @@ with HTTP 422. Each submission carries 1 to 32 workload rows with frozen model I
 (`quick`, `best`, `cleanup`), allowlisted device types (`cpu`; GPU `mps`/`cuda`/`rocm`/`xpu`/
 `directml`/`openvino`; NPU `coreml`/`npu`), per-bucket part rules (`cpu` runs all three, `gpu`
 runs `quick` and `best`, `npu` runs `quick`), unique `(preset, device_type, device_slot)`, PSNR
-floors (50 dB on GPU, 45 dB on NPU, `null` on CPU), robust CV at most 5%, an allowlisted `thermal_state`,
+floors (50 dB on GPU, 45 dB on NPU, `null` on CPU), robust CV at most 10% (`integrity.stable` reflects
+the frozen 5% steady target), an allowlisted `thermal_state`,
 `elapsed_seconds` between 10 and 86400, and `workload_check: "ok"`.
 
 The engine checks [v4 stability](../../../docs/benchmark.md#stability) before rounding.
@@ -59,8 +60,9 @@ it opens the upstream request (`request_buffers`), and has no `log` directive, s
 access log for this host.
 
 Before going live, check the hop in front of the service:
+
 - It must overwrite `X-Forwarded-For` with the visitor's address (`header_up X-Forwarded-For
-  {remote_host}` in the snippet), never append to what the visitor sent. If the shared Caddy
+{remote_host}` in the snippet), never append to what the visitor sent. If the shared Caddy
   trusts proxies (`trusted_proxies` in its global `servers` block), add `trusted_proxies_strict`.
 - It must keep no access log and no runtime log line with client addresses for this host (the
   shared Caddy's global log filter must drop the request fields).

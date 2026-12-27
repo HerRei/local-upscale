@@ -43,7 +43,7 @@ afterEach(() => {
 });
 
 describe('first-launch system language detection', () => {
-  const allShipped: ReadonlySet<ShippedLocale> = new Set(['en', 'zh-CN', 'de']);
+  const allShipped: ReadonlySet<ShippedLocale> = new Set(['en', 'zh-CN', 'de', 'ja']);
 
   it('matches exact and regional tags in preference order when catalogs are available', () => {
     expect(detectSystemLocale(['zh-CN'], allShipped)).toBe('zh-CN');
@@ -55,7 +55,11 @@ describe('first-launch system language detection', () => {
     expect(detectSystemLocale(['de-CH', 'en'], allShipped)).toBe('de');
     expect(detectSystemLocale(['de-DE'], allShipped)).toBe('de');
     expect(detectSystemLocale(['fr-FR', 'de-AT'], allShipped)).toBe('de');
-    expect(detectSystemLocale(['ja-JP'], allShipped)).toBe('en');
+    expect(detectSystemLocale(['ja-JP'], allShipped)).toBe('ja');
+    expect(detectSystemLocale(['ja'], allShipped)).toBe('ja');
+    expect(detectSystemLocale(['fr-FR', 'ja-JP'], allShipped)).toBe('ja');
+    expect(detectSystemLocale(['ja-JP'], new Set(['en', 'de']))).toBe('en');
+    expect(detectSystemLocale(['ko-KR'], allShipped)).toBe('en');
     expect(detectSystemLocale([], allShipped)).toBe('en');
   });
 
@@ -124,23 +128,43 @@ describe('catalog coverage gating (80% threshold)', () => {
     expect(catalogCoverage('zh-CN', { en: enPlural, 'zh-CN': zhFull })).toBe(1);
     expect(isLocaleComplete('zh-CN', { en: enPlural, 'zh-CN': zhFull })).toBe(true);
 
-    const visible = selectableLocales({ catalogs: { en, de: de80, 'zh-CN': {} } });
+    // Japanese also only uses _other in CLDR; full coverage passes while an empty stub is gated out.
+    const jaFull = {
+      a: '一',
+      b: '二',
+      c: '三',
+      items_other: '{{count}} 件',
+    };
+    expect(catalogCoverage('ja', { en: enPlural, ja: jaFull })).toBe(1);
+    expect(isLocaleComplete('ja', { en: enPlural, ja: jaFull })).toBe(true);
+    expect(catalogCoverage('ja', { en: enPlural, ja: {} })).toBe(0);
+    expect(isLocaleComplete('ja', { en: enPlural, ja: {} })).toBe(false);
+
+    const visible = selectableLocales({ catalogs: { en, de: de80, 'zh-CN': {}, ja: {} } });
     expect(visible.map((o) => o.id)).toEqual(['en', 'de']);
+    const visibleWithJa = selectableLocales({
+      catalogs: { en: enPlural, de: {}, 'zh-CN': zhFull, ja: jaFull },
+    });
+    expect(visibleWithJa.map((o) => o.id)).toEqual(['en', 'zh-CN', 'ja']);
   });
 
-  it('lists all complete bundled catalogs (en, zh-CN, de) and lists all when includeIncomplete is set', () => {
+  it('lists all complete bundled catalogs and lists all shipped locales when includeIncomplete is set', () => {
     expect(catalogCoverage('en')).toBe(1);
     expect(catalogCoverage('de')).toBe(1);
     expect(catalogCoverage('zh-CN')).toBeGreaterThanOrEqual(MIN_LOCALE_COVERAGE);
-    expect(selectableLocales().map((o) => o.id)).toEqual(['en', 'de', 'zh-CN']);
+    const expectedComplete = isLocaleComplete('ja')
+      ? ['en', 'de', 'zh-CN', 'ja']
+      : ['en', 'de', 'zh-CN'];
+    expect(selectableLocales().map((o) => o.id)).toEqual(expectedComplete);
     expect(selectableLocales({ includeIncomplete: true }).map((o) => o.id)).toEqual([
       'en',
       'de',
       'zh-CN',
+      'ja',
     ]);
   });
 
-  it('marks de and zh-CN as machineTranslated while keeping nativeName clean and formatting option labels', () => {
+  it('marks de, zh-CN, and ja as machineTranslated while keeping nativeName clean and formatting option labels', () => {
     const byId = Object.fromEntries(SHIPPED_LOCALES.map((entry) => [entry.id, entry]));
     expect(byId.en.nativeName).toBe('English');
     expect(byId.en.machineTranslated).toBeFalsy();
@@ -148,14 +172,18 @@ describe('catalog coverage gating (80% threshold)', () => {
     expect(byId['zh-CN'].machineTranslated).toBe(true);
     expect(byId.de.nativeName).toBe('Deutsch');
     expect(byId.de.machineTranslated).toBe(true);
+    expect(byId.ja.nativeName).toBe('日本語');
+    expect(byId.ja.machineTranslated).toBe(true);
 
     expect(localeOptionLabel(byId.en)).toBe('English');
     expect(localeOptionLabel(byId['zh-CN'])).toBe('简体中文（机器翻译）');
     expect(localeOptionLabel(byId.de)).toBe('Deutsch (maschinell übersetzt)');
+    expect(localeOptionLabel(byId.ja)).toBe('日本語（機械翻訳）');
 
     expect(isMachineTranslatedLocale('en')).toBe(false);
     expect(isMachineTranslatedLocale('de')).toBe(true);
     expect(isMachineTranslatedLocale('zh-CN')).toBe(true);
+    expect(isMachineTranslatedLocale('ja')).toBe(true);
     expect(isMachineTranslatedLocale('pseudo')).toBe(false);
   });
 });
@@ -179,6 +207,11 @@ describe('reactive locale store and per-key English fallback', () => {
     expect(get(activeLocale)).toBe('zh-CN');
     expect(document.documentElement.lang).toBe('zh-Hans');
     expect(get(t)('settings.title')).toBe('设置');
+
+    setLocalePreference('ja');
+    expect(get(activeLocale)).toBe('ja');
+    expect(document.documentElement.lang).toBe('ja');
+    expect(document.documentElement.dir).toBe('ltr');
   });
 
   it('falls back per key when a catalog has missing or empty entries and interpolates safely', () => {
@@ -214,13 +247,18 @@ describe('plurals via Intl.PluralRules', () => {
     };
     expect(translateFromCatalogs('files', { count: 1 }, 'en', { en })).toBe('1 file');
     expect(translateFromCatalogs('files', { count: 2 }, 'en', { en })).toBe('2 files');
-    // zh-CN only has "other" in Intl.PluralRules; falling back to en must still use en singular.
+    // zh-CN and ja only have "other" in Intl.PluralRules; falling back to en must still use en singular.
     expect(translateFromCatalogs('files', { count: 1 }, 'zh-CN', { en, 'zh-CN': zh })).toBe(
       '1 file',
     );
     expect(translateFromCatalogs('files', { count: 3 }, 'zh-CN', { en, 'zh-CN': zh })).toBe(
       '3 files',
     );
+    const ja = { files_other: '{{count}} 個のファイル' };
+    expect(translateFromCatalogs('files', { count: 1 }, 'ja', { en, ja })).toBe('1 個のファイル');
+    expect(translateFromCatalogs('files', { count: 3 }, 'ja', { en, ja })).toBe('3 個のファイル');
+    expect(translateFromCatalogs('files', { count: 1 }, 'ja', { en, ja: {} })).toBe('1 file');
+    expect(translateFromCatalogs('files', { count: 3 }, 'ja', { en, ja: {} })).toBe('3 files');
     expect(translateFromCatalogs('files', { count: 1 }, 'pl', { en, pl })).toBe('1 plik');
     expect(translateFromCatalogs('files', { count: 3 }, 'pl', { en, pl })).toBe('3 pliki');
     expect(translateFromCatalogs('files', { count: 5 }, 'pl', { en, pl })).toBe('5 plikow');
@@ -283,6 +321,14 @@ describe('central Intl formatters', () => {
     expect(formatDayMonth(new Date('2025-08-03T10:00:00'), { includeYear: true })).toContain(
       '2025',
     );
+
+    setLocalePreference('ja');
+    expect(formatNumber(1840)).toBe('1,840');
+    expect(formatList(['SPAN', 'PULSE', 'NAFNet'])).toBe('SPAN、PULSE、NAFNet');
+    expect(formatDayMonth(new Date('2025-08-03T10:00:00'), { includeYear: true })).toMatch(
+      /2025年8月3日/,
+    );
+    expect(formatRelativeTime(-2, 'day')).toBe('一昨日');
   });
 });
 

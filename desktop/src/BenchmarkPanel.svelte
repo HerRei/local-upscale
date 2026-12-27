@@ -38,10 +38,13 @@
     type LeaderboardOsFilter,
   } from './lib/benchmarkScore';
   import {
+    UPLOADED_BENCHMARK_STORAGE_KEY,
     fetchFailureText,
     finishedBenchmarkRun,
     leaderboardFailure,
     markBenchmarkAsked,
+    notifyBenchmarkUploaded,
+    requestedBenchmarkShare,
     submissionLines,
     submitFailureText,
     trackBenchmarkRun,
@@ -59,7 +62,6 @@
     BenchmarkModelSpeedEvent,
   } from './lib/types';
 
-  const UPLOADED_STORAGE_KEY = 'localsr.benchmark.uploaded.v1';
   const LIVE_BOARD_OPT_IN_KEY = 'localsr.benchmark.live_board.v1';
   const DEFAULT_VISIBLE_LIMIT = 12;
   const PRIVACY_URL = 'https://localsr.com/privacy/';
@@ -406,7 +408,7 @@
   function readPersistedUpload(): PersistedUploadRecord | null {
     let raw: string | null = null;
     try {
-      raw = localStorage.getItem(UPLOADED_STORAGE_KEY);
+      raw = localStorage.getItem(UPLOADED_BENCHMARK_STORAGE_KEY);
     } catch (err) {
       if (err instanceof Error) raw = null;
     }
@@ -435,11 +437,12 @@
   function savePersistedUpload(record: PersistedUploadRecord): void {
     persistedUpload = record;
     try {
-      localStorage.setItem(UPLOADED_STORAGE_KEY, JSON.stringify(record));
+      localStorage.setItem(UPLOADED_BENCHMARK_STORAGE_KEY, JSON.stringify(record));
       localStorage.setItem(LIVE_BOARD_OPT_IN_KEY, '1');
     } catch {
       // Storage may be unavailable in restricted contexts; in-memory state still updates.
     }
+    notifyBenchmarkUploaded();
   }
 
   onMount(() => {
@@ -590,7 +593,10 @@
     (most, entry) => Math.max(most, entryScore(entry)),
     1,
   );
-  $: progressPercent = Math.max(0, Math.min(100, Math.round(snapshot.runtime.progress ?? 0)));
+  $: progressPercent = Math.max(
+    0,
+    Math.min(running ? 99 : 100, Math.floor(snapshot.runtime.progress ?? 0)),
+  );
   $: stageLabel =
     benchmarkRuntimeDetail(snapshot.runtime, $t) ||
     translateRuntimeTitle(snapshot.runtime.status_title, $t) ||
@@ -607,6 +613,17 @@
   // The window and this panel both watch for the end of a run: the window when this panel is
   // closed, so that the question waits here instead of opening over other work.
   $: trackBenchmarkRun(running, currentCompletedAt);
+  $: if (
+    !running &&
+    leaderboardConfigured !== null &&
+    $requestedBenchmarkShare !== null &&
+    $requestedBenchmarkShare === currentCompletedAt
+  ) {
+    requestedBenchmarkShare.set(null);
+    markBenchmarkAsked(currentCompletedAt);
+    if (leaderboardConfigured && canShare && summary?.uploadEligible && !isCurrentRunShared)
+      openShareDialog();
+  }
   $: if (
     !running &&
     leaderboardConfigured !== null &&

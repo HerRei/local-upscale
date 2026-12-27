@@ -266,6 +266,9 @@ export const V4_BUCKET_PARTS: Record<'cpu' | 'gpu' | 'npu', string[]> = {
 /** v4: the thermal states a leaderboard result may report. */
 const V4_THERMAL_STATES = new Set(['nominal', 'fair', 'unknown', 'not exposed by this backend']);
 
+/** v4: maximum rounded robust CV (%) accepted for public leaderboard uploads. */
+export const V4_UPLOAD_MAX_CV_PERCENT = 10.0;
+
 const PRESET_WEIGHTS: Record<string, number> = {
   quick: 0.42,
   best: 0.43,
@@ -657,13 +660,16 @@ export function summarizeBenchmark(
     result.cv_percent ?? 0,
     ...tasks.filter((t) => t.verified && t.cvPercent !== null).map((t) => t.cvPercent!),
   );
-  // The engine checks unrounded robust CV. A rounded 5.00% can still be unstable.
+  const hasVerifiedCvs =
+    result.cv_percent != null &&
+    tasks.every((t) => !t.verified || (t.cvPercent !== null && Number.isFinite(t.cvPercent)));
+  // The engine checks unrounded robust CV against the frozen 5% steady target.
   const stable = v4
-    ? result.stable === true &&
-      result.cv_percent != null &&
-      tasks.every((t) => !t.verified || t.cvPercent !== null) &&
-      maxCvPercent <= 5.0
+    ? result.stable === true && hasVerifiedCvs && maxCvPercent <= 5.0
     : result.stable !== false && maxCvPercent <= 8.0;
+  const cvConsistent =
+    (result.stable === true && maxCvPercent <= 5.0) ||
+    (result.stable === false && maxCvPercent >= 5.0);
   const thermalState = result.thermal_state || 'nominal';
   const throttled = v4
     ? !V4_THERMAL_STATES.has(thermalState)
@@ -686,7 +692,9 @@ export function summarizeBenchmark(
   } else if (suiteTier === 'cpu_only') {
     uploadEligible = false;
     ineligibleReason = tr('benchmark.ineligible.cpuOnly');
-  } else if (!stable) {
+  } else if (
+    v4 ? !hasVerifiedCvs || !cvConsistent || maxCvPercent > V4_UPLOAD_MAX_CV_PERCENT : !stable
+  ) {
     uploadEligible = false;
     ineligibleReason = tr('benchmark.ineligible.highVariance', {
       cv: formatFixed(maxCvPercent, 1),

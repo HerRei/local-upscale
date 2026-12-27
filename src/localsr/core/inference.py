@@ -1248,14 +1248,21 @@ def _onnx_route(device_str: str):
         if index < 0:
             raise RuntimeError(f"Invalid DirectML device identifier: {device_str}")
         from .hardware import display_name
-        from .windows_adapters import directml_adapters
+        from .windows_adapters import adapter_identities, directml_adapters
 
         try:
             adapters = directml_adapters()
         except (OSError, RuntimeError):
             adapters = []
-        adapter = next((a for a in adapters if a["index"] == index), None)
-        if adapter is None:
+        adapter_pair = next(
+            (
+                (entry, ident)
+                for entry, ident in zip(adapters, adapter_identities(adapters), strict=True)
+                if entry["index"] == index
+            ),
+            None,
+        )
+        if adapter_pair is None:
             return OnnxRoute(
                 "DmlExecutionProvider",
                 index,
@@ -1264,6 +1271,7 @@ def _onnx_route(device_str: str):
                 persist=False,
                 device=device_str,
             )
+        adapter, adapter_identity = adapter_pair
 
         def describe(entry: dict) -> str:
             return "|".join(
@@ -1286,6 +1294,7 @@ def _onnx_route(device_str: str):
             label=f"{display_name(adapter['name'])} (DirectML)",
             persist=adapter.get("driver_version") is not None and twins == 1,
             device=device_str,
+            adapter_identity=adapter_identity or "",
         )
     if kind == "openvino":
         from .hardware import display_name
@@ -1734,6 +1743,7 @@ class InferenceEngine:
         # The active model is the one used by process_frame / process_image.
         # Switching between cached models is instant (no torch reload).
         self._loaded_models: dict[str, tuple[object, torch.device, torch.dtype]] = {}
+        self._cpu_fallbacks: dict[object, tuple[Any, Any]] = {}
         self._memory_cap_safe: dict[str, bool] = {}
         # The allocator cap's share of each device's memory, and safe memory's guard per device.
         self._memory_cap_fraction: dict[str, float | None] = {}
@@ -1880,12 +1890,16 @@ class InferenceEngine:
         calls this internally.
         """
         self._unpark()
+        self.release_recover_cache(keep_path=model_path)
         architecture = str(getattr(model_info, "architecture", ""))
         if self.automatic_device and self.available_devices and len(self.available_devices) > 1:
             from . import gpu_guard, hardware
 
             notes = gpu_guard.CrashNotes(gpu_guard.gate_cache_directory())
-            family_crash = notes.active_crash(device_str, family=architecture or None)
+            dev_identity = hardware.device_persistent_identity(device_str, self.available_devices)
+            family_crash = notes.active_crash(
+                device_str, family=architecture or None, device_identity=dev_identity
+            )
             if family_crash is not None:
                 choice = hardware.select_automatic_device(
                     self.available_devices,
@@ -2284,11 +2298,23 @@ class InferenceEngine:
     ) -> None:
         """Cache a model LocalSR loaded itself (a bundle such as Kandinsky ImageSR's) under
         ``path`` as the active one, so the cache's release rules cover it as a checkpoint's."""
+        self.release_recover_cache(keep_path=path)
         self._loaded_models[path] = (model, device, precision)
         self._loaded_backend_ids[path] = backend_id
         self._loaded_stamps[path] = None
         self._active_path = path
         self._sync_legacy_fields()
+
+    def release_recover_cache(self, *, keep_path: str | None = None) -> int:
+        """Evict any cached SeedVR2 Recover runner unless its key matches ``keep_path``."""
+        paths = [
+            path
+            for path, backend in list(self._loaded_backend_ids.items())
+            if backend.startswith("seedvr2-") and path != keep_path
+        ]
+        for path in paths:
+            self.release_model(path)
+        return len(paths)
 
     def loaded_entry(self, path: str) -> tuple[object, torch.device, torch.dtype] | None:
         """The cached (model, device, precision) under ``path``, or None."""
@@ -2414,10 +2440,17 @@ class InferenceEngine:
                 del self._video_tile_sizes[key]
             self._parked.pop(path, None)
             entry = self._loaded_models.pop(path, None)
+            self._release_cpu_fallback(path)
+            if entry is not None:
+                self._release_cpu_fallback(id(entry[0]))
             devices = [] if entry is None else [entry[1]]
             self._loaded_backend_ids.pop(path, None)
             self._loaded_stamps.pop(path, None)
             self._drop_prepared_backends(path)
+            if entry is not None:
+                close = getattr(entry[0], "close", None)
+                if callable(close):
+                    close()
             del entry
             # The adapter's parsed descriptor is the loaded module itself (moved in place).
             self._release_parsed(path)
@@ -2429,8 +2462,15 @@ class InferenceEngine:
         else:
             self._video_tile_sizes.clear()
             self._parked.clear()
-            devices = [device for _, device, _ in self._loaded_models.values()]
+            self._release_all_cpu_fallbacks()
+            entries = list(self._loaded_models.values())
+            devices = [device for _, device, _ in entries]
             self._loaded_models.clear()
+            for loaded_model, _, _ in entries:
+                close = getattr(loaded_model, "close", None)
+                if callable(close):
+                    close()
+            del entries
             self._release_parsed()
             self._loaded_backend_ids.clear()
             self._loaded_stamps.clear()
@@ -2445,6 +2485,59 @@ class InferenceEngine:
         release = getattr(self.model_adapter, "release_parsed", None)
         if release is not None:
             release(path)
+
+    def _release_cpu_fallback(self, key: object) -> None:
+        fallback = self._cpu_fallbacks.pop(key, None)
+        if fallback is None:
+            return
+        cpu_model, cpu_adapter = fallback
+        close = getattr(cpu_model, "close", None)
+        if callable(close):
+            close()
+        release = getattr(cpu_adapter, "release", None)
+        if callable(release):
+            release()
+
+    def _release_all_cpu_fallbacks(self) -> None:
+        for key in list(self._cpu_fallbacks):
+            self._release_cpu_fallback(key)
+
+    def _cpu_fp32_fallback_model(self, model: Any, model_info: Any) -> Any:
+        active_path = self._active_path
+        has_file = bool(active_path and os.path.isfile(active_path))
+        key: object = active_path if has_file else id(model)
+        cached = self._cpu_fallbacks.get(key)
+        if cached is not None:
+            return cached[0]
+        if has_file and self.model_adapter is not None:
+            assert active_path is not None
+            cpu_adapter = self._cpu_timing_adapter()
+            try:
+                cpu_model, _ = cpu_adapter.load(active_path, torch.device("cpu"), torch.float32)
+                arch_upper = str(getattr(model_info, "architecture", "") or "").upper()
+                if arch_upper == "SPAN":
+                    _fuse_span_once(cpu_model)
+                else:
+                    from .restore_kernels import accelerate_restoration_model
+
+                    accelerate_restoration_model(cpu_model, arch_upper)
+                fast_cnn.optimize_model(cpu_model, arch_upper)
+            except BaseException:
+                release = getattr(cpu_adapter, "release", None)
+                if callable(release):
+                    release()
+                raise
+            self._cpu_fallbacks[key] = (cpu_model, cpu_adapter)
+            return cpu_model
+        import copy
+
+        cloned = copy.deepcopy(model)
+        raw = getattr(cloned, "model", cloned)
+        if isinstance(raw, torch.nn.Module):
+            raw.to(device=torch.device("cpu"), dtype=torch.float32)
+            raw.eval()
+        self._cpu_fallbacks[key] = (cloned, None)
+        return cloned
 
     @staticmethod
     def _clear_device_caches(devices) -> None:
@@ -2631,12 +2724,59 @@ class InferenceEngine:
                 device,
             )
             return np.ascontiguousarray(np.flip(output, axis=axes))
-        filename = str(getattr(model_info, "filename", "") or "")
-        suggestion = (
-            "Try Noise at Light (SCUNet)."
-            if architecture == "NAFNet" and "sidd" in filename.lower()
-            else "Try another model."
-        )
+        if device.type != "cpu" or precision != torch.float32:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Cancelled")
+            cpu_model = None
+            try:
+                cpu_model = self._cpu_fp32_fallback_model(model, model_info)
+            except InterruptedError:
+                raise
+            except Exception:  # noqa: BLE001 - fall through to the standard refusal
+                logging.getLogger(__name__).debug(
+                    "Could not prepare CPU FP32 fallback for %s", architecture, exc_info=True
+                )
+            if cpu_model is not None:
+                try:
+                    cpu_output = self.run_tile(
+                        tile,
+                        img_tensor,
+                        model_info,
+                        torch.device("cpu"),
+                        torch.float32,
+                        halo,
+                        cpu_model,
+                        float_output=float_output,
+                        bit_depth=bit_depth,
+                        cancel_event=cancel_event,
+                        tile_size=tile_size,
+                        interleaved=interleaved,
+                    )
+                except UnstableRestorationError:
+                    pass
+                else:
+                    if self.automatic_device:
+                        self._automatic_cpu_fallback = True
+                        self._automatic_devices.add("cpu")
+                    logging.getLogger(__name__).warning(
+                        "Recovered %s region (%s, %s) on CPU FP32 after unstable values on %s (%s).",
+                        architecture,
+                        tile.core_x,
+                        tile.core_y,
+                        device,
+                        precision,
+                    )
+                    self.add_note(
+                        f"{architecture} ran unstable GPU region(s) on the CPU in FP32 to avoid damaged pixels."
+                    )
+                    return cpu_output
+        lower_name = str(getattr(model_info, "filename", "") or "").lower()
+        if architecture == "NAFNet" and "sidd" in lower_name:
+            suggestion = "Try Noise at Light (SCUNet)."
+        elif architecture == "NAFNet" and "reds" in lower_name:
+            suggestion = "Try NAFNet GoPro Deblur, or lower the Blur strength on sharp images."
+        else:
+            suggestion = "Try another model."
         raise UnstableRestorationError(
             f"{architecture} produced unstable values in this image region even with more context. "
             f"No damaged output was saved. {suggestion}"
@@ -3179,10 +3319,16 @@ class InferenceEngine:
             if matched_device is not None
             else hardware.device_driver_fingerprint({"id": device_id, "type": device.type})
         )
-        key = gpu_guard.device_crash_key(device_id, driver=driver or "", family=family)
+        dev_identity = hardware.device_persistent_identity(
+            matched_device or device_id, self.available_devices
+        )
+        key = gpu_guard.device_crash_key(
+            device_id, driver=driver or "", family=family, device_identity=dev_identity
+        )
         return gpu_guard.CrashNotes(gpu_guard.gate_cache_directory()).watch(
             key,
             device_id=device_id,
+            device_identity=dev_identity,
             device_name=str(matched_device.get("name") or device_id)
             if matched_device is not None
             else device_id,
@@ -3240,12 +3386,13 @@ class InferenceEngine:
         device_id = raw.split("+", 1)[0]
         if not device_id:
             return
-        from . import gpu_guard
+        from . import gpu_guard, hardware
 
         family = str(getattr(model_info, "architecture", "") or "") or None
+        dev_identity = hardware.device_persistent_identity(device_id, self.available_devices)
         try:
             gpu_guard.CrashNotes(gpu_guard.gate_cache_directory()).clear_device(
-                device_id, family=family
+                device_id, family=family, device_identity=dev_identity
             )
         except OSError:
             pass

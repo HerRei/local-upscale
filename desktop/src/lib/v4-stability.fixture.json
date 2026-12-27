@@ -1,20 +1,41 @@
 {
-  "_comment": "Timed passes in seconds, reported robust CV in percent, and eligibility at the v4 stability limit.",
+  "_comment": "Timed passes in seconds, reported robust CV in percent, steady badge (<= 5%), and upload eligibility (<= 10%).",
   "cases": [
     {
       "seconds": [0.0235076, 0.0235076, 0.0252042, 0.0252042, 0.0252042],
       "cv_percent": 4.99,
-      "stable": true
+      "stable": true,
+      "upload_eligible": true
     },
     {
       "seconds": [0.0235042, 0.0235042, 0.0252042, 0.0252042, 0.0252042],
       "cv_percent": 5,
-      "stable": true
+      "stable": true,
+      "upload_eligible": true
     },
     {
       "seconds": [0.0235008, 0.0235008, 0.0252042, 0.0252042, 0.0252042],
       "cv_percent": 5.01,
-      "stable": false
+      "stable": false,
+      "upload_eligible": true
+    },
+    {
+      "seconds": [0.0218076, 0.0218076, 0.0252042, 0.0252042, 0.0252042],
+      "cv_percent": 9.99,
+      "stable": false,
+      "upload_eligible": true
+    },
+    {
+      "seconds": [0.0218042, 0.0218042, 0.0252042, 0.0252042, 0.0252042],
+      "cv_percent": 10,
+      "stable": false,
+      "upload_eligible": true
+    },
+    {
+      "seconds": [0.0218008, 0.0218008, 0.0252042, 0.0252042, 0.0252042],
+      "cv_percent": 10.01,
+      "stable": false,
+      "upload_eligible": false
     }
   ]
 }

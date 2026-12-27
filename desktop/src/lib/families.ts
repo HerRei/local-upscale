@@ -1,4 +1,4 @@
-import { available } from './comingSoon';
+import { available, engineSupportsImageModel } from './comingSoon';
 import { dereflectDefault, dereflectSizeName, dereflectTech } from './dereflect';
 import { editVariantName, recommendAnyEditModel } from './editing';
 import {
@@ -351,7 +351,9 @@ export function familyOf(
   context: FamilyContext,
   tr: Translator = translate,
 ): SizeLine[] {
-  const availableModels = available(snapshot.catalog.models);
+  const availableModels = available(snapshot.catalog.models).filter((model) =>
+    engineSupportsImageModel(model, snapshot.engine),
+  );
   const image = availableModels.find((model) => model.model_id === modelId);
   const video = [
     ...available(snapshot.catalog.video_models),

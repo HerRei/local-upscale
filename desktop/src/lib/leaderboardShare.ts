@@ -326,8 +326,36 @@ export function submitFailureText(code: LeaderboardErrorCode, tr: Translator = t
 // The window tells this module when a run ends; the panel asks it when it is on screen. Nothing
 // here is stored: a restart forgets which runs were asked, and asks nothing about old results.
 
+export const UPLOADED_BENCHMARK_STORAGE_KEY = 'localsr.benchmark.uploaded.v1';
+
+export function readUploadedBenchmarkCompletedAt(): number | null {
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(UPLOADED_BENCHMARK_STORAGE_KEY);
+  } catch (err) {
+    if (err instanceof Error) raw = null;
+  }
+  if (!raw) return null;
+  let parsed: { completedAtUnix?: unknown };
+  try {
+    parsed = JSON.parse(raw) as { completedAtUnix?: unknown };
+  } catch (err) {
+    if (err instanceof SyntaxError) return null;
+    throw err;
+  }
+  return typeof parsed?.completedAtUnix === 'number' && parsed.completedAtUnix > 0
+    ? parsed.completedAtUnix
+    : null;
+}
+
 /** The `completed_at_unix` of a run that finished in this session and has not been asked yet. */
 export const finishedBenchmarkRun = writable<number | null>(null);
+
+/** Explicit click on "Share score…" in the bottom status bar for a finished run. */
+export const requestedBenchmarkShare = writable<number | null>(null);
+
+/** Bumped whenever a benchmark upload record is persisted to localStorage. */
+export const persistedBenchmarkUploadRevision = writable<number>(0);
 
 const asked = new Set<number>();
 let sawRunning = false;
@@ -345,6 +373,14 @@ export function trackBenchmarkRun(running: boolean, completedAt: number): void {
   }
 }
 
+export function requestBenchmarkShare(completedAt: number): void {
+  if (completedAt > 0) requestedBenchmarkShare.set(completedAt);
+}
+
+export function notifyBenchmarkUploaded(): void {
+  persistedBenchmarkUploadRevision.update((n) => n + 1);
+}
+
 export function wasBenchmarkAsked(completedAt: number): boolean {
   return asked.has(completedAt);
 }
@@ -360,4 +396,5 @@ export function forgetBenchmarkAsks(): void {
   sawRunning = false;
   atStart = 0;
   finishedBenchmarkRun.set(null);
+  requestedBenchmarkShare.set(null);
 }

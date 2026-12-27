@@ -194,7 +194,13 @@
   import SetupScreen from './SetupScreen.svelte';
   import { startUpdateWatcher, updateDialogOpen, updateState } from './lib/updates';
   import { createCrashReports, noticeCrashes } from './lib/crashReports';
-  import { trackBenchmarkRun } from './lib/leaderboardShare';
+  import {
+    persistedBenchmarkUploadRevision,
+    readUploadedBenchmarkCompletedAt,
+    requestBenchmarkShare,
+    trackBenchmarkRun,
+  } from './lib/leaderboardShare';
+  import { summarizeBenchmark } from './lib/benchmarkScore';
   import { customModels, defaultCustomModelName } from './lib/customModels';
   import CustomEditModelModal from './CustomEditModelModal.svelte';
   import * as api from './lib/api';
@@ -222,11 +228,17 @@
     editSpeedAddon,
     editStepsFor,
     editSystemMemoryState,
+    editUserLoraBytes,
     isEditModelId,
     recommendAnyEditModel,
     FREE_MEMORY_UNKNOWN,
   } from './lib/editing';
   import { referenceBlockReason, referenceLimit } from './lib/editReferences';
+  import {
+    formatLoraErrors,
+    missingLoraBlockReason,
+    modelSupportsUserLoras,
+  } from './lib/editLoras';
   import {
     activeStepStages,
     choosePresetModel,
@@ -1759,6 +1771,7 @@
     editFeatures,
     expandModeNow ? 0 : (snapshot.edit.references?.length ?? 0),
     Boolean(editExpandNow),
+    expandModeNow ? [] : (snapshot.edit.user_loras ?? []).map((lora) => lora.id),
   );
   $: editRequestKey = editProbeDevice
     ? JSON.stringify([
@@ -1825,7 +1838,10 @@
     features: string[],
     references: number,
     expanding: boolean,
+    userLoraIds: string[] = [],
   ): EditPreviewCandidate[] {
+    const canSendUserLoras =
+      !expanding && features.includes('edit_user_loras') && userLoraIds.length > 0;
     return [...models, ...(custom?.installed ? [custom] : [])]
       .filter(
         (model) =>
@@ -1845,6 +1861,9 @@
           edit_allow_over_minimum:
             expert.allowOverMinimum && model.model_id === current.edit_model_id,
           ...expandPreviewFlag(expanding, model),
+          ...(canSendUserLoras && model.runtime !== 'kandinsky5_i2i'
+            ? { user_lora_ids: userLoraIds }
+            : {}),
         };
       });
   }
@@ -1930,6 +1949,7 @@
           editSpeedNow === 'lightning',
           editExpertState,
           editSpeedNow === 'lightning' ? editAddon : undefined,
+          editUserLoraBytesNow,
         )
       : 'unknown';
   $: editExpertState = editExpert(
@@ -1950,6 +1970,7 @@
     editingDevice,
     editExpertState,
     editSpeedNow === 'lightning' ? editAddon : undefined,
+    editUserLoraBytesNow,
   );
   $: editSizeShown =
     activeEditPreview?.plan?.max_dimension ??
@@ -1966,6 +1987,7 @@
           editExpertState,
           editSpeedNow === 'lightning' ? editAddon : undefined,
           runBusy ? FREE_MEMORY_UNKNOWN : snapshot.runtime.live_system_ram_available,
+          editUserLoraBytesNow,
         )
       : undefined;
   $: editRuntime = editRuntimeOverride || snapshot.edit.runtime_path;
@@ -2140,10 +2162,18 @@
   // The instruction Start sends: 1 to 4000 characters once trimmed.
   $: editReferences = snapshot.edit.references ?? [];
   $: editRefLimit = referenceLimit(editModel);
+  $: editUserLoras = snapshot.edit.user_loras ?? [];
+  $: editSupportsUserLoras =
+    settings.task === 'edit' &&
+    !expandModeNow &&
+    modelSupportsUserLoras(editModel, snapshot.engine?.features ?? []);
+  $: effectiveEditUserLoras = editSupportsUserLoras ? editUserLoras : [];
+  $: editUserLoraBytesNow = editUserLoraBytes(effectiveEditUserLoras);
+  $: editMissingLoraReason = editSupportsUserLoras ? missingLoraBlockReason(editUserLoras, $t) : '';
   $: editReferenceReasonBase =
-    settings.task === 'edit' && snapshot.engine?.features.includes('edit_references')
+    (settings.task === 'edit' && snapshot.engine?.features.includes('edit_references')
       ? referenceBlockReason(editReferences, editRefLimit)
-      : '';
+      : '') || editMissingLoraReason;
   // Expand (Labs): Edit › Mode = Expand (Labs on, the engine lists it), the add-on, the
   // expansion set on the open photo, and what it needs. Mode = Change never sends a size, even
   // one remembered for the photo.
@@ -3561,6 +3591,10 @@
               : null,
             referenceIds: expandModeNow ? [] : editReferences.map((ref) => ref.id),
             expand: editExpandNow ?? null,
+            userLoras: effectiveEditUserLoras.map((lora) => ({
+              id: lora.id,
+              weight: lora.weight,
+            })),
             textEncoder: editExpertState.textEncoder,
             vae: editExpertState.vae,
             vramLimitMb: editExpertState.vramLimitMb,
@@ -3765,7 +3799,52 @@
   $: savingShown =
     (Boolean(activeSavingEntry) && savingShownIds.has(snapshot.runtime.active_job_id)) ||
     bootLegacySaving;
-  $: localizedRuntimeDetail = benchmarkRuntimeDetail(snapshot.runtime, $t);
+  let dismissedBenchmarkKey = '';
+  let leaderboardConfigured = false;
+  $: rawBenchmarkOutcomeKey =
+    !snapshot.runtime.active_job_id &&
+    statusText.isBenchmarkOutcomeTitle(snapshot.runtime.status_title, $t)
+      ? `${snapshot.latest_benchmark?.completed_at_unix ?? 0}|${snapshot.runtime.status_title}|${snapshot.runtime.status_detail}`
+      : '';
+  $: if (benchmarkRunning) {
+    dismissedBenchmarkKey = '';
+  } else if (
+    rawBenchmarkOutcomeKey &&
+    ((settingsOpen && settingsSection === 'benchmark') ||
+      startingJob ||
+      Boolean(optimisticRun) ||
+      Boolean(snapshot.runtime.active_job_id))
+  ) {
+    dismissedBenchmarkKey = rawBenchmarkOutcomeKey;
+  }
+  $: benchmarkOutcomeDismissed = Boolean(
+    rawBenchmarkOutcomeKey && dismissedBenchmarkKey === rawBenchmarkOutcomeKey,
+  );
+  $: latestBenchmarkCompletedAt = snapshot.latest_benchmark?.completed_at_unix ?? 0;
+  $: latestBenchmarkAlreadyUploaded =
+    (void $persistedBenchmarkUploadRevision,
+    latestBenchmarkCompletedAt > 0 &&
+      readUploadedBenchmarkCompletedAt() === latestBenchmarkCompletedAt);
+  $: canShareBenchmark = Boolean(
+    !benchmarkOutcomeDismissed &&
+    rawBenchmarkOutcomeKey &&
+    latestBenchmarkCompletedAt > 0 &&
+    leaderboardConfigured &&
+    !latestBenchmarkAlreadyUploaded &&
+    summarizeBenchmark(snapshot.latest_benchmark, snapshot.capabilities, $t)?.uploadEligible,
+  );
+  $: statusSnapshot = benchmarkOutcomeDismissed
+    ? {
+        ...snapshot,
+        runtime: {
+          ...snapshot.runtime,
+          status_title: 'Ready',
+          status_detail:
+            snapshot.runtime.worker === 'ready' ? 'The isolated inference engine is ready.' : '',
+        },
+      }
+    : snapshot;
+  $: localizedRuntimeDetail = benchmarkRuntimeDetail(statusSnapshot.runtime, $t);
   $: runningStatusDetail =
     saving || !showProgressNumbers
       ? stripEtaDetail(localizedRuntimeDetail)
@@ -4875,10 +4954,13 @@
     snapshot,
     excludeJobIds: sectionJobIds,
   });
-  $: completedMediaId = statusText.completedMediaId({ lastCompletedMediaId, snapshot });
+  $: completedMediaId = statusText.completedMediaId({
+    lastCompletedMediaId,
+    snapshot: statusSnapshot,
+  });
   $: completeBelongsElsewhere = statusText.completeBelongsElsewhere(
     {
-      snapshot,
+      snapshot: statusSnapshot,
       selectedOutputPath,
       selectedMedia,
       completedMediaId,
@@ -4990,27 +5072,31 @@
   ) {
     resumedQueueNote = '';
   }
-  $: batchFailureTitle = statusText.batchFailureTitle({ snapshot }, $t);
+  $: batchFailureTitle = statusText.batchFailureTitle({ snapshot: statusSnapshot }, $t);
   $: selectedPinned = statusText.selectedPinned({ selectedMedia, videoChoice, pairChoices });
   $: selectedCancelled = statusText.selectedCancelled({
-    snapshot,
+    snapshot: statusSnapshot,
     selectedLatestJob,
     selectedPinned,
     outcomeFromOtherTask,
   });
-  $: latestJobFailed = statusText.latestJobFailed({ snapshot, selectedLatestJob, pairChoices });
+  $: latestJobFailed = statusText.latestJobFailed({
+    snapshot: statusSnapshot,
+    selectedLatestJob,
+    pairChoices,
+  });
   $: selectedFailed = statusText.selectedFailed(
     {
       latestJobFailed,
       outcomeFromOtherTask,
-      snapshot,
+      snapshot: statusSnapshot,
       batchFailureTitle,
     },
     $t,
   );
   $: selectedInterrupted = statusText.selectedInterrupted(
     {
-      snapshot,
+      snapshot: statusSnapshot,
       selectedLatestJob,
       selectedPinned,
       outcomeFromOtherTask,
@@ -5018,14 +5104,14 @@
     $t,
   );
   $: runtimeIsSectionOutcome = Boolean(
-    !snapshot.runtime.active_job_id &&
-    ((snapshot.runtime.last_output_path &&
-      sectionOutputPaths.has(snapshot.runtime.last_output_path)) ||
+    !statusSnapshot.runtime.active_job_id &&
+    ((statusSnapshot.runtime.last_output_path &&
+      sectionOutputPaths.has(statusSnapshot.runtime.last_output_path)) ||
       (lastFailureJobId && sectionJobIds.has(lastFailureJobId)) ||
-      (statusText.isCompleteTitle(snapshot.runtime.status_title, $t) &&
+      (statusText.isCompleteTitle(statusSnapshot.runtime.status_title, $t) &&
         !selectedOutputPath &&
         selectedMedia &&
-        snapshot.jobs.some(
+        statusSnapshot.jobs.some(
           (job) =>
             job.media_id === selectedMedia.id &&
             sectionJobIds.has(job.id) &&
@@ -5036,13 +5122,13 @@
     statusText.statusOutcomeElsewhere(
       {
         completeBelongsElsewhere,
-        snapshot,
+        snapshot: statusSnapshot,
         failureBelongsElsewhere,
         selectedCancelled,
       },
       $t,
     ) ||
-    (runtimeIsSectionOutcome && statusText.outcomeTitleOnRuntime({ snapshot }, $t));
+    (runtimeIsSectionOutcome && statusText.outcomeTitleOnRuntime({ snapshot: statusSnapshot }, $t));
   $: selectedKeptTitle = statusText.selectedKeptTitle(
     {
       selectedOutputPath,
@@ -5053,14 +5139,14 @@
     },
     $t,
   );
-  $: outcomeTitleOnRuntime = statusText.outcomeTitleOnRuntime({ snapshot }, $t);
+  $: outcomeTitleOnRuntime = statusText.outcomeTitleOnRuntime({ snapshot: statusSnapshot }, $t);
   $: rawEffectiveStatusTitle = statusText.effectiveStatusTitle(
     {
       selectedCancelled,
       selectedInterrupted,
       selectedFailed,
       batchFailureTitle,
-      snapshot,
+      snapshot: statusSnapshot,
       outcomeFromOtherTask,
       outcomeTitleOnRuntime,
       selectedKeptTitle,
@@ -5075,7 +5161,7 @@
       selectedLatestJob,
       selectedInterrupted,
       selectedFailed,
-      snapshot,
+      snapshot: statusSnapshot,
       outcomeFromOtherTask,
       outcomeTitleOnRuntime,
       batchFailureTitle,
@@ -5091,7 +5177,7 @@
   $: silentEngineStartup =
     engineBooting &&
     !startingEngine &&
-    !snapshot.runtime.active_job_id &&
+    !statusSnapshot.runtime.active_job_id &&
     !selectedFailed &&
     !selectedCancelled &&
     !selectedInterrupted &&
@@ -5102,18 +5188,18 @@
       rawEffectiveStatusTitle === $t('statusBar.status.startingEngine') ||
       rawEffectiveStatusTitle === 'Checking engine' ||
       rawEffectiveStatusTitle === $t('statusBar.status.checkingEngine') ||
-      rawEffectiveStatusTitle === snapshot.runtime.status_title ||
+      rawEffectiveStatusTitle === statusSnapshot.runtime.status_title ||
       rawEffectiveStatusTitle ===
-        statusText.translateRuntimeTitle(snapshot.runtime.status_title, $t))
+        statusText.translateRuntimeTitle(statusSnapshot.runtime.status_title, $t))
       ? $t('statusBar.status.ready')
       : rawEffectiveStatusTitle;
   $: effectiveStatusDetail =
     silentEngineStartup &&
     (rawEffectiveStatusDetail === 'The inference process is loading.' ||
       rawEffectiveStatusDetail === 'Negotiating a compatible inference protocol.' ||
-      rawEffectiveStatusDetail === snapshot.runtime.status_detail ||
+      rawEffectiveStatusDetail === statusSnapshot.runtime.status_detail ||
       rawEffectiveStatusDetail ===
-        statusText.translateRuntimeDetail(snapshot.runtime.status_detail, $t))
+        statusText.translateRuntimeDetail(statusSnapshot.runtime.status_detail, $t))
       ? ''
       : rawEffectiveStatusDetail;
   // A finished job keeps its own message while its result is selected.
@@ -5449,6 +5535,16 @@
     };
     const unlisteners: (() => void)[] = [];
     let disposed = false;
+    if (typeof api.benchmarkLeaderboardConfigured === 'function') {
+      void api.benchmarkLeaderboardConfigured().then(
+        (configured) => {
+          if (!disposed) leaderboardConfigured = Boolean(configured);
+        },
+        () => {
+          if (!disposed) leaderboardConfigured = true;
+        },
+      );
+    }
     unlisteners.push(
       activeLocale.subscribe((locale) => {
         if (api.isTauri()) {
@@ -5826,6 +5922,7 @@
     )
       return;
     if (message.type === 'benchmark_started') {
+      dismissedBenchmarkKey = '';
       benchmarkRenders = [];
       benchmarkTile = undefined;
     }
@@ -7793,6 +7890,55 @@
       await api.chooseEditReferences();
     } catch (error) {
       reportError($t('app.error.addReferences'), error);
+      return;
+    }
+    await refresh();
+  }
+
+  let editUserLoraNote = '';
+  let editUserLorasPicking = false;
+
+  async function chooseEditUserLoras(): Promise<void> {
+    if (!api.isTauri() || settingsLocked || editUserLorasPicking) return;
+    clearActionError();
+    editUserLorasPicking = true;
+    try {
+      const result = await api.chooseEditUserLoras();
+      if (result.errors.length > 0) {
+        editUserLoraNote = formatLoraErrors(result.errors, $t);
+      } else if (result.added.length > 0) {
+        editUserLoraNote = '';
+      }
+      if (result.added.length > 0) {
+        await refresh();
+      }
+    } catch (error) {
+      reportError($t('app.error.addLoras'), error);
+    } finally {
+      editUserLorasPicking = false;
+    }
+  }
+
+  async function removeEditUserLora(id: string): Promise<void> {
+    if (settingsLocked) return;
+    clearActionError();
+    editUserLoraNote = '';
+    try {
+      await api.removeEditUserLora(id);
+    } catch (error) {
+      reportError($t('app.error.removeLora'), error);
+      return;
+    }
+    await refresh();
+  }
+
+  async function setEditUserLoraWeight(id: string, weight: number): Promise<void> {
+    if (settingsLocked) return;
+    clearActionError();
+    try {
+      await api.setEditUserLoraWeight(id, weight);
+    } catch (error) {
+      reportError($t('app.error.setLoraWeight'), error);
       return;
     }
     await refresh();
@@ -10226,6 +10372,7 @@
       // Expand uses the photo only: attached references stay for Change.
       referenceIds: expandModeNow ? [] : editReferences.map((ref) => ref.id),
       expand: editExpandNow ? toRequest(get(expandSides)[mediaId]) : undefined,
+      userLoras: effectiveEditUserLoras.map((lora) => ({ id: lora.id, weight: lora.weight })),
     });
   }
 
@@ -11137,6 +11284,7 @@
       )
         return;
       benchmarkSetup = 'starting';
+      dismissedBenchmarkKey = '';
       const { modelSpeeds, kandinsky } = readBenchmarkRunPrefs();
       await api.startBenchmark(undefined, {
         // v4 always times the model types after the score; a tick cleared under 0.8.0's
@@ -12088,6 +12236,19 @@
     armStartAfterDownload,
     start,
     tryAnother: expandTryAnotherRun,
+    openBenchmark: () => {
+      if (rawBenchmarkOutcomeKey) dismissedBenchmarkKey = rawBenchmarkOutcomeKey;
+      openSettings('benchmark');
+    },
+    shareBenchmark: () => {
+      const completedAt = snapshot.latest_benchmark?.completed_at_unix ?? 0;
+      if (rawBenchmarkOutcomeKey) dismissedBenchmarkKey = rawBenchmarkOutcomeKey;
+      if (completedAt > 0) requestBenchmarkShare(completedAt);
+      openSettings('benchmark');
+    },
+    dismissBenchmark: () => {
+      if (rawBenchmarkOutcomeKey) dismissedBenchmarkKey = rawBenchmarkOutcomeKey;
+    },
   };
 
   const enhanceActions: EnhancePanelActions = {
@@ -12200,6 +12361,9 @@
     showEditMask,
     addEditReferences: () => void addEditReferences(),
     removeEditReferences: (ids) => void removeEditReferences(ids),
+    chooseEditUserLoras,
+    removeEditUserLora,
+    setEditUserLoraWeight,
     setSize,
     openLibrary,
     moveFix,
@@ -12362,6 +12526,9 @@
     editBatchCount,
     editPaintedCount,
     editReferences,
+    editUserLoras,
+    editUserLoraNote,
+    editUserLorasPicking,
     editDropCount: canDropEditReference ? dropPathsCount : 0,
     editDropping: canDropEditReference && droppingOverComposer,
     patchOffered: Boolean(
@@ -12386,8 +12553,8 @@
 {#snippet statusBar()}
   {@const statusBarView = {
     runtime: {
-      ...snapshot.runtime,
-      status_title: statusText.translateRuntimeTitle(snapshot.runtime.status_title, $t),
+      ...statusSnapshot.runtime,
+      status_title: statusText.translateRuntimeTitle(statusSnapshot.runtime.status_title, $t),
     },
     settings,
     booting,
@@ -12505,6 +12672,7 @@
     queueSelection,
     startAfterDownload,
     canStart,
+    canShareBenchmark,
     expandMode: expandModeNow,
     expand:
       editExpandNow && selectedMedia

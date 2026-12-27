@@ -334,6 +334,46 @@ STEP_DOWNLOADS: dict[str, CatalogModel] = {
 # Release tag on HerRei/localsr-app-models holding LocalSR Faces and Photo Check v2 (`v1`).
 UNSET_REVISION = "revision-not-set"
 FACES_MODEL_REVISION = "v1"
+# Release tag on HerRei/localsr-models for the <48 px original-pixel face checkpoint
+# (faces2_small_main_best, NAFNet-w32, CC BY 4.0 with CommonCatalog + Open Images credits).
+# Held at UNSET_REVISION until the <48 px badly-damaged faces blind test passes.
+SMALL_FACES_MODEL_REVISION = UNSET_REVISION
+HELD_SMALL_FACE_MODEL = CatalogModel(
+    model_id="localsr_faces_small_x1",
+    detail=ModelDetail.FAITHFUL,
+    name="LocalSR Faces (Small)",
+    filename="localsr_faces_small_x1.safetensors",
+    stage="face_recovery",
+    role="Restores small (<48 px eye distance) faces from pre-upscale pixels",
+    description=(
+        "Restores small faces (under 48 px between the eyes in the source photo) directly from "
+        "the cleaned original pixels before upscaling, then pastes the high-frequency change onto "
+        "the upscaled photo (NAFNet width 32, trained on CC BY, CC0 and public-domain photographs "
+        "and Z-Image-Turbo synthetic faces with a DINOv2 token discriminator and 16 px tile loss)."
+    ),
+    size_bytes=68_510_212,
+    sha256="24c231023a8827bceea17c0aff469059a29a5c9d2f5ff3573991b51e6b1856e6",
+    download_url=(
+        "https://github.com/HerRei/localsr-models/releases/download/"
+        f"{SMALL_FACES_MODEL_REVISION}/localsr_faces_small_x1.safetensors"
+    ),
+    architecture="NAFNet",
+    native_scale=1,
+    purposes=(ModelPurpose.FACE_RECOVERY,),
+    speed_tier=SpeedTier.MEDIUM,
+    recommended_halo=0,
+    source_url="https://github.com/HerRei/localsr-models",
+    license_name="CC BY 4.0",
+    author="Hermes Reisner",
+    vram_estimate_mb=1500,
+    preset_eligible=False,
+    commercial_use_status="allowed",
+)
+SMALL_FACE_MODEL: CatalogModel | None = (
+    HELD_SMALL_FACE_MODEL if SMALL_FACES_MODEL_REVISION != UNSET_REVISION else None
+)
+if SMALL_FACE_MODEL is not None:
+    STEP_DOWNLOADS[SMALL_FACE_MODEL.model_id] = SMALL_FACE_MODEL
 # Release tag on HerRei/localsr-app-models that will hold LocalSR Live ×2 (Labs). Not published
 # yet: the coordinator uploads the folder prepared in lane 442 before the release.
 LIVE_MODEL_REVISION = "v2"
@@ -345,6 +385,8 @@ LIVE_TRAINING_CREDIT = (
 )
 # Release tag on HerRei/localsr-models holding Anime S and Illustration S (`v2`).
 LOCALSR_MODELS_V2_RELEASE = "v2"
+# Release tag on HerRei/localsr-models holding WinkyUpscaler 2 Fast and Detailed (`winky-v2.0`).
+WINKY_MODELS_RELEASE = "winky-v2.0"
 # Release tag on HerRei/localsr-models for Film S/M and Old Video S/M. While it is UNSET_REVISION
 # (their blind-test gates are pending) the four stay out of MODEL_CATALOG (`HELD_VINTAGE_MODELS`),
 # and Film and Old video content use the photo models.
@@ -1055,6 +1097,77 @@ MODEL_CATALOG = (
         speed_factor=0.10,
         relative_time=7.1,
         vram_estimate_mb=4000,
+        commercial_use_status="allowed",
+        preset_eligible=False,
+    ),
+    CatalogModel(
+        model_id="winky_v2_fast_x4",
+        family="winky_v2",
+        variant="Small",
+        role="Everyday photos, portraits, and small text",
+        stage="upscale",
+        name="WinkyUpscaler V2 Fast",
+        filename="WinkyUpscaler2-Fast_x4.safetensors",
+        description=(
+            "Compact ×4 photo upscaler (WinkyNet, 1.62M parameters) trained on PD12M CC0 and "
+            "public-domain photos and OFL-rendered lettering."
+        ),
+        size_bytes=6_472_940,
+        sha256="880dd0468dc697d01b96ba21b0956f4e19c5cf4b700640b698bdfc35bb89689f",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{WINKY_MODELS_RELEASE}/WinkyUpscaler2-Fast_x4.safetensors"
+        ),
+        architecture="WinkyNet",
+        native_scale=4,
+        purposes=(ModelPurpose.PHOTO, ModelPurpose.GENERAL),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=32,
+        source_url="https://github.com/zyromay/Winky",
+        license_name="Apache-2.0",
+        author="WinkyUpscaler 2 by Luca Castelli / getwinky.me",
+        memory_factor=0.55,
+        time_factor=0.06,
+        speed_factor=0.96,
+        relative_time=0.0,
+        vram_estimate_mb=800,
+        commercial_use_status="allowed",
+        preset_eligible=False,
+    ),
+    CatalogModel(
+        model_id="winky_v2_detailed_x4",
+        family="winky_v2",
+        variant="Large",
+        role="Detailed photos, portraits, and readable text",
+        stage="upscale",
+        name="WinkyUpscaler V2 Detailed",
+        filename="WinkyUpscaler2-Detailed_x4.safetensors",
+        description=(
+            "×4 photo upscaler (WinkyNet, 10.21M parameters) trained on PD12M CC0 and "
+            "public-domain photos and OFL-rendered lettering, with blur and compression "
+            "degradations."
+        ),
+        size_bytes=40_866_972,
+        sha256="fca51d75519d6b6650bdc26cc549805d29e6c6a1a63ad9909a53a052c814b231",
+        download_url=(
+            f"https://github.com/HerRei/localsr-models/releases/download/"
+            f"{WINKY_MODELS_RELEASE}/WinkyUpscaler2-Detailed_x4.safetensors"
+        ),
+        architecture="WinkyNet",
+        native_scale=4,
+        purposes=(ModelPurpose.PHOTO, ModelPurpose.GENERAL),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=48,
+        source_url="https://github.com/zyromay/Winky",
+        license_name="Apache-2.0",
+        author="WinkyUpscaler 2 by Luca Castelli / getwinky.me",
+        memory_factor=0.80,
+        time_factor=0.30,
+        speed_factor=0.82,
+        relative_time=0.0,
+        vram_estimate_mb=1200,
         commercial_use_status="allowed",
         preset_eligible=False,
     ),
@@ -1919,6 +2032,9 @@ COMING_SOON_BY_ID = {model.model_id: model for model in COMING_SOON_MODELS}
 # The model Dust & scratches uses for wide marks when it is installed (core/repair.py).
 INPAINT_MODEL = CATALOG_BY_ID["migan"]
 CATALOG_BY_FILENAME = {model.filename: model for model in MODEL_CATALOG}
+if SMALL_FACE_MODEL is not None:
+    CATALOG_BY_ID[SMALL_FACE_MODEL.model_id] = SMALL_FACE_MODEL
+    CATALOG_BY_FILENAME[SMALL_FACE_MODEL.filename] = SMALL_FACE_MODEL
 
 
 def default_model_directory() -> Path:

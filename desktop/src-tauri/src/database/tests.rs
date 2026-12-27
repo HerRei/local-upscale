@@ -3007,6 +3007,19 @@ fn t7_v074_user_data_migrates_history_paint_settings_and_recipes_without_data_lo
         settings.recipe_recent,
         vec!["r074-archive-video", "r074-film-scan"]
     );
+    assert!(
+        settings.suggestions
+            && settings.photo_recover
+            && settings.photo_flash
+            && settings.live_video
+            && settings.expand
+            && settings.labs_v081_defaults_adopted
+    );
+    assert!(
+        !settings.auto_recipe_on_open
+            && !settings.hardware_video_encode
+            && !settings.hardware_video_decode
+    );
 
     assert_eq!(recipes.len(), 2);
     let film = recipes.iter().find(|r| r.id == "r074-film-scan").unwrap();

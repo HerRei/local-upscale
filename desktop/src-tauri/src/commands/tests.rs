@@ -935,6 +935,9 @@ fn set_preference_round_trips_all_keys_rejects_bad_input_and_rolls_back_on_error
     assert_eq!(saved.interface_scale, 125);
     assert_eq!(saved.language, "zh-CN");
 
+    apply_preference(&state, "language", &serde_json::json!("ja")).unwrap();
+    assert_eq!(crate::settings::load(&state.paths).0.language, "ja");
+
     apply_preference(&state, "stopped_job_result", &serde_json::json!("discard")).unwrap();
     assert_eq!(
         crate::settings::load(&state.paths).0.stopped_job_result,
@@ -1040,6 +1043,87 @@ fn a_full_settings_save_never_changes_host_owned_preferences() {
     assert!(loaded.auto_cache_cleanup);
     assert!(loaded.keep_awake);
     assert_eq!(loaded.stopped_job_result, "ask");
+}
+
+#[test]
+fn settings_from_090_custom_themes_validate_and_survive_preference_and_full_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(dir.path());
+    fs::create_dir_all(&paths.next_root).unwrap();
+    fs::create_dir_all(&paths.model_root).unwrap();
+
+    let theme_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    let custom_themes = serde_json::json!([
+        {
+            "id": theme_id,
+            "format": "localsr-theme",
+            "version": 1,
+            "name": "Harbour night",
+            "based_on": "dark",
+            "colours": {
+                "background": "#0d1420",
+                "panels": "#131c2b",
+                "text": "#e6ecf5",
+                "accent": "#e0a030"
+            },
+            "contrast": "standard",
+            "shape": { "corners": "default", "edges": "flat", "density": "default" },
+            "font_hint": "plex"
+        }
+    ]);
+    let settings_090 = serde_json::json!({
+        "schema_version": 2,
+        "ui": {
+            "appearance": "custom",
+            "custom_theme_id": theme_id,
+            "custom_themes": custom_themes,
+            "tile_size": 256
+        },
+        "recipes": []
+    });
+    fs::write(
+        &paths.settings,
+        serde_json::to_vec_pretty(&settings_090).unwrap(),
+    )
+    .unwrap();
+
+    let state = AppState::from_paths(paths).unwrap();
+    let loaded = lock(&state.settings).unwrap().clone();
+    assert_eq!(loaded.appearance, "system");
+    assert!(validate_settings(&loaded).is_ok());
+
+    // Unrelated set_preference keeps appearance="custom" and the 0.9.0 custom-theme keys intact.
+    apply_preference(&state, "completion_sound", &serde_json::json!(true)).unwrap();
+    let after_pref: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&state.paths.settings).unwrap()).unwrap();
+    assert_eq!(after_pref["ui"]["completion_sound"], true);
+    assert_eq!(after_pref["ui"]["appearance"], "custom");
+    assert_eq!(after_pref["ui"]["custom_theme_id"], theme_id);
+    assert_eq!(after_pref["ui"]["custom_themes"], custom_themes);
+
+    // Full save_settings from a window payload without unknown keys still preserves them.
+    save_settings_checked(
+        &state,
+        UiSettings {
+            tile_size: 512,
+            ..UiSettings::default()
+        },
+    )
+    .unwrap();
+    let after_full: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&state.paths.settings).unwrap()).unwrap();
+    assert_eq!(after_full["ui"]["tile_size"], 512);
+    assert_eq!(after_full["ui"]["appearance"], "custom");
+    assert_eq!(after_full["ui"]["custom_theme_id"], theme_id);
+    assert_eq!(after_full["ui"]["custom_themes"], custom_themes);
+
+    // Explicitly choosing an appearance in 0.8.1 updates appearance while keeping custom_themes.
+    apply_preference(&state, "appearance", &serde_json::json!("light")).unwrap();
+    let after_explicit: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&state.paths.settings).unwrap()).unwrap();
+    assert_eq!(after_explicit["ui"]["appearance"], "light");
+    assert_eq!(after_explicit["ui"]["custom_theme_id"], theme_id);
+    assert_eq!(after_explicit["ui"]["custom_themes"], custom_themes);
 }
 
 #[test]
@@ -4749,6 +4833,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     speed: "full".into(),
                     reference_ids: Vec::new(),
                     expand: None,
+                    user_loras: Vec::new(),
                 },
             ),
         ),
@@ -4780,6 +4865,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     speed: "full".into(),
                     reference_ids: Vec::new(),
                     expand: None,
+                    user_loras: Vec::new(),
                 },
             ),
         ),
@@ -5720,6 +5806,7 @@ fn custom_edit_model_requires_grants_checks_sd_cli_and_persists_paths_in_place()
             speed: "full".into(),
             reference_ids: Vec::new(),
             expand: None,
+            user_loras: Vec::new(),
         },
     )
     .unwrap();
@@ -5813,6 +5900,7 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
         speed: "full".into(),
         reference_ids: Vec::new(),
         expand: None,
+        user_loras: Vec::new(),
     };
 
     // Old engine without edit_placement: auto succeeds and omits placement fields from the wire.
@@ -5972,6 +6060,7 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
         speed: speed.into(),
         reference_ids: Vec::new(),
         expand: None,
+        user_loras: Vec::new(),
     };
     let queued = || lock(&state.database).unwrap().next_queued_job().unwrap();
 
@@ -6127,6 +6216,7 @@ fn your_own_edit_model_starts_in_best_and_never_in_quick() {
         speed: speed.into(),
         reference_ids: Vec::new(),
         expand: None,
+        user_loras: Vec::new(),
     };
     let queued = || lock(&state.database).unwrap().next_queued_job().unwrap();
 
@@ -6385,6 +6475,7 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
         speed: "full".into(),
         reference_ids: Vec::new(),
         expand: None,
+        user_loras: Vec::new(),
     };
 
     // Old engine without edit_expert refuses non-default settings overrides.
@@ -8410,6 +8501,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         speed: "full".into(),
         reference_ids: Vec::new(),
         expand: None,
+        user_loras: Vec::new(),
     };
     let custom_edit_model = crate::editing::EditModel {
         model_id: "__custom__".into(),
@@ -8440,6 +8532,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         speed: "full".into(),
         reference_ids: Vec::new(),
         expand: None,
+        user_loras: Vec::new(),
     };
     let custom_files = std::collections::BTreeMap::from([
         ("diffusion".into(), "/custom/flux.gguf".into()),
@@ -8563,6 +8656,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 None,
                 Vec::new(),
                 None,
+                Vec::new(),
             ))
             .unwrap(),
         ),
@@ -8589,6 +8683,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 None,
                 Vec::new(),
                 None,
+                Vec::new(),
             ))
             .unwrap(),
         ),
@@ -8610,6 +8705,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 None,
                 Vec::new(),
                 None,
+                Vec::new(),
             ))
             .unwrap(),
         ),
@@ -9414,6 +9510,7 @@ fn estimate_edit_needs_two_runs() {
         speed: speed.into(),
         reference_ids: Vec::new(),
         expand: None,
+        user_loras: Vec::new(),
     };
     let ask =
         |speed: &str, steps: u32| estimate_edit_checked(&state, &input(speed, steps)).unwrap();
@@ -10603,8 +10700,9 @@ mod lowlight {
     fn expand_is_refused_until_labs_has_it_on_the_engine_lists_it_and_the_add_on_is_there() {
         let (_directory, state) = estimate_state();
         let family = "flux2-klein-4b";
-        // 1. Settings > Labs > Expand is off by default: nothing resolves, whatever else is true.
-        assert!(!lock(&state.settings).unwrap().expand);
+        assert!(UiSettings::default().expand);
+        // 1. When Settings > Labs > Expand is turned off: nothing resolves, whatever else is true.
+        lock(&state.settings).unwrap().expand = false;
         let error = expand_lora_path(&state, family).unwrap_err().to_string();
         assert!(error.contains("Expand is off"), "{error}");
         // 2. On, but an engine without the feature.
@@ -11365,6 +11463,7 @@ pub(crate) mod edit_batches {
             speed: "full".into(),
             reference_ids: Vec::new(),
             expand: None,
+            user_loras: Vec::new(),
         }
     }
 
@@ -20568,7 +20667,7 @@ mod flash {
         apply_preference(&state, "photo_flash", &serde_json::json!(true)).unwrap();
         assert!(lock(&state.settings).unwrap().photo_flash);
         assert!(apply_preference(&state, "photo_flash", &serde_json::json!("yes")).is_err());
-        assert!(!UiSettings::default().photo_flash);
+        assert!(UiSettings::default().photo_flash);
     }
 }
 
@@ -20733,7 +20832,7 @@ mod recover {
         apply_preference(&state, "photo_recover", &serde_json::json!(true)).unwrap();
         assert!(lock(&state.settings).unwrap().photo_recover);
         assert!(apply_preference(&state, "photo_recover", &serde_json::json!("yes")).is_err());
-        assert!(!UiSettings::default().photo_recover);
+        assert!(UiSettings::default().photo_recover);
     }
 
     #[test]
@@ -20815,23 +20914,24 @@ mod live_video {
     fn a_live_job_starts_only_while_the_switch_is_on() {
         let catalog = crate::catalog::bundled_catalog().unwrap();
         let mut settings = UiSettings::default();
-        assert!(!settings.live_video);
+        assert!(settings.live_video);
+        assert!(validate_live_labs(&catalog, &live_input(), &settings).is_ok());
+        settings.live_video = false;
         let refused = validate_live_labs(&catalog, &live_input(), &settings)
             .unwrap_err()
             .to_string();
         assert!(refused.contains("Settings › Labs"), "{refused}");
-        settings.live_video = true;
-        assert!(validate_live_labs(&catalog, &live_input(), &settings).is_ok());
         // Other video models never ask for the switch.
         let mut other = input("video");
         other.video_model_id = "seedvr2_3b".into();
-        assert!(validate_live_labs(&catalog, &other, &UiSettings::default()).is_ok());
+        assert!(validate_live_labs(&catalog, &other, &settings).is_ok());
     }
 
     #[test]
     fn starting_a_live_job_with_the_switch_off_is_refused() {
         // Start, Try others, the estimate and the preview patch all check through here.
         let (_directory, state) = estimate_state();
+        lock(&state.settings).unwrap().live_video = false;
         for scope in [StartScope::Job, StartScope::Patch] {
             let refused = prepare_start_input(&state, &mut live_input(), scope)
                 .unwrap_err()
@@ -20850,6 +20950,14 @@ mod live_video {
             .video_engines
             .push(LIVE_ENGINE_KIND.into());
         let engine = state.snapshot().unwrap().engine.unwrap();
+        assert!(engine
+            .video_engines
+            .iter()
+            .any(|kind| kind == LIVE_ENGINE_KIND));
+        assert!(engine.features.iter().any(|f| f == LIVE_LABS_FEATURE));
+
+        apply_preference(&state, "live_video", &serde_json::json!(false)).unwrap();
+        let engine = state.snapshot().unwrap().engine.unwrap();
         assert!(!engine
             .video_engines
             .iter()
@@ -20862,7 +20970,6 @@ mod live_video {
             .video_engines
             .iter()
             .any(|kind| kind == LIVE_ENGINE_KIND));
-        assert!(engine.features.iter().any(|f| f == LIVE_LABS_FEATURE));
 
         // An engine without the live mode (not Apple silicon) offers no switch at all.
         lock(&state.engine)
@@ -20892,10 +20999,17 @@ mod live_video {
             .video_models
             .iter()
             .any(|model| model.model_id == LIVE_MODEL_ID));
+        // An engine without live_ane (Windows, Linux, Intel Mac) hides Live ×2 even with the default on.
         assert!(!listed(&state));
-        apply_preference(&state, "live_video", &serde_json::json!(true)).unwrap();
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .video_engines
+            .push(LIVE_ENGINE_KIND.into());
         assert!(listed(&state));
         apply_preference(&state, "live_video", &serde_json::json!(false)).unwrap();
+        assert!(!listed(&state));
         for model in &mut lock(&state.catalog).unwrap().video_models {
             if model.model_id == LIVE_MODEL_ID {
                 model.installed = true;
@@ -20908,11 +21022,15 @@ mod live_video {
     fn saving_settings_keeps_the_live_switch_the_user_set_in_labs() {
         let (_directory, state) = estimate_state();
         let mut incoming = lock(&state.settings).unwrap().clone();
+        incoming.live_video = false;
+        save_settings_checked(&state, incoming).unwrap();
+        assert!(lock(&state.settings).unwrap().live_video);
+        apply_preference(&state, "live_video", &serde_json::json!(false)).unwrap();
+        assert!(!lock(&state.settings).unwrap().live_video);
+        let mut incoming = lock(&state.settings).unwrap().clone();
         incoming.live_video = true;
         save_settings_checked(&state, incoming).unwrap();
         assert!(!lock(&state.settings).unwrap().live_video);
-        apply_preference(&state, "live_video", &serde_json::json!(true)).unwrap();
-        assert!(lock(&state.settings).unwrap().live_video);
         assert!(apply_preference(&state, "live_video", &serde_json::json!("yes")).is_err());
     }
 }
@@ -20997,4 +21115,168 @@ fn video_comparison_target_resolves_folder_and_first_frame_image_sequences_with_
         assert!(target.image_sequence);
         assert_eq!(target.sequence_fps, Some(24.0));
     }
+}
+
+fn write_valid_safetensors(path: &Path) {
+    let header = br#"{"lora_down.weight":{"dtype":"F16","shape":[2,2],"data_offsets":[0,8]}}"#;
+    let mut bytes = Vec::with_capacity(8 + header.len() + 8);
+    bytes.extend_from_slice(&(header.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(header);
+    bytes.extend_from_slice(&[0_u8; 8]);
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn user_loras_validate_grant_deduplicate_cap_and_resolve_for_preview_and_edit() {
+    let directory = tempfile::tempdir().unwrap();
+    let canonical_root = fs::canonicalize(directory.path()).unwrap();
+    let (state, _models) = trial_state(&canonical_root.join("app"), 1, upscaler);
+
+    let lora_dir = canonical_root.join("loras");
+    fs::create_dir(&lora_dir).unwrap();
+    let mut valid_paths = Vec::new();
+    for index in 0..7 {
+        let p = lora_dir.join(format!("style_{index}.safetensors"));
+        write_valid_safetensors(&p);
+        valid_paths.push(p);
+    }
+    let bad_ext = lora_dir.join("notes.txt");
+    fs::write(&bad_ext, b"plain text").unwrap();
+    let bad_header = lora_dir.join("corrupt.safetensors");
+    fs::write(&bad_header, b"not a safetensors header").unwrap();
+
+    // Mixed selection: rejects wrong extension, invalid header, duplicate, and > 6 cap.
+    let result = add_edit_user_loras_checked(
+        &state,
+        vec![
+            valid_paths[0].clone(),
+            bad_ext.clone(),
+            bad_header.clone(),
+            valid_paths[0].clone(),
+            valid_paths[1].clone(),
+            valid_paths[2].clone(),
+            valid_paths[3].clone(),
+            valid_paths[4].clone(),
+            valid_paths[5].clone(),
+            valid_paths[6].clone(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(result.added.len(), crate::editing::MAX_USER_LORAS);
+    let codes: Vec<&str> = result.errors.iter().map(|e| e.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        vec!["wrong_extension", "invalid", "duplicate", "over_limit"]
+    );
+    // Error names expose basenames only, never parent directories.
+    assert!(result
+        .errors
+        .iter()
+        .all(|e| !e.name.contains(std::path::MAIN_SEPARATOR)));
+    assert!(state.grants.check_model_file(&valid_paths[0]).is_ok());
+
+    // Weight update clamps/rounds and persists in session state.
+    let first_id = result.added[0].id.clone();
+    set_edit_user_lora_weight_checked(&state, &first_id, 0.754).unwrap();
+    assert!(set_edit_user_lora_weight_checked(&state, &first_id, 2.5).is_err());
+    assert!(set_edit_user_lora_weight_checked(&state, &first_id, -0.1).is_err());
+    let snapshot = state.snapshot().unwrap();
+    assert_eq!(snapshot.edit.user_loras[0].weight, 0.75);
+    assert!(!snapshot.edit.user_loras[0].missing);
+
+    // Preview resolution injects host-owned sizes for sd-cli models and strips them for Kandinsky.
+    let models = crate::editing::catalog_in(&state.model_root()).unwrap();
+    let mut flux_candidate = serde_json::json!({
+        "model_id": "flux2_klein_4b_q4_0",
+        "user_lora_ids": [first_id],
+        "user_loras": [{"path": "/untrusted/evil.safetensors", "weight": 1.0}]
+    });
+    user_lora_preview_input(&state, &mut flux_candidate, false, &models).unwrap();
+    assert!(flux_candidate.get("user_lora_ids").is_none());
+    let preview_loras = flux_candidate["user_loras"].as_array().unwrap();
+    assert_eq!(preview_loras.len(), 1);
+    assert_eq!(preview_loras[0]["filename"], "style_0.safetensors");
+    assert!(preview_loras[0]["size_bytes"].as_u64().unwrap() > 0);
+
+    let mut kandinsky_candidate = serde_json::json!({
+        "model_id": "kandinsky_5_i2i_lite_int8",
+        "user_lora_ids": [first_id]
+    });
+    user_lora_preview_input(&state, &mut kandinsky_candidate, false, &models).unwrap();
+    assert!(kandinsky_candidate.get("user_loras").is_none());
+
+    // Engine feature gating, Kandinsky refusal, and missing-file refusal.
+    let flux_model = models
+        .iter()
+        .find(|m| m.model_id == "flux2_klein_4b_q4_0")
+        .unwrap();
+    let kand_model = models
+        .iter()
+        .find(|m| m.model_id == "kandinsky_5_i2i_lite_int8")
+        .unwrap();
+    lock(&state.engine)
+        .unwrap()
+        .replace(crate::types::EngineInfo {
+            protocol_version: 1,
+            minimum_protocol_version: 1,
+            engine_id: "test".into(),
+            engine_version: "0.8.1".into(),
+            features: vec!["image_edit".into()],
+            model_formats: vec![".safetensors".into()],
+            video_engines: vec![],
+        });
+    let req_loras = vec![crate::editing::StartEditLoraInput {
+        id: first_id.clone(),
+        weight: 0.75,
+    }];
+    assert!(resolve_edit_user_loras(&state, &req_loras, flux_model).is_err());
+
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push(EDIT_USER_LORAS_FEATURE.into());
+    assert!(resolve_edit_user_loras(&state, &req_loras, kand_model).is_err());
+    let resolved = resolve_edit_user_loras(&state, &req_loras, flux_model).unwrap();
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].0.weight, 0.75);
+
+    // request_model_paths picks up user_loras paths for grant holds & queue admission.
+    let fake_req = serde_json::json!({
+        "type": "edit_job_request",
+        "data": {
+            "user_loras": [{"path": valid_paths[0].to_string_lossy(), "weight": 0.75}]
+        }
+    });
+    assert!(request_model_paths(&fake_req).contains(&valid_paths[0]));
+    assert!(queued_engine_refusal(&state, &fake_req).is_none());
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .retain(|f| f != EDIT_USER_LORAS_FEATURE);
+    assert_eq!(
+        queued_engine_refusal(&state, &fake_req),
+        Some(EDIT_USER_LORAS_UNSUPPORTED)
+    );
+
+    // Deleting the file marks it missing in snapshot and blocks resolution.
+    fs::remove_file(&valid_paths[0]).unwrap();
+    let after_delete = state.snapshot().unwrap();
+    assert!(after_delete.edit.user_loras[0].missing);
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push(EDIT_USER_LORAS_FEATURE.into());
+    assert!(resolve_edit_user_loras(&state, &req_loras, flux_model).is_err());
+
+    remove_edit_user_lora_checked(&state, &first_id).unwrap();
+    assert_eq!(
+        state.snapshot().unwrap().edit.user_loras.len(),
+        crate::editing::MAX_USER_LORAS - 1
+    );
 }

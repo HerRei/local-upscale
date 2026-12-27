@@ -297,13 +297,19 @@ def _stalled_window(tmp_path, monkeypatch, **options):
             times["ready"] = time.monotonic()
 
     error = None
+    unified = sys.platform == "darwin"
     try:
         image_edit.run_guarded(
             [sys.executable, "-c", program],
             EditPlan(0, 0, 0, 512, 1 << 40),
             # The swap already in use when the edit starts, as the engine passes it: the guard
             # stops on swap that grows during the edit, not on what the machine swapped before.
-            EditMemory(1 << 34, 1 << 33, swap_used=read_host_memory(True).swap_used, unified=True),
+            EditMemory(
+                1 << 34,
+                1 << 33,
+                swap_used=read_host_memory(unified).swap_used,
+                unified=unified,
+            ),
             tmp_path,
             cancel,
             on_line=on_line,
@@ -334,9 +340,12 @@ def _alive(pid):
 
 
 def test_a_stalled_window_is_stopped_with_its_process_tree_at_the_deadline(tmp_path, monkeypatch):
+    import os
     import time
 
-    deadline = 6.0  # long enough that a loaded machine has started the program before it
+    deadline = (
+        12.0 if os.name == "nt" else 6.0
+    )  # long enough that a loaded machine has started the program before it
     error, pid, times = _stalled_window(tmp_path, monkeypatch, deadline_seconds=deadline)
     try:
         assert isinstance(error, TimeoutError), repr(error)

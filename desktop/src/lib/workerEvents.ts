@@ -149,8 +149,13 @@ function activeJobModelName(snapshot: AppSnapshot, tr: Translator = translate): 
 function isNpuPreparingText(text: string, tr: Translator = translate): boolean {
   if (text.endsWith('for the NPU…')) return true;
   const template = tr('worker.detail.preparingNpu', { model: '\u0000' });
-  const [prefix, suffix] = template.split('\u0000');
-  return Boolean(prefix && text.startsWith(prefix) && (!suffix || text.endsWith(suffix)));
+  const [prefix = '', suffix = ''] = template.split('\u0000');
+  return Boolean(
+    (prefix || suffix) &&
+    text.startsWith(prefix) &&
+    text.endsWith(suffix) &&
+    text.length >= prefix.length + suffix.length,
+  );
 }
 
 /** The engine's line while it reads a model file, as `backendDetail` words it (A2-08). */

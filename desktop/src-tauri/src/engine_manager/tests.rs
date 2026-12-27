@@ -5049,3 +5049,526 @@ fn exclusive_busy_guards_and_active_cuda12_nvidia_pack_guard() {
         (false, "cuda12".to_owned())
     );
 }
+
+#[test]
+fn delta_install_engine_updates_total_to_actual_bytes_and_stages_before_handshaking() {
+    use crate::engine_chunks::{
+        build_chunk_store, hex_sha256, plan_ranges, ChunkingParams, PackRange, PackUrl,
+        DEFAULT_PACK_TARGET_BYTES,
+    };
+    use crate::engine_files::test_signing;
+    use axum::{
+        extract::{Path as AxumPath, State as AxumState},
+        http::{header, HeaderMap, StatusCode},
+        routing::get,
+        Router,
+    };
+
+    let make_bytes = |seed: u8, len: usize| -> Vec<u8> {
+        let mut out = Vec::with_capacity(len);
+        let mut s: u64 = 0x9e37_79b9_7f4a_7c15 ^ u64::from(seed);
+        for _ in 0..len {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            out.push((s & 0xff) as u8);
+        }
+        out
+    };
+
+    let os = host_test_os();
+    let backend = host_test_backend();
+    let worker_name = worker_executable_name_for_os(os);
+    // Keep incompressible deterministic chunks so shared CPU bytes reduce delta total well below
+    // the full `.tar.gz` package size (~70% network download, matching real CUDA delta installs).
+    let shared_runtime = make_bytes(31, 180 * 1024);
+    let gpu_only_libs = make_bytes(32, 360 * 1024);
+    let cpu_worker = b"bundled-cpu-worker\n".to_vec();
+    let gpu_worker = b"installed-gpu-worker\n".to_vec();
+
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    lock(&state.settings).unwrap().privacy_choice_made = true;
+
+    // Seed bundled CPU engine sharing `lib/shared_runtime.bin` with the target GPU engine.
+    let bundled_dir = root.path().join("bundled-cpu-engine");
+    fs::create_dir_all(bundled_dir.join("lib")).unwrap();
+    fs::write(bundled_dir.join(worker_name), &cpu_worker).unwrap();
+    fs::write(bundled_dir.join("lib/shared_runtime.bin"), &shared_runtime).unwrap();
+    *lock(&state.bundled_engine_path).unwrap() = Some(bundled_dir.join(worker_name));
+
+    // Build target GPU engine directory, `.tar.gz` part, manifest, signed file list, and chunks.
+    let src_engine_dir = root.path().join("gpu-src/engine");
+    fs::create_dir_all(src_engine_dir.join("lib")).unwrap();
+    fs::write(src_engine_dir.join(worker_name), &gpu_worker).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            src_engine_dir.join(worker_name),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    fs::write(
+        src_engine_dir.join("lib/shared_runtime.bin"),
+        &shared_runtime,
+    )
+    .unwrap();
+    fs::write(src_engine_dir.join("lib/gpu_kernels.bin"), &gpu_only_libs).unwrap();
+
+    let part_name = "engine.tar.gz.part-0001";
+    let part_bytes = {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+        {
+            let mut tar = tar::Builder::new(&mut gz);
+            for (rel, data, mode) in [
+                (worker_name, gpu_worker.as_slice(), 0o755u32),
+                ("lib/shared_runtime.bin", shared_runtime.as_slice(), 0o644),
+                ("lib/gpu_kernels.bin", gpu_only_libs.as_slice(), 0o644),
+            ] {
+                let mut hdr = tar::Header::new_gnu();
+                hdr.set_entry_type(tar::EntryType::Regular);
+                hdr.set_size(data.len() as u64);
+                hdr.set_mode(mode);
+                hdr.set_cksum();
+                tar.append_data(&mut hdr, rel, data).unwrap();
+            }
+            tar.finish().unwrap();
+        }
+        gz.finish().unwrap()
+    };
+
+    let engine_id = format!("{os}-x86_64-{backend}-delta081");
+    let version = "0.8.1-beta";
+    let unpacked_bytes = (gpu_worker.len() + shared_runtime.len() + gpu_only_libs.len()) as u64;
+    let manifest_bytes = serde_json::to_vec(&serde_json::json!({
+        "schema_version": 2,
+        "format": "tar.gz.parts",
+        "backend": backend.to_ascii_uppercase(),
+        "version": version,
+        "os": os,
+        "arch": "x86_64",
+        "protocol_version": PROTOCOL_VERSION,
+        "engine_id": engine_id,
+        "file_count": 3,
+        "unpacked_bytes": unpacked_bytes,
+        "parts": [{
+            "filename": part_name,
+            "size": part_bytes.len() as u64,
+            "sha256": hex_sha256(&part_bytes),
+        }],
+    }))
+    .unwrap();
+    let (list_bytes, mut list_file) = test_signing::package_list_from(
+        &manifest_bytes,
+        &[(part_name.to_owned(), part_bytes.clone())],
+        &engine_id,
+        (os, "x86_64"),
+        "",
+        "engine-files.json",
+    );
+    let raw_list_path = root.path().join("gpu-src/engine-files.json");
+    fs::write(&raw_list_path, &list_bytes).unwrap();
+    let chunks_out = root.path().join("chunks-out");
+    let built = build_chunk_store(
+        &src_engine_dir,
+        &raw_list_path,
+        &chunks_out,
+        "LocalSR-delta",
+        ChunkingParams::default(),
+        3,
+        DEFAULT_PACK_TARGET_BYTES,
+    )
+    .unwrap();
+    let chunks_zst = fs::read(&built.index_path).unwrap();
+
+    // Compute exact expected missing range bytes when shared_runtime chunks come from bundled CPU.
+    let shared_chunk_ids: std::collections::HashSet<u32> = built
+        .index
+        .files
+        .iter()
+        .find(|f| f.path == "lib/shared_runtime.bin")
+        .unwrap()
+        .chunks
+        .iter()
+        .copied()
+        .collect();
+    assert!(!shared_chunk_ids.is_empty());
+    let missing_ids: Vec<usize> = (0..built.index.chunks.len())
+        .filter(|&idx| !shared_chunk_ids.contains(&(idx as u32)))
+        .collect();
+    let expected_range_bytes: u64 = plan_ranges(&built.index, &missing_ids)
+        .iter()
+        .map(PackRange::len)
+        .sum();
+
+    let mut served: HashMap<String, Vec<u8>> = HashMap::new();
+    served.insert("engine-payload.json".into(), manifest_bytes.clone());
+    served.insert("engine-files.json".into(), list_bytes.clone());
+    let chunks_name = built
+        .index_path
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    served.insert(chunks_name.clone(), chunks_zst.clone());
+    for (meta, path) in built.index.packs.iter().zip(&built.pack_paths) {
+        served.insert(meta.name.clone(), fs::read(path).unwrap());
+    }
+    let served = Arc::new(served);
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let base_url = rt.block_on(async {
+        let app = Router::new()
+            .route(
+                "/{name}",
+                get(
+                    |AxumState(files): AxumState<Arc<HashMap<String, Vec<u8>>>>,
+                     AxumPath(name): AxumPath<String>,
+                     headers: HeaderMap| async move {
+                        let Some(body) = files.get(&name) else {
+                            return (StatusCode::NOT_FOUND, HeaderMap::new(), Vec::new());
+                        };
+                        if let Some(range) = headers
+                            .get(header::RANGE)
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|v| v.strip_prefix("bytes="))
+                        {
+                            let (s, e) = range.split_once('-').unwrap();
+                            let start: usize = s.parse().unwrap();
+                            let end: usize = if e.is_empty() {
+                                body.len() - 1
+                            } else {
+                                e.parse().unwrap()
+                            };
+                            let mut resp_headers = HeaderMap::new();
+                            resp_headers.insert(
+                                header::CONTENT_RANGE,
+                                format!("bytes {start}-{end}/{}", body.len())
+                                    .parse()
+                                    .unwrap(),
+                            );
+                            return (
+                                StatusCode::PARTIAL_CONTENT,
+                                resp_headers,
+                                body[start..=end].to_vec(),
+                            );
+                        }
+                        (StatusCode::OK, HeaderMap::new(), body.clone())
+                    },
+                ),
+            )
+            .with_state(served);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        format!("http://{addr}")
+    });
+
+    list_file.url = format!("{base_url}/engine-files.json");
+    let manifest_file = DownloadFile {
+        name: "engine-payload.json".into(),
+        url: format!("{base_url}/engine-payload.json"),
+        size: manifest_bytes.len() as u64,
+        sha256: hex_sha256(&manifest_bytes),
+        signature: test_signing::sign(&manifest_bytes),
+    };
+    let part_file = DownloadFile {
+        name: part_name.into(),
+        url: format!("{base_url}/{part_name}"),
+        size: part_bytes.len() as u64,
+        sha256: hex_sha256(&part_bytes),
+        signature: test_signing::sign(&part_bytes),
+    };
+    let chunks_file = DownloadFile {
+        name: chunks_name.clone(),
+        url: format!("{base_url}/{chunks_name}"),
+        size: chunks_zst.len() as u64,
+        sha256: hex_sha256(&chunks_zst),
+        signature: test_signing::sign(&chunks_zst),
+    };
+    let pack_urls: Vec<PackUrl> = built
+        .index
+        .packs
+        .iter()
+        .map(|p| PackUrl {
+            name: p.name.clone(),
+            url: format!("{base_url}/{}", p.name),
+        })
+        .collect();
+    let full_entry_size = manifest_file.size + list_file.size + part_file.size;
+    let expected_delta_total =
+        manifest_file.size + list_file.size + chunks_file.size + expected_range_bytes;
+    assert!(
+        expected_delta_total < full_entry_size,
+        "expected delta total {expected_delta_total} < full tarball size {full_entry_size}"
+    );
+
+    let config = UpdateConfig {
+        public_key: test_signing::public_key(),
+        feed: format!("{base_url}/beta.json"),
+        backend: "cpu".into(),
+        engine_id: format!("{os}-x86_64-cpu-081"),
+        kind: "native".into(),
+    };
+    state.engines.set_catalog_for_channel(
+        "beta",
+        vec![VerifiedCatalogEntry {
+            backend: backend.into(),
+            engine_id: engine_id.clone(),
+            version: version.into(),
+            size: full_entry_size,
+            manifest_url: manifest_file.url.clone(),
+            engine: EngineUpdate {
+                id: engine_id.clone(),
+                manifest: manifest_file,
+                parts: vec![part_file],
+                files: Some(list_file),
+                chunks: Some(chunks_file),
+                packs: pack_urls,
+            },
+        }],
+    );
+
+    let delta_build_dir = paths
+        .next_root
+        .join("updates")
+        .join("engine-cache")
+        .join(&engine_id)
+        .join("delta-build")
+        .join("engine");
+    let state_for_handshake = state.clone();
+    let delta_build_for_handshake = delta_build_dir.clone();
+    rt.block_on(install_engine_for(
+        &state,
+        None,
+        &config,
+        backend,
+        version,
+        os,
+        "x86_64",
+        move |exe| {
+            let current = state_for_handshake.engines.snapshot_status();
+            assert_eq!(current.stage, "handshaking");
+            assert_eq!(current.downloaded, expected_delta_total);
+            assert_eq!(current.total, expected_delta_total);
+            assert!(
+                !delta_build_for_handshake.exists(),
+                "adopt_built_engine must complete before handshaking is published"
+            );
+            assert_eq!(fs::read(exe).unwrap(), gpu_worker);
+            Ok(())
+        },
+    ))
+    .unwrap();
+
+    let history = state.engines.status_history.lock().unwrap().clone();
+    assert!(!history.is_empty());
+    assert_eq!(history[0].stage, "downloading");
+    assert_eq!(history[0].total, full_entry_size);
+    for event in &history {
+        assert!(
+            event.downloaded <= event.total,
+            "downloaded {} exceeded total {} in {event:?}",
+            event.downloaded,
+            event.total
+        );
+    }
+
+    // Once delta ranges are planned, downloading events report `expected_delta_total` and reach 100%.
+    let planned_downloads: Vec<_> = history
+        .iter()
+        .filter(|e| e.stage == "downloading" && e.total == expected_delta_total)
+        .collect();
+    assert!(
+        !planned_downloads.is_empty(),
+        "expected downloading status with delta total {expected_delta_total}, got {history:?}"
+    );
+    assert_eq!(
+        planned_downloads.last().unwrap().downloaded,
+        expected_delta_total,
+        "delta download progress must reach 100% of planned bytes"
+    );
+
+    // Stage order must strictly proceed: downloading -> installing -> handshaking -> installed.
+    let mut dedup_stages: Vec<String> = Vec::new();
+    for event in &history {
+        if dedup_stages.last() != Some(&event.stage) {
+            dedup_stages.push(event.stage.clone());
+        }
+    }
+    assert_eq!(
+        dedup_stages,
+        vec!["downloading", "installing", "handshaking", "installed"],
+        "unexpected stage transitions: {history:?}"
+    );
+    let installing_event = history.iter().find(|e| e.stage == "installing").unwrap();
+    assert_eq!(installing_event.downloaded, expected_delta_total);
+    assert_eq!(installing_event.total, expected_delta_total);
+}
+
+#[test]
+fn tarball_install_engine_keeps_installing_stage_until_extraction_finishes() {
+    let (mut config, _, manifest_bytes, part_name, part_bytes, _, mut contract) =
+        host_fixture_engine_files("http://127.0.0.1:1");
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    lock(&state.settings).unwrap().privacy_choice_made = true;
+
+    let list_bytes = fixture_list_bytes(
+        &manifest_bytes,
+        &part_name,
+        &part_bytes,
+        host_test_engine_id(),
+        host_test_os(),
+    );
+    let (base, _, server) = serve_with_ranges(
+        vec![
+            ("engine-payload.json".into(), manifest_bytes),
+            ("engine-files.json".into(), list_bytes),
+            (part_name.clone(), part_bytes),
+        ],
+        3,
+    );
+    config.feed = base.clone();
+    contract.engine.as_mut().unwrap().manifest.url = format!("{base}/engine-payload.json");
+    contract.engine.as_mut().unwrap().parts[0].url = format!("{base}/{part_name}");
+    contract
+        .engine
+        .as_mut()
+        .unwrap()
+        .files
+        .as_mut()
+        .unwrap()
+        .url = format!("{base}/engine-files.json");
+    let entries = parse_feed_engines_for(
+        &feed_json_with_host_backend("0.3.7-beta", &contract),
+        &config,
+        "beta",
+        "0.3.7-beta",
+        host_test_os(),
+        "x86_64",
+    )
+    .unwrap();
+    let expected_total = entries[0].size;
+    state.engines.set_catalog_for_channel("beta", entries);
+
+    // Inside `handshake`, extraction and code verification have already completed (`exe` exists in
+    // `.import-*/engine`), `commit_installed_engine` has not written `active-engine.txt` yet, and
+    // `handshaking` was just published after `installing`.
+    let active_pointer = paths.next_root.join("active-engine.txt");
+    let pointer_for_handshake = active_pointer.clone();
+    let state_for_handshake = state.clone();
+
+    tauri::async_runtime::block_on(install_engine_for(
+        &state,
+        None,
+        &config,
+        host_test_backend(),
+        "0.3.7-beta",
+        host_test_os(),
+        "x86_64",
+        move |exe| {
+            let st = state_for_handshake.engines.snapshot_status();
+            assert_eq!(st.stage, "handshaking");
+            assert_eq!(st.downloaded, expected_total);
+            assert_eq!(st.total, expected_total);
+            assert_eq!(fs::read(exe).unwrap(), b"worker");
+            assert!(
+                !pointer_for_handshake.exists(),
+                "handshaking must fire before commit_installed_engine activates the engine"
+            );
+            Ok(())
+        },
+    ))
+    .unwrap();
+    server.join().unwrap();
+    assert!(active_pointer.is_file());
+
+    let history = state.engines.status_history.lock().unwrap().clone();
+    let mut dedup_stages: Vec<String> = Vec::new();
+    for event in &history {
+        if dedup_stages.last() != Some(&event.stage) {
+            dedup_stages.push(event.stage.clone());
+        }
+    }
+    assert_eq!(
+        dedup_stages,
+        vec!["downloading", "installing", "handshaking", "installed"],
+        "unexpected tarball stage transitions: {history:?}"
+    );
+
+    // If staging/extraction fails before handshake (e.g. a symlink planted at `engines` blocks
+    // `stage_verified_engine`), `installing` is published and `handshaking` never appears.
+    #[cfg(unix)]
+    {
+        let root2 = tempfile::tempdir().unwrap();
+        let paths2 = AppPaths::under(root2.path());
+        let state2 = Arc::new(AppState::from_paths(paths2.clone()).unwrap());
+        lock(&state2.settings).unwrap().privacy_choice_made = true;
+        let entries2 = parse_feed_engines_for(
+            &feed_json_with_host_backend("0.3.7-beta", &contract),
+            &config,
+            "beta",
+            "0.3.7-beta",
+            host_test_os(),
+            "x86_64",
+        )
+        .unwrap();
+        let cache2 = paths2
+            .next_root
+            .join("updates/engine-cache")
+            .join(&entries2[0].engine_id);
+        fs::create_dir_all(&cache2).unwrap();
+        let (_, _, mb2, pn2, pb2, _, _) = host_fixture_engine_files("http://127.0.0.1:1");
+        fs::write(cache2.join("engine-payload.json"), &mb2).unwrap();
+        fs::write(cache2.join(&pn2), &pb2).unwrap();
+        fs::write(
+            cache2.join("engine-files.json"),
+            fixture_list_bytes(&mb2, &pn2, &pb2, &entries2[0].engine_id, host_test_os()),
+        )
+        .unwrap();
+        state2.engines.set_catalog_for_channel("beta", entries2);
+
+        let ext_dir = root2.path().join("ext");
+        fs::create_dir_all(&ext_dir).unwrap();
+        let engines_link = paths2.next_root.join("engines");
+        let _ = fs::remove_dir_all(&engines_link);
+        std::os::unix::fs::symlink(&ext_dir, &engines_link).unwrap();
+
+        let err = tauri::async_runtime::block_on(install_engine_for(
+            &state2,
+            None,
+            &config,
+            host_test_backend(),
+            "0.3.7-beta",
+            host_test_os(),
+            "x86_64",
+            |_| panic!("handshake must not run when staging fails"),
+        ));
+        assert!(err.is_err());
+        let stages2: Vec<String> = state2
+            .engines
+            .status_history
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| e.stage.clone())
+            .collect();
+        assert!(stages2.contains(&"installing".to_owned()), "{stages2:?}");
+        assert!(
+            !stages2.contains(&"handshaking".to_owned()),
+            "handshaking must not be published before staging finishes: {stages2:?}"
+        );
+        assert_eq!(stages2.last().map(String::as_str), Some("error"));
+    }
+}

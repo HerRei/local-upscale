@@ -24,7 +24,7 @@ os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.52")
 
 from localsr import __version__
 from localsr.core.disk_space import failure_fields, require_video_room
-from localsr.core.edit_memory import CPU_FALLBACK_FEATURE
+from localsr.core.edit_memory import CPU_FALLBACK_FEATURE, EDIT_USER_LORAS_FEATURE
 from localsr.core.edition import missing_features
 from localsr.core.eta import RemainingTime
 from localsr.core.image_formats import FITS_FEATURE, is_video_input
@@ -400,6 +400,8 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         # `expand` and `expand_lora_path` on an edit_job_request (Labs): make a photo larger and
         # fill the new area. Listed always; the host offers it only when the user turned it on.
         "edit_expand",
+        # `user_loras` on an edit_job_request: user-selected .safetensors LoRA adapters.
+        EDIT_USER_LORAS_FEATURE,
         # An edit_job_request on device "cpu" runs a catalog `cpu_fallback` bundle (FLUX.2 klein
         # 4B) on the CPU backend: the editor of a computer with no GPU that can edit.
         CPU_FALLBACK_FEATURE,
@@ -473,6 +475,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     # `benchmark_request` with workload "v4": the frozen score on synthetic weights (nothing
     # downloaded) and, with `estimate_all`, the unscored architecture sweep.
     features.append("benchmark_v4")
+    features.append("image_winkynet")
     features.append("dust_find")
     features.append("video_slow_motion")
     # 10-bit SDR export, and image sequences written or read by a video job.
@@ -626,6 +629,15 @@ def _release_engine_under_pressure(engine) -> None:
     release = getattr(engine, "release_model", None)
     if callable(release):
         release()
+
+
+def _release_recover_cache(engine) -> None:
+    """Release any cached SeedVR2 Recover runner held in ``engine``."""
+    if engine is None:
+        return
+    release_recover = getattr(engine, "release_recover_cache", None)
+    if callable(release_recover):
+        release_recover()
 
 
 # Models stay loaded between jobs so the next one starts at once; after this long
@@ -1142,6 +1154,7 @@ class WorkerServer:
             self._prepare_install_once(data, stop)
             return
         model_kind = str(data.get("model_kind") or "spandrel_image")
+        _release_recover_cache(self._engine)
         if model_kind == "kandinsky_sr":
             self._prepare_kandinsky_sr(data, stop)
             return
@@ -2874,7 +2887,10 @@ class WorkerServer:
 
                 elif req_type == "clear_device_crash_request":
                     from localsr.core.gpu_guard import CrashNotes, gate_cache_directory
-                    from localsr.core.hardware import get_capability_report
+                    from localsr.core.hardware import (
+                        device_persistent_identity,
+                        get_capability_report,
+                    )
 
                     device_id = str(data.get("device_id") or "").strip()
                     family = data.get("family")
@@ -2882,15 +2898,26 @@ class WorkerServer:
                         str(family).strip() if isinstance(family, str) and family.strip() else None
                     )
                     if device_id:
+                        dev_identity = device_persistent_identity(
+                            device_id, self.engine.available_devices
+                        )
                         CrashNotes(gate_cache_directory()).clear_device(
                             device_id,
                             family=family_str,
                             all_families=family_str is None,
+                            device_identity=dev_identity,
                         )
+                        cleared_ids = {device_id}
+                        if dev_identity:
+                            cleared_ids.update(
+                                str(entry.get("id"))
+                                for entry in self.engine.available_devices
+                                if isinstance(entry, dict) and entry.get("identity") == dev_identity
+                            )
                         self.engine._announced_auto_skips = {
                             entry
                             for entry in self.engine._announced_auto_skips
-                            if entry[0] != device_id
+                            if entry[0] not in cleared_ids
                         }
                     report = get_capability_report()
                     self.last_capabilities = report
@@ -2953,6 +2980,7 @@ class WorkerServer:
                             self.pending_cancel_job_ids.discard(requested_job_id)
                             self.pending_cancel_keep_partial.pop(requested_job_id, None)
                             self.pending_cancel_whole_batch.discard(requested_job_id)
+                    _release_recover_cache(self._engine)
 
                 elif req_type == "image_batch_request":
                     self._run_image_batch(data.get("jobs"))
@@ -3084,6 +3112,7 @@ class WorkerServer:
 
         # A prepare stops within a step; one still running then is in native code (main()).
         self.preparer.finish(timeout=PREPARE_EXIT_SECONDS)
+        _release_recover_cache(self._engine)
         self.result_previews.close()
         self.compare_regions.close()
         self.diagnosis.close()
@@ -3420,7 +3449,7 @@ class WorkerServer:
                     job_id=job_id,
                     completed_frames=completed,
                     total_frames=total,
-                    percentage=completed / max(1, total) * 100.0,
+                    percentage=min(99.0, completed / max(1, total) * 100.0),
                 )
             )
 
@@ -3479,6 +3508,7 @@ class WorkerServer:
 
         started_at = time.monotonic()
         device_results: list[dict] = []
+        max_pct = [0.0]
         for device_index, device in enumerate(ordered):
             if self.cancel_event.is_set():
                 raise InterruptedError("benchmark cancelled")
@@ -3491,7 +3521,9 @@ class WorkerServer:
                 current_device_id: str = device_id,
             ) -> None:
                 stage_index = current_device_index * stages_per_device + update.stage_index
-                percentage = (stage_index + update.fraction) / max(1, total_phases) * 100.0
+                raw_pct = (stage_index + update.fraction) / max(1, total_phases) * 100.0
+                percentage = max(max_pct[0], min(99.0, raw_pct))
+                max_pct[0] = percentage
                 # Older hosts read this aggregate event; current hosts read the v2 envelope below.
                 send_message(
                     BenchmarkProgress(
@@ -3594,9 +3626,12 @@ class WorkerServer:
                 measured_frame_count=benchmark_v4.stage_total(devices) + extra_stages,
             )
         )
+        max_pct = [0.0]
 
         def stage_progress(update) -> None:
-            percentage = (update.stage_index + update.fraction) / max(1, update.stage_count) * 100.0
+            raw_pct = (update.stage_index + update.fraction) / max(1, update.stage_count) * 100.0
+            percentage = max(max_pct[0], min(99.0, raw_pct))
+            max_pct[0] = percentage
             send_message(
                 BenchmarkProgress(
                     job_id=job_id,
@@ -3700,7 +3735,7 @@ class WorkerServer:
 
         capabilities = get_capability_report()
         devices = enumerate_benchmark_devices(capabilities)
-        total_phases = len(available) * len(devices) * (len(V3_SCENES) + 2)
+        total_phases = len(available) * len(devices) * (len(V3_SCENES) + 2) + 1
         send_message(
             BenchmarkStarted(
                 job_id=job_id,
@@ -3709,9 +3744,12 @@ class WorkerServer:
                 measured_frame_count=total_phases,
             )
         )
+        max_pct = [0.0]
 
         def stage_progress(update) -> None:
-            percentage = (update.stage_index + update.fraction) / max(1, update.stage_count) * 100.0
+            raw_pct = (update.stage_index + update.fraction) / max(1, update.stage_count) * 100.0
+            percentage = max(max_pct[0], min(99.0, raw_pct))
+            max_pct[0] = percentage
             send_message(
                 BenchmarkProgress(
                     job_id=job_id,
@@ -3820,6 +3858,7 @@ class WorkerServer:
         try:
             if in_batch:
                 if not self._activate_batch_member(job_id):
+                    _release_recover_cache(self._engine)
                     return  # Cancelled while it waited; the desktop was told then.
             else:
                 self._activate_job(job_id)
@@ -4131,6 +4170,7 @@ class WorkerServer:
                 validate_output(str(data.get("video_codec", "av1")), container)
                 validate_export(external, str(data.get("video_codec", "av1")), container)
                 source = str(data["video_path"])
+                original_source = source
                 if data.get("image_sequence") or Path(source).is_dir():
                     source = open_sequence(source, data.get("sequence_fps"))
                 with decodable_source(
@@ -4152,6 +4192,9 @@ class WorkerServer:
                             **data,
                             "video_path": frame_source,
                             "audio_path": audio_source,
+                            "_original_video_path": (
+                                original_source if isinstance(source, str) else None
+                            ),
                             "_external_ffmpeg": external,
                             "image_sequence": not isinstance(source, str),
                         },
@@ -4682,6 +4725,23 @@ class WorkerServer:
                 if hasattr(engine, "encoder_threads_for")
                 else 0
             )
+            from localsr.core.video_io import resolve_job_subtitles
+
+            def warn_fn(message: str) -> None:
+                send_message(LogMessage(level="warning", message=message))
+
+            resolved_subtitle_source = resolve_job_subtitles(
+                data.get("_original_video_path")
+                or (video_path.path if hasattr(video_path, "path") else video_path),
+                effective_audio_source,
+                raw_audio_source,
+                keep_streams=data.get("fps") is None,
+                reencode_audio=reencode_audio,
+                external_ffmpeg=data.get("_external_ffmpeg"),
+                container=str(data.get("container", "mp4")),
+                note_callback=export_notes.append,
+                warning_callback=warn_fn,
+            )
             written_path = encode_video(
                 all_frames(),
                 output_path,
@@ -4695,17 +4755,13 @@ class WorkerServer:
                 height=int(out_height),
                 encoder_threads=encoder_threads,
                 audio_source=effective_audio_source if data.get("fps") is None else None,
-                subtitle_source=(
-                    raw_audio_source if data.get("fps") is None and reencode_audio else None
-                ),
+                subtitle_source=resolved_subtitle_source,
                 reencode_audio=reencode_audio,
                 external_ffmpeg=data.get("_external_ffmpeg"),
                 stage_callback=lambda stage: report(stage),
                 preserve_timing=data.get("fps") is None,
                 cancel_event=self.cancel_event,
-                warning_callback=lambda message: send_message(
-                    LogMessage(level="warning", message=message)
-                ),
+                warning_callback=warn_fn,
                 sdr_bt709=bool(probe.hdr_format and data.get("hdr_mode") == "tone_map"),
                 temporary_directory=_video_scratch_directory(data),
                 keep_partial=lambda: (
@@ -5170,6 +5226,7 @@ class WorkerServer:
 
             if converts_to_hdr:
                 raise ValueError("SDR to HDR works with the frame-by-frame engine in this version.")
+            _release_engine_under_pressure(self._engine)
             run_live_video_job(self, job_id, data)
             return
         if model_kind == "seedvr2":
@@ -5263,6 +5320,7 @@ class WorkerServer:
                 engine_factory = partial(
                     engine_factory, model_id=str(data.get("video_model_id") or "")
                 )
+            _release_engine_under_pressure(self._engine)
             self._run_temporal_video_job(job_id, data, engine_factory)
             return
 
@@ -5434,12 +5492,23 @@ class WorkerServer:
                 raise ValueError(
                     "The Faces model must keep the size and the three colour channels."
                 )
+            from localsr.core.face_detection import small_face_model_path
             from localsr.core.video_pipeline import VideoFacesConfig
 
+            small_face_path = small_face_model_path(
+                store=None, cancel_event=self.cancel_event, allow_download=True
+            )
+            small_face_info = (
+                self.model_adapter.inspect(str(small_face_path))
+                if small_face_path is not None
+                else None
+            )
             faces_config = VideoFacesConfig(
                 model_path=faces_stage.model_path,
                 model_info=faces_info,
                 strength=float(faces_stage.params.get("strength", 1.0)),
+                small_model_path=str(small_face_path) if small_face_path is not None else None,
+                small_model_info=small_face_info,
             )
 
         config = VideoJobConfig(
@@ -5733,6 +5802,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.child_processes",
     "localsr.core.dereflect",
     "localsr.core.external_ffmpeg",
+    "localsr.core.face_detection",
     "localsr.core.gpu_fallback",
     "localsr.core.gpu_guard",
     "localsr.core.hardware",

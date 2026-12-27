@@ -319,6 +319,9 @@ def load(
         )
     dtype, math = configure_device(target)
     engine.release_gpu_memory_limit(target)
+    release_recover = getattr(engine, "release_recover_cache", None)
+    if callable(release_recover):
+        release_recover()
     key = str(directory)
     cached = engine.loaded_entry(key)
     if cached is not None and cached[1:3] != (target, dtype):

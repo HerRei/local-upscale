@@ -96,8 +96,10 @@ PSNR_FLOORS = {"gpu": 50.0, "npu": 45.0}
 # Every accelerator row carries its PSNR against the CPU; a bit-identical output is reported
 # as this (real differences on the v4 scenes stay below about 118 dB).
 PSNR_IDENTICAL_DB = 200.0
-# The engine computes robust CV from timed passes. Uploads carry only percentages.
-MAX_CV_PERCENT = 5.0
+# The engine computes robust CV from timed passes against its frozen 5% steady target.
+# Uploads carry rounded percentages and are accepted up to 10% CV.
+STEADY_CV_PERCENT = 5.0
+MAX_CV_PERCENT = 10.0
 # A row may report up to MAX_SECONDS_PER_MP; a CPU that slow on Quick and Best takes about
 # 24 000 s under the frozen rules, so a run may take up to a day.
 MAX_SECONDS_PER_MP = 10_000
@@ -473,9 +475,12 @@ def validate(data) -> dict:
         ),
         "integrity",
     )
-    if _bool(ig["stable"], "integrity.stable") is not True:
-        raise Invalid("only stable runs are accepted")
+    stable_flag = _bool(ig["stable"], "integrity.stable")
     max_cv = _num(ig["max_cv_percent"], "integrity.max_cv_percent", 0, MAX_CV_PERCENT)
+    if (stable_flag and max_cv > STEADY_CV_PERCENT) or (
+        not stable_flag and max_cv < STEADY_CV_PERCENT
+    ):
+        raise Invalid("integrity.stable does not match max_cv_percent")
     expected_max_cv = max(w["cv_percent"] for w in workloads)
     if abs(max_cv - expected_max_cv) > 0.01 + 1e-9:
         raise Invalid("integrity.max_cv_percent does not match workloads")
@@ -499,7 +504,7 @@ def validate(data) -> dict:
     if not isinstance(workload_check, str) or workload_check != "ok":
         raise Invalid("integrity.workload_check must be ok")
     out["integrity"] = {
-        "stable": True,
+        "stable": stable_flag,
         "max_cv_percent": max_cv,
         "min_psnr_db": min_psnr,
         "thermal_state": thermal,

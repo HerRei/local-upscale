@@ -2249,6 +2249,11 @@ impl Database {
                     data["model_path"].as_str() == Some(file_path.as_str())
                         || data["face_model_path"].as_str() == Some(file_path.as_str())
                         || data["lightning_lora_path"].as_str() == Some(file_path.as_str())
+                        || data["user_loras"].as_array().is_some_and(|loras| {
+                            loras
+                                .iter()
+                                .any(|lora| lora["path"].as_str() == Some(file_path.as_str()))
+                        })
                         || data["stages"].as_array().is_some_and(|stages| {
                             stages.iter().any(|stage| {
                                 stage["model_path"].as_str() == Some(file_path.as_str())

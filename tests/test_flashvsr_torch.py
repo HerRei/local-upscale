@@ -870,6 +870,7 @@ def test_cuda_and_rocm_runtime_issue_and_server_device_guard(monkeypatch):
         monkeypatch.setattr(torch.version, "cuda", cuda_val)
         reached: list[tuple[str, str]] = []
         fake_server = SimpleNamespace(
+            _engine=None,
             _verify_temporal_bundle=lambda _data, _job_id: None,
             _run_temporal_video_job=lambda job_id, data, factory, out=reached: out.append(
                 (str(data["device"]), factory.func.__name__)

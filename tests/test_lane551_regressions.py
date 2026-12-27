@@ -543,7 +543,12 @@ def test_load_model_automatic_crash_skips_crashed_onnx_device(monkeypatch, tmp_p
     monkeypatch.setattr(
         "localsr.core.inference._onnx_route",
         lambda dev: (
-            SimpleNamespace(device_id=dev, provider="DmlExecutionProvider", kind="GPU")
+            SimpleNamespace(
+                device_id=dev,
+                provider="DmlExecutionProvider",
+                kind="GPU",
+                adapter_identity="",
+            )
             if dev.startswith("directml:")
             else None
         ),

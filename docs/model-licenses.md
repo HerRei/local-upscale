@@ -351,6 +351,37 @@ checkpoint licence above is verified; clearance of every training image is not.
 Both are library models: no preset picks them on its own (`preset_eligible=False`), because
 they take about ten times as long as Best. A model pinned to Best by the user is still used.
 
+### WinkyUpscaler V2 Fast and Detailed by Luca Castelli (`winky_v2_fast_x4`, `winky_v2_detailed_x4`)
+
+- Attribution: **WinkyUpscaler 2 by Luca Castelli / getwinky.me** (Copyright 2026 Luca Castelli,
+  `zyromay` / [Winky](https://getwinky.me),
+  [github.com/zyromay/Winky](https://github.com/zyromay/Winky)).
+- Exact upstream assets (official full-FP32 fused `.safetensors` release, hosted unchanged in
+  [`HerRei/localsr-models` `winky-v2.0`](https://github.com/HerRei/localsr-models/releases/tag/winky-v2.0)):
+  - `WinkyUpscaler2-Fast_x4.safetensors` (`f128x7fine`: `dim=128`, 7 trunk blocks, `detail=32`,
+    fine tail `(16, 8)`, 1,615,995 parameters): `6,472,940` bytes, SHA-256
+    `880dd0468dc697d01b96ba21b0956f4e19c5cf4b700640b698bdfc35bb89689f` (companion dynamic FP32
+    ONNX `WinkyUpscaler2-Fast_x4_dynamic.onnx`: `6,491,454` bytes, SHA-256
+    `cb4e1763405fd6eab7cefb734814badb68733643ee656f69d7791e03a8a79479`).
+  - `WinkyUpscaler2-Detailed_x4.safetensors` (`g192fine`: `dim=192`, 20 trunk blocks, `detail=64`,
+    fine tail `(32, 16)`, 10,210,739 parameters): `40,866,972` bytes, SHA-256
+    `fca51d75519d6b6650bdc26cc549805d29e6c6a1a63ad9909a53a052c814b231` (companion dynamic FP32
+    ONNX `WinkyUpscaler2-Detailed_x4_dynamic.onnx`: `40,904,534` bytes, SHA-256
+    `e971b4d5b189054df60dd7ee37850a4f6739a61c091d8418158fdd240eaf86cf`).
+- Code and checkpoint terms: [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) across both
+  the `WinkyNet` reference architecture (`winkynet.py`) and the `WinkyUpscaler 2` weights
+  (`LICENSE` in the official release archive: `Copyright 2026 Luca Castelli (zyromay / Winky —
+  https://getwinky.me)`).
+- Training data, as documented in the official `WinkyUpscaler 2` `README.md`: trained from scratch
+  strictly on **PD12M** (Spawning, CC0 and Public Domain Mark photographs only; ~77,000 lossless
+  640×640 crops across faces 36%, general scenes 26%, real text 14% and bokeh 10%, with
+  AI-generated images excluded) plus 12,000 synthetic lettering crops (14%) rendered with ~280 SIL
+  Open Font License 1.1 fonts. Stage 2 perceptual training used DINOv2 (Apache-2.0), VGG
+  (BSD-3-Clause) and DISTS (MIT) strictly as training-only losses; none of those loss networks
+  ship in the exported weights.
+- Both models are selectable library upscalers (`preset_eligible=False`, recommended halo `32` for
+  Fast and `48` for Detailed) so existing Quick and Best preset choices remain unchanged.
+
 ### ESRGAN HFA2k (`esrgan_hfa2k_x4`)
 
 - Exact asset: `4xHFA2k.pth` from Philip Hofmann's
@@ -643,6 +674,9 @@ Spandrel 0.4.2 (MIT) loads most own checkpoints. Two newer architectures by Phil
   [PULSE](https://huggingface.co/Phips/PULSE) specification from
   [HerRei/localsr-models](https://github.com/HerRei/localsr-models) release `v1` (`pulse_arch.py`),
   with a LocalSR Spandrel loader. Notices and modifications: `src/localsr/image_models/pulse/NOTICE.md`.
+- **WinkyNet**: adapted from the Apache-2.0 reference `winkynet.py` of
+  **WinkyUpscaler 2 by Luca Castelli / getwinky.me** ([zyromay/Winky](https://github.com/zyromay/Winky)),
+  with a LocalSR Spandrel loader in `src/localsr/image_models/winkynet.py`.
 
 The architecture code licence says nothing about a checkpoint's terms: each checkpoint's
 author sets those.

@@ -11,7 +11,7 @@ fetched on demand.
 | Windows · x86-64 | CPU | Published · not code-signed | Windows 11 virtual machine, 4 cores (v0.2.0-beta); Core i7-8550U |
 | Windows · x86-64 | DirectML (AMD, Intel, NVIDIA GPUs, integrated ones included) | Published · not code-signed | Intel UHD 620, driver 24.20.100.6286; GeForce RTX 5070 (user report, #149, #150) |
 | Windows · x86-64 | OpenVINO (Intel GPUs and NPUs), in the CPU, CUDA, DirectML and AMD ROCm Labs downloads (ROCm Labs from v0.8.0-beta; CPU, CUDA and DirectML from v0.7.0-beta; DirectML only before; not the Intel XPU Labs edition) | From v0.3.2-beta · not code-signed | Core i7-12700H graphics listed as an OpenVINO device (#230); same engine as the Linux row below |
-| Windows · x86-64 | NVIDIA CUDA | Published · not code-signed | GeForce RTX 3050 Laptop 4 GB (#219, #230), RTX 4070 (#160, #194), RTX 5050 (#177) |
+| Windows · x86-64 | NVIDIA CUDA | Published · not code-signed | GeForce RTX 3050 Laptop 4 GB (#219, #230), RTX 4070 (#160, #194), RTX 5050 (#177), RTX 5070 Ti (driver 621.47, full acceptance suite, #281) |
 | Windows · x86-64 | AMD ROCm (Radeon RX 6800 / 6900, RX 7000 and RX 9000, Windows 11; DirectML for other AMD GPUs; Labs) | Labs (Tier B), from v0.8.0-beta · not code-signed | — |
 | Linux · x86-64 | CPU | Published | Fedora 44 |
 | Linux · x86-64 | AMD ROCm | Published | Radeon RX 9060 XT 16 GB, ROCm 7.2 |
@@ -46,7 +46,10 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   libraries that NVIDIA's CUDA Toolkit EULA and cuDNN supplement identify as
   distributable (`packaging/nvidia/redistributables.json`, checked on every build);
   files the license does not list are left out. The Windows engine ships as verified parts next to
-  the installer.
+  the installer. On Windows, the CUDA 13.2 engine (`windows-x86_64-cuda`, installed in-app into the
+  v0.8.0-beta portable build, commit `54108777c`) passed the [Testing](testing.md) acceptance suite
+  on Windows 11 Pro x86-64 with a GeForce RTX 5070 Ti (Blackwell `sm_120`, 16 GB VRAM, driver
+  621.47, #281); Linux NVIDIA CUDA still has user reports without a full acceptance run yet.
 - **AMD ROCm (Linux).** PyTorch's ROCm wheel bundles libnuma and libelf built on
   AlmaLinux. The package ships Ubuntu 22.04's own builds instead, found by soname under
   every file name they appear as (every library that uses them is link-checked with

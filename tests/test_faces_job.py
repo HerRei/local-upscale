@@ -323,3 +323,130 @@ def test_torch_restorer_passes_contiguous_nchw_crops_on_cpu():
     restored = torch_restorer(module, torch.device("cpu"), torch.float32)(crops)
     assert seen_contiguous == [True]
     assert restored.shape == crops.shape
+
+
+def _pulse_x2(path: Path) -> str:
+    """Tiny 2x PULSE checkpoint for end-to-end primary upscale -> Faces job tests."""
+    from localsr.image_models.pulse.arch import PULSE
+
+    torch.manual_seed(0)
+    net = PULSE(dim=16, scale=2, n_blocks=2)
+    save_file({k: v.contiguous() for k, v in net.state_dict().items()}, str(path))
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_enabling_small_face_catalog_model_routes_below_48px_from_pre_upscale_pixels(
+    tmp_path, monkeypatch
+):
+    """Toggling SMALL_FACE_MODEL on routes a <48 px source face through the small checkpoint on
+    pre-upscale pixels while keeping a >=48 px face on the main face checkpoint, and releases both."""
+    from localsr.core import model_catalog
+    from localsr.core.faces.align import TEMPLATE_EYE_DISTANCE
+    from localsr.core.inference import InferenceEngine
+    from localsr.core.model_adapter import ModelAdapter
+
+    # Source photo is 600x450, upscaled 2x to 1200x900 by a real 2x PULSE primary stage.
+    rng = np.random.default_rng(9)
+    yy, xx = np.mgrid[0:450, 0:600].astype(np.float32)
+    base = 0.45 + 0.2 * np.sin(xx / 23.0) * np.cos(yy / 31.0)
+    pic = np.stack([base, base * 0.9 + 0.05, base * 0.8 + 0.1], axis=2)
+    src_pixels = np.clip((pic + rng.normal(0, 0.02, pic.shape)) * 255, 0, 255).astype(np.uint8)
+    Image.fromarray(src_pixels).save(tmp_path / "input.png")
+
+    up_ckpt = tmp_path / "up-x2.safetensors"
+    up_sha = _pulse_x2(up_ckpt)
+    large_ckpt = tmp_path / "face-large.safetensors"
+    large_sha = _nafnet(large_ckpt, texture=0.0, seed=1)  # identity on >=48 px
+    small_ckpt = tmp_path / "face-small.safetensors"
+    small_sha = _nafnet(small_ckpt, texture=75.0, seed=2)  # strong change on <48 px
+
+    for model_id, ckpt, digest, scale, arch in (
+        ("test_up_x2", up_ckpt, up_sha, 2, "PULSE"),
+        ("test_face_large", large_ckpt, large_sha, 1, "NAFNet"),
+        ("test_face_small", small_ckpt, small_sha, 1, "NAFNet"),
+    ):
+        entry = SimpleNamespace(
+            model_id=model_id,
+            name=model_id,
+            display_name=model_id,
+            filename=ckpt.name,
+            size_bytes=ckpt.stat().st_size,
+            sha256=digest,
+            recommended_halo=0,
+            time_factor=1.0,
+            architecture=arch,
+            native_scale=scale,
+        )
+        monkeypatch.setitem(model_catalog.CATALOG_BY_FILENAME, ckpt.name, entry)
+        monkeypatch.setitem(model_catalog.CATALOG_BY_ID, model_id, entry)
+
+    # In the 600x450 source: small face = 28 px (<48 px), large face = 60 px (>=48 px).
+    # _StubLandmarker scales points by rgb.shape[1] / WIDTH (WIDTH=1200 matches 2x output!).
+    five_small_out = (_five((160.0, 220.0), 28.0 / TEMPLATE_EYE_DISTANCE) + 0.5) * 2.0 - 0.5
+    five_large_out = (_five((440.0, 220.0), 60.0 / TEMPLATE_EYE_DISTANCE) + 0.5) * 2.0 - 0.5
+    landmarker = _StubLandmarker([five_small_out, five_large_out])
+    monkeypatch.setattr(face_detection, "_detector_model_path", lambda **_k: tmp_path / "bundle")
+    monkeypatch.setattr(face_detection, "landmarker_for", lambda _path: landmarker)
+
+    def _run_staged(out_file: Path, enable_small: bool) -> tuple[np.ndarray, InferenceEngine]:
+        if enable_small:
+            monkeypatch.setattr(
+                model_catalog, "SMALL_FACE_MODEL", model_catalog.CATALOG_BY_ID["test_face_small"]
+            )
+            monkeypatch.setattr(face_detection, "small_face_model_path", lambda **_k: small_ckpt)
+        else:
+            monkeypatch.setattr(model_catalog, "SMALL_FACE_MODEL", None)
+            monkeypatch.setattr(face_detection, "small_face_model_path", lambda **_k: None)
+        adapter = ModelAdapter(allow_unverified_checkpoints=False)
+        server = WorkerServer()
+        server.model_adapter = adapter
+        server.engine = InferenceEngine(adapter)
+        monkeypatch.setattr(worker_server, "send_message", lambda _m: None)
+        job = {
+            "job_id": f"faces-routed-{enable_small}",
+            "image_path": str(tmp_path / "input.png"),
+            "model_path": str(up_ckpt),
+            "output_path": str(out_file),
+            "scratch_directory": str(tmp_path / f"scratch-{enable_small}"),
+            "output_format": "png",
+            "output_bit_depth": 8,
+            "device": "cpu",
+            "precision": "fp32",
+            "tile_size": 128,
+            "halo": 8,
+            "jpeg_quality": 98,
+            "preserve_metadata": True,
+            "safe_memory": True,
+            "output_scale": 2,
+            "preview_enabled": False,
+            "stages": [
+                {
+                    "kind": "upscale",
+                    "role": "primary",
+                    "model_id": "test_up_x2",
+                    "model_path": str(up_ckpt),
+                },
+                {
+                    "kind": "faces",
+                    "step": "faces",
+                    "model_id": "test_face_large",
+                    "model_path": str(large_ckpt),
+                    "params": {"strength": 1.0},
+                },
+            ],
+        }
+        server._run_job(job["job_id"], job)
+        with Image.open(out_file) as img:
+            return np.asarray(img), server.engine
+
+    dormant_out, _ = _run_staged(tmp_path / "dormant.png", enable_small=False)
+    active_out, active_engine = _run_staged(tmp_path / "active.png", enable_small=True)
+    assert dormant_out.shape == (900, 1200, 3) and active_out.shape == (900, 1200, 3)
+    diff = np.abs(active_out.astype(np.int16) - dormant_out.astype(np.int16))
+    # Left half holds the 28 px source face -> changed by small_ckpt!
+    assert diff[320:560, 200:440].sum() > 2000
+    # Right half holds the 60 px source face -> stayed on large_ckpt (identity), zero diff!
+    assert diff[:, 620:].sum() == 0
+    # Both face checkpoints were released at the end of the step.
+    assert str(large_ckpt) not in active_engine._loaded_models
+    assert str(small_ckpt) not in active_engine._loaded_models

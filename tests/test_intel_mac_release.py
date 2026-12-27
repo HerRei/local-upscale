@@ -218,9 +218,12 @@ def test_release_macos_intel_script_dry_run_prints_every_step(tmp_path: Path) ->
         "LibRaw-0.21.4.tar.gz",
         "--platform macos-x86_64",
         "merge-platform",
-        "skipping upgrade_check.py",
+        "scripts/upgrade_check.py --target macos-x86_64-cpu",
+        "--from v0.8.0-beta",
+        "--fetch-delta-seed --test-engine-delta",
     ):
         assert expected in out, f"missing {expected!r} in dry-run output"
+    assert "skipping upgrade_check.py" not in out
     assert not feed.exists()
 
 
@@ -270,6 +273,12 @@ def test_intel_mac_smoke_workflow_is_b_tier_and_never_required() -> None:
     assert "localsr_quick_x4_v1" in script
     assert "--device cpu" in script
 
+    assert "intel-mac-app" in jobs
+    app_script = "\n".join(str(step.get("run", "")) for step in jobs["intel-mac-app"]["steps"])
+    assert "upgrade_check.older_releases_for" in app_script
+    assert "scripts/upgrade_check.py --target" in app_script
+    assert "--fetch-delta-seed --test-engine-delta" in app_script
+
     required_yml = (ROOT / ".github" / "workflows" / "required.yml").read_text(encoding="utf-8")
     assert "intel-mac-smoke" not in required_yml
     assert parsed["name"] not in required_yml
@@ -296,6 +305,8 @@ def option(name):
 if rest[:1] == ["-c"]:
     if "sysconfig" in rest[1]:
         print(os.environ["FAKE_PLATLIB"])
+    elif "older_releases_for" in rest[1]:
+        print("v0.8.0-beta")
     sys.exit(0)
 if rest[:1] == ["-"]:
     sys.stdin.read()
@@ -457,11 +468,17 @@ def test_release_macos_intel_real_run_writes_the_environment_file(tmp_path: Path
 def test_release_macos_intel_real_run_reaches_source_bundle_with_environment(
     tmp_path: Path,
 ) -> None:
-    """Signing, notarisation and chunk steps run (faked) up to the source bundle, which
-    needs the environment file the freeze step wrote."""
+    """Signing, notarisation, chunk and upgrade-check steps run (faked) up to the source bundle,
+    which needs the environment file the freeze step wrote."""
     result, argvs, _env, _out = _run_intel_release(tmp_path, "build_source_bundle.py")
     assert result.returncode == 99, result.stdout + result.stderr
     assert any(a[2].endswith("sign_macos_keychain.py") for a in argvs if len(a) > 2)
+    upgrade_calls = [a for a in argvs if len(a) > 2 and a[2].endswith("upgrade_check.py")]
+    assert len(upgrade_calls) == 1
+    assert "--target" in upgrade_calls[0]
+    assert upgrade_calls[0][upgrade_calls[0].index("--target") + 1] == "macos-x86_64-cpu"
+    assert "--from" in upgrade_calls[0]
+    assert upgrade_calls[0][upgrade_calls[0].index("--from") + 1] == "v0.8.0-beta"
 
 
 def _run_macos_labs_hook(

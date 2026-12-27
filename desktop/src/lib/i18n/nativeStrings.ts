@@ -97,6 +97,7 @@ const PLAIN_NATIVE_KEYS: readonly MessageKey[] = [
   'native.notification.finishedTitle',
   'native.notification.mediaReady',
   // Native file, folder, and quit confirmation dialogs.
+  'native.dialog.addLorasTitle',
   'native.dialog.addMediaFilter',
   'native.dialog.addMediaFolderTitle',
   'native.dialog.addMediaTitle',
@@ -118,6 +119,7 @@ const PLAIN_NATIVE_KEYS: readonly MessageKey[] = [
   'native.dialog.exportBenchmarkTitle',
   'native.dialog.keepRunning',
   'native.dialog.keepSaving',
+  'native.dialog.loraWeightsFilter',
   'native.dialog.photosFilter',
   'native.dialog.pngOrTiffFilter',
   'native.dialog.quitAnyway',

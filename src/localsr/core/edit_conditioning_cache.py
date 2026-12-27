@@ -366,12 +366,13 @@ def can_use_conditioning_cache(
     cfg_scale: float,
     *,
     runtime_supports_cond_file: bool,
+    has_user_loras: bool = False,
 ) -> bool:
     """Whether this edit qualifies for exact persistent text-only conditioning reuse."""
     if not conditioning_cache_enabled() or not runtime_supports_cond_file:
         return False
     if str(model.get("family", "")) not in EXACT_TEXT_ONLY_DGL_FAMILIES:
         return False
-    if "text_encoder" not in files or "vision" in files or "lora" in files:
+    if "text_encoder" not in files or "vision" in files or "lora" in files or has_user_loras:
         return False
     return abs(float(cfg_scale) - 1.0) < 1e-6

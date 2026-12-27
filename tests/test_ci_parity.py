@@ -262,3 +262,51 @@ def test_real_app_smoke_cancels_a_large_job_mid_flight():
     assert "settledAfterCancel.job.status" in smoke
     assert "'cancelled'" in smoke
     assert "assert.equal(\n      settledAfterCancel.job.status,\n      'cancelled'," in smoke
+
+
+def test_ci_runs_sha_pinned_dependency_review_on_pull_requests():
+    import re
+
+    job = _workflow("ci.yml")["jobs"]["dependency-review"]
+    assert job["if"] == "github.event_name == 'pull_request'"
+    assert job["permissions"] == {"contents": "read"}
+    steps = job["steps"]
+    checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
+    assert (checkout.get("with") or {}).get("persist-credentials") is False
+    review = next(
+        s for s in steps if str(s.get("uses", "")).startswith("actions/dependency-review-action@")
+    )
+    assert re.fullmatch(r"actions/dependency-review-action@[0-9a-f]{40}", review["uses"])
+
+
+@pytest.mark.parametrize(
+    ("workflow_name", "job_names"),
+    [
+        ("windows-installers.yml", ("attach", "attach-labs")),
+        ("linux-appimages.yml", ("attach", "attach-labs")),
+        ("attach-release-assets.yml", ("attach",)),
+    ],
+)
+def test_release_attach_jobs_attest_build_provenance_for_uploaded_assets(
+    workflow_name: str, job_names: tuple[str, ...]
+):
+    import re
+
+    workflow = _workflow(workflow_name)
+    for job_name in job_names:
+        job = workflow["jobs"][job_name]
+        perms = job.get("permissions") or {}
+        assert perms.get("id-token") == "write", (workflow_name, job_name)
+        assert perms.get("attestations") == "write", (workflow_name, job_name)
+        attest = next(
+            s
+            for s in job["steps"]
+            if str(s.get("uses", "")).startswith("actions/attest-build-provenance@")
+        )
+        assert re.fullmatch(r"actions/attest-build-provenance@[0-9a-f]{40}", attest["uses"])
+        condition = str(attest.get("if", ""))
+        assert "github.event_name != 'pull_request'" in condition
+        assert "!github.event.repository.fork" in condition
+        assert (attest.get("with") or {}).get("subject-checksums") == (
+            "${{ runner.temp }}/attest-checksums.txt"
+        )

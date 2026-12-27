@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "release": "0.8.0-beta",
+  "release": "0.8.1-beta",
   "beta_ready": true,
   "gates": [
     {
@@ -62,7 +62,7 @@
       "status": "automated-pass",
       "blocking": true,
       "scope": "windows",
-      "summary": "The Windows CPU, DirectML and NVIDIA CUDA installers are built on GitHub-hosted runners (windows-installers.yml) with the licensing-clean media runtime (MSYS2 UCRT64 plus MSVC) and are attached to a release only after verify_codec_allowlist, the NVIDIA redistribution policy, an installed-package smoke test and the architecture check pass; each ships its corresponding source, and the CUDA engine ships as verified parts beside its installer. All three passed on the release branch in run 42411586091, on an earlier commit than the final candidate. As the beta policy in docs/platforms.md says, they are not code-signed, and DirectML and CUDA are published labelled untested.",
+      "summary": "The Windows CPU, DirectML and NVIDIA CUDA installers are built on GitHub-hosted runners (windows-installers.yml) with the licensing-clean media runtime (MSYS2 UCRT64 plus MSVC) and are attached to a release only after verify_codec_allowlist, the NVIDIA redistribution policy, an installed-package smoke test and the architecture check pass; each ships its corresponding source, and the CUDA engine ships as verified parts beside its installer. All three passed on the release branch in run 42411586091, on an earlier commit than the final candidate. As the beta policy in docs/platforms.md says, they are not code-signed. The Windows CUDA 13.2 engine (windows-x86_64-cuda) passed the docs/testing.md acceptance suite on Windows 11 Pro with a GeForce RTX 5070 Ti (Blackwell sm_120, driver 621.47, v0.8.0-beta commit 54108777c, #281); DirectML beyond the UHD 620 and the Windows Labs editions remain untested on physical hardware.",
       "next_action": "Run the workflow on the final candidate commit and attach only what it verified.",
       "evidence": "docs/platforms.md"
     },
@@ -106,7 +106,7 @@
       "status": "labs",
       "blocking": false,
       "scope": "cuda-xpu-other-directml",
-      "summary": "NVIDIA CUDA (published, labelled untested), Linux Intel XPU (Labs, Tier B, untested), Windows ARM64 QNN (withheld) and DirectML adapters other than the UHD 620 have not run on physical hardware. On the UHD 620 with its 2020 driver, DirectML matched the CPU (93.7 dB, source build, 9 November 2026), while OpenVINO crashes inside the driver and the GPU preflight refuses it.",
+      "summary": "Linux NVIDIA CUDA (published, labelled untested; user report on RTX 5080), Linux CUDA 12 Legacy for Pascal and Volta (Labs, Tier B), Linux and Windows Intel XPU (Labs, Tier B), Windows AMD ROCm (Labs, Tier B), Windows ARM64 QNN (withheld) and DirectML adapters other than the UHD 620 have not completed the acceptance suite on physical hardware. Windows NVIDIA CUDA 13.2 (windows-x86_64-cuda) passed the docs/testing.md acceptance suite on Windows 11 Pro with a GeForce RTX 5070 Ti (Blackwell sm_120, 16 GB, driver 621.47, v0.8.0-beta commit 54108777c, #281). On the UHD 620 with its 2020 driver, DirectML matched the CPU (93.7 dB, source build, 9 November 2026), while OpenVINO crashes inside the driver and the GPU preflight refuses it.",
       "next_action": "Collect volunteer hardware reports before describing these engines as tested."
     },
     {

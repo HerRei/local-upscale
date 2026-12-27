@@ -50,6 +50,7 @@ from .video_io import (
     is_partial_output,
     needs_lossless_master,
     probe_video,
+    resolve_job_subtitles,
     selected_frame_count,
     validate_hdr_encoder,
     written_seconds,
@@ -186,6 +187,9 @@ class VideoFacesConfig:
     # landmarker for tests; None builds the real one from the downloaded bundle.
     detect_every: int = 6
     landmarker: object | None = None
+    # Optional <48 px source-eye-distance companion checkpoint (dormant while None).
+    small_model_path: str | None = None
+    small_model_info: object | None = None
 
 
 # Keyframe spacing of the temporal video colour (see video_colour.colour_frames).
@@ -252,6 +256,8 @@ class VideoJobConfig:
     av1_film_grain: bool = False
     image_sequence: bool = False
     sequence_fps: float | None = None
+    # Original input video path when decodable_source substituted a StreamedVideo or copy.
+    original_video_path: str | None = None
     # Primary model metadata for clip-level NAFNet fallback when Restore runs a 1× noise model.
     primary_model_id: str = ""
     primary_fix: str | None = None
@@ -359,6 +365,7 @@ def run_video_job(
             else config.video_bit_depth
         ),
     )
+    original_video_path = config.video_path if isinstance(config.video_path, str) else None
     if config.image_sequence or Path(config.video_path).is_dir():
         config = replace(config, video_path=open_sequence(config.video_path, config.sequence_fps))
     with decodable_source(
@@ -372,7 +379,12 @@ def run_video_job(
         stream_video=True,
     ) as (frame_source, audio_source):
         return _run_video_job(
-            replace(config, video_path=frame_source, audio_path=config.audio_path or audio_source),
+            replace(
+                config,
+                video_path=frame_source,
+                audio_path=config.audio_path or audio_source,
+                original_video_path=original_video_path,
+            ),
             engine,
             cancel_event,
             frame_started_cb=frame_started_cb,
@@ -994,6 +1006,8 @@ def _config_model_paths(config: VideoJobConfig, *, skip_primary_sr: bool) -> set
         paths.add(config.model_path)
     if config.faces is not None and config.faces.model_path:
         paths.add(config.faces.model_path)
+    if config.faces is not None and config.faces.small_model_path:
+        paths.add(config.faces.small_model_path)
     if not skip_primary_sr and config.face_model_path:
         paths.add(config.face_model_path)
     return paths
@@ -1305,6 +1319,16 @@ def _run_video_frames(
                 precision_str,
                 _SafeModelInfo(active_config.faces.model_info, active_config.safe_memory),
             )
+            if (
+                active_config.faces.small_model_path
+                and active_config.faces.small_model_info is not None
+            ):
+                engine.load_model(
+                    active_config.faces.small_model_path,
+                    active_config.device_str,
+                    precision_str,
+                    _SafeModelInfo(active_config.faces.small_model_info, active_config.safe_memory),
+                )
         # If face-aware mode is enabled, also pre-load the companion face model.
         if active_ctx.use_face_aware:
             engine.load_model(
@@ -1366,6 +1390,18 @@ def _run_video_frames(
 
     max_restarts = len(config.preprocess_stages) + 2
     restarts = 0
+    resolved_subtitle_source = resolve_job_subtitles(
+        config.original_video_path
+        or (config.video_path.path if hasattr(config.video_path, "path") else config.video_path),
+        effective_audio_source,
+        raw_audio_source,
+        keep_streams=keep_streams,
+        reencode_audio=reencode_audio,
+        external_ffmpeg=config.external_ffmpeg,
+        container=config.container,
+        note_callback=getattr(engine, "add_note", None),
+        warning_callback=warning_callback,
+    )
     while True:
         output_frames = run_video_chain(
             decode_timed_frames(
@@ -1397,7 +1433,7 @@ def _run_video_frames(
                     width=output_width,
                     height=output_height,
                     audio_source=effective_audio_source if keep_streams else None,
-                    subtitle_source=raw_audio_source if keep_streams and reencode_audio else None,
+                    subtitle_source=resolved_subtitle_source,
                     reencode_audio=reencode_audio,
                     preserve_timing=rate_unchanged,
                     cancel_event=cancel_event,

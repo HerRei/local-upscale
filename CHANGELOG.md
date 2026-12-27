@@ -1,5 +1,73 @@
 # Changelog
 
+## [0.8.1-beta] - Unreleased
+
+### New
+
+- **Japanese interface (`ja`).** Settings › General › Language adds a Japanese translation
+  (`日本語（機械翻訳）`) covering all 4,374 interface, Model library, Benchmark and error strings,
+  with native Japanese CJK font stacks on macOS, Windows and Linux, automatic system language
+  detection on first launch, and full support in the offline translation editor
+  (`translate/LocalSR-translate.html`).
+- **`WinkyUpscaler V2 Fast` and `WinkyUpscaler V2 Detailed` ×4 photo models.** The Model library
+  adds `WinkyUpscaler V2 Fast` (`1.62M` parameters) and `WinkyUpscaler V2 Detailed` (`10.21M`
+  parameters), two `WinkyNet` ×4 photo upscalers by Luca Castelli (`getwinky.me`, Apache-2.0;
+  trained on PD12M CC0 and public-domain photographs and SIL OFL 1.1 rendered lettering), across
+  PyTorch and ONNX Runtime with side-by-side `Small` and `Large` preview examples.
+- **Benchmark live tile progress, status-bar sharing and 10% CV leaderboard threshold (#285).**
+  Benchmark reports live tile-level progress during slower CPU passes without rounding to `100%`
+  before completion, adds **Share score…**, **View benchmark** and **Dismiss** controls in the
+  bottom status bar when a run finishes, and accepts public leaderboard submissions up to `10%`
+  robust CV while keeping the frozen Benchmark v4 spec and `5%` steady target unchanged.
+- **Multiple user LoRAs and custom `MOSS-Image` support in Edit (#279).** The Edit panel adds a
+  **LoRAs** row (**Add…**) that loads up to six local `.safetensors` adapters at once with
+  per-adapter strength (`0.00` to `2.00`) and live unified-memory and VRAM budgeting across
+  `FLUX.2 klein`, `Qwen Image Edit`, `MOSS-Image` and custom GGUF edit models. **Use your own edit
+  model** adds the `moss-image` family (`Qwen3.5-9B` external `tokenizer.json`, vision projector,
+  `--flow-shift 5` and optional edit adapter).
+- **Subtitle preservation, `5.1`/`7.1` surround audio and 10-bit HEVC lossless audio passthrough.**
+  Video exports remux text and bitmap subtitle streams across MP4, MOV, MKV and WebM (converting
+  text subtitles to WebVTT for WebM, trimming subtitles on clip ranges, and noting when a target
+  container omits bitmap subtitles). Multichannel `5.1` and `7.1` audio is preserved across macOS
+  and Windows Media Foundation (`pcm_s16le` for `7.1` in MOV and bitrate negotiation for `5.1`
+  AAC), and 10-bit HEVC `_MasterSoundtrack` exports copy untouched compressed AAC, FLAC, Opus and
+  ALAC packets without re-encoding.
+- **Batch caching for `Recover` and optional Intel NPU INT8 PULSE.** `Recover` (SeedVR2-3B) keeps
+  its weights loaded across consecutive photos in a batch (saving about 26 s per photo after the
+  first) and releases them before any other model stage loads. Added an opt-in INT8 OpenVINO path
+  (`LOCALSR_NPU_INT8=1`) for `PULSE` upscalers on Intel Core Ultra NPUs.
+
+### Fixed and changed
+
+- **Settings › Labs** now enables **Expand**, **Recover damaged photos**, **Fast generative
+  upscaling (Flash)**, **Live ×2 for videos** and **Suggestions** by default on supporting engines
+  (including once when upgrading from `0.8.0-beta` or earlier), while **Run Suggest automatically
+  on open**, **Hardware video decoding** and **Hardware AV1 encoding** stay opt-in.
+- Unified macOS obtainable-memory reading and a RAM-scaled swap ceiling (`3/8` of physical memory,
+  clamped to `2–24 GiB`) across photo, video and edit admission.
+- `NAFNet` and `SPAN` tiles that remain unstable after GPU context and orientation retries now fall
+  back to CPU FP32 for that region (recovering automatically from GPU or FP16 kernel glitches) and
+  name `NAFNet GoPro Deblur` when `NAFNet REDS Deblur` still refuses a sharp-edged image.
+- Windows DirectML speed verdicts and crash reports record persistent adapter identity (`LUID` /
+  PCI device IDs) so driver updates or multi-GPU reordering do not reuse stale verdicts.
+- CLI `--halo` enforces each model's recommended minimum tile overlap instead of allowing zero-halo
+  seams on large receptive-field models.
+- `UiSettings` preserves unknown keys and future custom-theme fields on save so downgrading from a
+  newer release does not erase newer settings.
+- Windows CPU installs clear the `"download the CUDA edition"` notice once an in-app GPU engine is
+  active (#282), and delta engine installs track actual chunk download bytes and report
+  `"installing"` while unpacking and staging instead of stalling near `71%` (#283).
+- Stopping a job on Windows removes `.localsr-job-*` scratch directories with POSIX delete
+  semantics (`FileDispositionInfoEx`), read-only attribute clearing and bounded retry backoff so
+  closing child handles do not fail cleanup with `Access denied (os error 5)` (#284).
+- Release workflows publish GitHub artifact provenance attestations, pull requests run
+  `dependency-review-action` (#280), and Windows 11 with NVIDIA GeForce RTX 5070 Ti (`sm_120`,
+  CUDA 13.2) is recorded in the verified hardware matrix (#281).
+- Archived internal design notes and scratch assets out of the public source tree, and updated
+  Tauri (`2.13.1`), `rusqlite` (`0.43.0`), `jsonschema` (`0.65.0`), `tokio` (`1.54.2`), `vite`
+  (`8.4.4`), `vitest` (`5.1.2`), `svelte-check` (`4.8.1`), `pyobjc-framework-coreml` (`13.0`) and
+  `actions/setup-node` (`7.2.0`) with refreshed third-party crate notices.
+
 ## [0.8.0-beta] - 2026-12-26
 
 ### Highlights
@@ -1124,8 +1192,8 @@
   Content, Size/Upscaler, fixes (Blur, JPEG/Compression, Noise with models and strengths), Finish
   steps (Faces, Low light, Dehalo, Text), and video Scan, Stabilise and De-flicker — with
   **Preview**, **Apply recipe** / **Use**, **Undo** and optional **Run Suggest automatically on
-  open** *(corrected from an earlier draft line that described the stage-A single-fix **Check this
-  photo** pilot)*.
+  open** _(corrected from an earlier draft line that described the stage-A single-fix **Check this
+  photo** pilot)_.
 - **Downloads show in one place, with size and time left.** Model downloads live in the
   status bar (and the library’s tray) with how much has arrived and how long is left,
   without repeating percentages across the panel. Interrupted downloads stay in the
@@ -1973,7 +2041,7 @@ The Neural Engine, and videos twice as fast.
   status bar names the unit the selected model will use.
 - Videos upscale about twice as fast on the Neural Engine: Quick runs each frame in
   one call instead of tiles, and decoding, upscaling and encoding overlap.
-- A new *Automatic* video format, now the default, hands frames straight to the
+- A new _Automatic_ video format, now the default, hands frames straight to the
   Mac's hardware HEVC encoder while the next ones are upscaled, and uses AV1
   elsewhere. A 15-second iPhone clip at 4× took 2 minutes instead of 5 on an
   M1 Pro.

@@ -93,6 +93,8 @@ PROFILE=LocalSR-Z2TU844D84-notary
 OUT="$PWD/build/release-$VERSION-x86_64"
 TARGET_DIR="${CARGO_TARGET_DIR:-desktop/src-tauri/target}"
 TARGET_DIR="${TARGET_DIR%/}"
+UPGRADE_CARGO_TARGET="$PWD/build/upgrade-check-target-x86_64"
+UPGRADE_PROBE_CACHE="$PWD/build/upgrade-probe-cache"
 FEED="${FEED_ARG:-${LOCALSR_FEED_PATH:-$PWD/build/release-$VERSION/beta.json}}"
 APP_NAME="LocalSR.app"
 APP="$OUT/$APP_NAME"
@@ -176,8 +178,15 @@ notarize() {
   python3 -c "import json,sys; r=json.load(open(sys.argv[1])); print(r.get('status'), r.get('id')); sys.exit(0 if r.get('status')=='Accepted' else 1)" "$report"
 }
 
+cleanup() {
+  if [[ "$DRY_RUN" != "1" ]]; then
+    rm -rf "$OUT/upgrade-check" "$UPGRADE_CARGO_TARGET/debug" "$UPGRADE_CARGO_TARGET/$RUST_TARGET/debug"
+  fi
+}
+
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap cleanup EXIT
 
 step "preflight checks (Intel Mac legacy edition, $TARGET_ID)"
 if [[ "$WITH_PORTABLE_ZIP" == "1" ]]; then
@@ -421,7 +430,28 @@ else
 fi
 
 step "upgrade checks from older Intel releases"
-echo "skipping upgrade_check.py for $VERSION: no earlier updatable Intel Mac release exists in upgrade_check.OLDER_RELEASES (enable from 0.8.1 onward)."
+thin_snapshots
+if [[ -z "${LOCALSR_MIN_FREE_GB:-}" ]]; then
+  require_free_gb 25 "Intel Mac update checks"
+else
+  require_free_gb "$(( LOCALSR_MIN_FREE_GB < 25 ? LOCALSR_MIN_FREE_GB : 25 ))" "Intel Mac update checks"
+fi
+if [[ "$DRY_RUN" == "1" ]]; then
+  UPGRADE_TAGS=$(python3 -c 'import sys; sys.path.insert(0, "scripts"); import upgrade_check; print(" ".join(upgrade_check.older_releases_for("macos-x86_64-cpu")))')
+else
+  UPGRADE_TAGS=$(arch -x86_64 "$X86_PY" -c 'import sys; sys.path.insert(0, "scripts"); import upgrade_check; print(" ".join(upgrade_check.older_releases_for("macos-x86_64-cpu")))')
+fi
+for tag in $UPGRADE_TAGS; do
+  thin_snapshots
+  CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_TARGET="$RUST_TARGET" \
+    run_x86_py scripts/upgrade_check.py --target "$TARGET_ID" --payload "$ENGINE_OUT" \
+    --app-archive "$UPDATE" --fetch-delta-seed --test-engine-delta \
+    --from "$tag" --version "$VERSION" --work "$OUT/upgrade-check" \
+    --cargo-target "$UPGRADE_CARGO_TARGET" \
+    --probe-cache "$UPGRADE_PROBE_CACHE" \
+    --prune-cargo-target
+done
+run_cmd rm -rf "$OUT/upgrade-check" "$UPGRADE_CARGO_TARGET/debug" "$UPGRADE_CARGO_TARGET/$RUST_TARGET/debug"
 
 step "corresponding source and notices (x86_64)"
 if [[ "$DRY_RUN" == "1" ]]; then

@@ -288,6 +288,19 @@ export function editGpuDevice(device: DeviceInfo): boolean {
 }
 
 export const EDIT_PREVIEW_FEATURE = 'edit_memory_preview';
+export const EDIT_USER_LORAS_FEATURE = 'edit_user_loras';
+export const MAX_USER_LORAS = 6;
+const LORA_UNIFIED_SHARE = 2.14;
+
+export function editUserLoraBytes(
+  loras: readonly Pick<import('./types').EditUserLora, 'size_bytes' | 'missing'>[] | undefined,
+): number {
+  if (!loras?.length) return 0;
+  return loras.reduce(
+    (sum, lora) => sum + (lora.missing ? 0 : Math.max(0, lora.size_bytes || 0)),
+    0,
+  );
+}
 
 export interface EditPreviewCandidate {
   model_id: string;
@@ -300,6 +313,8 @@ export interface EditPreviewCandidate {
   edit_allow_over_minimum: boolean;
   /** Expand (Labs): the host adds LocalSR Photo S's path, the engine counts its memory. */
   expand?: true;
+  /** Host-owned user LoRA ids; the host resolves sizes for native sd-cli models. */
+  user_lora_ids?: string[];
 }
 
 export interface EditMemoryPreview {
@@ -437,15 +452,31 @@ export function editModelFits(
   device?: DeviceInfo,
   expert?: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb'>,
   addon?: EditModel,
+  extraLoraBytes = 0,
 ): boolean {
   if (!device || (!editGpuDevice(device) && !editRunsOnCpu(model))) return false;
+  const loraUnified = Math.floor(extraLoraBytes * LORA_UNIFIED_SHARE * 1.1);
   const peak = editPeakEstimate(model);
   if (editInHostMemory(model, device) && peak) {
     const total = capabilities.system_ram_total;
-    return total > 0 && peak + editReserve(total, false) <= total;
+    const needed = peak + (editOnCpuRoute(model) ? extraLoraBytes : loraUnified);
+    return total > 0 && needed + editReserve(total, false) <= total;
   }
   const primaryFits = editCapacity(capabilities, device, model) >= editRequirement(model, device);
   if (!primaryFits) return false;
+  if (device.id === 'mps' && extraLoraBytes > 0 && capabilities.system_ram_total > 0) {
+    const sys = editSystemMemoryNeededForSize(
+      model,
+      capabilities,
+      device,
+      512,
+      expert,
+      addon,
+      false,
+      extraLoraBytes,
+    );
+    return sys.totalNeeded <= capabilities.system_ram_total;
+  }
   if (device.id !== 'mps' && capabilities.system_ram_total > 0 && model.files.length > 0) {
     const sys = editSystemMemoryNeededForSize(
       model,
@@ -455,6 +486,7 @@ export function editModelFits(
       expert,
       addon,
       false,
+      extraLoraBytes,
     );
     return sys.totalNeeded <= capabilities.system_ram_total;
   }
@@ -472,17 +504,23 @@ export function editFitFor(
   quick = false,
   expert?: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb'>,
   addon?: EditModel,
+  extraLoraBytes = 0,
 ): Fit {
   if (!device || !editCapacity(capabilities, device, model)) return 'unknown';
-  if (!editModelFits(model, capabilities, device, expert, addon)) return 'too_heavy';
+  if (!editModelFits(model, capabilities, device, expert, addon, extraLoraBytes)) {
+    return 'too_heavy';
+  }
   // On a Mac, and for a CPU-only bundle in system memory, the bundle's peak plus the engine's
   // reserve for other apps is what has to be free; above two thirds of the memory the edit
   // starts only when little else is open. On a discrete GPU, the same applies when CPU parts
   // (text encoder / VAE) use over two thirds of system memory.
   const hostMemory = editInHostMemory(model, device);
+  const loraUnified = Math.floor(extraLoraBytes * LORA_UNIFIED_SHARE * 1.1);
   if (device.id === 'mps' || hostMemory) {
     const total = capabilities.system_ram_total;
-    if (editPeakEstimate(model, quick) + editReserve(total, !hostMemory) > total * HEAVY_SHARE) {
+    const peak =
+      editPeakEstimate(model, quick) + (editOnCpuRoute(model) ? extraLoraBytes : loraUnified);
+    if (peak + editReserve(total, !hostMemory) > total * HEAVY_SHARE) {
       return 'heavy';
     }
   } else if (capabilities.system_ram_total > 0 && model.files.length > 0) {
@@ -494,6 +532,7 @@ export function editFitFor(
       expert,
       quick ? addon : undefined,
       false,
+      extraLoraBytes,
     );
     if (sys.totalNeeded > capabilities.system_ram_total * HEAVY_SHARE) {
       return 'heavy';
@@ -810,6 +849,7 @@ function discretePlacementsForSize(
   limit: number,
   expert?: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb'>,
   addon?: EditModel,
+  extraLoraBytes = 0,
 ): { gpuFits: boolean; vaeOnCpu: boolean; textEncoderOnCpu: boolean } {
   const budget = editDiscreteGpuBudget(device, expert);
   if (model.runtime === 'kandinsky5_i2i') {
@@ -820,7 +860,8 @@ function discretePlacementsForSize(
   }
   const diffusion =
     roleBytes(model.files, 'diffusion') +
-    (addon?.files ?? []).reduce((sum, file) => sum + file.size_bytes, 0);
+    (addon?.files ?? []).reduce((sum, file) => sum + file.size_bytes, 0) +
+    extraLoraBytes;
   const vae = roleBytes(model.files, 'vae');
   const encoders = roleBytes(model.files, 'text_encoder') + roleBytes(model.files, 'vision');
   const working = editActivationMemory(false, limit);
@@ -874,34 +915,40 @@ export function editSystemMemoryNeededForSize(
   expert?: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb'>,
   addon?: EditModel,
   overMinimum?: boolean,
+  extraLoraBytes = 0,
 ): { required: number; reserve: number; totalNeeded: number } {
   if (!device) return { required: 0, reserve: 0, totalNeeded: 0 };
   const totalRam = capabilities.system_ram_total;
   const hostMemory = editInHostMemory(model, device);
+  const loraActive = model.runtime === 'kandinsky5_i2i' ? 0 : Math.max(0, extraLoraBytes);
+  const loraUnifiedFootprint = Math.floor(loraActive * LORA_UNIFIED_SHARE);
 
   if (hostMemory && editOnCpuRoute(model)) {
     const reserve = editReserve(totalRam, false);
-    const required = editCpuRouteMemory(model, limit);
+    const required = editCpuRouteMemory(model, limit) + loraActive;
     return { required, reserve, totalNeeded: required + reserve };
   }
   if (device.id === 'mps' || hostMemory) {
     const reserve = editReserve(totalRam, device.id === 'mps');
     const encoders = roleBytes(model.files, 'text_encoder') + roleBytes(model.files, 'vision');
-    const diffusion = roleBytes(model.files, 'diffusion');
+    const diffusion = roleBytes(model.files, 'diffusion') + loraUnifiedFootprint;
     const vae = roleBytes(model.files, 'vae');
     const working = editActivationMemory(true, limit);
     const peak512 = editPeakEstimate(model, Boolean(addon));
     let required = 0;
     if (peak512 > 0 && model.files.length === 0) {
       const larger = Math.max(0, working - editActivationMemory(true, 512));
-      required = Math.floor(peak512 + larger * 1.1);
+      required = Math.floor(peak512 + (larger + loraUnifiedFootprint) * 1.1);
     } else if (peak512 > 0) {
       const fileSampling512 = diffusion + vae + editActivationMemory(true, 512);
       if (encoders > fileSampling512) {
         required = Math.floor(Math.max(encoders, diffusion + vae + working) * 1.1);
       } else {
         const larger = Math.max(0, working - editActivationMemory(true, 512));
-        required = Math.max(Math.floor(encoders * 1.1), Math.floor(peak512 + larger * 1.1));
+        required = Math.max(
+          Math.floor(encoders * 1.1),
+          Math.floor(peak512 + (larger + loraUnifiedFootprint) * 1.1),
+        );
       }
     } else if (model.files.length > 0) {
       required = Math.floor(Math.max(encoders, diffusion + vae + working) * 1.1);
@@ -918,7 +965,8 @@ export function editSystemMemoryNeededForSize(
     return { required, reserve, totalNeeded: required + reserve };
   }
   const diffusion = roleBytes(model.files, 'diffusion');
-  const addonSize = (addon?.files ?? []).reduce((sum, file) => sum + file.size_bytes, 0);
+  const addonSize =
+    (addon?.files ?? []).reduce((sum, file) => sum + file.size_bytes, 0) + loraActive;
   const vae = roleBytes(model.files, 'vae');
   const encoders = roleBytes(model.files, 'text_encoder') + roleBytes(model.files, 'vision');
   const working = editActivationMemory(false, limit);
@@ -937,6 +985,7 @@ export function editSystemMemoryNeededForSize(
       limit,
       expert,
       addon,
+      loraActive,
     );
     const conditioning = textEncoderOnCpu ? encoders : 0;
     const sampling = (vaeOnCpu ? vae : 0) + working;
@@ -973,6 +1022,7 @@ export function editSystemMemoryState(
   expert?: Pick<EditExpertState, 'textEncoder' | 'vae' | 'vramLimitMb' | 'allowOverMinimum'>,
   addon?: EditModel,
   liveAvailableRam = 0,
+  extraLoraBytes = 0,
 ): EditSystemMemoryState {
   const totalRam = capabilities.system_ram_total;
   const availableBytes = editAvailableSystemRam(capabilities, liveAvailableRam);
@@ -983,11 +1033,22 @@ export function editSystemMemoryState(
     limit,
     expert,
     addon,
+    undefined,
+    extraLoraBytes,
   );
   const min512 =
     limit === 512
       ? totalNeeded
-      : editSystemMemoryNeededForSize(model, capabilities, device, 512, expert, addon).totalNeeded;
+      : editSystemMemoryNeededForSize(
+          model,
+          capabilities,
+          device,
+          512,
+          expert,
+          addon,
+          undefined,
+          extraLoraBytes,
+        ).totalNeeded;
   const exceedsTotal = totalRam > 0 && totalNeeded > 0 && totalNeeded > totalRam;
   const minimumExceedsTotal = totalRam > 0 && min512 > 0 && min512 > totalRam;
   const exceedsAvailable =
@@ -1027,6 +1088,7 @@ export function editSizeAssessment(
   expert: EditExpertState,
   addon?: EditModel,
   liveAvailableRam = 0,
+  extraLoraBytes = 0,
 ): EditSizeAssessment {
   if (!model || !device) {
     return {
@@ -1055,11 +1117,12 @@ export function editSizeAssessment(
     expert,
     addon,
     liveAvailableRam,
+    extraLoraBytes,
   );
   const gpuFits =
     device.id === 'mps' || editRunsOnCpu(model)
       ? true
-      : discretePlacementsForSize(model, device, size, expert, addon).gpuFits;
+      : discretePlacementsForSize(model, device, size, expert, addon, extraLoraBytes).gpuFits;
   if (system.exceedsTotal) {
     return { size, fits: false, gpuFits, reason: 'cannot_system', system };
   }
@@ -1089,6 +1152,7 @@ export function editRecommendedSize(
   device: DeviceInfo | undefined,
   expert: EditExpertState,
   addon?: EditModel,
+  extraLoraBytes = 0,
 ): number {
   if (!device) return 512;
   if (device.id === 'mps') {
@@ -1100,11 +1164,18 @@ export function editRecommendedSize(
   }
   if (!model) return 512;
   if (editInHostMemory(model, device)) {
-    return editHostRecommendedSize(model, capabilities, device, addon);
+    return editHostRecommendedSize(model, capabilities, device, addon, extraLoraBytes);
   }
   const totalRam = capabilities.system_ram_total;
   for (const candidate of [1024, 768] as const) {
-    const { gpuFits } = discretePlacementsForSize(model, device, candidate, expert, addon);
+    const { gpuFits } = discretePlacementsForSize(
+      model,
+      device,
+      candidate,
+      expert,
+      addon,
+      extraLoraBytes,
+    );
     if (!gpuFits) continue;
     if (model.files.length > 0) {
       const { totalNeeded } = editSystemMemoryNeededForSize(
@@ -1115,6 +1186,7 @@ export function editRecommendedSize(
         expert,
         addon,
         false,
+        extraLoraBytes,
       );
       if (totalRam > 0 && totalNeeded > totalRam) continue;
     }
@@ -1133,6 +1205,7 @@ function editHostRecommendedSize(
   capabilities: CapabilityInfo,
   device: DeviceInfo,
   addon?: EditModel,
+  extraLoraBytes = 0,
 ): number {
   const total = capabilities.system_ram_total;
   // On the CPU route one edit at 512 px takes minutes: a larger size is chosen by hand.
@@ -1145,6 +1218,8 @@ function editHostRecommendedSize(
       candidate,
       undefined,
       addon,
+      undefined,
+      extraLoraBytes,
     );
     if (!totalNeeded) return 512;
     if (totalNeeded <= total * HEAVY_SHARE) return candidate;

@@ -582,3 +582,103 @@ def test_builtin_cleanup_benchmark_produces_valid_result():
     assert len(res.scenes) == 1
     assert isinstance(res.scenes[0], dict)
     assert res.scenes[0]["scene_id"] == "s3-cleanup"
+
+
+def test_run_benchmark_v3_tile_progress(monkeypatch, tmp_path):
+    from localsr.core import benchmark_v3
+    from localsr.core.model_catalog import CATALOG_BY_ID
+
+    quick = CATALOG_BY_ID["localsr_quick_x4_v1"]
+    quick_path = tmp_path / quick.filename
+    quick_path.write_bytes(b"fake")
+
+    monkeypatch.setattr(
+        benchmark_v3,
+        "resolve_benchmark_preset_models",
+        lambda **_kw: (
+            [
+                {
+                    "preset": "quick",
+                    "preset_label": "Quick",
+                    "model": quick,
+                    "model_path": str(quick_path),
+                }
+            ],
+            [],
+        ),
+    )
+    monkeypatch.setattr(
+        benchmark_v3,
+        "enumerate_benchmark_devices",
+        lambda *_a: [
+            {
+                "id": "cpu",
+                "type": "cpu",
+                "name": "CPU",
+                "base_device_id": "cpu",
+                "neural_engine": False,
+            },
+            {
+                "id": "mps",
+                "type": "mps",
+                "name": "Apple GPU",
+                "base_device_id": "mps",
+                "neural_engine": False,
+            },
+        ],
+    )
+    monkeypatch.setattr(benchmark_v3, "cpu_thread_counts", lambda: (8, 8))
+    monkeypatch.setattr(benchmark_v3, "_cool_down", lambda *_a, **_kw: "nominal")
+    monkeypatch.setattr(benchmark_v3, "_thermal_state", lambda *_a: "nominal")
+    monkeypatch.setattr(benchmark_v3, "MEASURE_TARGET_SECONDS", 0.3)
+    monkeypatch.setattr(benchmark_v3, "MEASURE_MIN_ITERATIONS", 2)
+    monkeypatch.setattr(benchmark_v3, "WARMUP_MAX_SECONDS", 0.2)
+    monkeypatch.setattr(benchmark_v3, "WARMUP_MIN_ITERATIONS", 1)
+    monkeypatch.setattr(benchmark_v3, "CLEANUP_MIN_SECONDS", 0.1)
+    monkeypatch.setattr(benchmark_v3, "CLEANUP_MIN_ITERATIONS", 2)
+
+    mono = [10.0]
+    monkeypatch.setattr(benchmark_v3.time, "monotonic", lambda: mono[0])
+    ticks = [0.0]
+
+    def fake_clock():
+        ticks[0] += 0.2
+        return ticks[0]
+
+    class TileEngine:
+        def __init__(self):
+            self.neural_engine_enabled = False
+            self.active_model = SimpleNamespace()
+
+        def load_model(self, _path, device_id, _precision, _info):
+            self.current = device_id
+            return torch.device("cpu"), torch.float32
+
+        def process_frame(self, **kwargs):
+            tensor = kwargs["img_tensor"]
+            h, w = tensor.shape[1], tensor.shape[2]
+            cb = kwargs.get("progress_callback")
+            for idx in range(1, 5):
+                mono[0] += 0.15
+                if cb is not None:
+                    cb(idx, 4, 256)
+            return np.full((3, h * 4, w * 4), 120, dtype=np.uint8)
+
+    updates = []
+    engine = TileEngine()
+    res = benchmark_v3.run_benchmark_v3(
+        engine=engine,
+        model_adapter=SimpleNamespace(
+            inspect=lambda _p: SimpleNamespace(architecture="PULSE", scale=4)
+        ),
+        cancel_event=threading.Event(),
+        progress_callback=updates.append,
+        clock=fake_clock,
+    )
+    payload = res.to_dict()
+    assert "gpu_only" not in payload
+    assert [d["device"] for d in payload["device_results"]] == ["cpu", "mps", "cpu"]
+    tile_progress = [u for u in updates if u.event == "progress" and "s2-gallery" in u.stage]
+    assert len(tile_progress) >= 2
+    fractions = [(u.stage_index + u.fraction) / u.stage_count for u in updates]
+    assert fractions == sorted(fractions)

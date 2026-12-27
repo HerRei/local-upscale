@@ -69,13 +69,13 @@ test.describe('standalone LocalSR translation page (file://)', () => {
 
     // Switching to an unbundled language starts empty, tracks progress, jumps with Ctrl+Enter, and exports only translated keys.
     await languageSelect.selectOption('__other__');
-    await page.getByLabel('BCP 47 tag', { exact: true }).fill('ja');
+    await page.getByLabel('BCP 47 tag', { exact: true }).fill('ko');
     await page.getByLabel('BCP 47 tag', { exact: true }).press('Enter');
     await expect(page.locator('textarea[data-key="app.clearList.title_one"]')).toHaveCount(0);
     await expect(page.locator('textarea[data-key="app.clearList.title_other"]')).toBeVisible();
-    await settingsField.fill('設定');
+    await settingsField.fill('설정');
     await expect(page.locator('#total-progress-text')).toContainText('1 / ');
-    await pluralField.fill('リストから {{count}} 件をすべて消去しますか？');
+    await pluralField.fill('목록에서 {{count}}개 항목을 모두 지우시겠습니까?');
     await pluralField.focus();
     await page.keyboard.press('Control+Enter');
     const focusedKey = await page.evaluate(() => {
@@ -86,18 +86,18 @@ test.describe('standalone LocalSR translation page (file://)', () => {
     expect(focusedKey).not.toBe('app.clearList.title_other');
     expect(focusedKey).not.toBe('settings.title');
 
-    const [jaDownload] = await Promise.all([
+    const [koDownload] = await Promise.all([
       page.waitForEvent('download'),
-      page.getByRole('button', { name: 'Download ja.json' }).click(),
+      page.getByRole('button', { name: 'Download ko.json' }).click(),
     ]);
-    expect(jaDownload.suggestedFilename()).toBe('ja.json');
-    const jaPath = await jaDownload.path();
-    expect(jaPath).not.toBeNull();
-    expect(readFileSync(jaPath!, 'utf8')).toBe(
+    expect(koDownload.suggestedFilename()).toBe('ko.json');
+    const koPath = await koDownload.path();
+    expect(koPath).not.toBeNull();
+    expect(readFileSync(koPath!, 'utf8')).toBe(
       `${JSON.stringify(
         {
-          'app.clearList.title_other': 'リストから {{count}} 件をすべて消去しますか？',
-          'settings.title': '設定',
+          'app.clearList.title_other': '목록에서 {{count}}개 항목을 모두 지우시겠습니까?',
+          'settings.title': '설정',
         },
         null,
         2,

@@ -17,7 +17,13 @@ from pathlib import Path
 
 import numpy as np
 
-from .model_catalog import FACE_DETECTOR_MODEL, ModelDownloadCancelled, ModelStore, download_model
+from .model_catalog import (
+    FACE_DETECTOR_MODEL,
+    ModelDownloadCancelled,
+    ModelDownloadError,
+    ModelStore,
+    download_model,
+)
 
 _download_lock = threading.Lock()
 # The detector is a small file; a job does not wait the download's usual half hour for it.
@@ -95,6 +101,48 @@ def _detector_model_path(
                 ) from error
     if not model_store.is_installed(FACE_DETECTOR_MODEL):
         raise FaceDetectionUnavailable("The face detector was downloaded but failed verification.")
+    return path
+
+
+def small_face_model_path(
+    *,
+    store: ModelStore | None = None,
+    cancel_event: threading.Event | None = None,
+    allow_download: bool = True,
+) -> Path | None:
+    """Installed path of the <48 px companion face model, or None while it is disabled."""
+    from . import model_catalog
+
+    small_model = model_catalog.SMALL_FACE_MODEL
+    if small_model is None:
+        return None
+    model_store = store or ModelStore()
+    path = model_store.path_for(small_model)
+    if model_store.is_installed(small_model):
+        return path
+    if not allow_download:
+        raise FaceDetectionUnavailable(
+            "The verified small-face model is not installed. Run the job once while online "
+            "to install it."
+        )
+    with _download_lock:
+        if not model_store.is_installed(small_model):
+            try:
+                download_model(
+                    small_model,
+                    path,
+                    cancel_event=cancel_event,
+                )
+            except (ModelDownloadCancelled, InterruptedError) as error:
+                raise InterruptedError("Job cancelled during small-face model download.") from error
+            except (ModelDownloadError, OSError) as error:
+                raise FaceDetectionUnavailable(
+                    f"Could not install the verified small-face model: {error}"
+                ) from error
+    if not model_store.is_installed(small_model):
+        raise FaceDetectionUnavailable(
+            "The small-face model was downloaded but failed verification."
+        )
     return path
 
 

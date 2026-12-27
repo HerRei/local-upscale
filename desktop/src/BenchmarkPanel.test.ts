@@ -1197,3 +1197,12 @@ it('does not retry a failed board request when the panel is reopened', async () 
   await waitFor(() => expect(screen.getByRole('button', { name: 'Load the board' })).toBeTruthy());
   expect(onFetchLeaderboard).toHaveBeenCalledTimes(1);
 });
+
+it('caps displayed running percentage at 99% while passes are still in flight', () => {
+  const snap = makeSnapshot(false);
+  snap.runtime.progress = 99.7;
+  snap.runtime.benchmark = { phase: 'best', phases: [{ id: 'best', state: 'running' }] };
+  render(BenchmarkPanel, { snapshot: snap, running: true });
+  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('99');
+  expect(screen.getByText(/99%/)).toBeTruthy();
+});

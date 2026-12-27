@@ -72,6 +72,7 @@ def run_live_video_job(server, job_id: str, data: dict[str, Any], *, upscaler_fa
     validate_output(video_codec, container)
     validate_export(external, video_codec, container)
     source = str(data["video_path"])
+    original_source = source
     if data.get("image_sequence") or Path(source).is_dir():
         source = open_sequence(source, data.get("sequence_fps"))
     with decodable_source(
@@ -92,6 +93,7 @@ def run_live_video_job(server, job_id: str, data: dict[str, Any], *, upscaler_fa
                 **data,
                 "video_path": frame_source,
                 "audio_path": audio_source,
+                "_original_video_path": original_source if isinstance(source, str) else None,
                 "_external_ffmpeg": external,
                 "image_sequence": not isinstance(source, str),
             },
@@ -288,6 +290,21 @@ def _run(server, job_id, data, upscaler_factory):
             def is_set() -> bool:
                 return stage_stop.is_set() or cancel_event.is_set()
 
+        def warn_fn(message: str) -> None:
+            send(LogMessage(level="warning", message=message))
+
+        resolved_subtitle_source = video_io.resolve_job_subtitles(
+            data.get("_original_video_path")
+            or (video_path.path if hasattr(video_path, "path") else video_path),
+            effective_audio_source,
+            audio_source,
+            keep_streams=True,
+            reencode_audio=reencode_audio,
+            external_ffmpeg=data.get("_external_ffmpeg"),
+            container=str(data.get("container", "mp4")),
+            note_callback=export_notes.append,
+            warning_callback=warn_fn,
+        )
         upscaled = stream(sources(decoded), upscaler, cancel_event=_StageCancel())
         try:
             written_path = video_io.encode_video(
@@ -302,11 +319,11 @@ def _run(server, job_id, data, upscaler_factory):
                 width=int(out_width),
                 height=int(out_height),
                 audio_source=effective_audio_source,
-                subtitle_source=audio_source if reencode_audio else None,
+                subtitle_source=resolved_subtitle_source,
                 reencode_audio=reencode_audio,
                 preserve_timing=True,
                 cancel_event=cancel_event,
-                warning_callback=lambda message: send(LogMessage(level="warning", message=message)),
+                warning_callback=warn_fn,
                 sdr_bt709=bool(probe.hdr_format and data.get("hdr_mode") == "tone_map"),
                 sdr_color=probe.color if not probe.hdr_format else None,
                 temporary_directory=server_module._video_scratch_directory(data),

@@ -104,3 +104,45 @@ def test_face_batch_is_one_when_gpu_memory_is_tight(monkeypatch):
     assert face_batch_for_device("cuda:0", 4) == 1
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (8 * 1024**3, 12 * 1024**3))
     assert face_batch_for_device("cuda:0", 4) == 4
+
+
+def test_held_small_face_model_is_dormant_until_revision_is_set(tmp_path):
+    import pytest
+
+    from localsr.core import face_detection
+    from localsr.core.model_catalog import (
+        CATALOG_BY_FILENAME,
+        CATALOG_BY_ID,
+        HELD_SMALL_FACE_MODEL,
+        SMALL_FACE_MODEL,
+        SMALL_FACES_MODEL_REVISION,
+        STEP_DOWNLOADS,
+        UNSET_REVISION,
+        ModelDownloadError,
+        download_model,
+    )
+
+    assert SMALL_FACES_MODEL_REVISION == UNSET_REVISION
+    assert SMALL_FACE_MODEL is None
+    assert HELD_SMALL_FACE_MODEL not in MODEL_CATALOG
+    assert HELD_SMALL_FACE_MODEL.model_id not in CATALOG_BY_ID
+    assert HELD_SMALL_FACE_MODEL.filename not in CATALOG_BY_FILENAME
+    assert HELD_SMALL_FACE_MODEL.model_id not in STEP_DOWNLOADS
+    assert face_detection.small_face_model_path(allow_download=False) is None
+
+    assert HELD_SMALL_FACE_MODEL.size_bytes == 68_510_212
+    assert (
+        HELD_SMALL_FACE_MODEL.sha256
+        == "24c231023a8827bceea17c0aff469059a29a5c9d2f5ff3573991b51e6b1856e6"
+    )
+    assert HELD_SMALL_FACE_MODEL.architecture == "NAFNet"
+    assert HELD_SMALL_FACE_MODEL.native_scale == 1
+    assert HELD_SMALL_FACE_MODEL.license_name == "CC BY 4.0"
+
+    with pytest.raises(ModelDownloadError, match="not available for download yet"):
+        download_model(
+            HELD_SMALL_FACE_MODEL,
+            tmp_path / HELD_SMALL_FACE_MODEL.filename,
+            opener=lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("must not connect")),
+            max_attempts=1,
+        )
