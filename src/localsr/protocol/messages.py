@@ -1472,13 +1472,9 @@ class PatchCompleted:
     # holds (its idle release, or a job, dropped them), and the request did not allow it to
     # run them: the host shows Update preview. The steps before it were answered.
     stale: bool = False
-    region: dict[str, int] | None = None
 
     def to_json(self) -> str:
-        data = asdict(self)
-        if data["region"] is None:
-            del data["region"]
-        return json.dumps({"type": "patch_completed", "data": data})
+        return json.dumps({"type": "patch_completed", "data": asdict(self)})
 
 
 @dataclass

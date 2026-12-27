@@ -97,7 +97,6 @@ export interface StatusBarView {
   anyPreviewOn: boolean;
   patchOn?: boolean;
   patchNeedsDownload?: boolean;
-  patchDownloading?: boolean;
   patchDownloadSize?: string;
   offline?: boolean;
   bothPreviewsOffered: boolean;
@@ -266,7 +265,6 @@ export function footPreviewButtonFor(
     | 'bothPreviewsOffered'
     | 'squareOffered'
     | 'patchNeedsDownload'
-    | 'patchDownloading'
     | 'patchDownloadSize'
     | 'offline'
     | 'footPreviewDisabled'
@@ -302,6 +300,17 @@ export function footPreviewButtonFor(
       ? tr('statusBar.downloadThenPreview', { size: view.patchDownloadSize })
       : tr('statusBar.downloadThenPreviewUnknown');
   if (view.anyPreviewOn) {
+    if (view.patchOn && view.patchNeedsDownload) {
+      return {
+        label: downloadLabel(),
+        active: false,
+        ariaPressed: undefined,
+        disabled: view.footPreviewDisabled || Boolean(view.offline),
+        title: view.offline ? tr('viewer.patch.offline') : view.footPreviewTitle,
+        action: 'download',
+        isMenu: false,
+      };
+    }
     return {
       label: tr('statusBar.previewOn'),
       active: true,
@@ -323,7 +332,7 @@ export function footPreviewButtonFor(
       isMenu: true,
     };
   }
-  if (view.squareOffered && view.patchNeedsDownload && !view.patchDownloading) {
+  if (view.squareOffered && view.patchNeedsDownload) {
     return {
       label: downloadLabel(),
       active: false,
@@ -354,13 +363,12 @@ export function squareMenuItemFor(
     | 'squareDisabled'
     | 'squareDisabledReason'
     | 'patchNeedsDownload'
-    | 'patchDownloading'
     | 'patchDownloadSize'
     | 'offline'
   >,
   tr: Translator = translate,
 ): { label: string; disabled: boolean; title: string | undefined } {
-  if (view.patchNeedsDownload && !view.patchDownloading) {
+  if (view.patchNeedsDownload) {
     const label = view.patchDownloadSize
       ? tr('statusBar.previewSquareDownload', { size: view.patchDownloadSize })
       : tr('statusBar.previewSquareDownloadUnknown');

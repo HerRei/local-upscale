@@ -1414,7 +1414,7 @@ test.describe('screens @visual', () => {
     await library.getByRole('button', { name: 'Try on this photo' }).click();
     await expect(library).toHaveCount(0);
     await showPane(page, 'preview');
-    await expect(page.getByRole('radiogroup', { name: 'Compare models' })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Compare models' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Use B' })).toBeEnabled();
     await patchSettled(page);
     await page.mouse.move(0, 0);

@@ -201,7 +201,7 @@ it('drives the foot preview button state machine and square menu item across all
     action: 'toggle',
   });
 
-  // Square open while a model is missing -> stays a stable close toggle (inline pill owns Download)
+  // Square open but blocked on a missing model -> unpressed, no aria-pressed
   expect(
     footPreviewButtonFor(
       {
@@ -214,47 +214,11 @@ it('drives the foot preview button state machine and square menu item across all
       translate,
     ),
   ).toMatchObject({
-    label: 'Preview on',
-    active: true,
-    ariaPressed: true,
-    disabled: false,
-    action: 'toggle',
-  });
-
-  // Closed while a preview download is already running -> opens square directly instead of re-prompting download
-  expect(
-    footPreviewButtonFor(
-      {
-        ...base,
-        patchNeedsDownload: true,
-        patchDownloading: true,
-        patchDownloadSize: '45 MB',
-      },
-      translate,
-    ),
-  ).toMatchObject({
-    label: 'Preview',
+    label: 'Download 45 MB, then preview',
     active: false,
-    ariaPressed: false,
+    ariaPressed: undefined,
     disabled: false,
-    action: 'toggle',
-  });
-  expect(
-    squareMenuItemFor(
-      {
-        squareDisabled: false,
-        squareDisabledReason: '',
-        patchNeedsDownload: true,
-        patchDownloading: true,
-        patchDownloadSize: '120 MB',
-        offline: false,
-      },
-      translate,
-    ),
-  ).toEqual({
-    label: 'Square on this frame',
-    disabled: false,
-    title: undefined,
+    action: 'download',
   });
 
   // Both previews offered: foot stays menu, square menu item carries download size

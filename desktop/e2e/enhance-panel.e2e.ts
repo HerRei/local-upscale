@@ -1651,7 +1651,7 @@ test('Film grain joins the preview plan and saves its slider only on release', a
   await expect(
     page
       .getByRole('group', { name: 'Preview square controls' })
-      .getByRole('radiogroup', { name: 'Compare models' }),
+      .getByRole('group', { name: 'Compare models' }),
   ).toBeVisible();
   await expect
     .poll(async () => {

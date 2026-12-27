@@ -65,7 +65,7 @@ async function openNoiseCompareB(page: Page): Promise<void> {
   await library.getByRole('button', { name: 'Try on this photo' }).click();
   await expect(library).toHaveCount(0);
   await showPane(page, 'preview');
-  await expect(squareControls(page).getByRole('radiogroup', { name: 'Compare models' })).toBeVisible();
+  await expect(squareControls(page).getByRole('group', { name: 'Compare models' })).toBeVisible();
 }
 
 type Region = { x: number; y: number; width: number; height: number };
@@ -514,13 +514,13 @@ test.describe('preview patch', () => {
     await openNoiseCompareB(page);
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('.patch-bar')).toHaveCount(0);
-    const compare = squareControls(page).getByRole('radiogroup', { name: 'Compare models' });
-    const sides = compare.getByRole('radio');
-    await expect(sides).toHaveCount(3);
-    await expect(sides.nth(0)).toHaveText('Original');
-    await expect(sides.nth(1)).toHaveText(/^A\s*RealPLKSR Denoise/);
-    await expect(sides.nth(2)).toHaveText(/^B\s*SCUNet Color/);
-    await expect(sides.nth(2)).toHaveAttribute('aria-checked', 'true');
+    const compare = squareControls(page).getByRole('group', { name: 'Compare models' });
+    await expect(compare).toHaveAttribute('title', 'Press X to flip');
+    const sides = compare.getByRole('button');
+    await expect(sides).toHaveCount(2);
+    await expect(sides.nth(0)).toHaveText(/^A\s*RealPLKSR Denoise/);
+    await expect(sides.nth(1)).toHaveText(/^B\s*SCUNet Color/);
+    await expect(sides.nth(1)).toHaveAttribute('aria-pressed', 'true');
     await expect(squareControls(page).getByRole('button', { name: 'Keep A' })).toHaveCount(0);
     await expect
       .poll(async () => (await requests(page, 'b')).at(-1)?.replace)
@@ -529,11 +529,11 @@ test.describe('preview patch', () => {
     await expect(frame(page).locator('img')).toHaveCount(1);
 
     await page.keyboard.press('x');
-    await expect(sides.nth(1)).toHaveAttribute('aria-checked', 'true');
+    await expect(sides.nth(0)).toHaveAttribute('aria-pressed', 'true');
     await page.keyboard.press('x');
-    await expect(sides.nth(2)).toHaveAttribute('aria-checked', 'true');
-    await sides.nth(1).click();
-    await expect(sides.nth(1)).toHaveAttribute('aria-checked', 'true');
+    await expect(sides.nth(1)).toHaveAttribute('aria-pressed', 'true');
+    await sides.nth(0).click();
+    await expect(sides.nth(0)).toHaveAttribute('aria-pressed', 'true');
 
     // Close ends the comparison and closes the preview without changing the model.
     const savesBefore = (await hostCalls(page, 'save_settings')).length;
@@ -1400,9 +1400,9 @@ test.describe('preview patch, Kandinsky ImageSR', () => {
       .poll(async () => (await requests(page, 'b')).at(-1)?.replace)
       .toEqual({ slot: 'b', fix: 'upscale', model_id: KANDINSKY });
     const sides = squareControls(page)
-      .getByRole('radiogroup', { name: 'Compare models' })
-      .getByRole('radio');
-    await expect(sides.nth(2)).toHaveText(/^B\s*Kandinsky ImageSR/);
+      .getByRole('group', { name: 'Compare models' })
+      .getByRole('button');
+    await expect(sides.nth(1)).toHaveText(/^B\s*Kandinsky ImageSR/);
   });
 
   test('an untimed model waits for Update preview, then runs and shows a picture', async ({

@@ -15,12 +15,6 @@
   `FLUX.2 klein`, `Qwen Image Edit`, `MOSS-Image` and custom GGUF edit models. **Use your own edit
   model** adds the `moss-image` family (`Qwen3.5-9B` external `tokenizer.json`, vision projector,
   `--flow-shift 5` and optional edit adapter).
-- **Configurable preview patch sizes, inline download banner and `Original | A | B` switch.**
-  Choose interactive preview patch sizes from `192 px` to `768 px` in Settings › General or from
-  the preview size chip (showing Kandinsky tile counts and stepping down automatically when free
-  memory is tight). When a preview needs model files or the optional MIT-licensed **TAEF1** fast
-  preview decoder (`9.8 MB`) that are not yet downloaded, the patch shows an inline download action
-  and progress bar, and a single `Original | A | B` control switches views on the patch.
 - **Subtitle preservation, `5.1`/`7.1` surround audio and 10-bit HEVC lossless audio passthrough.**
   Video exports remux text and bitmap subtitle streams across MP4, MOV, MKV and WebM (converting
   text subtitles to WebVTT for WebM, trimming subtitles on clip ranges, and noting when a target

@@ -1518,16 +1518,6 @@
   $: fastPreviewDecoderShown =
     Boolean(primaryStage?.photoModel) &&
     Boolean(primaryStage?.photoModel?.parameters?.includes(FAST_PREVIEW_DECODER_PARAM));
-  $: taef1Entry = (snapshot.catalog.step_downloads ?? []).find(
-    (entry) => entry.model_id === 'taef1',
-  );
-  $: fastPreviewDecoderMissingBytes =
-    fastPreviewDecoderShown &&
-    settings.primary_params?.fast_preview_decoder === true &&
-    taef1Entry &&
-    !taef1Entry.installed
-      ? taef1Entry.size_bytes
-      : 0;
   $: creativityFacts = primaryStage?.photoModel
     ? [
         $t('common.labs'),
@@ -2794,13 +2784,6 @@
                     })}
                 />
               </div>
-              {#if fastPreviewDecoderMissingBytes > 0}
-                <p class="plan-note fast-preview-decoder-note">
-                  {$t('enhance.panel.fastPreviewDecoder.downloadRequired', {
-                    size: formatBytes(fastPreviewDecoderMissingBytes),
-                  })}
-                </p>
-              {/if}
             {/if}
             {#if videoTuningShown}<VideoTuning
                 primaryParams={settings.primary_params}

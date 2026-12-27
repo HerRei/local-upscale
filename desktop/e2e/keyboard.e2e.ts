@@ -287,7 +287,6 @@ test.describe('keyboard navigation, the preview on the photo', () => {
     await focusLead();
     for (const stop of [
       controls.getByRole('button', { name: 'Drag handle to move preview square' }),
-      controls.getByRole('button', { name: /^Preview size,/ }),
       controls.getByRole('button', { name: 'Close preview' }),
       updatePill,
     ]) {
@@ -316,15 +315,17 @@ test.describe('keyboard navigation, the preview on the photo', () => {
     await expect(library).toHaveCount(0);
     await showPane(page, 'preview');
 
-    const compareGroup = controls.getByRole('radiogroup', { name: 'Compare models' });
-    await expect(compareGroup).toBeVisible();
+    await expect(controls.getByRole('group', { name: 'Compare models' })).toBeVisible();
     await expect(controls.getByRole('button', { name: 'Use B' })).toBeEnabled();
+    const viewGroup = controls.getByRole('radiogroup', { name: 'Toggle enhanced preview' });
+    await expect(viewGroup.getByRole('radio', { name: 'Result' })).toBeEnabled();
     await focusLead();
     const order = [
       ...(compact ? [controls.getByRole('button', { name: 'Back to Noise' })] : []),
       controls.getByRole('button', { name: 'Drag handle to move preview square' }),
-      compareGroup.getByRole('radio', { name: /^B\s*SCUNet Color/ }),
-      controls.getByRole('button', { name: /^Preview size,/ }),
+      viewGroup.getByRole('radio', { name: 'Result' }),
+      controls.getByRole('button', { name: /^A\s*RealPLKSR Denoise/ }),
+      controls.getByRole('button', { name: /^B\s*SCUNet Color/ }),
       controls.getByRole('button', { name: 'Use B' }),
       controls.getByRole('button', { name: 'Close preview' }),
     ];

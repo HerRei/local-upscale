@@ -2710,16 +2710,16 @@ describe('Patch', () => {
       'left: 40.8%; top: 30.4%; width: 19.2%; height: 38.4%',
     );
     expect(frame(view.container)?.classList.contains('dashed')).toBe(false);
-    const toggleGroup = screen.getByRole('radiogroup', { name: 'Compare models' });
+    const toggleGroup = screen.getByRole('radiogroup', { name: 'Toggle enhanced preview' });
     const origRadio = within(toggleGroup).getByRole('radio', { name: 'Original' });
-    const aRadio = within(toggleGroup).getByRole('radio', { name: /^A\b/ });
-    expect(aRadio.getAttribute('aria-checked')).toBe('true');
+    const resultRadio = within(toggleGroup).getByRole('radio', { name: 'Result' });
+    expect(resultRadio.getAttribute('aria-checked')).toBe('true');
     await fireEvent.click(origRadio);
     expect(origRadio.getAttribute('aria-checked')).toBe('true');
-    expect(aRadio.getAttribute('aria-checked')).toBe('false');
+    expect(resultRadio.getAttribute('aria-checked')).toBe('false');
     expect(frame(view.container)?.querySelector('img')).toBeNull();
-    await fireEvent.click(aRadio);
-    expect(aRadio.getAttribute('aria-checked')).toBe('true');
+    await fireEvent.click(resultRadio);
+    expect(resultRadio.getAttribute('aria-checked')).toBe('true');
     expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
       'asset://step2.png',
     );
@@ -2734,16 +2734,7 @@ describe('Patch', () => {
     expect(view.updatePatch).toHaveBeenCalledTimes(1);
   });
 
-  it('7. shows an inline Download button in the open square while keeping the header toggle stable, offers Download then preview when closed, and keeps needsFile recovery', async () => {
-    const closed = await open({
-      patchShown: false,
-      patchNeedsDownload: true,
-      patchDownloadSize: '30 MB',
-    });
-    await fireEvent.click(screen.getByRole('button', { name: 'Download 30 MB, then preview' }));
-    expect(closed.onPatchDownloadAndPreview).toHaveBeenCalledTimes(1);
-    closed.unmount();
-
+  it('7. shows status text in the square when a model is missing, offers Download then preview on the button, and keeps needsFile recovery', async () => {
     const view = await open({
       patch: patchState('ready', stepsOf(['done', 'missing', 'waiting'])),
       patchNeedsDownload: true,
@@ -2755,12 +2746,9 @@ describe('Patch', () => {
         .every((b) => (b as HTMLButtonElement).disabled),
     ).toBe(true);
     expect(frame(view.container)?.querySelector('img')).toBeNull();
-    // Header button stays a pressed close toggle once the square is open.
-    expect(
-      screen.getByRole('button', { name: 'Preview on photo' }).getAttribute('aria-pressed'),
-    ).toBe('true');
-    // Inline status pill owns the one-click Download CTA.
-    await fireEvent.click(screen.getByRole('button', { name: 'Download 30 MB' }));
+    expect(screen.queryByRole('button', { name: 'Download 30 MB' })).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('is not downloaded.');
+    await fireEvent.click(screen.getByRole('button', { name: 'Download 30 MB, then preview' }));
     expect(view.onPatchDownloadAndPreview).toHaveBeenCalledTimes(1);
     await view.rerender({
       patchNeedsDownload: false,
@@ -2768,22 +2756,6 @@ describe('Patch', () => {
     });
     expect(screen.queryByRole('button', { name: /Download/ })).toBeNull();
     expect(screen.getByRole('status').textContent).toContain('Noise needs your model file');
-  });
-
-  it('7b. resizes the active preview square around its centre when patchPreferredSize changes', async () => {
-    const onSelectPatchSize = vi.fn();
-    const view = await open({
-      patchPreferredSize: 384,
-      onSelectPatchSize,
-    });
-    await fireEvent.click(screen.getByRole('button', { name: 'Preview size, 384 pixels' }));
-    await fireEvent.click(screen.getByRole('menuitemradio', { name: /512 px/ }));
-    expect(onSelectPatchSize).toHaveBeenCalledWith(512);
-
-    await view.rerender({ patchPreferredSize: 512 });
-    const lastCall = view.patchMoved.mock.calls.at(-1);
-    expect(lastCall?.[0]).toBe('photo');
-    expect(lastCall?.[1]).toMatchObject({ width: 512, height: 512 });
   });
 
   it('8. says the preview failed and tries again', async () => {
@@ -3812,31 +3784,30 @@ describe('Patch', () => {
         },
         patchSide: 'b',
       });
-      const switcher = screen.getByRole('radiogroup', { name: 'Compare models' });
-      const [original, a, b] = [...switcher.querySelectorAll('[role="radio"]')];
-      expect(original.getAttribute('aria-checked')).toBe('false');
-      expect(a.getAttribute('aria-checked')).toBe('false');
-      expect(b.getAttribute('aria-checked')).toBe('true');
+      const switcher = screen.getByRole('group', { name: 'Compare models' });
+      const [a, b] = [...switcher.querySelectorAll('button')];
+      expect(a.getAttribute('aria-pressed')).toBe('false');
+      expect(b.getAttribute('aria-pressed')).toBe('true');
       expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
         'asset://b-up.png',
       );
 
       await fireEvent.keyDown(window, { key: 'x' });
-      expect(a.getAttribute('aria-checked')).toBe('true');
-      expect(b.getAttribute('aria-checked')).toBe('false');
+      expect(a.getAttribute('aria-pressed')).toBe('true');
+      expect(b.getAttribute('aria-pressed')).toBe('false');
       expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
         'asset://a-up.png',
       );
 
       await fireEvent.keyDown(window, { key: 'x' });
-      expect(a.getAttribute('aria-checked')).toBe('false');
-      expect(b.getAttribute('aria-checked')).toBe('true');
+      expect(a.getAttribute('aria-pressed')).toBe('false');
+      expect(b.getAttribute('aria-pressed')).toBe('true');
       expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
         'asset://b-up.png',
       );
     });
 
-    it('a suggestion with a missing model offers an inline Download button in the square, and a plan has no A/B and no Use B', async () => {
+    it('a suggestion with a missing model shows status text without a download pill, and a plan has no A/B and no Use B', async () => {
       const view = await open({
         patchPlan: planA,
         patch: patchState('ready', [stepA]),
@@ -3852,7 +3823,8 @@ describe('Patch', () => {
       expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Use B' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Keep A' })).toBeNull();
-      expect(screen.getByRole('button', { name: 'Download 464 MB' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Download 464 MB' })).toBeNull();
+      expect(screen.getByRole('status').textContent).toContain('is not downloaded.');
 
       // A running suggestion shows the progress pill.
       await view.rerender({

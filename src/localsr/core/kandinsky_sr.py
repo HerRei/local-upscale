@@ -1548,17 +1548,21 @@ def _bounded(name: str, limit: float, work, cancel_event, status):
 
 def fast_preview_decoder(pipeline, directory: Path, cancel_event: threading.Event | None):
     """Load the optional decoder for a preview, from a separately verified cache file."""
-    del cancel_event
-    from localsr.core.model_catalog import KANDINSKY_TAEF1
+    from localsr.core.model_catalog import KANDINSKY_TAEF1, ModelDownloadCancelled, download_model
     from localsr.image_models.kandinsky_sr.engine import load_taef1
 
     store = ModelStore(directory.parent)
     path = store.path_for(KANDINSKY_TAEF1)
     with _taef1_download_lock:
         if not store.is_installed(KANDINSKY_TAEF1):
-            raise FileNotFoundError(
-                "Fast preview decoder (TAEF1) is not installed. Download it before previewing."
-            )
+            try:
+                download_model(
+                    KANDINSKY_TAEF1, path, cancel_event=cancel_event, max_seconds=CHECK_SECONDS
+                )
+            except ModelDownloadCancelled as error:
+                raise InterruptedError("Cancelled downloading TAEF1.") from error
+        if not store.is_installed(KANDINSKY_TAEF1):
+            raise ValueError("TAEF1 failed verification.")
     return load_taef1(path, pipeline.device, pipeline.vae_dtype)
 
 
