@@ -229,8 +229,11 @@ macOS build, from the workflow runs at the same commit:
 `windows-installers.yml` and `linux-appimages.yml` build the packages on
 GitHub-hosted runners. Both start only by hand, at the release tag or commit
 (`--ref`). Given `release_tag`, they attach the verified files to that existing
-release; otherwise the files stay run artifacts for 14 days, and
-`attach-release-assets.yml` can copy one reviewed artifact to a release later.
+release (keeping the package and Linux stage run artifacts for 3 days, 7 days on the CPU
+packages used by follow-up checks, and 14 days on `reports-*` and failure `logs-*`
+artifacts); otherwise the package files stay run artifacts for 14 days (Linux stage
+artifacts stay 3 days), and `attach-release-assets.yml` can copy one reviewed artifact
+to a release later.
 Each build gets its update identity from `scripts/release_targets.py --update-env`
 and writes its schema 2 engine package (`<package>.engine-payload.json` with
 `version`, `os`, `arch`, `protocol_version` and `engine_id`, plus its
