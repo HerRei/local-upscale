@@ -55,6 +55,21 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python" -m vulture src scripts packaging ci/vulture_whitelist.py \
             --exclude src/localsr/video_models/seedvr2/vendor
 
+  dependency-review:
+    name: Dependency review (PR)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          retry-on-snapshot-warnings: true
+
   e2e-ui:
     name: UI end-to-end (Chromium + WebKit) ${{ matrix.shard }}/4
     runs-on: ubuntu-24.04

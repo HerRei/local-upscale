@@ -481,6 +481,11 @@ signing secrets.
 Windows: the beta's direct installers are not Authenticode-signed until a
 certificate is bought; the Microsoft Store package is signed by the Store.
 
+Windows and Linux release assets attached by `windows-installers.yml`,
+`linux-appimages.yml` and `attach-release-assets.yml` also receive Sigstore
+build provenance attestations (`actions/attest-build-provenance`). Verify any
+downloaded file with `gh attestation verify <file> --repo HerRei/local-upscale`.
+
 ### Failure recovery
 
 - Transient failure, same commit: re-run the failed jobs.

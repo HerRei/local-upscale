@@ -124,6 +124,16 @@ or media.
   test builds: HAT-S and SPAN images and short video, separate CPU and iGPU
   benchmarks, and upgrades through six package versions. The DirectML run
   executed on `privateuseone:0` with `aten::roll` falling back to the CPU.
+- **Windows 11 Pro x86-64, Ryzen 9 9950X (62 GB RAM), GeForce RTX 5070 Ti (16 GB,
+  Blackwell `sm_120`, driver 621.47; #281).** Full acceptance suite with
+  `LocalSR-v0.8.0-beta-Windows-CPU-x86_64-portable.zip` (commit `54108777c`) and
+  the in-app CUDA 13.2 engine (`windows-x86_64-cuda`): portable isolation
+  (`--headless-smoke-test`), corrupt video rejection and GPU recovery, odd-sized
+  32bpp RGBA PNG (`333×217`) with Polish non-ASCII paths, real-model CUDA runs
+  (`esrgan_hfa2k_x4` 0.527 s/MP, `realplksr_nomoswebphoto_x4` 0.057 s/MP,
+  `fbcnn_color` + `realplksr`, `fbcnn_color` + `kandinsky_imagesr_2_q8` BF16
+  6.47 s/MP) and Benchmark v4 (`GPU: 3082`, Quick 0.15 s/MP at 97.67 dB, Best
+  1.88 s/MP at 92.92 dB, all 16 stand-in architectures `ok` on `cuda:0`).
 - **Fedora 44, RX 9060 XT.** All cases with the CPU and ROCm workers, a
   five-minute 480×854 clip at 2× (9,000 frames in 99.5 minutes, audio intact),
   a six-frame 4K→8K export, recovery from a forced output-size failure, and
