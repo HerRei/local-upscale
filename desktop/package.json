@@ -28,7 +28,7 @@
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",
-    "svelte": "5.60.0"
+    "svelte": "5.62.0"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",
