@@ -1377,3 +1377,114 @@ fn build_rejects_symlinked_parent_directory() {
         "expected leaf symlink traversing symlinked parent dir to be rejected, got: {indirect_err}"
     );
 }
+
+#[tokio::test]
+async fn delta_progress_hooks_report_planned_bytes_and_switch_to_assembling_before_unpack() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = make_deterministic_bytes(21, 180 * 1024);
+    let cpu_only = make_deterministic_bytes(22, 64 * 1024);
+    let cuda_only = make_deterministic_bytes(23, 240 * 1024);
+    let worker_cpu = b"cpu-worker\n".to_vec();
+    let worker_cuda = b"cuda-worker\n".to_vec();
+
+    let (cpu_dir, _cpu_list_path, cpu_list) = write_engine_fixture(
+        &tmp.path().join("cpu"),
+        "engine-080-windows-x86_64-cpu",
+        "0.8.0-beta",
+        &[
+            (updates::worker_executable_name(), &worker_cpu, true),
+            ("lib/shared_torch.bin", &shared, false),
+            ("lib/cpu_kernels.bin", &cpu_only, false),
+        ],
+    );
+    let (_cuda_dir, cuda_list_path, cuda_list) = write_engine_fixture(
+        &tmp.path().join("cuda"),
+        "engine-080-windows-x86_64-cuda",
+        "0.8.0-beta",
+        &[
+            (updates::worker_executable_name(), &worker_cuda, true),
+            ("lib/shared_torch.bin", &shared, false),
+            ("lib/cuda_kernels.bin", &cuda_only, false),
+        ],
+    );
+    let built = build_chunk_store(
+        &tmp.path().join("cuda/engine"),
+        &cuda_list_path,
+        &tmp.path().join("packs"),
+        "LocalSR-080-cuda",
+        ChunkingParams::default(),
+        3,
+        DEFAULT_PACK_TARGET_BYTES,
+    )
+    .unwrap();
+    let total_pack_bytes: u64 = built.index.packs.iter().map(|p| p.size).sum();
+
+    let (addr, _server) = start_pack_server(&built, ServerMode::Normal).await;
+    let urls = pack_urls_for(addr, &built);
+    let index_zst = fs::read(&built.index_path).unwrap();
+    let cache_dir = tmp.path().join("cache");
+    let build_dir = tmp.path().join("build/engine");
+    let policy = FetchPolicy::loopback_test();
+
+    let streamed = Arc::new(AtomicUsize::new(0));
+    let streamed_cb = streamed.clone();
+    let mut planned_seen: Option<(u64, u64)> = None;
+    let mut assembling_seen_at_bytes: Option<usize> = None;
+    let mut build_dir_existed_before_assembling = true;
+    let build_dir_check = build_dir.clone();
+
+    let mut on_planned = |cached: u64, planned: u64| {
+        assert!(!build_dir_check.exists());
+        planned_seen = Some((cached, planned));
+    };
+    let mut on_extra = |_extra: u64| {
+        panic!("no local source mutated during build");
+    };
+    let mut on_assembling = || {
+        build_dir_existed_before_assembling = build_dir_check.exists();
+        assembling_seen_at_bytes = Some(streamed.load(Ordering::SeqCst));
+    };
+
+    let fetched = download_and_build_delta_engine_with(
+        &index_zst,
+        &cuda_list,
+        &urls,
+        &[LocalSource {
+            engine_dir: cpu_dir,
+            signed_list: Some(cpu_list),
+        }],
+        &cache_dir,
+        &build_dir,
+        cuda_list.files.iter().map(|f| f.size).sum(),
+        &policy,
+        Arc::new(AtomicBool::new(false)),
+        DeltaProgressHooks {
+            on_planned: &mut on_planned,
+            on_extra_download: &mut on_extra,
+            on_assembling: &mut on_assembling,
+        },
+        Arc::new(move |n| {
+            streamed_cb.fetch_add(n as usize, Ordering::SeqCst);
+        }),
+    )
+    .await
+    .unwrap();
+
+    let (cached_bytes, planned_bytes) = planned_seen.expect("on_planned must fire");
+    assert_eq!(cached_bytes, 0);
+    assert_eq!(planned_bytes, fetched);
+    assert!(
+        planned_bytes < total_pack_bytes,
+        "delta plan {planned_bytes} should reuse shared CPU chunks (< {total_pack_bytes})"
+    );
+    assert_eq!(
+        assembling_seen_at_bytes,
+        Some(planned_bytes as usize),
+        "all planned network bytes must arrive before switching to assembling"
+    );
+    assert!(
+        !build_dir_existed_before_assembling,
+        "on_assembling must fire before build_engine_dir unpacks files on disk"
+    );
+    assert!(build_dir.is_dir());
+}
