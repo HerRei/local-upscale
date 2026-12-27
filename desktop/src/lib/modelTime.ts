@@ -197,6 +197,9 @@ const FIXED_RUN_M1_PRO_SECONDS: Record<string, number> = {
 const FALLBACK_RELATIVE_TIME: Record<string, number> = {
   // Same width-64 NAFNet architecture (272 MB) as nafnet_gopro_deblur.
   nafnet_reds_deblur: 6.9,
+  // Measured on Apple M1 Pro PyTorch MPS (halo 32 / 48) until AMD ROCm runs are combined.
+  winky_v2_fast_x4: 0.055,
+  winky_v2_detailed_x4: 0.3,
 };
 
 /**

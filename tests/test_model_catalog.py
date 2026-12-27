@@ -101,6 +101,8 @@ def test_catalog_has_all_curated_models():
         "scunet_color_real_psnr",
         "bhi_dat2_real_x4",
         "realwebphoto_v4_dat2_x4",
+        "winky_v2_fast_x4",
+        "winky_v2_detailed_x4",
         "ddcolor_modelscope",
         "birefnet_general",
         "migan",
@@ -112,11 +114,11 @@ def test_catalog_has_all_curated_models():
     ]
     catalog_ids = [model.model_id for model in MODEL_CATALOG]
     assert catalog_ids == expected_ids
-    assert len(MODEL_CATALOG) == 30
+    assert len(MODEL_CATALOG) == 32
 
     # Verify uniqueness of IDs and filenames
-    assert len({model.model_id for model in MODEL_CATALOG}) == 30
-    assert len({model.filename for model in MODEL_CATALOG}) == 30
+    assert len({model.model_id for model in MODEL_CATALOG}) == 32
+    assert len({model.filename for model in MODEL_CATALOG}) == 32
 
 
 def test_recent_same_size_rewrite_cannot_reuse_a_checksum_verdict(tmp_path, monkeypatch):
@@ -838,6 +840,8 @@ def test_specialist_models_stay_out_of_the_presets():
         "localsr_anime_x4_v1",
         "localsr_illustration_x4_v1",
         "nafnet_reds_deblur",
+        "winky_v2_fast_x4",
+        "winky_v2_detailed_x4",
         "rawdenoise_treenet",
         "rawdenoise_treenet_xtrans",
     }

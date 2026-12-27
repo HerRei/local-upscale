@@ -9,7 +9,11 @@
   "unknown_gpu": 0.75,
   "cpu": 6.5,
   "fixed_seconds": { "ddcolor_modelscope": 14.3, "birefnet_general": 25.3 },
-  "relative_overrides": { "nafnet_reds_deblur": 6.9 },
+  "relative_overrides": {
+    "nafnet_reds_deblur": 6.9,
+    "winky_v2_fast_x4": 0.055,
+    "winky_v2_detailed_x4": 0.3
+  },
   "save_rates": {
     "png8": 0.066, "jpg8": 0.015, "jpeg8": 0.015, "webp8": 0.332,
     "tif8": 0.047, "tiff8": 0.047, "heic8": 0.022, "png16": 0.056,

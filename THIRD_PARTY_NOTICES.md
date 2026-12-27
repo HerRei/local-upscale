@@ -648,6 +648,18 @@ notice, not a replacement for their license texts.
   independent reimplementation trained on `Phips/lucid-cc0-v2-hc` (CC0 photos from pxhere).
   Attribution and MIT text are in `src/localsr/image_models/pulse/NOTICE.md`; weights are optional
   checksum-pinned downloads and are not included in installers.
+- **WinkyNet architecture and WinkyUpscaler 2 ×4 models**: `src/localsr/image_models/winkynet.py`
+  adapts the reference `WinkyNet` implementation (`winkynet.py`) from **WinkyUpscaler 2 by Luca
+  Castelli / getwinky.me** (Copyright 2026 Luca Castelli, `zyromay` / Winky,
+  https://getwinky.me, https://github.com/zyromay/Winky), licensed under the Apache License,
+  Version 2.0 (reproduced below; LocalSR's modifications for direct fused loading, dtype-aligned
+  bilinear residual convolution and Spandrel descriptor registration are listed at the top of
+  `src/localsr/image_models/winkynet.py`). The optional `WinkyUpscaler2-Fast_x4.safetensors`
+  (`winky_v2_fast_x4`, 1.62M parameters) and `WinkyUpscaler2-Detailed_x4.safetensors`
+  (`winky_v2_detailed_x4`, 10.21M parameters) checkpoints (Copyright 2026 Luca Castelli,
+  Apache-2.0; trained on PD12M CC0 / Public Domain Mark photographs and SIL OFL 1.1 rendered text)
+  are optional checksum-pinned downloads from `HerRei/localsr-models` release `winky-v2.0` and are
+  not included in installers. See `docs/model-licenses.md`.
 - **Curated checkpoints** — each catalog entry shows its author, source, and license before
   download. CC-BY checkpoints require attribution. The official Real-ESRGAN ×2 project/asset is
   recorded as BSD-3-Clause and the official FBCNN project/model-zoo asset as Apache-2.0. The face-tuned

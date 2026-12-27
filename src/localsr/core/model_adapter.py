@@ -20,6 +20,7 @@ from localsr.core.tile_statistics import has_group_norm
 from localsr.image_models.heart import heart_support
 from localsr.image_models.nerve import nerve_support
 from localsr.image_models.pulse import pulse_support
+from localsr.image_models.winkynet import winkynet_support
 
 # Reading a checkpoint is a local file read; a drive that stopped answering would
 # otherwise hold the job for ever.
@@ -45,10 +46,10 @@ _LEGACY_MAGIC_PREFIXES = (
 )
 
 # Spandrel's own registry plus architectures LocalSR vendors under permissive
-# licences (NERVE, HEART, PULSE). A copy, so Spandrel's global registry stays
+# licences (NERVE, HEART, PULSE, WinkyNet). A copy, so Spandrel's global registry stays
 # unchanged; the added architectures are detected after Spandrel's own.
 MODEL_REGISTRY = spandrel.MAIN_REGISTRY.copy()
-MODEL_REGISTRY.add(nerve_support(), heart_support(), pulse_support())
+MODEL_REGISTRY.add(nerve_support(), heart_support(), pulse_support(), winkynet_support())
 
 
 def _unsupported_model_message(state_dict) -> str:
