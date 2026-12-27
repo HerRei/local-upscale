@@ -3474,6 +3474,15 @@ pub(crate) fn assemble_engine_dir(
     Ok(written_files)
 }
 
+pub(crate) struct DeltaProgressHooks<'a> {
+    /// Invoked once missing pack ranges are planned: `(cached_pack_bytes, planned_range_bytes)`.
+    pub on_planned: &'a mut (dyn FnMut(u64, u64) + Send),
+    /// Invoked if a changed local source requires fetching extra pack ranges.
+    pub on_extra_download: &'a mut (dyn FnMut(u64) + Send),
+    /// Invoked right before `assemble_engine_dir` starts unpacking files on disk.
+    pub on_assembling: &'a mut (dyn FnMut() + Send),
+}
+
 /// High-level end-to-end delta download & build helper used by both `updates::download_engine`
 /// and `engine_manager::install_engine_for`:
 /// 1. Validates the signed chunk index against `list`.
@@ -3493,6 +3502,43 @@ pub(crate) async fn download_and_build_delta_engine(
     unpacked_bytes: u64,
     policy: &FetchPolicy,
     cancel: Arc<AtomicBool>,
+    on_progress: Arc<dyn Fn(u64) + Send + Sync>,
+) -> AppResult<u64> {
+    let mut on_planned = |_, _| {};
+    let mut on_extra_download = |_| {};
+    let mut on_assembling = || {};
+    download_and_build_delta_engine_with(
+        index_compressed,
+        list,
+        pack_urls,
+        local_sources,
+        cache_dir,
+        build_engine_dir,
+        unpacked_bytes,
+        policy,
+        cancel,
+        DeltaProgressHooks {
+            on_planned: &mut on_planned,
+            on_extra_download: &mut on_extra_download,
+            on_assembling: &mut on_assembling,
+        },
+        on_progress,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn download_and_build_delta_engine_with(
+    index_compressed: &[u8],
+    list: &EngineFileList,
+    pack_urls: &[PackUrl],
+    local_sources: &[LocalSource],
+    cache_dir: &Path,
+    build_engine_dir: &Path,
+    unpacked_bytes: u64,
+    policy: &FetchPolicy,
+    cancel: Arc<AtomicBool>,
+    hooks: DeltaProgressHooks<'_>,
     on_progress: Arc<dyn Fn(u64) + Send + Sync>,
 ) -> AppResult<u64> {
     let index = parse_and_verify_index(index_compressed, list)?;
@@ -3515,6 +3561,12 @@ pub(crate) async fn download_and_build_delta_engine(
     }
     let needed: Vec<usize> = needed_set.into_iter().collect();
     let missing = missing_from_cache(&index, cache_dir, &needed);
+    let missing_set: HashSet<usize> = missing.iter().copied().collect();
+    let cached_stored_bytes: u64 = needed
+        .iter()
+        .filter(|cid| !missing_set.contains(cid))
+        .map(|&cid| index.chunks[cid].stored_size())
+        .sum();
     let missing_stored_bytes: u64 = missing
         .iter()
         .map(|&cid| index.chunks[cid].stored_size())
@@ -3534,6 +3586,7 @@ pub(crate) async fn download_and_build_delta_engine(
 
     let ranges = plan_ranges(&index, &missing);
     let fetched_bytes: u64 = ranges.iter().map(PackRange::len).sum();
+    (hooks.on_planned)(cached_stored_bytes, fetched_bytes);
     let budget = FetchBudget::new(policy);
     fetch_ranges_into_cache_for_with_budget(
         &index.packs,
@@ -3548,6 +3601,7 @@ pub(crate) async fn download_and_build_delta_engine(
     )
     .await?;
 
+    (hooks.on_assembling)();
     match assemble_engine_dir(
         &index,
         list,
@@ -3562,6 +3616,7 @@ pub(crate) async fn download_and_build_delta_engine(
             // the packs under the SAME shared request budget and deadline, then reassemble once.
             let extra_ranges = plan_ranges(&index, &extra_missing);
             let extra_bytes: u64 = extra_ranges.iter().map(PackRange::len).sum();
+            (hooks.on_extra_download)(extra_bytes);
             fetch_ranges_into_cache_for_with_budget(
                 &index.packs,
                 &index.chunks,
@@ -3574,6 +3629,7 @@ pub(crate) async fn download_and_build_delta_engine(
                 on_progress,
             )
             .await?;
+            (hooks.on_assembling)();
             assemble_engine_dir(
                 &index,
                 list,

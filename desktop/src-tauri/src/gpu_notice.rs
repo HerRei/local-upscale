@@ -392,21 +392,56 @@ pub fn download_notice_for_adapters(adapters: &[DxgiAdapter]) -> Option<String> 
     ))
 }
 
+/// Whether `backend` already covers `recommendation`, so no separate GPU edition or engine
+/// download notice is needed.
+pub fn backend_satisfies_recommendation(
+    backend: &str,
+    recommendation: &EngineRecommendation,
+) -> bool {
+    if backend.is_empty() {
+        return false;
+    }
+    if recommendation.backend.is_empty() {
+        return matches!(
+            backend,
+            "directml" | "cuda" | "cuda12" | "rocm" | "xpu" | "qnn" | "mps"
+        );
+    }
+    if backend == "qnn"
+        || recommendation.backend == backend
+        || recommendation.cuda_fallback() == Some(backend)
+    {
+        return true;
+    }
+    // On Windows, DXGI recommends `directml` for AMD and discrete Intel GPUs; the Windows
+    // ROCm and Intel XPU engines serve those GPUs natively and carry DirectML beside them.
+    recommendation.backend == "directml" && matches!(backend, "rocm" | "xpu")
+}
+
 /// Whether the Windows CPU edition should show the GPU download notice.
 pub fn should_show_windows_cpu_notice(
     is_windows: bool,
     update_backend: &str,
+    active_backend: &str,
+    recommendation: &EngineRecommendation,
     capabilities: &CapabilityInfo,
     dismissed: bool,
 ) -> bool {
     if !is_windows || dismissed {
         return false;
     }
-    if matches!(update_backend, "directml" | "cuda" | "rocm" | "mps") {
+    if matches!(
+        update_backend,
+        "directml" | "cuda" | "cuda12" | "rocm" | "xpu" | "qnn" | "mps"
+    ) {
         return false;
     }
-    // The Intel XPU edition (Labs) is a GPU edition with DirectML beside it.
-    if update_backend == "xpu" {
+    if backend_satisfies_recommendation(active_backend, recommendation)
+        || capabilities.devices.iter().any(|device| {
+            device.device_type != "cpu"
+                && backend_satisfies_recommendation(&device.device_type, recommendation)
+        })
+    {
         return false;
     }
     if update_backend == "cpu" {
@@ -1608,38 +1643,188 @@ mod tests {
             ..CapabilityInfo::default()
         };
 
+        let cuda_rec = EngineRecommendation {
+            backend: "cuda".into(),
+            adapter_name: Some("NVIDIA GeForce RTX 5070 Ti".into()),
+            cuda_unavailable_reason: None,
+        };
+
         assert!(should_show_windows_cpu_notice(
-            true, "cpu", &cpu_only, false
+            true, "cpu", "cpu", &cuda_rec, &cpu_only, false
         ));
         assert!(!should_show_windows_cpu_notice(
-            true, "cpu", &cpu_only, true
+            true, "cpu", "cpu", &cuda_rec, &cpu_only, true
         ));
         assert!(!should_show_windows_cpu_notice(
-            false, "cpu", &cpu_only, false
+            false, "cpu", "cpu", &cuda_rec, &cpu_only, false
         ));
         assert!(!should_show_windows_cpu_notice(
-            true, "directml", &cpu_only, false
+            true, "directml", "directml", &cuda_rec, &cpu_only, false
         ));
         assert!(!should_show_windows_cpu_notice(
-            true, "cuda", &cpu_only, false
+            true, "cuda", "cuda", &cuda_rec, &cpu_only, false
         ));
         // The Intel XPU edition never offers a GPU download, even when only its CPU is seen.
         assert!(!should_show_windows_cpu_notice(
-            true, "xpu", &cpu_only, false
+            true, "xpu", "xpu", &cuda_rec, &cpu_only, false
         ));
 
         // Dev builds (empty update_backend) show only after capabilities confirm CPU-only.
         assert!(!should_show_windows_cpu_notice(
             true,
             "",
+            "cpu",
+            &cuda_rec,
             &CapabilityInfo::detecting(),
             false
         ));
-        assert!(should_show_windows_cpu_notice(true, "", &cpu_only, false));
+        assert!(should_show_windows_cpu_notice(
+            true, "", "cpu", &cuda_rec, &cpu_only, false
+        ));
         assert!(!should_show_windows_cpu_notice(
             true,
             "",
+            "cpu",
+            &cuda_rec,
             &with_directml,
+            false
+        ));
+    }
+
+    #[test]
+    fn windows_cpu_build_hides_download_notice_once_recommended_gpu_engine_is_active() {
+        let cpu_only = CapabilityInfo {
+            devices: vec![DeviceInfo {
+                id: "cpu".into(),
+                device_type: "cpu".into(),
+                name: "CPU".into(),
+                ..DeviceInfo::default()
+            }],
+            ..CapabilityInfo::default()
+        };
+        let with_device = |device_type: &str, name: &str| CapabilityInfo {
+            devices: vec![
+                DeviceInfo {
+                    id: format!("{device_type}:0"),
+                    device_type: device_type.into(),
+                    name: name.into(),
+                    ..DeviceInfo::default()
+                },
+                cpu_only.devices[0].clone(),
+            ],
+            ..CapabilityInfo::default()
+        };
+
+        // RTX 5070 Ti on Windows CPU portable build: shown while CPU is active, suppressed as
+        // soon as the in-app CUDA engine activates (even before worker capabilities refresh).
+        let cuda_rec = EngineRecommendation {
+            backend: "cuda".into(),
+            adapter_name: Some("NVIDIA GeForce RTX 5070 Ti".into()),
+            cuda_unavailable_reason: None,
+        };
+        assert!(should_show_windows_cpu_notice(
+            true, "cpu", "cpu", &cuda_rec, &cpu_only, false
+        ));
+        assert!(!should_show_windows_cpu_notice(
+            true, "cpu", "cuda", &cuda_rec, &cpu_only, false
+        ));
+        assert!(!should_show_windows_cpu_notice(
+            true,
+            "cpu",
+            "cuda",
+            &cuda_rec,
+            &with_device("cuda", "NVIDIA GeForce RTX 5070 Ti"),
+            false
+        ));
+
+        // AMD / discrete Intel GPUs recommend `directml` on Windows: satisfied by `directml`,
+        // `rocm`, and `xpu` (both Windows ROCm and Windows XPU carry DirectML beside them).
+        let directml_rec = EngineRecommendation {
+            backend: "directml".into(),
+            adapter_name: Some("AMD Radeon RX 7900 XT".into()),
+            cuda_unavailable_reason: None,
+        };
+        assert!(should_show_windows_cpu_notice(
+            true,
+            "cpu",
+            "cpu",
+            &directml_rec,
+            &cpu_only,
+            false
+        ));
+        for active in ["directml", "rocm", "xpu"] {
+            assert!(
+                !should_show_windows_cpu_notice(
+                    true,
+                    "cpu",
+                    active,
+                    &directml_rec,
+                    &cpu_only,
+                    false
+                ),
+                "expected {active} to satisfy directml recommendation"
+            );
+            assert!(
+                !should_show_windows_cpu_notice(
+                    true,
+                    "cpu",
+                    active,
+                    &directml_rec,
+                    &with_device(active, "GPU"),
+                    false
+                ),
+                "expected {active} with GPU capability to satisfy directml recommendation"
+            );
+        }
+
+        // Direct `rocm` / `xpu` recommendations and blocked-CUDA fallback recommendations.
+        for backend in ["rocm", "xpu"] {
+            let rec = EngineRecommendation {
+                backend: backend.into(),
+                adapter_name: Some("GPU".into()),
+                cuda_unavailable_reason: None,
+            };
+            assert!(should_show_windows_cpu_notice(
+                true, "cpu", "cpu", &rec, &cpu_only, false
+            ));
+            assert!(!should_show_windows_cpu_notice(
+                true, "cpu", backend, &rec, &cpu_only, false
+            ));
+        }
+
+        let pascal_fallback = EngineRecommendation {
+            backend: "directml".into(),
+            adapter_name: Some("NVIDIA GeForce GTX 1070".into()),
+            cuda_unavailable_reason: Some("Use the DirectML engine on this computer.".into()),
+        };
+        assert!(should_show_windows_cpu_notice(
+            true,
+            "cpu",
+            "cpu",
+            &pascal_fallback,
+            &cpu_only,
+            false
+        ));
+        assert!(!should_show_windows_cpu_notice(
+            true,
+            "cpu",
+            "directml",
+            &pascal_fallback,
+            &cpu_only,
+            false
+        ));
+
+        let cpu_fallback = EngineRecommendation {
+            backend: "cpu".into(),
+            adapter_name: Some("GeForce GTX 560".into()),
+            cuda_unavailable_reason: Some("Use the CPU engine on this computer.".into()),
+        };
+        assert!(!should_show_windows_cpu_notice(
+            true,
+            "cpu",
+            "cpu",
+            &cpu_fallback,
+            &cpu_only,
             false
         ));
     }
