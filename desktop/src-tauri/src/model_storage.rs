@@ -2011,9 +2011,18 @@ mod tests {
             let shared_bytes = b"shared-qwen-encoder-weights-payload".to_vec();
             let shared_sha = sha256_hex(&shared_bytes);
             let taef1_bytes = b"taef1-fast-preview-decoder".to_vec();
+            let taef1_sha = sha256_hex(&taef1_bytes);
 
             {
                 let mut catalog = state.catalog.lock().unwrap();
+                if let Some(taef1) = catalog
+                    .step_downloads
+                    .iter_mut()
+                    .find(|m| m.model_id == "taef1")
+                {
+                    taef1.size_bytes = taef1_bytes.len() as u64;
+                    taef1.sha256 = taef1_sha;
+                }
                 let base_video = bundled_catalog().unwrap().interpolation_models[0].clone();
                 let shared_file = ModelFile {
                     role: "encoder".into(),
