@@ -1,4 +1,4 @@
-import { available, isComingSoon } from './comingSoon';
+import { available, engineSupportsImageModel, isComingSoon } from './comingSoon';
 import { editSpeed } from './editing';
 import { ANALOG_CLEANUP_DEF, ANALOG_CLEANUP_STEP, TEMPORAL_DEFAULT } from './fixRows';
 import { formatBytes } from './format';
@@ -1012,7 +1012,9 @@ export function modelsForTask(
   task: TaskKind | '',
   videoTask: 'upscale' | 'denoise' = 'upscale',
 ): CatalogModel[] {
-  const catalogModels = available(snapshot.catalog.models);
+  const catalogModels = available(snapshot.catalog.models).filter((model) =>
+    engineSupportsImageModel(model, snapshot.engine),
+  );
   if (task === 'denoise' || (task === 'video' && videoTask === 'denoise')) {
     return catalogModels.filter(
       (model) =>

@@ -710,8 +710,14 @@
       actionsEl?.querySelector<HTMLElement>('button.danger:not(:disabled)') ??
       actionsEl?.querySelector<HTMLElement>('button.primary:not(:disabled)') ??
       actionsEl?.querySelector<HTMLElement>('button:not(:disabled)') ??
-      barEl.querySelector<HTMLElement>('button:not(:disabled)');
-    if (next && next !== lost) next.focus();
+      barEl.querySelector<HTMLElement>('button:not(:disabled)') ??
+      document.querySelector<HTMLElement>(
+        '.media-actions button:not(:disabled), main button:not(:disabled), header button:not(:disabled)',
+      );
+    if (next && next !== lost) {
+      focusedAction = barEl.contains(next) ? next : null;
+      next.focus();
+    }
   });
 </script>
 

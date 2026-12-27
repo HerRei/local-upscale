@@ -170,7 +170,7 @@ describe('benchmark v4 in the window', () => {
       minimum_protocol_version: 1,
       engine_id: 'fixture',
       engine_version: '0',
-      features: [...(snap.engine?.features ?? []), 'benchmark_v4'],
+      features: [...(snap.engine?.features ?? []), 'benchmark_v4', 'benchmark_gpu_only'],
       model_formats: [],
       video_engines: [],
     } as unknown as AppSnapshot['engine'];
@@ -1262,5 +1262,21 @@ describe('GPU-only local benchmark option', () => {
     render(BenchmarkPanel, { snapshot: snap, running: true });
     expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('99');
     expect(screen.getByText(/99%/)).toBeTruthy();
+  });
+
+  it('hides the GPU-only scope toggle when connected to an older 0.8.0 v4 engine without benchmark_gpu_only', () => {
+    const snap = makeSnapshot(false);
+    snap.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'fixture',
+      engine_version: '0.8.0-beta',
+      features: ['benchmark_v1', 'benchmark_v4'],
+      model_formats: [],
+      video_engines: [],
+    } as unknown as AppSnapshot['engine'];
+    render(BenchmarkPanel, { snapshot: snap });
+    expect(screen.queryByRole('group', { name: 'Benchmark devices' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'GPU only' })).toBeNull();
   });
 });

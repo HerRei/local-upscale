@@ -11261,12 +11261,13 @@
       const hasAccelerator = snapshot.capabilities.devices.some(
         (device) => device.type !== 'cpu' && device.id !== 'cpu',
       );
+      const supportsGpuOnly = snapshot.engine?.features.includes('benchmark_gpu_only') === true;
       await api.startBenchmark(undefined, {
         // v4 always times the model types after the score; a tick cleared under 0.8.0's
         // earlier checkbox applies to older engines only.
         model_speeds: benchmarkV4 || modelSpeeds,
         kandinsky: modelSpeeds && kandinsky,
-        ...(hasAccelerator && gpuOnly ? { gpu_only: true } : {}),
+        ...(hasAccelerator && supportsGpuOnly && gpuOnly ? { gpu_only: true } : {}),
       });
       await refresh();
     } catch (error) {

@@ -298,7 +298,9 @@
   $: hasAccelerator = snapshot.capabilities.devices.some(
     (device) => device.type !== 'cpu' && device.id !== 'cpu',
   );
-  $: effectiveGpuOnly = hasAccelerator && gpuOnly;
+  $: supportsGpuOnly = !snapshot.engine || snapshot.engine.features.includes('benchmark_gpu_only');
+  $: canGpuOnly = hasAccelerator && supportsGpuOnly;
+  $: effectiveGpuOnly = canGpuOnly && gpuOnly;
   $: totalEstimate = plan
     ? {
         ...plan.score,
@@ -953,7 +955,7 @@
         <p class="setting-desc benchmark-hw-combo">{keepUnits(hardware.display)}</p>
       </div>
       <div class="benchmark-hw-actions">
-        {#if hasAccelerator}
+        {#if canGpuOnly}
           <div class="seg-inline compact" role="group" aria-label={$t('benchmark.scope.aria')}>
             <button
               type="button"

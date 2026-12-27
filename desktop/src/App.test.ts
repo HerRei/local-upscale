@@ -603,6 +603,8 @@ function readySnapshot(media: MediaItem[] = []): AppSnapshot {
     features: [
       'image',
       'image_multi_fix',
+      'image_winkynet',
+      'benchmark_gpu_only',
       'video_frame',
       'video_seedvr2',
       'video_interpolation',

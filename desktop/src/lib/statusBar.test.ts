@@ -464,10 +464,15 @@ it('offers View benchmark while running and View benchmark + Dismiss when finish
   expect(within(bar).getByText('Benchmark complete')).toBeTruthy();
   expect(within(bar).getByRole('button', { name: 'View benchmark' })).toBeTruthy();
 
+  dismissBtn.focus();
+  expect(document.activeElement).toBe(dismissBtn);
   await fireEvent.click(dismissBtn);
   expect(within(bar).queryByText('Benchmark complete')).toBeNull();
   expect(within(bar).getByText('Ready')).toBeTruthy();
   expect(within(bar).queryByRole('button', { name: 'Dismiss' })).toBeNull();
+  expect(document.activeElement).not.toBe(document.body);
+  expect(document.activeElement instanceof HTMLButtonElement).toBe(true);
+  expect((document.activeElement as HTMLButtonElement).disabled).toBe(false);
 });
 
 it('opens Settings > Benchmark directly from View benchmark and clears stale benchmark status', async () => {
@@ -488,4 +493,30 @@ it('opens Settings > Benchmark directly from View benchmark and clears stale ben
   const dialog = await screen.findByRole('dialog', { name: 'Settings' });
   expect(within(dialog).getByRole('heading', { name: 'Benchmark' })).toBeTruthy();
   expect(within(bar).queryByText('Benchmark complete')).toBeNull();
+});
+
+it('rescues keyboard focus to an enabled control when dismissing a benchmark with no open media', async () => {
+  const snapshot = structuredClone(demoSnapshot());
+  snapshot.media = [];
+  snapshot.runtime.worker = 'ready';
+  snapshot.runtime.active_job_id = '';
+  snapshot.runtime.status_title = 'Benchmark complete';
+  snapshot.runtime.status_detail = 'Recommended: Apple M1 Pro (3.7 s / input MP).';
+  snapshot.runtime.progress = 100;
+  vi.spyOn(api, 'bootstrap').mockResolvedValue(snapshot);
+  vi.spyOn(api, 'refreshSnapshot').mockResolvedValue(snapshot);
+
+  render(App);
+  const bar = await screen.findByRole('region', { name: 'Actions' });
+  const dismissBtn = await within(bar).findByRole('button', { name: 'Dismiss' });
+  dismissBtn.focus();
+  expect(document.activeElement).toBe(dismissBtn);
+
+  await fireEvent.click(dismissBtn);
+  expect(within(bar).queryByRole('button', { name: 'Dismiss' })).toBeNull();
+  const startBtn = within(bar).getByRole('button', { name: 'Upscale' }) as HTMLButtonElement;
+  expect(startBtn.disabled).toBe(true);
+  expect(document.activeElement).not.toBe(document.body);
+  expect(document.activeElement instanceof HTMLButtonElement).toBe(true);
+  expect((document.activeElement as HTMLButtonElement).disabled).toBe(false);
 });

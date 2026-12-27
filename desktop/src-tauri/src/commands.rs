@@ -7020,6 +7020,7 @@ fn trial_candidates(
                     crate::types::coming_soon_error_message(&model.name),
                 ));
             }
+            refuse_if_engine_lacks_model_support(model, &engine_features(state)?)?;
             let name = crate::results::catalog_label(&catalog, model_id)
                 .unwrap_or_else(|| model.name.clone());
             if !model.installed {
@@ -7990,9 +7991,27 @@ fn benchmark_preset_candidates(models: &[CatalogModel]) -> Vec<(&'static str, &C
 const BENCHMARK_FEATURE: &str = "benchmark_v1";
 const BENCHMARK_WORKLOAD: &str = "v3";
 const BENCHMARK_V4_FEATURE: &str = "benchmark_v4";
+const BENCHMARK_GPU_ONLY_FEATURE: &str = "benchmark_gpu_only";
 const BENCHMARK_V4_WORKLOAD: &str = "v4";
 const BENCHMARK_V4_MODEL_ID: &str = "bench_v4_pulse_64x8";
 const BENCHMARK_V4_MODEL_NAME: &str = "LocalSR Benchmark v4";
+const WINKYNET_ENGINE_FEATURE: &str = "image_winkynet";
+
+fn refuse_if_engine_lacks_model_support(
+    model: &CatalogModel,
+    features: &[String],
+) -> AppResult<()> {
+    if model.architecture == "WinkyNet"
+        && !features.is_empty()
+        && !features.iter().any(|f| f == WINKYNET_ENGINE_FEATURE)
+    {
+        return Err(AppError::Validation(format!(
+            "{} requires an updated LocalSR 0.8.1 engine. Update the active engine in Settings > Performance.",
+            model.name
+        )));
+    }
+    Ok(())
+}
 
 fn benchmark_workload(engine: Option<&crate::types::EngineInfo>) -> AppResult<&'static str> {
     if engine.is_some_and(|engine| engine.features.iter().any(|f| f == BENCHMARK_V4_FEATURE)) {
@@ -8042,6 +8061,15 @@ fn start_benchmark_checked(state: &Arc<AppState>, input: StartBenchmarkInput) ->
     let is_v4 = workload == BENCHMARK_V4_WORKLOAD;
     let gpu_only = input.gpu_only.unwrap_or(false);
     if gpu_only {
+        if !is_v4
+            || !engine
+                .as_ref()
+                .is_some_and(|e| e.features.iter().any(|f| f == BENCHMARK_GPU_ONLY_FEATURE))
+        {
+            return Err(AppError::Validation(
+                "This engine does not support GPU-only benchmarks yet. Update the engine in Settings > Performance or choose All devices.".into(),
+            ));
+        }
         let has_accelerator = lock(&state.capabilities)?.devices.iter().any(|d| {
             !d.device_type.eq_ignore_ascii_case("cpu") && !d.id.eq_ignore_ascii_case("cpu")
         });
@@ -13911,6 +13939,13 @@ fn resolve_model_selection_with(
             return Err(AppError::Validation(
                 crate::types::coming_soon_error_message(name),
             ));
+        }
+        if let Some(model) = catalog
+            .models
+            .iter()
+            .find(|model| model.model_id == input.model_id)
+        {
+            refuse_if_engine_lacks_model_support(model, &features)?;
         }
     }
     if input.task == "video" && input.video_clean_audio && !input.video_audio_model.is_empty() {

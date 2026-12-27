@@ -475,6 +475,8 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     # `benchmark_request` with workload "v4": the frozen score on synthetic weights (nothing
     # downloaded) and, with `estimate_all`, the unscored architecture sweep.
     features.append("benchmark_v4")
+    features.append("benchmark_gpu_only")
+    features.append("image_winkynet")
     features.append("dust_find")
     features.append("video_slow_motion")
     # 10-bit SDR export, and image sequences written or read by a video job.

@@ -20497,6 +20497,22 @@ fn bench_v4_start_request_and_no_installed_model_required() {
             name: "Apple GPU".into(),
             ..Default::default()
         });
+    // An older 0.8.0 engine advertising benchmark_v4 without benchmark_gpu_only must refuse gpu_only.
+    assert!(start_benchmark_checked(
+        &state,
+        StartBenchmarkInput {
+            gpu_only: Some(true),
+            ..Default::default()
+        },
+    )
+    .is_err());
+
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push("benchmark_gpu_only".into());
     start_benchmark_checked(
         &state,
         StartBenchmarkInput {
