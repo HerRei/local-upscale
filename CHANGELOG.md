@@ -36,6 +36,9 @@
   its weights loaded across consecutive photos in a batch (saving about 26 s per photo after the
   first) and releases them before any other model stage loads. Added an opt-in INT8 OpenVINO path
   (`LOCALSR_NPU_INT8=1`) for `PULSE` upscalers on Intel Core Ultra NPUs.
+- **`WinkyUpscaler V2` on the Intel NPU.** `WinkyUpscaler V2 Fast` and `Detailed` can use the
+  existing OpenVINO NPU route in FP16, with the same first-tile check against the CPU as the
+  other NPU models.
 
 ### Fixed and changed
 

@@ -1564,9 +1564,8 @@ def test_desktop_names_the_same_npu_architectures_as_the_worker():
     source = (
         Path(__file__).resolve().parents[1] / "desktop" / "src" / "lib" / "neuralEngine.ts"
     ).read_text(encoding="utf-8")
-    listed = set(
-        re.findall(r"'(\w+)'", re.search(r"NPU_ARCHITECTURES = new Set\(\[(.*?)\]\)", source)[1])
-    )
+    block = re.search(r"NPU_ARCHITECTURES = new Set\(\[(.*?)\]\)", source, re.DOTALL)[1]
+    listed = set(re.findall(r"'(\w+)'", block))
     # The catalog names two Spandrel architectures differently, and names one of them twice.
     from localsr.core.inference import _GATE_ARCH_ALIASES
 

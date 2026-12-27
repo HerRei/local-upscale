@@ -65,6 +65,7 @@ const DEFAULT_NPU_ARCHITECTURES = new Set([
   'RealESRGAN',
   'FBCNN',
   'NAFNet',
+  'WinkyNet',
 ]);
 
 function matchesNpuArchitecture(
