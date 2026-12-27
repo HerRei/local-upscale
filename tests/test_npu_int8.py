@@ -128,9 +128,13 @@ def test_the_int8_graph_computes_what_its_scales_say():
             ), n.name
 
     def run(g):
-        return ort.InferenceSession(g, providers=["CPUExecutionProvider"]).run(
-            None, {"image": image.numpy()}
-        )[0]
+        # Evaluate the QDQ nodes directly instead of fusing to MLAS QLinearConv, whose x86
+        # non-VNNI VPMADDUBSW kernel saturates 16-bit uint8*int8 sums on older Xeon runners.
+        options = ort.SessionOptions()
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+        return ort.InferenceSession(
+            g, sess_options=options, providers=["CPUExecutionProvider"]
+        ).run(None, {"image": image.numpy()})[0]
 
     got = run(quantized)
     want = fake_quant_reference(desc.model, params, image)
