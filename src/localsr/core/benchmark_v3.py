@@ -335,11 +335,14 @@ class BenchmarkV3Result:
     # How long each installed model takes on this computer, not part of the score. Only
     # present when the phase ran (a benchmark request can skip it).
     model_speeds: list[dict] | None = None
+    gpu_only: bool = False
 
     def to_dict(self) -> dict[str, object]:
         payload = asdict(self)
         if self.model_speeds is None:
             del payload["model_speeds"]
+        if not self.gpu_only:
+            del payload["gpu_only"]
         valid_results = [
             d
             for d in self.device_results
@@ -489,6 +492,8 @@ def _run_v3_device_model(
             scenes=[],
         )
 
+    high_water_by_stage: dict[int, float] = {}
+
     def emit(
         event: Literal["started", "progress", "completed"],
         stage: str,
@@ -498,6 +503,10 @@ def _run_v3_device_model(
         total_units: int = 0,
         fraction: float = 0.0,
     ) -> None:
+        limit = 1.0 if event == "completed" else 0.99
+        clamped = max(0.0, min(limit, fraction))
+        effective = max(high_water_by_stage.get(local_index, 0.0), clamped)
+        high_water_by_stage[local_index] = effective
         if progress_callback is not None:
             progress_callback(
                 StageUpdate(
@@ -507,7 +516,7 @@ def _run_v3_device_model(
                     stage_count=stage_count,
                     completed_units=completed_units,
                     total_units=total_units,
-                    fraction=max(0.0, min(1.0, fraction)),
+                    fraction=effective,
                 )
             )
 
@@ -561,6 +570,16 @@ def _run_v3_device_model(
     check_scene = V3_SCENES[0]
     check_tensor = _scene_tensor(check_scene).contiguous(memory_format=fmt)
     emit("started", "warmup", 0)
+    last_progress_at = time.monotonic()
+
+    def on_check_tile(done_tiles: int, total_tiles: int, *_rest: object) -> None:
+        nonlocal last_progress_at
+        now = time.monotonic()
+        if now - last_progress_at < PROGRESS_INTERVAL_SECONDS:
+            return
+        last_progress_at = now
+        emit("progress", "warmup", 0, fraction=0.2 * (done_tiles / max(1, total_tiles)))
+
     try:
         if cancel_event.is_set():
             raise InterruptedError("benchmark cancelled")
@@ -571,7 +590,7 @@ def _run_v3_device_model(
             tile_size=check_scene.tile_size,
             halo=HALO,
             cancel_event=cancel_event,
-            progress_callback=lambda *_args: None,
+            progress_callback=on_check_tile,
             safe_memory=False,
             device=torch_device,
         )
@@ -656,7 +675,30 @@ def _run_v3_device_model(
     warmup_iterations = 1
     warm_started = clock() - first_warm_elapsed
     recent_cv: list[float] = []
-    last_progress_at = 0.0
+    last_progress_at = time.monotonic()
+
+    def on_warm_tile(done_tiles: int, total_tiles: int, *_rest: object) -> None:
+        nonlocal last_progress_at
+        now = time.monotonic()
+        if now - last_progress_at < PROGRESS_INTERVAL_SECONDS:
+            return
+        last_progress_at = now
+        elapsed_frac = (
+            1.0
+            if WARMUP_MAX_SECONDS <= 0
+            else min(1.0, max(0.0, clock() - warm_started) / WARMUP_MAX_SECONDS)
+        )
+        tile_frac = (warmup_iterations + done_tiles / max(1, total_tiles)) / max(
+            WARMUP_MIN_ITERATIONS, 6
+        )
+        emit(
+            "progress",
+            "warmup",
+            0,
+            completed_units=warmup_iterations,
+            fraction=0.2 + 0.79 * min(1.0, max(elapsed_frac, tile_frac)),
+        )
+
     while clock() - warm_started < WARMUP_MAX_SECONDS:
         if cancel_event.is_set():
             raise InterruptedError("benchmark cancelled")
@@ -671,7 +713,7 @@ def _run_v3_device_model(
             tile_size=check_scene.tile_size,
             halo=HALO,
             cancel_event=cancel_event,
-            progress_callback=lambda *_args: None,
+            progress_callback=on_warm_tile,
             safe_memory=False,
             device=torch_device,
         )
@@ -680,12 +722,17 @@ def _run_v3_device_model(
         warmup_iterations += 1
         now = time.monotonic()
         if now - last_progress_at >= PROGRESS_INTERVAL_SECONDS:
+            elapsed_frac = (
+                1.0
+                if WARMUP_MAX_SECONDS <= 0
+                else min(1.0, max(0.0, clock() - warm_started) / WARMUP_MAX_SECONDS)
+            )
             emit(
                 "progress",
                 "warmup",
                 0,
                 completed_units=warmup_iterations,
-                fraction=min(0.99, (clock() - warm_started) / WARMUP_MAX_SECONDS),
+                fraction=0.2 + 0.79 * elapsed_frac,
             )
             last_progress_at = now
 
@@ -708,13 +755,36 @@ def _run_v3_device_model(
             # Untimed warm-up render for live preview tiles.
             if cancel_event.is_set():
                 raise InterruptedError("benchmark cancelled")
+            last_progress_at = time.monotonic()
+
+            def on_preview_tile(
+                done_tiles: int,
+                total_tiles: int,
+                *_rest: object,
+                scene=scene,
+                scene_index=scene_index,
+            ) -> None:
+                nonlocal last_progress_at
+                now = time.monotonic()
+                if now - last_progress_at < PROGRESS_INTERVAL_SECONDS:
+                    return
+                last_progress_at = now
+                emit(
+                    "progress",
+                    scene.scene_id,
+                    scene_index,
+                    completed_units=0,
+                    total_units=MEASURE_MIN_ITERATIONS,
+                    fraction=0.15 * (done_tiles / max(1, total_tiles)),
+                )
+
             warm_out = engine.process_frame(
                 img_tensor=scene_tensor,
                 model_info=model_info,
                 tile_size=scene.tile_size,
                 halo=HALO,
                 cancel_event=cancel_event,
-                progress_callback=lambda *_args: None,
+                progress_callback=on_preview_tile,
                 safe_memory=False,
                 device=torch_device,
                 **(
@@ -738,10 +808,49 @@ def _run_v3_device_model(
             timings: list[float] = []
             measured_started = clock()
             iterations = 0
-            last_progress_at = 0.0
+            last_progress_at = time.monotonic()
             while True:
                 if cancel_event.is_set():
                     raise InterruptedError("benchmark cancelled")
+
+                def on_measure_tile(
+                    done_tiles: int,
+                    total_tiles: int,
+                    *_rest: object,
+                    scene=scene,
+                    scene_index=scene_index,
+                    measured_started=measured_started,
+                    done_iters=iterations,
+                ) -> None:
+                    nonlocal last_progress_at
+                    now = time.monotonic()
+                    if now - last_progress_at < PROGRESS_INTERVAL_SECONDS:
+                        return
+                    last_progress_at = now
+                    elapsed_now = max(0.0, clock() - measured_started)
+                    min_iters = (
+                        MEASURE_MIN_SLOW_ITERATIONS
+                        if elapsed_now >= MEASURE_MAX_SECONDS
+                        else MEASURE_MIN_ITERATIONS
+                    )
+                    tile_frac = done_tiles / max(1, total_tiles)
+                    req_frac = (
+                        (done_iters + tile_frac) / max(1, min_iters)
+                        if MEASURE_TARGET_SECONDS <= 0
+                        else min(
+                            elapsed_now / MEASURE_TARGET_SECONDS,
+                            (done_iters + tile_frac) / max(1, min_iters),
+                        )
+                    )
+                    emit(
+                        "progress",
+                        scene.scene_id,
+                        scene_index,
+                        completed_units=done_iters,
+                        total_units=min_iters,
+                        fraction=0.15 + 0.84 * min(1.0, req_frac),
+                    )
+
                 _synchronize(torch_device)
                 t0 = clock()
                 engine.process_frame(
@@ -750,7 +859,7 @@ def _run_v3_device_model(
                     tile_size=scene.tile_size,
                     halo=HALO,
                     cancel_event=cancel_event,
-                    progress_callback=lambda *_args: None,
+                    progress_callback=on_measure_tile,
                     safe_memory=False,
                     device=torch_device,
                 )
@@ -763,9 +872,13 @@ def _run_v3_device_model(
                     if elapsed >= MEASURE_MAX_SECONDS
                     else MEASURE_MIN_ITERATIONS
                 )
-                required_fraction = min(
-                    elapsed / MEASURE_TARGET_SECONDS,
-                    iterations / minimum_iterations,
+                required_fraction = (
+                    iterations / max(1, minimum_iterations)
+                    if MEASURE_TARGET_SECONDS <= 0
+                    else min(
+                        elapsed / MEASURE_TARGET_SECONDS,
+                        iterations / max(1, minimum_iterations),
+                    )
                 )
                 now = time.monotonic()
                 if now - last_progress_at >= PROGRESS_INTERVAL_SECONDS:
@@ -775,7 +888,7 @@ def _run_v3_device_model(
                         scene_index,
                         completed_units=iterations,
                         total_units=minimum_iterations,
-                        fraction=min(0.99, required_fraction),
+                        fraction=0.15 + 0.84 * min(1.0, required_fraction),
                     )
                     last_progress_at = now
                 if elapsed >= MEASURE_TARGET_SECONDS and iterations >= minimum_iterations:
@@ -891,6 +1004,7 @@ def run_benchmark_v3(
     include_kandinsky: bool = False,
     speed_precision: str = "auto",
     speed_tile: int = 256,
+    gpu_only: bool = False,
 ) -> BenchmarkV3Result:
     """Run localsr-benchmark-v3.1 across every available device and installed preset model.
 
@@ -907,9 +1021,13 @@ def run_benchmark_v3(
     devices = enumerate_benchmark_devices(capabilities)
     if not devices:
         raise RuntimeError("No compute devices are available for benchmarking.")
+    timed_devices = [d for d in devices if d["type"] != "cpu"] if gpu_only else devices
+    if gpu_only and not timed_devices:
+        raise ValueError("GPU-only benchmark requires a supported GPU or NPU.")
 
     stages_per_device = len(V3_SCENES) + 2
-    scored_stages = len(available_models) * len(devices) * stages_per_device
+    cleanup_stages = 0 if gpu_only else 1
+    scored_stages = len(available_models) * len(timed_devices) * stages_per_device + cleanup_stages
     speed_store = store or ModelStore()
     total_stages = scored_stages
     if include_model_speeds:
@@ -951,7 +1069,7 @@ def run_benchmark_v3(
             scale = int(getattr(model_info, "scale", model.native_scale))
             cpu_reference: np.ndarray | None = None
 
-            if not probed_threads:
+            if not gpu_only and not probed_threads:
                 probed_threads = True
                 if physical_cores < logical_cores:
                     engine.neural_engine_enabled = False
@@ -967,11 +1085,32 @@ def run_benchmark_v3(
                     )
                     torch.set_num_threads(int(cpu_threads_info["recommended_threads"]))
 
+            if gpu_only and any(d["type"] == "cpu" for d in devices):
+                # Single untimed 256x256 CPU pass for accelerator PSNR verification.
+                engine.neural_engine_enabled = False
+                ref_device, _ = engine.load_model(
+                    model_entry["model_path"], "cpu", PRECISION, model_info
+                )
+                ref_tensor = _scene_tensor(V3_SCENES[0]).contiguous(
+                    memory_format=cpu_memory_format()
+                )
+                ref_out = engine.process_frame(
+                    img_tensor=ref_tensor,
+                    model_info=model_info,
+                    tile_size=V3_SCENES[0].tile_size,
+                    halo=HALO,
+                    cancel_event=cancel_event,
+                    progress_callback=lambda *_args: None,
+                    safe_memory=False,
+                    device=ref_device,
+                )
+                cpu_reference = ref_out.astype(np.float32) / 255.0
+
             model_device_results: list[V3DeviceResult] = []
-            for dev_index, device_entry in enumerate(devices):
+            for dev_index, device_entry in enumerate(timed_devices):
                 if cancel_event.is_set():
                     raise InterruptedError("benchmark cancelled")
-                stage_offset = (model_index * len(devices) + dev_index) * stages_per_device
+                stage_offset = (model_index * len(timed_devices) + dev_index) * stages_per_device
                 result, cpu_reference = _run_v3_device_model(
                     engine=engine,
                     model_info=model_info,
@@ -1026,12 +1165,15 @@ def run_benchmark_v3(
         engine.neural_engine_enabled = previous_neural_engine
 
     # Zero-download deterministic CPU pipeline & cleanup task (sharpen + dehalo + tiling).
-    if not cancel_event.is_set():
+    if not gpu_only and not cancel_event.is_set():
         cleanup_result = _run_v3_builtin_cleanup(
             devices=devices,
             recommended_threads=int(cpu_threads_info["recommended_threads"]),
             cancel_event=cancel_event,
             clock=clock,
+            progress_callback=progress_callback,
+            stage_index=scored_stages - 1,
+            stage_count=total_stages,
         )
         if cleanup_result is not None:
             raw_results.append(cleanup_result)
@@ -1145,6 +1287,7 @@ def run_benchmark_v3(
         model_name=primary_model.name,
         scale=int(primary_model.native_scale),
         model_speeds=model_speeds,
+        gpu_only=gpu_only,
     )
 
 
@@ -1382,11 +1525,34 @@ def _run_v3_builtin_cleanup(
     recommended_threads: int,
     cancel_event: threading.Event,
     clock: Callable[[], float],
+    progress_callback: Callable[[StageUpdate], None] | None = None,
+    stage_index: int = 0,
+    stage_count: int = 1,
 ) -> V3DeviceResult | None:
     """Measure deterministic CPU image cleanup (dehalo + natural sharpen) on 1024x768."""
     cpu_entry = next((d for d in devices if str(d.get("type", "")).lower() == "cpu"), None)
     cpu_name = str(cpu_entry.get("name") or "CPU") if cpu_entry else "CPU"
     from .sharpen_steps import run_on_tensor
+
+    def emit(
+        event: Literal["started", "progress", "completed"],
+        *,
+        completed: int = 0,
+        total: int = 0,
+        fraction: float = 0.0,
+    ) -> None:
+        if progress_callback is not None:
+            progress_callback(
+                StageUpdate(
+                    event=event,
+                    stage="cleanup:cpu:s3-cleanup",
+                    stage_index=stage_index,
+                    stage_count=stage_count,
+                    completed_units=completed,
+                    total_units=total,
+                    fraction=max(0.0, min(1.0 if event == "completed" else 0.99, fraction)),
+                )
+            )
 
     previous_threads = torch.get_num_threads()
     try:
@@ -1395,11 +1561,13 @@ def _run_v3_builtin_cleanup(
         scene_tensor = _scene_tensor(CLEANUP_SCENE)
         if cancel_event.is_set():
             raise InterruptedError("benchmark cancelled")
+        emit("started")
         # Warmup pass
         _ = run_on_tensor("sharpen", run_on_tensor("dehalo", scene_tensor, scale=1.0), scale=1.0)
 
         timings: list[float] = []
         started = clock()
+        last_progress_at = time.monotonic()
         while len(timings) < CLEANUP_MIN_ITERATIONS or clock() - started < CLEANUP_MIN_SECONDS:
             if cancel_event.is_set():
                 raise InterruptedError("benchmark cancelled")
@@ -1409,6 +1577,22 @@ def _run_v3_builtin_cleanup(
             )
             _ = float(out.mean().item())
             timings.append(max(1e-9, clock() - t0))
+            now = time.monotonic()
+            if now - last_progress_at >= PROGRESS_INTERVAL_SECONDS:
+                last_progress_at = now
+                elapsed_frac = (
+                    1.0
+                    if CLEANUP_MIN_SECONDS <= 0
+                    else min(1.0, (clock() - started) / CLEANUP_MIN_SECONDS)
+                )
+                iter_frac = len(timings) / max(1, CLEANUP_MIN_ITERATIONS)
+                emit(
+                    "progress",
+                    completed=len(timings),
+                    total=CLEANUP_MIN_ITERATIONS,
+                    fraction=min(elapsed_frac, iter_frac),
+                )
+        emit("completed", completed=len(timings), total=len(timings), fraction=1.0)
 
         input_mp = (CLEANUP_SCENE.width * CLEANUP_SCENE.height) / 1_000_000.0
         median_s = float(statistics.median(timings))

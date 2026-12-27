@@ -20459,6 +20459,7 @@ fn bench_v4_start_request_and_no_installed_model_required() {
             device: None,
             model_speeds: Some(false),
             kandinsky: Some(true),
+            gpu_only: None,
         },
     )
     .unwrap();
@@ -20467,6 +20468,55 @@ fn bench_v4_start_request_and_no_installed_model_required() {
     assert_eq!(sent["data"]["workload"], "v4");
     assert_eq!(sent["data"]["estimate_all"], true);
     assert!(sent["data"].get("include_kandinsky").is_none());
+    assert!(sent["data"].get("gpu_only").is_none());
+
+    // GPU-only is rejected when only a CPU is present, and forwarded when a GPU is available.
+    lock(&state.runtime).unwrap().take_active_job();
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    lock(&state.capabilities).unwrap().devices = vec![crate::types::DeviceInfo {
+        id: "cpu".into(),
+        device_type: "cpu".into(),
+        name: "CPU".into(),
+        ..Default::default()
+    }];
+    assert!(start_benchmark_checked(
+        &state,
+        StartBenchmarkInput {
+            gpu_only: Some(true),
+            ..Default::default()
+        },
+    )
+    .is_err());
+
+    lock(&state.capabilities)
+        .unwrap()
+        .devices
+        .push(crate::types::DeviceInfo {
+            id: "mps".into(),
+            device_type: "mps".into(),
+            name: "Apple GPU".into(),
+            ..Default::default()
+        });
+    start_benchmark_checked(
+        &state,
+        StartBenchmarkInput {
+            gpu_only: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let raw = pipe.try_recv().unwrap();
+    let sent: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(sent["data"]["gpu_only"], true);
+    assert_eq!(
+        lock(&state.runtime)
+            .unwrap()
+            .benchmark
+            .as_ref()
+            .and_then(|b| b.phases.iter().find(|p| p.id == "cleanup"))
+            .map(|p| p.state.as_str()),
+        Some("skipped")
+    );
 
     // An engine with only benchmark_v1 keeps v3 and requires an installed preset model.
     lock(&state.runtime).unwrap().take_active_job();

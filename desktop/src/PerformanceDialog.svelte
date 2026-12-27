@@ -139,7 +139,9 @@
         const verified = rows.filter(
           (row) =>
             (row.status === undefined || row.status === 'ok') &&
-            (row.device_type === 'cpu' || row.matched_cpu === true) &&
+            (row.device_type === 'cpu' ||
+              row.matched_cpu === true ||
+              Boolean(latest.gpu_only && row.matched_cpu !== false)) &&
             row.seconds_per_input_mp != null &&
             row.seconds_per_input_mp > 0,
         );

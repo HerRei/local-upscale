@@ -579,7 +579,7 @@ export const cancelJobs = (keepPartial = false): Promise<void> =>
   invoke('cancel_jobs', { keepPartial });
 export const startBenchmark = (
   device?: string,
-  options?: { model_speeds: boolean; kandinsky: boolean },
+  options?: { model_speeds: boolean; kandinsky: boolean; gpu_only?: boolean },
 ): Promise<void> =>
   invoke('start_benchmark', { input: { ...(device ? { device } : {}), ...options } });
 export const benchmarkPlan = (): Promise<BenchmarkPlanAnswer | null> =>

@@ -417,3 +417,75 @@ it('strips SOV download title suffixes when dlPrefix is empty in StatusBar', () 
   expect(text).toContain('Außerdem wird SPAN heruntergeladen · 42%');
   expect(text).not.toContain('SPAN wird heruntergeladen heruntergeladen');
 });
+
+it('offers View benchmark while running and View benchmark + Dismiss when finished', async () => {
+  const snapshot = structuredClone(demoSnapshot());
+  snapshot.runtime.worker = 'ready';
+  snapshot.runtime.active_job_id = 'benchmark-1';
+  snapshot.runtime.status_title = 'Benchmark running';
+  snapshot.runtime.status_detail = 'Loading the LocalSR v4 benchmark workload.';
+  snapshot.runtime.progress = 35;
+
+  const refreshed = structuredClone(snapshot);
+  refreshed.runtime.active_job_id = '';
+  refreshed.runtime.status_title = 'Benchmark complete';
+  refreshed.runtime.status_detail = 'Recommended: Apple M1 Pro (3.7 s / input MP).';
+  refreshed.runtime.progress = 100;
+
+  let workerListener: ((msg: { type: string; data: Record<string, unknown> }) => void) | undefined;
+  vi.spyOn(api, 'bootstrap').mockResolvedValue(snapshot);
+  vi.spyOn(api, 'refreshSnapshot').mockResolvedValue(refreshed);
+  vi.spyOn(api, 'listenForWorker').mockImplementation(async (cb) => {
+    workerListener = cb as typeof workerListener;
+    return () => {};
+  });
+
+  render(App);
+  const bar = await screen.findByRole('region', { name: 'Actions' });
+  expect(await within(bar).findByRole('button', { name: 'View benchmark' })).toBeTruthy();
+  expect(within(bar).queryByRole('button', { name: /Add to queue/ })).toBeNull();
+
+  workerListener?.({
+    type: 'benchmark_completed',
+    data: {
+      job_id: 'benchmark-1',
+      result: {
+        workload_version: 'localsr-benchmark-v4',
+        recommended_device: 'mps',
+        recommended_device_name: 'Apple M1 Pro',
+        recommended_device_seconds_per_input_mp: 3.7,
+        total_elapsed_seconds: 60,
+        score: 1000,
+      },
+    },
+  });
+
+  const dismissBtn = await within(bar).findByRole('button', { name: 'Dismiss' });
+  expect(within(bar).getByText('Benchmark complete')).toBeTruthy();
+  expect(within(bar).getByRole('button', { name: 'View benchmark' })).toBeTruthy();
+
+  await fireEvent.click(dismissBtn);
+  expect(within(bar).queryByText('Benchmark complete')).toBeNull();
+  expect(within(bar).getByText('Ready')).toBeTruthy();
+  expect(within(bar).queryByRole('button', { name: 'Dismiss' })).toBeNull();
+});
+
+it('opens Settings > Benchmark directly from View benchmark and clears stale benchmark status', async () => {
+  const snapshot = structuredClone(demoSnapshot());
+  snapshot.runtime.worker = 'ready';
+  snapshot.runtime.active_job_id = '';
+  snapshot.runtime.status_title = 'Benchmark complete';
+  snapshot.runtime.status_detail = 'Recommended: Apple M1 Pro (3.7 s / input MP).';
+  snapshot.runtime.progress = 100;
+  vi.spyOn(api, 'bootstrap').mockResolvedValue(snapshot);
+  vi.spyOn(api, 'refreshSnapshot').mockResolvedValue(snapshot);
+
+  render(App);
+  const bar = await screen.findByRole('region', { name: 'Actions' });
+  const viewBtn = await within(bar).findByRole('button', { name: 'View benchmark' });
+  await fireEvent.click(viewBtn);
+
+  const dialog = await screen.findByRole('dialog', { name: 'Settings' });
+  expect(within(dialog).getByRole('heading', { name: 'Benchmark' })).toBeTruthy();
+  expect(within(bar).queryByText('Benchmark complete')).toBeNull();
+});
