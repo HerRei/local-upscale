@@ -870,10 +870,10 @@ def mac_feed(
 
 
 def _valid_previous_engine_files(folder: Path) -> Path:
-    latest = load_script("upgrade_check").OLDER_RELEASES[-1].removeprefix("v")
+    releases = ", ".join(r.removeprefix("v") for r in load_script("upgrade_check").OLDER_RELEASES)
     path = folder / "previous-engine-files.txt"
     path.write_text(
-        f"# earlier releases\n# Releases: {latest}\nlocalsr-engine-id.txt\n",
+        f"# earlier releases\n# Releases: {releases}\nlocalsr-engine-id.txt\n",
         encoding="utf-8",
     )
     return path
