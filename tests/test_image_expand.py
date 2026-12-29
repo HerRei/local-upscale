@@ -378,6 +378,200 @@ def test_the_seam_follows_the_original_even_when_the_model_redraws_unevenly():
     assert colour <= 4.0, colour
 
 
+def test_subpixel_box_rounding_leaves_no_step_on_a_sharp_crossing_stripe():
+    """283 * 512 / 2000 = 72.448 and 201 * 320 / 1250 = 51.456: both model coordinates round by
+    about 0.45 model px (~1.8 canvas px). A sharp stripe crossing the border must not step."""
+    width, height = 1717, 1049
+    add = Expand(283, 201, 0, 0)
+    canvas_w, canvas_h = add.canvas(width, height)
+    model_w, model_h = 512, 320
+    assert abs((add.left * model_w / canvas_w) - round(add.left * model_w / canvas_w)) > 0.44
+    assert abs((add.top * model_h / canvas_h) - round(add.top * model_h / canvas_h)) > 0.45
+
+    y = np.arange(canvas_h, dtype=np.float32)[:, None] + 0.5
+    x = np.arange(canvas_w, dtype=np.float32)[None, :] + 0.5
+    stripe = 128.0 + 70.0 * np.tanh(np.sin((y + 0.8 * x) / 11.0) * 6.0)
+    full = np.clip(np.stack([stripe + 18.0, stripe, stripe - 22.0], axis=-1), 0.0, 255.0).astype(
+        np.uint8
+    )
+    photo = full[add.top :, add.left :].copy()
+    reference, box = build_reference(Image.fromarray(photo), add, (model_w, model_h))
+
+    # The model sees the photo starting at (box[0], box[1]) and continues the stripe from there.
+    full_im = Image.fromarray(full)
+    model_im = Image.new("RGB", (model_w, model_h))
+    x0, y0, x1, y1 = box
+    model_im.paste(
+        full_im.resize((x0, y0), Image.Resampling.LANCZOS, box=(0, 0, add.left, add.top)), (0, 0)
+    )
+    model_im.paste(
+        full_im.resize(
+            (x1 - x0, y0), Image.Resampling.LANCZOS, box=(add.left, 0, canvas_w, add.top)
+        ),
+        (x0, 0),
+    )
+    model_im.paste(
+        full_im.resize(
+            (x0, y1 - y0), Image.Resampling.LANCZOS, box=(0, add.top, add.left, canvas_h)
+        ),
+        (0, y0),
+    )
+    model_im.paste(
+        full_im.resize(
+            (x1 - x0, y1 - y0),
+            Image.Resampling.LANCZOS,
+            box=(add.left, add.top, canvas_w, canvas_h),
+        ),
+        (x0, y0),
+    )
+    model = Image.fromarray(
+        np.clip(np.asarray(model_im, np.float32) + 6.0, 0.0, 255.0).astype(np.uint8)
+    )
+
+    out = np.asarray(compose(Image.fromarray(photo), add, model, reference, box))
+    assert out[add.top :, add.left :].tobytes() == photo.tobytes()
+    ratio, colour = seam_metric(out, add)
+    assert ratio <= 1.25 and colour <= 2.0, (ratio, colour)
+    geometric_error = np.abs(
+        out[add.top :, add.left - 25].astype(float) - full[add.top :, add.left - 25].astype(float)
+    ).mean()
+    assert geometric_error < 5.0, geometric_error
+
+
+def test_sharp_features_crossing_an_aligned_border_leave_no_one_pixel_step():
+    """Even when box coordinates need no rounding (200 * 250 / 1000 == 50), the model runs at
+    1/4 resolution, so sharp edges crossing the border come back softer than the photo's border
+    row or column and must meet it smoothly without a 1 px cliff."""
+    width, height = 800, 600
+    add = Expand(200, 0, 0, 0)
+    canvas_w = width + add.left
+    dims = (250, 150)
+    y, x = np.mgrid[0:height, 0:canvas_w].astype(np.float32)
+    bands = 125.0 + 60.0 * np.tanh(np.sin(y / 12.0) * 10.0) + 15.0 * np.sin(x / 90.0)
+    full = np.clip(np.stack([bands + 18.0, bands, bands - 22.0], axis=-1), 0.0, 255.0).astype(
+        np.uint8
+    )
+    photo = full[:, add.left :].copy()
+    reference, box = build_reference(Image.fromarray(photo), add, dims)
+    assert box == (50, 0, 250, 150)
+    model_scene = (
+        np.asarray(Image.fromarray(full).resize(dims, Image.Resampling.LANCZOS), dtype=np.float32)
+        + 6.0
+    )
+    model = Image.fromarray(np.clip(model_scene, 0.0, 255.0).astype(np.uint8))
+
+    out = np.asarray(compose(Image.fromarray(photo), add, model, reference, box))
+    assert out[:, add.left :].tobytes() == photo.tobytes()
+    ratio, colour = seam_metric(out, add)
+    assert ratio <= 1.25 and colour <= 2.0, (ratio, colour)
+
+
+def test_two_pass_max_expand_leaves_no_vertical_line_at_the_pass_midpoint(tmp_path):
+    """50 % on the right runs two +25 % passes. Pass 2 squeezes a wider canvas into the same
+    model limit and has softer resolution plus its own redraw shift; the Pass-1 / Pass-2 join
+    in the middle of the new area must have no hard vertical spike, and the photo stays exact."""
+    import cv2
+
+    from localsr.core.image_expand import run_passes
+
+    width, height, extra = 800, 600, 400
+    pass1_right = 200
+    y, x = np.mgrid[0:height, 0 : width + extra].astype(np.float32)
+    rng = np.random.default_rng(7)
+    base = (
+        115.0
+        + 55.0 * np.tanh(np.sin((y - 0.25 * x) / 11.0) * 4.0)
+        + 25.0 * np.cos(x / 47.0 + y / 53.0)
+    )
+    full = np.clip(
+        np.stack([base + 15.0, base, base - 18.0], axis=-1)
+        + rng.normal(0.0, 2.2, (height, width + extra, 3)),
+        0.0,
+        255.0,
+    ).astype(np.uint8)
+    photo = full[:, :width].copy()
+
+    def run_native(reference_path, result_path, dimensions, index, count):
+        reference = np.asarray(Image.open(reference_path).convert("RGB"))
+        canvas_w = width + (pass1_right if index == 0 else extra)
+        truth = np.asarray(
+            Image.fromarray(full[:, :canvas_w]).resize(dimensions, Image.Resampling.LANCZOS),
+            dtype=np.float32,
+        )
+        green = green_border(reference)
+        combined = np.where(green[..., None], truth, reference.astype(np.float32))
+        soft = cv2.GaussianBlur(combined, (0, 0), 1.2 if index == 1 else 0.4)
+        shift = np.array([2.5, -1.5, 3.0] if index == 1 else [4.0, 2.0, -2.0], np.float32)
+        Image.fromarray(np.clip(soft + shift, 0.0, 255.0).astype(np.uint8)).save(result_path)
+
+    result = np.asarray(
+        run_passes(
+            Image.fromarray(photo),
+            {"left": 0, "top": 0, "right": extra, "bottom": 0},
+            max_dimension=384,
+            run_native=run_native,
+            work=tmp_path,
+            cancel=threading.Event(),
+        )
+    )
+    assert result[:, :width].tobytes() == photo.tobytes()
+    photo_ratio, photo_colour = seam_metric(result, Expand(0, 0, extra, 0))
+    assert photo_ratio <= 1.35 and photo_colour <= 3.0, (photo_ratio, photo_colour)
+    mid_ratio, mid_colour = seam_metric(result, Expand(0, 0, extra - pass1_right, 0))
+    assert mid_ratio <= 1.35 and mid_colour <= 3.0, (mid_ratio, mid_colour)
+
+
+def test_upscaled_fill_matches_fine_luma_detail_deterministically_without_noising_smooth_art():
+    """An upscaled fill next to a textured photo carries matching fine luma texture (pure and
+    repeatable); a smooth synthetic gradient below the detail floor gets none."""
+    import cv2
+
+    from localsr.core.image_expand import LUMA
+
+    width, height = 640, 480
+    add = Expand(0, 0, 160, 0)
+    canvas_w = width + add.right
+    dims = (200, 120)
+    y, x = np.mgrid[0:height, 0:canvas_w].astype(np.float32)
+    smooth_base = np.stack(
+        [
+            110.0 + 40.0 * np.sin(x / 95.0),
+            120.0 + 35.0 * np.cos(y / 85.0),
+            135.0 + 30.0 * np.sin((x + y) / 120.0),
+        ],
+        axis=-1,
+    )
+
+    def high_pass_mad(rgb_patch: np.ndarray) -> float:
+        luma = rgb_patch.astype(np.float32) @ LUMA
+        hp = luma - cv2.GaussianBlur(luma, (0, 0), 1.2, borderType=cv2.BORDER_REFLECT)
+        return 1.4826 * float(np.median(np.abs(hp)))
+
+    # Smooth synthetic scene: no artificial detail injected.
+    clean_full = np.clip(smooth_base, 0.0, 255.0).astype(np.uint8)
+    clean_photo = clean_full[:, :width].copy()
+    clean_ref, clean_box = build_reference(Image.fromarray(clean_photo), add, dims)
+    clean_model = Image.fromarray(clean_full).resize(dims, Image.Resampling.LANCZOS)
+    clean_out = np.asarray(
+        compose(Image.fromarray(clean_photo), add, clean_model, clean_ref, clean_box)
+    )
+    assert high_pass_mad(clean_out[:, width + 8 :]) < 0.25
+
+    # Textured photo: upscaled 4x fill regains fine luma texture and is byte-identical on repeat.
+    rng = np.random.default_rng(11)
+    textured_full = np.clip(
+        smooth_base + rng.normal(0.0, 3.2, (height, canvas_w, 3)), 0.0, 255.0
+    ).astype(np.uint8)
+    textured_photo = textured_full[:, :width].copy()
+    tex_ref, tex_box = build_reference(Image.fromarray(textured_photo), add, dims)
+    tex_model = Image.fromarray(textured_full).resize(dims, Image.Resampling.LANCZOS)
+    first = np.asarray(compose(Image.fromarray(textured_photo), add, tex_model, tex_ref, tex_box))
+    second = np.asarray(compose(Image.fromarray(textured_photo), add, tex_model, tex_ref, tex_box))
+    assert first.tobytes() == second.tobytes()
+    assert first[:, :width].tobytes() == textured_photo.tobytes()
+    assert high_pass_mad(first[:, width + 8 :]) > 0.75
+
+
 # ---------------------------------------------------------------- the tag
 
 
