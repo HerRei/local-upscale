@@ -385,16 +385,20 @@ def test_distinct_cache_keys_when_switching_variants_in_shared_folder(
         lambda: type("S", (), {"bundle_dir_for": lambda _s, _m: bundle_dir})(),
     )
     device_str = "mps" if torch.backends.mps.is_available() else "cuda:0"
+    monkeypatch.setattr(kandinsky_sr, "memory_reading", lambda *_a, **_k: (8 * GIB, "mock"))
     if device_str == "cuda:0" and not torch.cuda.is_available():
-        # Patch torch.device("cuda:0") -> cpu inside steppe_sr.load to test cache-key switching on CPU-only runners.
-        real_device = torch.device
+        import localsr.image_models.steppe.engine as steppe_engine
+
+        real_load_bundle = steppe_engine.load_bundle
         monkeypatch.setattr(
-            torch,
-            "device",
-            lambda d: real_device("cpu") if str(d).startswith("cuda") else real_device(d),
+            steppe_engine,
+            "load_bundle",
+            lambda paths, _dev, dtype, **kw: real_load_bundle(
+                paths, torch.device("cpu"), dtype, **kw
+            ),
         )
         monkeypatch.setattr(steppe_sr, "configure_device", lambda _t: (torch.float32, False))
-        monkeypatch.setattr(kandinsky_sr, "memory_reading", lambda *_a, **_k: (8 * GIB, "mock"))
+        monkeypatch.setattr(kandinsky_sr, "empty_device_cache", lambda *_a, **_k: None)
 
     loaded_widths: list[int] = []
     for model_id in steppe_sr.MODEL_IDS:
@@ -406,8 +410,8 @@ def test_distinct_cache_keys_when_switching_variants_in_shared_folder(
 
         # _cached_photo_held must only credit held bytes to the matching variant, never a sibling!
         if device_str == "mps":
-            own_dev, _ = kandinsky_sr._cached_photo_held(engine, model, device_str)
-            assert own_dev > 0
+            own_dev, own_host = kandinsky_sr._cached_photo_held(engine, model, device_str)
+            assert (own_host if pipe.offload else own_dev) > 0
             for other_id in steppe_sr.MODEL_IDS:
                 if other_id != model_id:
                     other_dev, other_host = kandinsky_sr._cached_photo_held(
