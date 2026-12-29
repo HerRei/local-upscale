@@ -152,15 +152,15 @@ describe('catalog coverage gating (80% threshold)', () => {
     expect(catalogCoverage('en')).toBe(1);
     expect(catalogCoverage('de')).toBe(1);
     expect(catalogCoverage('zh-CN')).toBeGreaterThanOrEqual(MIN_LOCALE_COVERAGE);
-    const expectedComplete = isLocaleComplete('ja')
-      ? ['en', 'de', 'zh-CN', 'ja']
-      : ['en', 'de', 'zh-CN'];
-    expect(selectableLocales().map((o) => o.id)).toEqual(expectedComplete);
+    expect(catalogCoverage('ja')).toBe(1);
+    expect(catalogCoverage('ru')).toBe(1);
+    expect(selectableLocales().map((o) => o.id)).toEqual(['en', 'de', 'zh-CN', 'ja', 'ru']);
     expect(selectableLocales({ includeIncomplete: true }).map((o) => o.id)).toEqual([
       'en',
       'de',
       'zh-CN',
       'ja',
+      'ru',
     ]);
   });
 
