@@ -140,6 +140,10 @@ impl VideoPreviewControl {
         }
     }
 
+    pub fn reopen(&self) {
+        self.closed.store(false, Ordering::SeqCst);
+    }
+
     pub fn apply_low_priority(&self, low_priority: bool) {
         let pid = self.active_pid.load(Ordering::SeqCst);
         if pid != 0 {
@@ -1945,5 +1949,22 @@ EOF
         fs::write(&plain_mp4, plain_moov).unwrap();
         assert!(!has_clean_aperture_crop(&plain_mp4));
         assert!(!needs_conversion(&plain_mp4));
+    }
+
+    #[test]
+    fn shutdown_closes_begin_until_reopen_restores_it() {
+        let control = VideoPreviewControl::default();
+        assert!(control.begin("before-switch").is_ok());
+        control.shutdown();
+        let err = control.begin("during-switch").unwrap_err();
+        assert!(
+            err.to_string().contains("invalid playback request"),
+            "{err}"
+        );
+        control.reopen();
+        let cancel = control
+            .begin("after-switch")
+            .expect("reopen restores playback");
+        assert!(!cancel.load(Ordering::SeqCst));
     }
 }
