@@ -1027,6 +1027,91 @@ FunctionEnd
 !insertmacro DEFINE_ADMIN_CONTROL_CHECKS ""
 !insertmacro DEFINE_ADMIN_CONTROL_CHECKS "un."
 
+; Verify that the current (non-elevated) user can write to a fresh or existing install
+; destination: walks up to the deepest existing ancestor (requiring missing children to
+; fail strictly with ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND), rejects reparse-point
+; ancestors, and probes write access on that directory via CreateFileW with
+; FILE_FLAG_DELETE_ON_CLOSE so no probe file is left behind.
+; Stack: (top) path -> pushes "1"|"0".
+Function CanCurrentUserWriteInstallRoot
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  StrCpy $4 "0"
+  ${If} $0 != ""
+    Push $0
+    Call NormalizePath
+    Pop $0
+    StrCpy $1 $0
+    ${Do}
+      System::Call 'kernel32::GetFileAttributesW(w r1) i .r2 ?e'
+      Pop $3
+      ${If} $2 <> -1
+        IntOp $3 $2 & 0x0410 ; must be real directory, not file or reparse point
+        ${If} $3 = 0x0010
+          Push $1
+          Call HasReparseAncestor
+          Pop $3
+          ${If} $3 == "0"
+            System::Call 'kernel32::GetCurrentProcessId() i .r5'
+            System::Call 'kernel32::GetTickCount() i .r6'
+            StrCpy $2 $1 1 -1
+            ${If} $2 == "\"
+              StrCpy $7 "$1.localsr-write-check-$5-$6"
+            ${Else}
+              StrCpy $7 "$1\.localsr-write-check-$5-$6"
+            ${EndIf}
+            ; GENERIC_WRITE=0x40000000, share=0, CREATE_NEW=1,
+            ; FILE_ATTRIBUTE_TEMPORARY|FILE_FLAG_DELETE_ON_CLOSE|FILE_FLAG_OPEN_REPARSE_POINT=0x04200100
+            System::Call 'kernel32::CreateFileW(w r7, i 0x40000000, i 0, p 0, i 1, i 0x04200100, p 0) p .r2'
+            ${If} $2 != -1
+            ${AndIf} $2 != 0
+              System::Call 'kernel32::CloseHandle(p r2)'
+              StrCpy $4 "1"
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+        ${ExitDo}
+      ${EndIf}
+      ${If} $3 <> 2 ; ERROR_FILE_NOT_FOUND
+      ${AndIf} $3 <> 3 ; ERROR_PATH_NOT_FOUND
+        ${ExitDo}
+      ${EndIf}
+      StrLen $2 $1
+      ${If} $2 <= 3
+        ${ExitDo}
+      ${EndIf}
+      StrCpy $3 $2
+      ${Do}
+        IntOp $3 $3 - 1
+        ${If} $3 <= 2
+          StrCpy $1 $1 3
+          ${ExitDo}
+        ${EndIf}
+        StrCpy $2 $1 1 $3
+        ${If} $2 == "\"
+          StrCpy $1 $1 $3
+          ${ExitDo}
+        ${EndIf}
+      ${Loop}
+    ${Loop}
+  ${EndIf}
+  StrCpy $0 $4
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+
 ; Verify that a Windows executable has a valid Microsoft Authenticode signature
 ; (WinVerifyTrust WINTRUST_ACTION_GENERIC_VERIFY_V2 + CERT_CHAIN_POLICY_MICROSOFT_ROOT
 ; chain verification + signer simple display name "Microsoft Corporation" or
@@ -2344,7 +2429,68 @@ FunctionEnd
 
 ; 5. Choose install directory page
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassiveOrUpdate
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE PageLeaveDirectory
 !insertmacro MUI_PAGE_DIRECTORY
+
+Function PageLeaveDirectory
+  ${If} ${Silent}
+  ${OrIf} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    Return
+  ${EndIf}
+
+  Push $INSTDIR
+  Call NormalizePath
+  Pop $INSTDIR
+
+  StrLen $0 $INSTDIR
+  ${If} $0 <= 3
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(dirRootNotAllowed)"
+    Abort
+  ${EndIf}
+
+  ${If} $InstallMode == "AllUsers"
+  ${OrIf} $InstallerElevated <> 0
+    Push $INSTDIR
+    Call IsAdminControlledInstallRoot
+    Pop $0
+    ${If} $0 != "1"
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(dirAllUsersNeedsAdminFolder)"
+      Abort
+    ${EndIf}
+  ${Else}
+    Push $INSTDIR
+    Call CanCurrentUserWriteInstallRoot
+    Pop $0
+    ${If} $0 != "1"
+      Push $INSTDIR
+      Call IsAdminControlledInstallRoot
+      Pop $1
+      ${If} $1 == "1"
+        MessageBox MB_YESNO|MB_ICONQUESTION "$(dirNeedsElevationPrompt)" IDYES page_dir_elevate
+        Abort
+        page_dir_elevate:
+        Push $CustomInstallDir
+        StrCpy $CustomInstallDir $INSTDIR
+        Call BuildAllUsersRelaunchArgs
+        Pop $R2
+        HideWindow
+        Push $HWNDPARENT
+        Push "$EXEPATH"
+        Push $R2
+        Call ElevateAndWait
+        Pop $CustomInstallDir
+        BringToFront
+        Abort
+      ${Else}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "$(dirNotWritableCurrentUser)"
+        Abort
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+
+  StrCpy $CustomInstallDir $INSTDIR
+FunctionEnd
 
 ; 6. Start menu shortcut page
 Var AppStartMenuFolder
@@ -2372,7 +2518,15 @@ Var AppStartMenuFolder
 !insertmacro MUI_PAGE_FINISH
 
 Function RunMainBinary
-  nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+  ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+    Pop $0
+    ${If} $0 != "0"
+      MessageBox MB_OK|MB_ICONINFORMATION "$(relaunchFailed)" /SD IDOK
+    ${EndIf}
+  ${Else}
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(relaunchFailed)" /SD IDOK
+  ${EndIf}
 FunctionEnd
 
 ; Uninstaller Pages
@@ -3131,7 +3285,11 @@ Section Install
     {{/each}}
   ${EndIf}
 
+  ClearErrors
   SetOutPath $INSTDIR
+  ${If} ${Errors}
+    !insertmacro FailWith "$(installWriteFailed)"
+  ${EndIf}
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
     !insertmacro NSIS_HOOK_PREINSTALL
@@ -3144,6 +3302,9 @@ Section Install
   File "${MAINBINARYSRCPATH}"
   ${If} ${Errors}
     !insertmacro FailWith "$(installWriteFailed)"
+  ${EndIf}
+  ${IfNot} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    !insertmacro FailWith "$(mainBinaryMissingAfterCopy)"
   ${EndIf}
 
   ; Copy resources

@@ -1374,6 +1374,106 @@ def test_nsis_elevated_settings_uninstall_launches_post_exit_cleanup_without_reb
     assert 'MoveFileExW(w "$INSTDIR\\uninstall.exe"' not in template
 
 
+def test_nsis_directory_page_validates_install_root_and_elevates_on_demand() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    english = (ROOT / "packaging/windows/English.nsh").read_text(encoding="utf-8")
+
+    # MUI_PAGE_CUSTOMFUNCTION_LEAVE must appear immediately before MUI_PAGE_DIRECTORY.
+    dir_page = template.split("; 5. Choose install directory page", 1)[1].split(
+        "!insertmacro MUI_PAGE_DIRECTORY", 1
+    )[0]
+    assert "!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassiveOrUpdate" in dir_page
+    assert "!define MUI_PAGE_CUSTOMFUNCTION_LEAVE PageLeaveDirectory" in dir_page
+
+    start = template.index("Function PageLeaveDirectory")
+    body = template[start : template.index("FunctionEnd", start)]
+    assert "Call NormalizePath" in body
+    assert "$(dirRootNotAllowed)" in body
+    assert "Call IsAdminControlledInstallRoot" in body
+    assert "$(dirAllUsersNeedsAdminFolder)" in body
+    assert "Call CanCurrentUserWriteInstallRoot" in body
+    assert "$(dirNeedsElevationPrompt)" in body
+    assert "Call BuildAllUsersRelaunchArgs" in body
+    assert "Call ElevateAndWait" in body
+    assert "$(dirNotWritableCurrentUser)" in body
+
+    for key in (
+        "dirRootNotAllowed",
+        "dirNeedsElevationPrompt",
+        "dirNotWritableCurrentUser",
+        "dirAllUsersNeedsAdminFolder",
+        "mainBinaryMissingAfterCopy",
+    ):
+        assert f"LangString {key} ${{LANG_ENGLISH}}" in english
+
+
+def test_nsis_can_current_user_write_install_root_preserves_registers_and_stack() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    start = template.index("Function CanCurrentUserWriteInstallRoot")
+    body_text = template[start : template.index("FunctionEnd", start)]
+
+    assert "Call NormalizePath" in body_text
+    assert "Call HasReparseAncestor" in body_text
+    assert "GetCurrentProcessId" in body_text
+    assert "GetTickCount" in body_text
+    assert "0x04200100" in body_text
+    assert "CloseHandle" in body_text
+    assert "RMDir /r" not in body_text
+
+    body = body_text.splitlines()[1:]
+    prologue: list[str] = []
+    for line in body:
+        if line.strip().startswith("${If}"):
+            break
+        prologue.append(line)
+    epilogue_start = next(
+        i for i, line in enumerate(body) if line.strip().startswith("StrCpy $0 $4")
+    )
+    epilogue = body[epilogue_start:]
+
+    regs = {f"${i}": f"orig_{i}" for i in range(8)}
+    stack = ["sentinel", r"D:\LocalSR"]
+    _simulate_nsis_stack_ops(prologue, regs, stack)
+    assert regs["$0"] == r"D:\LocalSR"
+    assert regs["$4"] == "0"
+    for idx in (0, 1, 2, 3, 5, 6, 7):
+        regs[f"${idx}"] = f"clobbered_{idx}"
+    regs["$4"] = "1"
+    _simulate_nsis_stack_ops(epilogue, regs, stack)
+
+    assert stack == ["sentinel", "1"]
+    for idx in range(8):
+        assert regs[f"${idx}"] == f"orig_{idx}"
+
+
+def test_nsis_install_section_checks_setoutpath_and_main_binary_and_run_main_binary_pops() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    install_start = template.index("\nSection Install\n")
+    install_body = template[install_start : template.index("\nSectionEnd\n", install_start)]
+
+    # SetOutPath $INSTDIR must be preceded by ClearErrors and checked for errors before File copy.
+    set_out = install_body.index("SetOutPath $INSTDIR")
+    before_set_out = install_body[:set_out].rstrip().splitlines()[-1].strip()
+    assert before_set_out == "ClearErrors"
+    after_set_out = install_body[set_out : install_body.index("NSIS_HOOK_PREINSTALL")]
+    assert "${If} ${Errors}" in after_set_out
+    assert "$(installWriteFailed)" in after_set_out
+
+    # Main binary copy must verify the executable exists before continuing.
+    copy_idx = install_body.index('File "${MAINBINARYSRCPATH}"')
+    resources_idx = install_body.index("; Copy resources")
+    copy_block = install_body[copy_idx:resources_idx]
+    assert '${IfNot} ${FileExists} "$INSTDIR\\${MAINBINARYNAME}.exe"' in copy_block
+    assert "$(mainBinaryMissingAfterCopy)" in copy_block
+
+    # Finish-page RunMainBinary must guard on file existence and pop RunAsUser's return value.
+    run_start = template.index("Function RunMainBinary")
+    run_body = template[run_start : template.index("FunctionEnd", run_start)]
+    assert '${If} ${FileExists} "$INSTDIR\\${MAINBINARYNAME}.exe"' in run_body
+    assert "Pop $0" in run_body
+    assert "$(relaunchFailed)" in run_body
+
+
 def test_cuda_uninstall_uses_release_list_instead_of_remove_dir_no_reparse(
     monkeypatch, tmp_path: Path
 ) -> None:
