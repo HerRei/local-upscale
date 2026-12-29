@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.3-beta] - Unreleased
+
+### Fixed & polished
+
+- **MI-GAN download link & release URL verification:** Fixed the pinned Hugging Face revision for `MI-GAN` (`migan_pipeline_v2.onnx`, used by **Dust & scratches** and **Remove objects**) so automatic downloads succeed instead of returning HTTP 404, and added offline and live release-preflight URL verification across all 145 model and editing catalog entries.
+- **First-run engine summary (#323):** The first-run hardware notice now names the currently active engine and the download size of the recommended GPU engine (@vinzify).
+- **Model library, Plan sheet & macOS window controls (#324, #326):** Styled **Use for this job** as the primary accent button for installed models in the Model library, placed stage notes such as **Labs** directly below the model name in **Plan** (#326), widened wide-macOS top notices to `96 px` clear of the window controls, and returned keyboard focus to the pressed Start button after a refused edit (#324, @RickiNano).
+- **Manual package upgrades over prior in-app updates:** Installing a newer `.dmg` or package over a profile that previously ran an in-app update now starts the new bundle's compatible engine instead of an older same-backend `active-engine.txt`, while preserving cross-backend GPU engine downloads (`CUDA`, `ROCm`, `DirectML`, `XPU` on a `CPU` package).
+- **Video preview & `Live ×2` cleanup (#316, #322):** Cleared cached `source_video` live preview JPEGs when jobs end or media is cleared, preserved converted single-source video preview clips across in-app engine switches, and fixed `live_video.stream()` so stage errors propagate instead of reporting as cancellations.
+
 ## [0.8.2-beta] - 2026-12-29
 
 ### New
