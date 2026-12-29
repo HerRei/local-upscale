@@ -220,6 +220,14 @@ FunctionEnd
   Quit
 !macroend
 
+!macro FailAdminDirWritable
+  ${If} $UpdateMode = 1
+    !insertmacro FailWith "$(adminUpdateDirWritable)"
+  ${Else}
+    !insertmacro FailWith "$(adminInstallDirWritable)"
+  ${EndIf}
+!macroend
+
 ; Normalize a directory path (resolve relative segments, 8.3 short aliases, and trailing
 ; backslashes except drive roots) so registry and /D= comparisons match reliably.
 !macro DEFINE_NORMALIZE_PATH UN
@@ -569,27 +577,118 @@ FunctionEnd
 !insertmacro DEFINE_QUERY_TOKEN_ELEVATION ""
 !insertmacro DEFINE_QUERY_TOKEN_ELEVATION "un."
 
-; Return "1" if SID pointer on stack is BUILTIN\Administrators, LocalSystem, or TrustedInstaller.
+; When running elevated (for example on Windows 11 clients with nodefaultadminowner=1),
+; set the process token's default owner to BUILTIN\Administrators so newly created folders
+; and files inherit BUILTIN\Administrators ownership rather than an individual admin user SID.
+!macro DEFINE_SET_ELEVATED_TOKEN_OWNER UN
+Function ${UN}SetElevatedTokenOwnerToAdmins
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  System::Call 'kernel32::GetCurrentProcess() p .r0'
+  ; TOKEN_ADJUST_DEFAULT (0x0080) | TOKEN_QUERY (0x0008) = 0x0088
+  System::Call 'advapi32::OpenProcessToken(p r0, i 0x0088, *p .r1) i .r2'
+  ${If} $2 <> 0
+  ${AndIf} $1 != 0
+    ; SECURITY_MAX_SID_SIZE = 68 bytes
+    System::Alloc 68
+    Pop $3
+    ${If} $3 != 0
+      System::Call '*(i 68) p .r4'
+      ${If} $4 != 0
+        ; WinBuiltinAdministratorsSid = 26
+        System::Call 'advapi32::CreateWellKnownSid(i 26, p 0, p r3, p r4) i .r5'
+        System::Free $4
+        ${If} $5 <> 0
+          ; TOKEN_OWNER { PSID Owner }
+          System::Call '*(p r3) p .r6'
+          ${If} $6 != 0
+            ; TokenOwner = 4
+            System::Call 'advapi32::SetTokenInformation(p r1, i 4, p r6, i ${NSIS_PTR_SIZE}) i .r5'
+            System::Free $6
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      System::Free $3
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p r1)'
+  ${EndIf}
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+!macroend
+!insertmacro DEFINE_SET_ELEVATED_TOKEN_OWNER ""
+!insertmacro DEFINE_SET_ELEVATED_TOKEN_OWNER "un."
+
+; Return "1" if SID pointer on stack is BUILTIN\Administrators, LocalSystem,
+; built-in Administrator (RID 500), an NT SERVICE\* SID (S-1-5-80-*), or
+; the current elevated administrator token's own user SID.
 !macro DEFINE_TRUSTED_ADMIN_SID UN
 Function ${UN}IsTrustedAdminSid
   Exch $0 ; PSID
   Push $1
   Push $2
   Push $3
+  Push $4
+  Push $5
+  Push $6
   StrCpy $1 "0"
   ${If} $0 != 0
-    ; WinBuiltinAdministratorsSid = 26, WinLocalSystemSid = 22
+    ; WinBuiltinAdministratorsSid = 26, WinLocalSystemSid = 22, WinAccountAdministratorSid = 38
     System::Call 'advapi32::IsWellKnownSid(p r0, i 26) i .r1'
     ${If} $1 = 0
       System::Call 'advapi32::IsWellKnownSid(p r0, i 22) i .r1'
     ${EndIf}
     ${If} $1 = 0
+      System::Call 'advapi32::IsWellKnownSid(p r0, i 38) i .r1'
+    ${EndIf}
+    ${If} $1 = 0
       System::Call 'advapi32::ConvertSidToStringSidW(p r0, *p .r2) i .r3'
       ${If} $3 <> 0
+      ${AndIf} $2 != 0
         System::Call '*$2(&w256 .r3)'
         System::Call 'kernel32::LocalFree(p r2)'
-        ${If} $3 == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+        StrCpy $2 $3 9
+        ${If} $2 == "S-1-5-80-"
           StrCpy $1 "1"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ${If} $1 = 0
+      !if "${UN}" == ""
+        StrCpy $2 $InstallerElevated
+      !else
+        StrCpy $2 $UninstallerElevated
+      !endif
+      ${If} $2 = 1
+        System::Call 'kernel32::GetCurrentProcess() p .r2'
+        ; TOKEN_QUERY = 0x0008
+        System::Call 'advapi32::OpenProcessToken(p r2, i 0x0008, *p .r3) i .r4'
+        ${If} $4 <> 0
+        ${AndIf} $3 != 0
+          System::Alloc 128
+          Pop $5
+          ${If} $5 != 0
+            ; TokenUser = 1
+            System::Call 'advapi32::GetTokenInformation(p r3, i 1, p r5, i 128, *i .r6) i .r4'
+            ${If} $4 <> 0
+              System::Call '*$5(p .r6)'
+              ${If} $6 != 0
+                System::Call 'advapi32::EqualSid(p r0, p r6) i .r1'
+              ${EndIf}
+            ${EndIf}
+            System::Free $5
+          ${EndIf}
+          System::Call 'kernel32::CloseHandle(p r3)'
         ${EndIf}
       ${EndIf}
     ${EndIf}
@@ -599,6 +698,9 @@ Function ${UN}IsTrustedAdminSid
   ${Else}
     StrCpy $0 "0"
   ${EndIf}
+  Pop $6
+  Pop $5
+  Pop $4
   Pop $3
   Pop $2
   Pop $1
@@ -663,6 +765,9 @@ Function ${UN}CheckObjectAdminOnly
           ; ACE_HEADER + ACCESS_MASK: Byte AceType, Byte AceFlags, Word AceSize, DWORD Mask
           System::Call '*$9(&i1 .R0, &i1 .R1, &i2, i .R2)'
           ${If} $R0 = 0
+          ${OrIf} $R0 = 9
+            ; ACCESS_ALLOWED_ACE_TYPE (0) and ACCESS_ALLOWED_CALLBACK_ACE_TYPE (9) share
+            ; Mask@4 and SidStart@8; a callback condition can only restrict an allow ACE.
             IntOp $R2 $R2 & $1
             ${If} $R2 <> 0
               IntPtrOp $R0 $9 + 8
@@ -697,13 +802,27 @@ Function ${UN}CheckObjectAdminOnly
                 ${EndIf}
               ${EndIf}
             ${EndIf}
+          ${ElseIf} $R0 = 5
+          ${OrIf} $R0 = 11
+            ; ACCESS_ALLOWED_OBJECT_ACE_TYPE (5) and ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE (11)
+            ; carry Mask@4: skip when none of write_mask is granted, else fail closed.
+            IntOp $R2 $R2 & $1
+            ${If} $R2 <> 0
+              StrCpy $R3 "0"
+              ${ExitDo}
+            ${EndIf}
           ${ElseIf} $R0 = 1
           ${OrIf} $R0 = 6
           ${OrIf} $R0 = 10
           ${OrIf} $R0 = 12
-            ; Known ACCESS_DENIED{,_OBJECT,_CALLBACK,_CALLBACK_OBJECT}_ACE_TYPE entries never grant access.
+          ${OrIf} $R0 = 2
+          ${OrIf} $R0 = 7
+          ${OrIf} $R0 = 13
+          ${OrIf} $R0 = 15
+          ${OrIf} $R0 = 17
+            ; ACCESS_DENIED* (1,6,10,12) and audit/mandatory-label ACEs (2,7,13,15,17) never grant access.
           ${Else}
-            ; Fail closed on every other ACE type (including object/callback allow ACEs 5, 9, 11, 13, 15).
+            ; Fail closed on unknown ACE types.
             StrCpy $R3 "0"
             ${ExitDo}
           ${EndIf}
@@ -2288,13 +2407,13 @@ Function PageLeaveReinstall
         Call IsAdminControlledDir
         Pop $0
         ${If} $0 != "1"
-          !insertmacro FailWith "$(adminUpdateDirWritable)"
+          !insertmacro FailAdminDirWritable
         ${EndIf}
         Push $4
         Call ResolveRegisteredHklmUninstaller
         Pop $ResolvedHklmUninstaller
         ${If} $ResolvedHklmUninstaller == ""
-          !insertmacro FailWith "$(adminUpdateDirWritable)"
+          !insertmacro FailAdminDirWritable
         ${EndIf}
         Push $ResolvedHklmUninstaller
         Push "0"
@@ -2302,7 +2421,7 @@ Function PageLeaveReinstall
         Call CheckAdminTarget
         Pop $0
         ${If} $0 != "1"
-          !insertmacro FailWith "$(adminUpdateDirWritable)"
+          !insertmacro FailAdminDirWritable
         ${EndIf}
         StrCpy $R1 '$\"$ResolvedHklmUninstaller$\"'
       ${Else}
@@ -2633,6 +2752,7 @@ Function .onInit
   ${If} $R0 == "1"
   ${OrIf} $R1 == "Admin"
     StrCpy $InstallerElevated 1
+    Call SetElevatedTokenOwnerToAdmins
   ${ElseIf} $R0 == "0"
     StrCpy $InstallerElevated 0
   ${Else}
@@ -2958,7 +3078,7 @@ Section WebView2
         Call IsAdminControlledInstallRoot
         Pop $R0
         ${If} $R0 != "1"
-          !insertmacro FailWith "$(adminUpdateDirWritable)"
+          !insertmacro FailWith "$(adminInstallDirWritable)"
         ${EndIf}
         System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i .R7'
         ${If} $R7 = -1
@@ -2972,7 +3092,7 @@ Section WebView2
           ${If} $R6 == "1"
             RMDir "$INSTDIR"
           ${EndIf}
-          !insertmacro FailWith "$(adminUpdateDirWritable)"
+          !insertmacro FailWith "$(adminInstallDirWritable)"
         ${EndIf}
         StrCpy $R5 "$INSTDIR"
       ${Else}
@@ -2992,7 +3112,7 @@ Section WebView2
             ${If} $R6 == "1"
               RMDir "$INSTDIR"
             ${EndIf}
-            !insertmacro FailWith "$(adminUpdateDirWritable)"
+            !insertmacro FailWith "$(adminInstallDirWritable)"
           ${EndIf}
         ${EndIf}
         Delete "$6"
@@ -3025,7 +3145,7 @@ Section WebView2
             ${If} $R6 == "1"
               RMDir "$INSTDIR"
             ${EndIf}
-            !insertmacro FailWith "$(adminUpdateDirWritable)"
+            !insertmacro FailWith "$(adminInstallDirWritable)"
           ${EndIf}
         ${EndIf}
         Delete "$6"
@@ -3056,7 +3176,7 @@ Section WebView2
             ${If} $R6 == "1"
               RMDir "$INSTDIR"
             ${EndIf}
-            !insertmacro FailWith "$(adminUpdateDirWritable)"
+            !insertmacro FailWith "$(adminInstallDirWritable)"
           ${EndIf}
         ${EndIf}
         Delete "$6"
@@ -3213,7 +3333,7 @@ Section Install
       Pop $R0
     ${EndIf}
     ${If} $R0 != "1"
-      !insertmacro FailWith "$(adminUpdateDirWritable)"
+      !insertmacro FailAdminDirWritable
     ${EndIf}
     Push "$INSTDIR\${MAINBINARYNAME}.exe"
     Push "0"
@@ -3221,7 +3341,7 @@ Section Install
     Call CheckAdminTarget
     Pop $R0
     ${If} $R0 != "1"
-      !insertmacro FailWith "$(adminUpdateDirWritable)"
+      !insertmacro FailAdminDirWritable
     ${EndIf}
     Push "$INSTDIR\uninstall.exe"
     Push "0"
@@ -3229,7 +3349,7 @@ Section Install
     Call CheckAdminTarget
     Pop $R0
     ${If} $R0 != "1"
-      !insertmacro FailWith "$(adminUpdateDirWritable)"
+      !insertmacro FailAdminDirWritable
     ${EndIf}
     Push "$INSTDIR\.update-completed"
     Push "0"
@@ -3237,7 +3357,7 @@ Section Install
     Call CheckAdminTarget
     Pop $R0
     ${If} $R0 != "1"
-      !insertmacro FailWith "$(adminUpdateDirWritable)"
+      !insertmacro FailAdminDirWritable
     ${EndIf}
     Push "$INSTDIR\engine"
     Push "1"
@@ -3245,7 +3365,7 @@ Section Install
     Call CheckAdminTarget
     Pop $R0
     ${If} $R0 != "1"
-      !insertmacro FailWith "$(adminUpdateDirWritable)"
+      !insertmacro FailAdminDirWritable
     ${EndIf}
     {{#each resources_dirs}}
       StrCpy $R1 "{{this}}"
@@ -3257,7 +3377,7 @@ Section Install
         Call CheckAdminTargetChain
         Pop $R0
         ${If} $R0 != "1"
-          !insertmacro FailWith "$(adminUpdateDirWritable)"
+          !insertmacro FailAdminDirWritable
         ${EndIf}
       ${EndIf}
     {{/each}}
@@ -3269,7 +3389,7 @@ Section Install
       Call CheckAdminTargetChain
       Pop $R0
       ${If} $R0 != "1"
-        !insertmacro FailWith "$(adminUpdateDirWritable)"
+        !insertmacro FailAdminDirWritable
       ${EndIf}
     {{/each}}
     {{#each binaries}}
@@ -3280,7 +3400,7 @@ Section Install
       Call CheckAdminTargetChain
       Pop $R0
       ${If} $R0 != "1"
-        !insertmacro FailWith "$(adminUpdateDirWritable)"
+        !insertmacro FailAdminDirWritable
       ${EndIf}
     {{/each}}
   ${EndIf}
@@ -3466,6 +3586,7 @@ Function un.onInit
   ${If} $R0 == "1"
   ${OrIf} $R1 == "Admin"
     StrCpy $UninstallerElevated 1
+    Call un.SetElevatedTokenOwnerToAdmins
   ${ElseIf} $R0 != "0"
     StrCpy $UninstallerElevated -1
   ${EndIf}
@@ -3589,7 +3710,7 @@ Function un.onInit
       Call un.IsAdminControlledDir
       Pop $R0
       ${If} $R0 != "1"
-        !insertmacro FailWith "$(adminUpdateDirWritable)"
+        !insertmacro FailAdminDirWritable
       ${EndIf}
       ${If} $UninstallerElevated <> 1
         ${If} ${Silent}
@@ -3608,13 +3729,13 @@ Function un.onInit
           Call un.IsAdminControlledDir
           Pop $R0
           ${If} $R0 != "1"
-            !insertmacro FailWith "$(adminUpdateDirWritable)"
+            !insertmacro FailAdminDirWritable
           ${EndIf}
           Push $R5
           Call un.ResolveRegisteredHklmUninstaller
           Pop $R3
           ${If} $R3 == ""
-            !insertmacro FailWith "$(adminUpdateDirWritable)"
+            !insertmacro FailAdminDirWritable
           ${EndIf}
           Push $R3
           Push "0"
@@ -3622,7 +3743,7 @@ Function un.onInit
           Call un.CheckAdminTarget
           Pop $R0
           ${If} $R0 != "1"
-            !insertmacro FailWith "$(adminUpdateDirWritable)"
+            !insertmacro FailAdminDirWritable
           ${EndIf}
           StrCpy $R2 "/AllUsers /ELEVATED"
           ${If} $PassiveMode = 1
@@ -3666,7 +3787,7 @@ Section Uninstall
     Call un.IsAdminControlledDir
     Pop $R0
     ${If} $R0 != "1"
-      !insertmacro FailWith "$(adminUpdateDirWritable)"
+      !insertmacro FailAdminDirWritable
     ${EndIf}
   ${EndIf}
 
@@ -3711,7 +3832,7 @@ Section Uninstall
     System::Call 'kernel32::CreateFileW(w r1, i 0x00100081, i 3, p 0, i 3, i 0x02200000, p 0) p .r0'
     ${If} $0 = -1
     ${OrIf} $0 = 0
-      !insertmacro FailWith "$(adminUpdateDirWritable)"
+      !insertmacro FailAdminDirWritable
     ${EndIf}
     System::Call '*(i 0, i 0) p .r1'
     System::Call 'kernel32::GetFileInformationByHandleEx(p r0, i 9, p r1, i 8) i .r2'
@@ -3724,7 +3845,7 @@ Section Uninstall
     ${If} $2 = 0
     ${OrIf} $3 <> 0x0010
       System::Call 'kernel32::CloseHandle(p r0)'
-      !insertmacro FailWith "$(adminUpdateDirWritable)"
+      !insertmacro FailAdminDirWritable
     ${EndIf}
     StrCpy $UninstallRootHandle $0
 

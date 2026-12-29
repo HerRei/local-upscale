@@ -1474,6 +1474,113 @@ def test_nsis_install_section_checks_setoutpath_and_main_binary_and_run_main_bin
     assert "$(relaunchFailed)" in run_body
 
 
+def test_nsis_check_object_admin_only_handles_callback_and_object_aces_fail_closed() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    start = template.index("Function ${UN}CheckObjectAdminOnly")
+    body = template[start : template.index("FunctionEnd", start)]
+
+    # Allow ACEs (0) and callback allow ACEs (9) share Mask@4 and SidStart@8 and check Mask first.
+    allow_branch = body.split("${If} $R0 = 0", 1)[1].split("${ElseIf} $R0 = 5", 1)[0]
+    assert "${OrIf} $R0 = 9" in allow_branch
+    assert "IntOp $R2 $R2 & $1" in allow_branch
+    assert "IntPtrOp $R0 $9 + 8" in allow_branch
+    assert "Call ${UN}IsTrustedAdminSid" in allow_branch
+
+    # Object allow ACEs (5, 11) skip read-only entries but still fail closed on write bits.
+    obj_branch = body.split("${ElseIf} $R0 = 5", 1)[1].split("${ElseIf} $R0 = 1", 1)[0]
+    assert "${OrIf} $R0 = 11" in obj_branch
+    assert "IntOp $R2 $R2 & $1" in obj_branch
+    assert 'StrCpy $R3 "0"' in obj_branch
+
+    # Non-granting deny/audit/mandatory ACE types are skipped; unknown types still fail closed.
+    tail = body.split("${ElseIf} $R0 = 1", 1)[1]
+    for ace_type in (6, 10, 12, 2, 7, 13, 15, 17):
+        assert f"${{OrIf}} $R0 = {ace_type}" in tail
+    unknown_branch = tail.split("${Else}", 1)[1]
+    assert 'StrCpy $R3 "0"' in unknown_branch
+
+
+def test_nsis_trusted_admin_sid_and_token_owner_preserve_registers_and_stack() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+
+    sid_start = template.index("Function ${UN}IsTrustedAdminSid")
+    sid_text = template[sid_start : template.index("FunctionEnd", sid_start)]
+    assert "IsWellKnownSid(p r0, i 26)" in sid_text
+    assert "IsWellKnownSid(p r0, i 22)" in sid_text
+    assert "IsWellKnownSid(p r0, i 38)" in sid_text
+    assert '"S-1-5-80-"' in sid_text
+    assert "$InstallerElevated" in sid_text
+    assert "$UninstallerElevated" in sid_text
+    assert "GetTokenInformation(p r3, i 1," in sid_text
+    assert "EqualSid(p r0, p r6)" in sid_text
+
+    sid_lines = sid_text.splitlines()[1:]
+    sid_prologue: list[str] = []
+    for line in sid_lines:
+        if line.strip().startswith("${If}"):
+            break
+        sid_prologue.append(line)
+    sid_epilogue_start = next(
+        i for i, line in enumerate(sid_lines) if line.strip().startswith("Pop $6")
+    )
+    sid_epilogue = sid_lines[sid_epilogue_start:]
+
+    regs = {f"${i}": f"orig_{i}" for i in range(7)}
+    stack = ["sentinel", "psid_ptr"]
+    _simulate_nsis_stack_ops(sid_prologue, regs, stack)
+    assert regs["$0"] == "psid_ptr"
+    assert regs["$1"] == "0"
+    for idx in range(1, 7):
+        regs[f"${idx}"] = f"clobbered_{idx}"
+    regs["$0"] = "1"
+    _simulate_nsis_stack_ops(sid_epilogue, regs, stack)
+    assert stack == ["sentinel", "1"]
+    for idx in range(7):
+        assert regs[f"${idx}"] == f"orig_{idx}"
+
+    owner_start = template.index("Function ${UN}SetElevatedTokenOwnerToAdmins")
+    owner_text = template[owner_start : template.index("FunctionEnd", owner_start)]
+    assert "OpenProcessToken(p r0, i 0x0088," in owner_text
+    assert "CreateWellKnownSid(i 26," in owner_text
+    assert "SetTokenInformation(p r1, i 4," in owner_text
+    assert "${NSIS_PTR_SIZE}" in owner_text
+
+    owner_lines = owner_text.splitlines()[1:]
+    owner_prologue: list[str] = []
+    for line in owner_lines:
+        if line.strip().startswith("System::Call"):
+            break
+        owner_prologue.append(line)
+    owner_epilogue_start = next(
+        i for i, line in enumerate(owner_lines) if line.strip().startswith("Pop $6")
+    )
+    owner_epilogue = owner_lines[owner_epilogue_start:]
+
+    regs = {f"${i}": f"orig_{i}" for i in range(7)}
+    stack = ["sentinel"]
+    _simulate_nsis_stack_ops(owner_prologue, regs, stack)
+    for idx in range(7):
+        regs[f"${idx}"] = f"clobbered_{idx}"
+    _simulate_nsis_stack_ops(owner_epilogue, regs, stack)
+    assert stack == ["sentinel"]
+    for idx in range(7):
+        assert regs[f"${idx}"] == f"orig_{idx}"
+
+    on_init = template.split("Function .onInit", 1)[1].split("FunctionEnd", 1)[0]
+    un_init = template.split("Function un.onInit", 1)[1].split("FunctionEnd", 1)[0]
+    assert "Call SetElevatedTokenOwnerToAdmins" in on_init
+    assert "Call un.SetElevatedTokenOwnerToAdmins" in un_init
+
+    english = (ROOT / "packaging/windows/English.nsh").read_text(encoding="utf-8")
+    assert "LangString adminUpdateDirWritable ${LANG_ENGLISH}" in english
+    assert "LangString adminInstallDirWritable ${LANG_ENGLISH}" in english
+    assert "!macro FailAdminDirWritable" in template
+    webview_start = template.index("\nSection WebView2\n")
+    webview_body = template[webview_start : template.index("\nSectionEnd\n", webview_start)]
+    assert "$(adminInstallDirWritable)" in webview_body
+    assert "$(adminUpdateDirWritable)" not in webview_body
+
+
 def test_cuda_uninstall_uses_release_list_instead_of_remove_dir_no_reparse(
     monkeypatch, tmp_path: Path
 ) -> None:
