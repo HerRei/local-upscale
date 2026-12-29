@@ -220,6 +220,22 @@ FunctionEnd
   Quit
 !macroend
 
+!macro FailAdminDirWritable
+  ${If} $UpdateMode = 1
+    !insertmacro FailWith "$(adminUpdateDirWritable)"
+  ${Else}
+    !insertmacro FailWith "$(adminInstallDirWritable)"
+  ${EndIf}
+!macroend
+
+!macro FailAdminUninstallDirWritable
+  ${If} $UpdateMode = 1
+    !insertmacro FailWith "$(adminUpdateDirWritable)"
+  ${Else}
+    !insertmacro FailWith "$(adminUninstallDirWritable)"
+  ${EndIf}
+!macroend
+
 ; Normalize a directory path (resolve relative segments, 8.3 short aliases, and trailing
 ; backslashes except drive roots) so registry and /D= comparisons match reliably.
 !macro DEFINE_NORMALIZE_PATH UN
@@ -569,7 +585,62 @@ FunctionEnd
 !insertmacro DEFINE_QUERY_TOKEN_ELEVATION ""
 !insertmacro DEFINE_QUERY_TOKEN_ELEVATION "un."
 
-; Return "1" if SID pointer on stack is BUILTIN\Administrators, LocalSystem, or TrustedInstaller.
+; When running elevated (for example on Windows 11 clients with nodefaultadminowner=1),
+; set the process token's default owner to BUILTIN\Administrators so newly created folders
+; and files inherit BUILTIN\Administrators ownership rather than an individual admin user SID.
+!macro DEFINE_SET_ELEVATED_TOKEN_OWNER UN
+Function ${UN}SetElevatedTokenOwnerToAdmins
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  System::Call 'kernel32::GetCurrentProcess() p .r0'
+  ; TOKEN_ADJUST_DEFAULT (0x0080) | TOKEN_QUERY (0x0008) = 0x0088
+  System::Call 'advapi32::OpenProcessToken(p r0, i 0x0088, *p .r1) i .r2'
+  ${If} $2 <> 0
+  ${AndIf} $1 != 0
+    ; SECURITY_MAX_SID_SIZE = 68 bytes
+    System::Alloc 68
+    Pop $3
+    ${If} $3 != 0
+      System::Call '*(i 68) p .r4'
+      ${If} $4 != 0
+        ; WinBuiltinAdministratorsSid = 26
+        System::Call 'advapi32::CreateWellKnownSid(i 26, p 0, p r3, p r4) i .r5'
+        System::Free $4
+        ${If} $5 <> 0
+          ; TOKEN_OWNER { PSID Owner }
+          System::Call '*(p r3) p .r6'
+          ${If} $6 != 0
+            ; TokenOwner = 4
+            System::Call 'advapi32::SetTokenInformation(p r1, i 4, p r6, i ${NSIS_PTR_SIZE}) i .r5'
+            System::Free $6
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      System::Free $3
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p r1)'
+  ${EndIf}
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+!macroend
+!insertmacro DEFINE_SET_ELEVATED_TOKEN_OWNER ""
+!insertmacro DEFINE_SET_ELEVATED_TOKEN_OWNER "un."
+
+; Return "1" if SID pointer on stack is BUILTIN\Administrators, LocalSystem,
+; built-in Administrator (RID 500), Domain/Enterprise Admins, or
+; NT SERVICE\TrustedInstaller (never the elevated user's personal SID, which
+; non-elevated processes of that account also hold).
 !macro DEFINE_TRUSTED_ADMIN_SID UN
 Function ${UN}IsTrustedAdminSid
   Exch $0 ; PSID
@@ -578,14 +649,26 @@ Function ${UN}IsTrustedAdminSid
   Push $3
   StrCpy $1 "0"
   ${If} $0 != 0
-    ; WinBuiltinAdministratorsSid = 26, WinLocalSystemSid = 22
+    ; WinBuiltinAdministratorsSid = 26, WinLocalSystemSid = 22,
+    ; WinAccountAdministratorSid = 38, WinAccountDomainAdminsSid = 41,
+    ; WinAccountEnterpriseAdminsSid = 48
     System::Call 'advapi32::IsWellKnownSid(p r0, i 26) i .r1'
     ${If} $1 = 0
       System::Call 'advapi32::IsWellKnownSid(p r0, i 22) i .r1'
     ${EndIf}
     ${If} $1 = 0
+      System::Call 'advapi32::IsWellKnownSid(p r0, i 38) i .r1'
+    ${EndIf}
+    ${If} $1 = 0
+      System::Call 'advapi32::IsWellKnownSid(p r0, i 41) i .r1'
+    ${EndIf}
+    ${If} $1 = 0
+      System::Call 'advapi32::IsWellKnownSid(p r0, i 48) i .r1'
+    ${EndIf}
+    ${If} $1 = 0
       System::Call 'advapi32::ConvertSidToStringSidW(p r0, *p .r2) i .r3'
       ${If} $3 <> 0
+      ${AndIf} $2 != 0
         System::Call '*$2(&w256 .r3)'
         System::Call 'kernel32::LocalFree(p r2)'
         ${If} $3 == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
@@ -663,6 +746,9 @@ Function ${UN}CheckObjectAdminOnly
           ; ACE_HEADER + ACCESS_MASK: Byte AceType, Byte AceFlags, Word AceSize, DWORD Mask
           System::Call '*$9(&i1 .R0, &i1 .R1, &i2, i .R2)'
           ${If} $R0 = 0
+          ${OrIf} $R0 = 9
+            ; ACCESS_ALLOWED_ACE_TYPE (0) and ACCESS_ALLOWED_CALLBACK_ACE_TYPE (9) share
+            ; Mask@4 and SidStart@8; a callback condition can only restrict an allow ACE.
             IntOp $R2 $R2 & $1
             ${If} $R2 <> 0
               IntPtrOp $R0 $9 + 8
@@ -697,13 +783,27 @@ Function ${UN}CheckObjectAdminOnly
                 ${EndIf}
               ${EndIf}
             ${EndIf}
+          ${ElseIf} $R0 = 5
+          ${OrIf} $R0 = 11
+            ; ACCESS_ALLOWED_OBJECT_ACE_TYPE (5) and ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE (11)
+            ; carry Mask@4: skip when none of write_mask is granted, else fail closed.
+            IntOp $R2 $R2 & $1
+            ${If} $R2 <> 0
+              StrCpy $R3 "0"
+              ${ExitDo}
+            ${EndIf}
           ${ElseIf} $R0 = 1
           ${OrIf} $R0 = 6
           ${OrIf} $R0 = 10
           ${OrIf} $R0 = 12
-            ; Known ACCESS_DENIED{,_OBJECT,_CALLBACK,_CALLBACK_OBJECT}_ACE_TYPE entries never grant access.
+          ${OrIf} $R0 = 2
+          ${OrIf} $R0 = 7
+          ${OrIf} $R0 = 13
+          ${OrIf} $R0 = 15
+          ${OrIf} $R0 = 17
+            ; ACCESS_DENIED* (1,6,10,12) and audit/mandatory-label ACEs (2,7,13,15,17) never grant access.
           ${Else}
-            ; Fail closed on every other ACE type (including object/callback allow ACEs 5, 9, 11, 13, 15).
+            ; Fail closed on unknown ACE types.
             StrCpy $R3 "0"
             ${ExitDo}
           ${EndIf}
@@ -1026,6 +1126,109 @@ FunctionEnd
 !macroend
 !insertmacro DEFINE_ADMIN_CONTROL_CHECKS ""
 !insertmacro DEFINE_ADMIN_CONTROL_CHECKS "un."
+
+; Verify that the current (non-elevated) user can write to a fresh or existing install
+; destination: walks up to the deepest existing ancestor (requiring missing children to
+; fail strictly with ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND), rejects reparse-point
+; ancestors, and probes either file creation inside an existing destination or temporary
+; subdirectory + child-file creation inside the deepest existing ancestor when the
+; destination does not exist yet (Windows NTFS distinguishes FILE_ADD_SUBDIRECTORY on a
+; parent volume/folder from FILE_ADD_FILE directly in that parent).
+; Stack: (top) path -> pushes "1"|"0".
+Function CanCurrentUserWriteInstallRoot
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  StrCpy $4 "0"
+  ${If} $0 != ""
+    Push $0
+    Call NormalizePath
+    Pop $0
+    StrCpy $1 $0
+    ${Do}
+      System::Call 'kernel32::GetFileAttributesW(w r1) i .r2 ?e'
+      Pop $3
+      ${If} $2 <> -1
+        IntOp $3 $2 & 0x0410 ; must be real directory, not file or reparse point
+        ${If} $3 = 0x0010
+          Push $1
+          Call HasReparseAncestor
+          Pop $3
+          ${If} $3 == "0"
+            System::Call 'kernel32::GetCurrentProcessId() i .r5'
+            System::Call 'kernel32::GetTickCount() i .r6'
+            StrCpy $2 $1 1 -1
+            ${If} $2 == "\"
+              StrCpy $7 "$1.localsr-write-check-$5-$6"
+            ${Else}
+              StrCpy $7 "$1\.localsr-write-check-$5-$6"
+            ${EndIf}
+            ${If} $1 == $0
+              ; Existing destination: probe direct file creation inside $1.
+              ; GENERIC_WRITE=0x40000000, share=0, CREATE_NEW=1,
+              ; FILE_ATTRIBUTE_TEMPORARY|FILE_FLAG_DELETE_ON_CLOSE|FILE_FLAG_OPEN_REPARSE_POINT=0x04200100
+              System::Call 'kernel32::CreateFileW(w r7, i 0x40000000, i 0, p 0, i 1, i 0x04200100, p 0) p .r2'
+              ${If} $2 != -1
+              ${AndIf} $2 != 0
+                System::Call 'kernel32::CloseHandle(p r2)'
+                StrCpy $4 "1"
+              ${EndIf}
+            ${Else}
+              ; Nonexistent destination: probe directory creation under $1 and file creation inside it.
+              System::Call 'kernel32::CreateDirectoryW(w r7, p 0) i .r2'
+              ${If} $2 <> 0
+                StrCpy $3 "$7\probe"
+                System::Call 'kernel32::CreateFileW(w r3, i 0x40000000, i 0, p 0, i 1, i 0x04200100, p 0) p .r2'
+                ${If} $2 != -1
+                ${AndIf} $2 != 0
+                  System::Call 'kernel32::CloseHandle(p r2)'
+                  StrCpy $4 "1"
+                ${EndIf}
+                System::Call 'kernel32::RemoveDirectoryW(w r7) i .r2'
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+        ${ExitDo}
+      ${EndIf}
+      ${If} $3 <> 2 ; ERROR_FILE_NOT_FOUND
+      ${AndIf} $3 <> 3 ; ERROR_PATH_NOT_FOUND
+        ${ExitDo}
+      ${EndIf}
+      StrLen $2 $1
+      ${If} $2 <= 3
+        ${ExitDo}
+      ${EndIf}
+      StrCpy $3 $2
+      ${Do}
+        IntOp $3 $3 - 1
+        ${If} $3 <= 2
+          StrCpy $1 $1 3
+          ${ExitDo}
+        ${EndIf}
+        StrCpy $2 $1 1 $3
+        ${If} $2 == "\"
+          StrCpy $1 $1 $3
+          ${ExitDo}
+        ${EndIf}
+      ${Loop}
+    ${Loop}
+  ${EndIf}
+  StrCpy $0 $4
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
 
 ; Verify that a Windows executable has a valid Microsoft Authenticode signature
 ; (WinVerifyTrust WINTRUST_ACTION_GENERIC_VERIFY_V2 + CERT_CHAIN_POLICY_MICROSOFT_ROOT
@@ -2203,13 +2406,13 @@ Function PageLeaveReinstall
         Call IsAdminControlledDir
         Pop $0
         ${If} $0 != "1"
-          !insertmacro FailWith "$(adminUpdateDirWritable)"
+          !insertmacro FailAdminDirWritable
         ${EndIf}
         Push $4
         Call ResolveRegisteredHklmUninstaller
         Pop $ResolvedHklmUninstaller
         ${If} $ResolvedHklmUninstaller == ""
-          !insertmacro FailWith "$(adminUpdateDirWritable)"
+          !insertmacro FailAdminDirWritable
         ${EndIf}
         Push $ResolvedHklmUninstaller
         Push "0"
@@ -2217,7 +2420,7 @@ Function PageLeaveReinstall
         Call CheckAdminTarget
         Pop $0
         ${If} $0 != "1"
-          !insertmacro FailWith "$(adminUpdateDirWritable)"
+          !insertmacro FailAdminDirWritable
         ${EndIf}
         StrCpy $R1 '$\"$ResolvedHklmUninstaller$\"'
       ${Else}
@@ -2344,7 +2547,68 @@ FunctionEnd
 
 ; 5. Choose install directory page
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassiveOrUpdate
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE PageLeaveDirectory
 !insertmacro MUI_PAGE_DIRECTORY
+
+Function PageLeaveDirectory
+  ${If} ${Silent}
+  ${OrIf} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    Return
+  ${EndIf}
+
+  Push $INSTDIR
+  Call NormalizePath
+  Pop $INSTDIR
+
+  StrLen $0 $INSTDIR
+  ${If} $0 <= 3
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(dirRootNotAllowed)"
+    Abort
+  ${EndIf}
+
+  ${If} $InstallMode == "AllUsers"
+  ${OrIf} $InstallerElevated <> 0
+    Push $INSTDIR
+    Call IsAdminControlledInstallRoot
+    Pop $0
+    ${If} $0 != "1"
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(dirAllUsersNeedsAdminFolder)"
+      Abort
+    ${EndIf}
+  ${Else}
+    Push $INSTDIR
+    Call CanCurrentUserWriteInstallRoot
+    Pop $0
+    ${If} $0 != "1"
+      Push $INSTDIR
+      Call IsAdminControlledInstallRoot
+      Pop $1
+      ${If} $1 == "1"
+        MessageBox MB_YESNO|MB_ICONQUESTION "$(dirNeedsElevationPrompt)" IDYES page_dir_elevate
+        Abort
+        page_dir_elevate:
+        Push $CustomInstallDir
+        StrCpy $CustomInstallDir $INSTDIR
+        Call BuildAllUsersRelaunchArgs
+        Pop $R2
+        HideWindow
+        Push $HWNDPARENT
+        Push "$EXEPATH"
+        Push $R2
+        Call ElevateAndWait
+        Pop $CustomInstallDir
+        BringToFront
+        Abort
+      ${Else}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "$(dirNotWritableCurrentUser)"
+        Abort
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+
+  StrCpy $CustomInstallDir $INSTDIR
+FunctionEnd
 
 ; 6. Start menu shortcut page
 Var AppStartMenuFolder
@@ -2372,7 +2636,19 @@ Var AppStartMenuFolder
 !insertmacro MUI_PAGE_FINISH
 
 Function RunMainBinary
-  nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+  ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+    Pop $0
+    ${If} $0 != "0"
+      ${If} $UpdateMode = 1
+        MessageBox MB_OK|MB_ICONINFORMATION "$(relaunchFailed)" /SD IDOK
+      ${Else}
+        MessageBox MB_OK|MB_ICONINFORMATION "$(launchFailed)" /SD IDOK
+      ${EndIf}
+    ${EndIf}
+  ${Else}
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(mainBinaryMissingAfterCopy)" /SD IDOK
+  ${EndIf}
 FunctionEnd
 
 ; Uninstaller Pages
@@ -2479,6 +2755,7 @@ Function .onInit
   ${If} $R0 == "1"
   ${OrIf} $R1 == "Admin"
     StrCpy $InstallerElevated 1
+    Call SetElevatedTokenOwnerToAdmins
   ${ElseIf} $R0 == "0"
     StrCpy $InstallerElevated 0
   ${Else}
@@ -2804,7 +3081,7 @@ Section WebView2
         Call IsAdminControlledInstallRoot
         Pop $R0
         ${If} $R0 != "1"
-          !insertmacro FailWith "$(adminUpdateDirWritable)"
+          !insertmacro FailWith "$(adminInstallDirWritable)"
         ${EndIf}
         System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i .R7'
         ${If} $R7 = -1
@@ -2818,7 +3095,7 @@ Section WebView2
           ${If} $R6 == "1"
             RMDir "$INSTDIR"
           ${EndIf}
-          !insertmacro FailWith "$(adminUpdateDirWritable)"
+          !insertmacro FailWith "$(adminInstallDirWritable)"
         ${EndIf}
         StrCpy $R5 "$INSTDIR"
       ${Else}
@@ -2838,7 +3115,7 @@ Section WebView2
             ${If} $R6 == "1"
               RMDir "$INSTDIR"
             ${EndIf}
-            !insertmacro FailWith "$(adminUpdateDirWritable)"
+            !insertmacro FailWith "$(adminInstallDirWritable)"
           ${EndIf}
         ${EndIf}
         Delete "$6"
@@ -2871,7 +3148,7 @@ Section WebView2
             ${If} $R6 == "1"
               RMDir "$INSTDIR"
             ${EndIf}
-            !insertmacro FailWith "$(adminUpdateDirWritable)"
+            !insertmacro FailWith "$(adminInstallDirWritable)"
           ${EndIf}
         ${EndIf}
         Delete "$6"
@@ -2902,7 +3179,7 @@ Section WebView2
             ${If} $R6 == "1"
               RMDir "$INSTDIR"
             ${EndIf}
-            !insertmacro FailWith "$(adminUpdateDirWritable)"
+            !insertmacro FailWith "$(adminInstallDirWritable)"
           ${EndIf}
         ${EndIf}
         Delete "$6"
@@ -3059,7 +3336,7 @@ Section Install
       Pop $R0
     ${EndIf}
     ${If} $R0 != "1"
-      !insertmacro FailWith "$(adminUpdateDirWritable)"
+      !insertmacro FailAdminDirWritable
     ${EndIf}
     Push "$INSTDIR\${MAINBINARYNAME}.exe"
     Push "0"
@@ -3067,7 +3344,7 @@ Section Install
     Call CheckAdminTarget
     Pop $R0
     ${If} $R0 != "1"
-      !insertmacro FailWith "$(adminUpdateDirWritable)"
+      !insertmacro FailAdminDirWritable
     ${EndIf}
     Push "$INSTDIR\uninstall.exe"
     Push "0"
@@ -3075,7 +3352,7 @@ Section Install
     Call CheckAdminTarget
     Pop $R0
     ${If} $R0 != "1"
-      !insertmacro FailWith "$(adminUpdateDirWritable)"
+      !insertmacro FailAdminDirWritable
     ${EndIf}
     Push "$INSTDIR\.update-completed"
     Push "0"
@@ -3083,7 +3360,7 @@ Section Install
     Call CheckAdminTarget
     Pop $R0
     ${If} $R0 != "1"
-      !insertmacro FailWith "$(adminUpdateDirWritable)"
+      !insertmacro FailAdminDirWritable
     ${EndIf}
     Push "$INSTDIR\engine"
     Push "1"
@@ -3091,7 +3368,7 @@ Section Install
     Call CheckAdminTarget
     Pop $R0
     ${If} $R0 != "1"
-      !insertmacro FailWith "$(adminUpdateDirWritable)"
+      !insertmacro FailAdminDirWritable
     ${EndIf}
     {{#each resources_dirs}}
       StrCpy $R1 "{{this}}"
@@ -3103,7 +3380,7 @@ Section Install
         Call CheckAdminTargetChain
         Pop $R0
         ${If} $R0 != "1"
-          !insertmacro FailWith "$(adminUpdateDirWritable)"
+          !insertmacro FailAdminDirWritable
         ${EndIf}
       ${EndIf}
     {{/each}}
@@ -3115,7 +3392,7 @@ Section Install
       Call CheckAdminTargetChain
       Pop $R0
       ${If} $R0 != "1"
-        !insertmacro FailWith "$(adminUpdateDirWritable)"
+        !insertmacro FailAdminDirWritable
       ${EndIf}
     {{/each}}
     {{#each binaries}}
@@ -3126,12 +3403,16 @@ Section Install
       Call CheckAdminTargetChain
       Pop $R0
       ${If} $R0 != "1"
-        !insertmacro FailWith "$(adminUpdateDirWritable)"
+        !insertmacro FailAdminDirWritable
       ${EndIf}
     {{/each}}
   ${EndIf}
 
+  ClearErrors
   SetOutPath $INSTDIR
+  ${If} ${Errors}
+    !insertmacro FailWith "$(installWriteFailed)"
+  ${EndIf}
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
     !insertmacro NSIS_HOOK_PREINSTALL
@@ -3144,6 +3425,9 @@ Section Install
   File "${MAINBINARYSRCPATH}"
   ${If} ${Errors}
     !insertmacro FailWith "$(installWriteFailed)"
+  ${EndIf}
+  ${IfNot} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    !insertmacro FailWith "$(mainBinaryMissingAfterCopy)"
   ${EndIf}
 
   ; Copy resources
@@ -3274,17 +3558,22 @@ Function .onInstSuccess
       nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
       Pop $0
       ${If} $0 != "0"
-        DetailPrint "$(relaunchFailed)"
+        ${If} $UpdateMode = 1
+          StrCpy $R9 "$(relaunchFailed)"
+        ${Else}
+          StrCpy $R9 "$(launchFailed)"
+        ${EndIf}
+        DetailPrint "$R9"
         ; Expose distinct status 3 when installation succeeded but relaunch failed.
         SetErrorLevel 3
         ${If} ${Silent}
           System::Call 'kernel32::AttachConsole(i -1)i.r1'
           ${If} $1 <> 0
             System::Call 'kernel32::GetStdHandle(i -11)i.r1'
-            FileWrite $1 "$(relaunchFailed)$\n"
+            FileWrite $1 "$R9$\n"
           ${EndIf}
         ${Else}
-          MessageBox MB_OK|MB_ICONINFORMATION "$(relaunchFailed)" /SD IDOK
+          MessageBox MB_OK|MB_ICONINFORMATION "$R9" /SD IDOK
         ${EndIf}
       ${EndIf}
     ${EndIf}
@@ -3305,6 +3594,7 @@ Function un.onInit
   ${If} $R0 == "1"
   ${OrIf} $R1 == "Admin"
     StrCpy $UninstallerElevated 1
+    Call un.SetElevatedTokenOwnerToAdmins
   ${ElseIf} $R0 != "0"
     StrCpy $UninstallerElevated -1
   ${EndIf}
@@ -3428,7 +3718,7 @@ Function un.onInit
       Call un.IsAdminControlledDir
       Pop $R0
       ${If} $R0 != "1"
-        !insertmacro FailWith "$(adminUpdateDirWritable)"
+        !insertmacro FailAdminUninstallDirWritable
       ${EndIf}
       ${If} $UninstallerElevated <> 1
         ${If} ${Silent}
@@ -3447,13 +3737,13 @@ Function un.onInit
           Call un.IsAdminControlledDir
           Pop $R0
           ${If} $R0 != "1"
-            !insertmacro FailWith "$(adminUpdateDirWritable)"
+            !insertmacro FailAdminUninstallDirWritable
           ${EndIf}
           Push $R5
           Call un.ResolveRegisteredHklmUninstaller
           Pop $R3
           ${If} $R3 == ""
-            !insertmacro FailWith "$(adminUpdateDirWritable)"
+            !insertmacro FailAdminUninstallDirWritable
           ${EndIf}
           Push $R3
           Push "0"
@@ -3461,7 +3751,7 @@ Function un.onInit
           Call un.CheckAdminTarget
           Pop $R0
           ${If} $R0 != "1"
-            !insertmacro FailWith "$(adminUpdateDirWritable)"
+            !insertmacro FailAdminUninstallDirWritable
           ${EndIf}
           StrCpy $R2 "/AllUsers /ELEVATED"
           ${If} $PassiveMode = 1
@@ -3505,7 +3795,7 @@ Section Uninstall
     Call un.IsAdminControlledDir
     Pop $R0
     ${If} $R0 != "1"
-      !insertmacro FailWith "$(adminUpdateDirWritable)"
+      !insertmacro FailAdminUninstallDirWritable
     ${EndIf}
   ${EndIf}
 
@@ -3550,7 +3840,7 @@ Section Uninstall
     System::Call 'kernel32::CreateFileW(w r1, i 0x00100081, i 3, p 0, i 3, i 0x02200000, p 0) p .r0'
     ${If} $0 = -1
     ${OrIf} $0 = 0
-      !insertmacro FailWith "$(adminUpdateDirWritable)"
+      !insertmacro FailAdminUninstallDirWritable
     ${EndIf}
     System::Call '*(i 0, i 0) p .r1'
     System::Call 'kernel32::GetFileInformationByHandleEx(p r0, i 9, p r1, i 8) i .r2'
@@ -3563,7 +3853,7 @@ Section Uninstall
     ${If} $2 = 0
     ${OrIf} $3 <> 0x0010
       System::Call 'kernel32::CloseHandle(p r0)'
-      !insertmacro FailWith "$(adminUpdateDirWritable)"
+      !insertmacro FailAdminUninstallDirWritable
     ${EndIf}
     StrCpy $UninstallRootHandle $0
 

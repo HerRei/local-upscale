@@ -51,6 +51,9 @@ pub struct WorkerControl {
     pub(crate) app_shutting_down: AtomicBool,
     /// True while an engine switch owns `shutting_down`.
     pub(crate) switch_shutdown: AtomicBool,
+    pub(crate) result_preview_fresh: AtomicBool,
+    pub(crate) source_preview_fresh: AtomicBool,
+    pub(crate) source_preview_data_url: Mutex<String>,
     pub save_failures: AtomicU64,
     /// The engine run (its `generation`) LocalSR asked to exit: to quit, to switch
     /// engines, for a new model folder. 0 for none.
@@ -99,6 +102,9 @@ impl Default for WorkerControl {
             shutting_down: AtomicBool::new(false),
             app_shutting_down: AtomicBool::new(false),
             switch_shutdown: AtomicBool::new(false),
+            result_preview_fresh: AtomicBool::new(false),
+            source_preview_fresh: AtomicBool::new(false),
+            source_preview_data_url: Mutex::new(String::new()),
             save_failures: AtomicU64::new(0),
             exit_requested: AtomicU64::new(0),
             crashed_engine: AtomicU32::new(0),
@@ -450,6 +456,16 @@ impl AppState {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    pub(crate) fn active_extra_preview_urls(&self) -> Vec<String> {
+        let mut urls = self.edit_reference_preview_urls();
+        if let Ok(source_url) = self.worker.source_preview_data_url.lock() {
+            if !source_url.is_empty() {
+                urls.push(source_url.clone());
+            }
+        }
+        urls
     }
 
     pub fn snapshot(&self) -> AppResult<AppSnapshot> {

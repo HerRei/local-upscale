@@ -1374,6 +1374,223 @@ def test_nsis_elevated_settings_uninstall_launches_post_exit_cleanup_without_reb
     assert 'MoveFileExW(w "$INSTDIR\\uninstall.exe"' not in template
 
 
+def test_nsis_directory_page_validates_install_root_and_elevates_on_demand() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    english = (ROOT / "packaging/windows/English.nsh").read_text(encoding="utf-8")
+
+    # MUI_PAGE_CUSTOMFUNCTION_LEAVE must appear immediately before MUI_PAGE_DIRECTORY.
+    dir_page = template.split("; 5. Choose install directory page", 1)[1].split(
+        "!insertmacro MUI_PAGE_DIRECTORY", 1
+    )[0]
+    assert "!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassiveOrUpdate" in dir_page
+    assert "!define MUI_PAGE_CUSTOMFUNCTION_LEAVE PageLeaveDirectory" in dir_page
+
+    start = template.index("Function PageLeaveDirectory")
+    body = template[start : template.index("FunctionEnd", start)]
+    assert "Call NormalizePath" in body
+    assert "$(dirRootNotAllowed)" in body
+    assert "Call IsAdminControlledInstallRoot" in body
+    assert "$(dirAllUsersNeedsAdminFolder)" in body
+    assert "Call CanCurrentUserWriteInstallRoot" in body
+    assert "$(dirNeedsElevationPrompt)" in body
+    assert "Call BuildAllUsersRelaunchArgs" in body
+    assert "Call ElevateAndWait" in body
+    assert "$(dirNotWritableCurrentUser)" in body
+
+    for key in (
+        "adminUninstallDirWritable",
+        "launchFailed",
+        "dirRootNotAllowed",
+        "dirNeedsElevationPrompt",
+        "dirNotWritableCurrentUser",
+        "dirAllUsersNeedsAdminFolder",
+        "mainBinaryMissingAfterCopy",
+    ):
+        assert f"LangString {key} ${{LANG_ENGLISH}}" in english
+
+
+def test_nsis_can_current_user_write_install_root_preserves_registers_and_stack() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    start = template.index("Function CanCurrentUserWriteInstallRoot")
+    body_text = template[start : template.index("FunctionEnd", start)]
+
+    assert "Call NormalizePath" in body_text
+    assert "Call HasReparseAncestor" in body_text
+    assert "GetCurrentProcessId" in body_text
+    assert "GetTickCount" in body_text
+    assert "0x04200100" in body_text
+    assert "CloseHandle" in body_text
+    assert "${If} $1 == $0" in body_text
+    assert "CreateDirectoryW" in body_text
+    assert "RemoveDirectoryW" in body_text
+    assert "RMDir /r" not in body_text
+
+    body = body_text.splitlines()[1:]
+    prologue: list[str] = []
+    for line in body:
+        if line.strip().startswith("${If}"):
+            break
+        prologue.append(line)
+    epilogue_start = next(
+        i for i, line in enumerate(body) if line.strip().startswith("StrCpy $0 $4")
+    )
+    epilogue = body[epilogue_start:]
+
+    regs = {f"${i}": f"orig_{i}" for i in range(8)}
+    stack = ["sentinel", r"D:\LocalSR"]
+    _simulate_nsis_stack_ops(prologue, regs, stack)
+    assert regs["$0"] == r"D:\LocalSR"
+    assert regs["$4"] == "0"
+    for idx in (0, 1, 2, 3, 5, 6, 7):
+        regs[f"${idx}"] = f"clobbered_{idx}"
+    regs["$4"] = "1"
+    _simulate_nsis_stack_ops(epilogue, regs, stack)
+
+    assert stack == ["sentinel", "1"]
+    for idx in range(8):
+        assert regs[f"${idx}"] == f"orig_{idx}"
+
+
+def test_nsis_install_section_checks_setoutpath_and_main_binary_and_run_main_binary_pops() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    install_start = template.index("\nSection Install\n")
+    install_body = template[install_start : template.index("\nSectionEnd\n", install_start)]
+
+    # SetOutPath $INSTDIR must be preceded by ClearErrors and checked for errors before File copy.
+    set_out = install_body.index("SetOutPath $INSTDIR")
+    before_set_out = install_body[:set_out].rstrip().splitlines()[-1].strip()
+    assert before_set_out == "ClearErrors"
+    after_set_out = install_body[set_out : install_body.index("NSIS_HOOK_PREINSTALL")]
+    assert "${If} ${Errors}" in after_set_out
+    assert "$(installWriteFailed)" in after_set_out
+
+    # Main binary copy must verify the executable exists before continuing.
+    copy_idx = install_body.index('File "${MAINBINARYSRCPATH}"')
+    resources_idx = install_body.index("; Copy resources")
+    copy_block = install_body[copy_idx:resources_idx]
+    assert '${IfNot} ${FileExists} "$INSTDIR\\${MAINBINARYNAME}.exe"' in copy_block
+    assert "$(mainBinaryMissingAfterCopy)" in copy_block
+
+    # Finish-page RunMainBinary must guard on file existence and pop RunAsUser's return value.
+    run_start = template.index("Function RunMainBinary")
+    run_body = template[run_start : template.index("FunctionEnd", run_start)]
+    assert '${If} ${FileExists} "$INSTDIR\\${MAINBINARYNAME}.exe"' in run_body
+    assert "Pop $0" in run_body
+    assert "$(relaunchFailed)" in run_body
+    assert "$(launchFailed)" in run_body
+    assert "$(mainBinaryMissingAfterCopy)" in run_body
+
+
+def test_nsis_check_object_admin_only_handles_callback_and_object_aces_fail_closed() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    start = template.index("Function ${UN}CheckObjectAdminOnly")
+    body = template[start : template.index("FunctionEnd", start)]
+
+    # Allow ACEs (0) and callback allow ACEs (9) share Mask@4 and SidStart@8 and check Mask first.
+    allow_branch = body.split("${If} $R0 = 0", 1)[1].split("${ElseIf} $R0 = 5", 1)[0]
+    assert "${OrIf} $R0 = 9" in allow_branch
+    assert "IntOp $R2 $R2 & $1" in allow_branch
+    assert "IntPtrOp $R0 $9 + 8" in allow_branch
+    assert "Call ${UN}IsTrustedAdminSid" in allow_branch
+
+    # Object allow ACEs (5, 11) skip read-only entries but still fail closed on write bits.
+    obj_branch = body.split("${ElseIf} $R0 = 5", 1)[1].split("${ElseIf} $R0 = 1", 1)[0]
+    assert "${OrIf} $R0 = 11" in obj_branch
+    assert "IntOp $R2 $R2 & $1" in obj_branch
+    assert 'StrCpy $R3 "0"' in obj_branch
+
+    # Non-granting deny/audit/mandatory ACE types are skipped; unknown types still fail closed.
+    tail = body.split("${ElseIf} $R0 = 1", 1)[1]
+    for ace_type in (6, 10, 12, 2, 7, 13, 15, 17):
+        assert f"${{OrIf}} $R0 = {ace_type}" in tail
+    unknown_branch = tail.split("${Else}", 1)[1]
+    assert 'StrCpy $R3 "0"' in unknown_branch
+
+
+def test_nsis_trusted_admin_sid_and_token_owner_preserve_registers_and_stack() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+
+    sid_start = template.index("Function ${UN}IsTrustedAdminSid")
+    sid_text = template[sid_start : template.index("FunctionEnd", sid_start)]
+    assert "IsWellKnownSid(p r0, i 26)" in sid_text
+    assert "IsWellKnownSid(p r0, i 22)" in sid_text
+    assert "IsWellKnownSid(p r0, i 38)" in sid_text
+    assert "IsWellKnownSid(p r0, i 41)" in sid_text
+    assert "IsWellKnownSid(p r0, i 48)" in sid_text
+    assert "IsWellKnownSid(p r0, i 27)" not in sid_text
+    assert "IsWellKnownSid(p r0, i 29)" not in sid_text
+    assert '"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"' in sid_text
+    assert '"S-1-5-80-"' not in sid_text
+    assert "GetTokenInformation(p r3, i 1," not in sid_text
+    assert "EqualSid(" not in sid_text
+
+    sid_lines = sid_text.splitlines()[1:]
+    sid_prologue: list[str] = []
+    for line in sid_lines:
+        if line.strip().startswith("${If}"):
+            break
+        sid_prologue.append(line)
+    sid_epilogue_start = next(
+        i for i, line in enumerate(sid_lines) if line.strip().startswith("Pop $3")
+    )
+    sid_epilogue = sid_lines[sid_epilogue_start:]
+
+    regs = {f"${i}": f"orig_{i}" for i in range(4)}
+    stack = ["sentinel", "psid_ptr"]
+    _simulate_nsis_stack_ops(sid_prologue, regs, stack)
+    assert regs["$0"] == "psid_ptr"
+    assert regs["$1"] == "0"
+    for idx in range(1, 4):
+        regs[f"${idx}"] = f"clobbered_{idx}"
+    regs["$0"] = "1"
+    _simulate_nsis_stack_ops(sid_epilogue, regs, stack)
+    assert stack == ["sentinel", "1"]
+    for idx in range(4):
+        assert regs[f"${idx}"] == f"orig_{idx}"
+
+    owner_start = template.index("Function ${UN}SetElevatedTokenOwnerToAdmins")
+    owner_text = template[owner_start : template.index("FunctionEnd", owner_start)]
+    assert "OpenProcessToken(p r0, i 0x0088," in owner_text
+    assert "CreateWellKnownSid(i 26," in owner_text
+    assert "SetTokenInformation(p r1, i 4," in owner_text
+    assert "${NSIS_PTR_SIZE}" in owner_text
+
+    owner_lines = owner_text.splitlines()[1:]
+    owner_prologue: list[str] = []
+    for line in owner_lines:
+        if line.strip().startswith("System::Call"):
+            break
+        owner_prologue.append(line)
+    owner_epilogue_start = next(
+        i for i, line in enumerate(owner_lines) if line.strip().startswith("Pop $6")
+    )
+    owner_epilogue = owner_lines[owner_epilogue_start:]
+
+    regs = {f"${i}": f"orig_{i}" for i in range(7)}
+    stack = ["sentinel"]
+    _simulate_nsis_stack_ops(owner_prologue, regs, stack)
+    for idx in range(7):
+        regs[f"${idx}"] = f"clobbered_{idx}"
+    _simulate_nsis_stack_ops(owner_epilogue, regs, stack)
+    assert stack == ["sentinel"]
+    for idx in range(7):
+        assert regs[f"${idx}"] == f"orig_{idx}"
+
+    on_init = template.split("Function .onInit", 1)[1].split("FunctionEnd", 1)[0]
+    un_init = template.split("Function un.onInit", 1)[1].split("FunctionEnd", 1)[0]
+    assert "Call SetElevatedTokenOwnerToAdmins" in on_init
+    assert "Call un.SetElevatedTokenOwnerToAdmins" in un_init
+
+    english = (ROOT / "packaging/windows/English.nsh").read_text(encoding="utf-8")
+    assert "LangString adminUpdateDirWritable ${LANG_ENGLISH}" in english
+    assert "LangString adminInstallDirWritable ${LANG_ENGLISH}" in english
+    assert "!macro FailAdminDirWritable" in template
+    webview_start = template.index("\nSection WebView2\n")
+    webview_body = template[webview_start : template.index("\nSectionEnd\n", webview_start)]
+    assert "$(adminInstallDirWritable)" in webview_body
+    assert "$(adminUpdateDirWritable)" not in webview_body
+
+
 def test_cuda_uninstall_uses_release_list_instead_of_remove_dir_no_reparse(
     monkeypatch, tmp_path: Path
 ) -> None:

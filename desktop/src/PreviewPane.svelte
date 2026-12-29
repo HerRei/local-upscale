@@ -1804,19 +1804,15 @@
     const data = message.data;
     const jobId = String(data.job_id ?? '');
     const frame = Number(data.frame_index ?? -1);
-    if (
-      !jobId ||
-      jobId !== activeJobId ||
-      frame < 0 ||
-      frame < progressiveFrame ||
-      typeof data.jpeg_base64 !== 'string' ||
-      !data.jpeg_base64
-    )
+    const previewUrl = typeof data.preview_url === 'string' ? data.preview_url : '';
+    const encoded = typeof data.jpeg_base64 === 'string' ? data.jpeg_base64 : '';
+    const sourceSrc = previewUrl || (encoded ? `data:image/jpeg;base64,${encoded}` : '');
+    if (!jobId || jobId !== activeJobId || frame < 0 || frame < progressiveFrame || !sourceSrc)
       return;
     if (jobId !== progressiveJobId || frame > progressiveFrame)
       resetProgressivePreview(jobId, frame);
     videoSourceFrame = frame;
-    videoSourcePreview = `data:image/jpeg;base64,${data.jpeg_base64}`;
+    videoSourcePreview = sourceSrc;
   }
 
   function enqueueProgressiveTile(
@@ -1844,7 +1840,9 @@
     const stage = numeric(data.stage_index);
     const tile = tileFromData(data);
     const encoded = typeof data.jpeg_base64 === 'string' ? data.jpeg_base64 : '';
-    const fullImage = phase === 'completed' && Boolean(encoded) && isFullImageTile(tile);
+    const previewUrl = typeof data.preview_url === 'string' ? data.preview_url : '';
+    const hasPixels = Boolean(encoded || previewUrl);
+    const fullImage = phase === 'completed' && hasPixels && isFullImageTile(tile);
     if (fullImage && selectedMedia?.kind !== 'video') return;
     if (jobId === progressiveJobId && stage < progressiveStage) return;
     if (frame >= 0 && frame < progressiveFrame) return;
@@ -1906,7 +1904,7 @@
     if (phase === 'completed') {
       // Completion metadata has no pixels. It must not consume the display
       // throttle before the asynchronous JPEG arrives a few milliseconds later.
-      if (!data.jpeg_base64) {
+      if (!hasPixels) {
         const percentage = tilePercentages(tile, progressiveCanvas);
         if (
           percentage &&
@@ -1998,13 +1996,15 @@
 
     if (phase !== 'completed') return;
     const encoded = typeof data.jpeg_base64 === 'string' ? data.jpeg_base64 : '';
+    const previewUrl = typeof data.preview_url === 'string' ? data.preview_url : '';
+    const imageSrc = previewUrl || (encoded ? `data:image/jpeg;base64,${encoded}` : '');
     const canvas = progressiveCanvas;
     const context = canvas?.getContext('2d');
     const destination = canvas
       ? canvasTileRect(tile, { width: canvas.width, height: canvas.height })
       : null;
-    if (encoded && canvas && context && destination) {
-      const image = await loadHtmlImage(`data:image/jpeg;base64,${encoded}`);
+    if (imageSrc && canvas && context && destination) {
+      const image = await loadHtmlImage(imageSrc);
       if (generation !== progressiveGeneration || jobId !== progressiveJobId) return;
       context.drawImage(image, destination.x, destination.y, destination.width, destination.height);
       stageTilesDrawn += 1;

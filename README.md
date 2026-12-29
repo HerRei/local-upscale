@@ -90,6 +90,11 @@ size, licence and source before you download it. The
 On Windows and Linux, LocalSR checks your graphics card when it first starts and offers the
 engine for it. [Platforms and hardware](docs/platforms.md) has the details.
 
+<!-- release-candidate -->
+v0.8.2-beta is in preparation; the downloads below are still v0.8.1-beta.
+[Draft release notes](docs/releases/v0.8.2-beta.md).
+<!-- /release-candidate -->
+
 ## Download
 
 The [download page](https://localsr.com/download/) and

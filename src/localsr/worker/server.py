@@ -508,10 +508,13 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     if kandinsky_issue() is None:
         # Flash (Labs) runs on the same runtime; the host hides it while its Labs switch is off.
         features.extend([KANDINSKY_FEATURE, KANDINSKY_FLASH_FEATURE])
+    import localsr.core.steppe_sr as steppe_sr
     import localsr.core.vosr_sr as vosr_sr
 
     if vosr_sr.runtime_issue() is None:
         features.append(vosr_sr.FEATURE)
+    if steppe_sr.runtime_issue() is None:
+        features.append(steppe_sr.FEATURE)
     engines = _video_engines() if video_engines is None else video_engines
     if "seedvr2" in engines:
         features.append("video_seedvr2")
@@ -648,7 +651,7 @@ try:
     HEAVY_IDLE_RELEASE_SECONDS = float(os.environ.get("LOCALSR_HEAVY_IDLE_RELEASE_SECONDS", "180"))
 except ValueError:
     HEAVY_IDLE_RELEASE_SECONDS = 180.0
-_HEAVY_BACKEND_PREFIXES = ("kandinsky-", "vosr-", "seedvr2", "flashvsr", "rife")
+_HEAVY_BACKEND_PREFIXES = ("kandinsky-", "vosr-", "steppe-", "seedvr2", "flashvsr", "rife")
 # How long an exiting engine waits for a prepare to stop: it stops within a step (reading a
 # model's weights is the longest, about a second for a large one).
 PREPARE_EXIT_SECONDS = 3.0
@@ -1161,6 +1164,9 @@ class WorkerServer:
         if model_kind == "vosr":
             self._prepare_vosr(data, stop)
             return
+        if model_kind == "steppe":
+            self._prepare_steppe(data, stop)
+            return
         if model_kind == "rife":
             self._prepare_rife(data, stop)
             return
@@ -1284,6 +1290,44 @@ class WorkerServer:
             return
         self.preparer.report_status("Loading model")
         vosr_sr.load(
+            self.engine,
+            photo_model,
+            verified_dir,
+            device,
+            1024,
+            1024,
+            cancel_event=stop,
+            status=self.preparer.report_status,
+        )
+        if not stop.is_set():
+            self._emit_prepare_progress(data, "ready", 100.0, "")
+
+    def _prepare_steppe(self, data: dict, stop: threading.Event) -> None:
+        import psutil
+
+        import localsr.core.kandinsky_sr as kandinsky_sr
+        import localsr.core.steppe_sr as steppe_sr
+
+        model_id = str(data.get("model_id") or "")
+        photo_model = steppe_sr.photo_model(model_id)
+        if photo_model is None:
+            raise ValueError("The Steppe 2.1 model is not in the trusted catalog.")
+        device = str(data["device"])
+        budget, _ = kandinsky_sr.memory_reading(device)
+        vm = psutil.virtual_memory()
+        plan = steppe_sr.choose_plan(
+            device, budget, vm.available, model_id=photo_model.model_id, total_ram=vm.total
+        )
+        # Only prewarm Steppe when a resident/compact plan fits with reserve headroom.
+        if plan.offload or (budget is not None and budget < plan.need_bytes + RESERVE_BYTES):
+            return
+        verified_dir = self._verify_prepare_photo_bundle(
+            photo_model, data, stop, self.preparer.report_status
+        )
+        if stop.is_set():
+            return
+        self.preparer.report_status("Loading model")
+        steppe_sr.load(
             self.engine,
             photo_model,
             verified_dir,
@@ -5826,6 +5870,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.sharpen_steps",
     "localsr.core.sleep_recovery",
     "localsr.core.speed_probe",
+    "localsr.core.steppe_sr",
     "localsr.core.steps",
     "localsr.core.video_chain",
     "localsr.core.video_engines",
@@ -5885,6 +5930,7 @@ def _model_imports() -> tuple[str, ...]:
         "localsr.core.diagnosis",
         "localsr.core.diagnosis_measures",
         "localsr.image_models.kandinsky_sr",
+        "localsr.image_models.steppe.engine",
         "localsr.image_models.vosr.engine",
         "safetensors",
     )

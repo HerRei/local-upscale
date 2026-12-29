@@ -410,10 +410,12 @@ export function choosePhotoBundleForPreset(
   device?: DeviceInfo,
   systemRamTotal?: number,
 ): CatalogVideoModel | undefined {
-  // Recover and Kandinsky ImageSR Flash (both Labs) are chosen by hand only.
+  // Recover, Steppe and Kandinsky ImageSR Flash (all Labs) are chosen by hand only.
   const bundles = available(availableBundles).filter(
     (bundle) =>
-      bundle.engine_kind !== 'seedvr2_photo' && bundle.family !== 'kandinsky_imagesr_2_flash',
+      bundle.engine_kind !== 'seedvr2_photo' &&
+      bundle.engine_kind !== 'steppe' &&
+      bundle.family !== 'kandinsky_imagesr_2_flash',
   );
   if (!bundles.length) return undefined;
   const tier = classifyHardware(device, systemRamTotal);

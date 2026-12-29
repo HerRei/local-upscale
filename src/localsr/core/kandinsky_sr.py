@@ -1071,9 +1071,13 @@ def _cached_photo_held(engine: Any, model: CatalogPhotoModel, device: str) -> tu
 
     target = torch.device(device)
     try:
-        key = str(_store().bundle_dir_for(model).resolve())
+        resolved_dir = str(_store().bundle_dir_for(model).resolve())
     except OSError:
-        key = ""
+        resolved_dir = ""
+    if model.engine_kind == "steppe" and resolved_dir:
+        key = f"{resolved_dir}:{model.model_id}"
+    else:
+        key = resolved_dir
     cached = loaded_entry(key) if key else None
     if cached is None:
         loaded_models = getattr(engine, "_loaded_models", None)
@@ -1103,6 +1107,8 @@ def _cached_photo_held(engine: Any, model: CatalogPhotoModel, device: str) -> tu
         host_bytes = held_device_bytes(pipeline, torch.device("cpu")) + int(
             getattr(pipeline, "host_block_bytes", 0)
         )
+    elif model.engine_kind == "steppe":
+        host_bytes = held_device_bytes(pipeline, torch.device("cpu"))
     else:
         host_bytes = held_host_bytes(pipeline)
     return dev_bytes, host_bytes
@@ -1233,6 +1239,102 @@ def _preview_vosr_model(
     )
 
 
+def _preview_steppe_model(
+    model: CatalogPhotoModel,
+    device: str,
+    kind: str,
+    *,
+    budget: int,
+    host_free: int,
+    total_ram: int,
+    total_vram: int | None,
+    output_shape: tuple[int, int],
+) -> dict[str, Any]:
+    from localsr.core import steppe_sr
+
+    resolved_backend = steppe_sr.backend_for(device)
+    host_need = steppe_sr.host_need_bytes(kind, output_shape)
+    resident_host_need = steppe_sr.resident_host_need_bytes(kind, output_shape)
+    try:
+        plan = steppe_sr.choose_plan(
+            device,
+            budget,
+            host_free,
+            model_id=model.model_id,
+            total_ram=total_ram,
+            total_vram=total_vram,
+            min_unified_memory_gb=model.min_unified_memory_gb,
+            min_vram_gb=model.min_vram_gb,
+            output_shape=output_shape,
+            backend=resolved_backend,
+        )
+    except steppe_sr.SteppeRefused:
+        ladder = steppe_sr.plan_ladder(
+            model.model_id, output_shape=output_shape, backend=resolved_backend
+        )
+        min_need = min(item.need_bytes for item in ladder)
+        if kind == "mps":
+            min_need = steppe_sr.minimum_unified_need(ladder, host_need)
+            available = min(budget, host_free)
+            return _preview_entry(
+                model.model_id,
+                admitted=False,
+                execution_unit=kind,
+                reason_code="busy_mac",
+                pool="unified",
+                required_bytes=min_need,
+                available_bytes=available,
+                host_required_bytes=min_need,
+                host_available_bytes=host_free,
+            )
+        if budget < min_need:
+            return _preview_entry(
+                model.model_id,
+                admitted=False,
+                execution_unit=kind,
+                reason_code="busy_gpu",
+                pool="gpu",
+                required_bytes=min_need,
+                available_bytes=budget,
+                host_available_bytes=host_free,
+            )
+        fitting_gpu = [item for item in ladder if item.need_bytes <= budget]
+        needed_ram = (
+            min(host_need if item.offload else resident_host_need for item in fitting_gpu)
+            if fitting_gpu
+            else host_need
+        )
+        return _preview_entry(
+            model.model_id,
+            admitted=False,
+            execution_unit=kind,
+            reason_code="host_shortage",
+            pool="host",
+            required_bytes=needed_ram,
+            available_bytes=host_free,
+            host_required_bytes=needed_ram,
+            host_available_bytes=host_free,
+        )
+    oversized = max(int(output_shape[0]), int(output_shape[1])) > 4096
+    plan_host_need = host_need if plan.offload else resident_host_need
+    uses_host_ram = bool(kind == "cuda" and plan_host_need > 0)
+    runs_in_parts = bool(plan.offload or oversized)
+    may_change_seams = bool(oversized)
+    return _preview_entry(
+        model.model_id,
+        admitted=True,
+        execution_unit=kind,
+        plan=plan.name,
+        runs_in_parts=runs_in_parts,
+        uses_host_ram=uses_host_ram,
+        may_change_seams=may_change_seams,
+        required_bytes=plan.need_bytes,
+        available_bytes=min(budget, host_free) if kind == "mps" else budget,
+        host_required_bytes=plan_host_need,
+        host_available_bytes=host_free,
+    )
+
+
 def preview_photo_plans(
     device: str,
     *,
@@ -1250,7 +1352,7 @@ def preview_photo_plans(
     the worker invokes at load. Returns one verdict dict per available catalog photo bundle."""
     import psutil
 
-    from localsr.core import seedvr2_photo, vosr_sr
+    from localsr.core import seedvr2_photo, steppe_sr, vosr_sr
     from localsr.core.model_catalog import PHOTO_MODEL_CATALOG
     from localsr.core.video_memory import cuda_effective_mem_get_info
     from localsr.image_models.kandinsky_sr.lowmem import _parse_cuda_device
@@ -1282,12 +1384,15 @@ def preview_photo_plans(
 
     for model in candidates:
         is_vosr = model.engine_kind == "vosr"
+        is_steppe = model.engine_kind == steppe_sr.ENGINE_KIND
         is_recover = model.engine_kind == seedvr2_photo.ENGINE_KIND
-        # VOSR and Recover plan with their own gates, not Kandinsky's plan ladder.
-        own_gate = is_vosr or is_recover
+        # VOSR, Steppe and Recover plan with their own gates, not Kandinsky's plan ladder.
+        own_gate = is_vosr or is_steppe or is_recover
         issue = (
             vosr_sr.runtime_issue()
             if is_vosr
+            else steppe_sr.runtime_issue()
+            if is_steppe
             else seedvr2_photo.runtime_issue()
             if is_recover
             else runtime_issue()
@@ -1436,6 +1541,20 @@ def preview_photo_plans(
                     budget=budget,
                     host_free=host_free_now,
                     total_ram=resolved_total_ram,
+                    output_shape=output_shape,
+                )
+            )
+            continue
+        if is_steppe:
+            results.append(
+                _preview_steppe_model(
+                    model,
+                    device,
+                    kind,
+                    budget=budget,
+                    host_free=host_free_now,
+                    total_ram=resolved_total_ram,
+                    total_vram=resolved_device_total,
                     output_shape=output_shape,
                 )
             )

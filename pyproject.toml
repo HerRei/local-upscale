@@ -1,6 +1,6 @@
 [project]
 name = "localsr"
-version = "0.8.1-beta"
+version = "0.8.2-beta"
 description = "A local-first desktop application for image and video restoration using Tauri, PyTorch, and Spandrel."
 authors = [{name = "Hermes Reisner"}]
 readme = "README.md"
@@ -100,6 +100,9 @@ extend-exclude = ["src/localsr/video_models/seedvr2/vendor"]
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "B"]
 
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["localsr.image_models.steppe.ayvae.WitArchitecture", "WitArchitecture"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
@@ -142,6 +145,7 @@ where = ["src"]
 "localsr.image_models.nerve" = ["*.md"]
 "localsr.image_models.pulse" = ["*.md"]
 "localsr.image_models.kandinsky_sr" = ["*.md", "LICENSE"]
+"localsr.image_models.steppe" = ["LICENSE", "NOTICE"]
 "localsr.image_models.vosr" = ["LICENSE"]
 "localsr.video_models.rife" = ["*.md"]
 "localsr.video_models.kandinsky_vsr" = ["*.md"]

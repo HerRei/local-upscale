@@ -20,6 +20,7 @@ from localsr.core.model_catalog import CATALOG_BY_ID
 from localsr.core.pipeline import ImagePipeline, PipelineStage
 from localsr.core.seedvr2_photo import PHOTO_MODEL_ID as RECOVER_MODEL_ID
 from localsr.core.speed_table import SpeedTable
+from localsr.core.steppe_sr import MODEL_IDS as STEPPE_MODEL_IDS
 from localsr.core.vosr_sr import MODEL_ID as VOSR_MODEL_ID
 from localsr.protocol.messages import (
     ProgressUpdate,
@@ -506,7 +507,11 @@ class ImageJobProgress:
             return self._batch_timing(stage, fixed)
         unit = "run" if fixed else "out_mp"
         timing_units: float | None = None
-        if self.done_tiles == 0 or stage.model_id in (VOSR_MODEL_ID, RECOVER_MODEL_ID):
+        if self.done_tiles == 0 or stage.model_id in (
+            VOSR_MODEL_ID,
+            RECOVER_MODEL_ID,
+            *STEPPE_MODEL_IDS,
+        ):
             # A step that reports no tiles (Reflections, Remove background, Low light, Dust &
             # scratches) is timed from its start to the end of its work. VOSR's tile events
             # also arrive after its final decode, so the whole stage supplies the timing;

@@ -40,6 +40,7 @@ from localsr.core import (  # noqa: E402
     kandinsky_sr,
     lowlight,
     seedvr2_photo,
+    steppe_sr,
     vosr_sr,
 )
 from localsr.core.coreml_runtime import coreml_units_for_checkpoint  # noqa: E402
@@ -642,6 +643,10 @@ def estimate_bundle_time(
         secs = round(max(5.0, 25.0 + 16 * per_mp), 1)
         return secs, f"~{secs:g} s (1 MP->16 MP)"
     if kind == "photo_bundle":
+        if mid.startswith("steppe_2_1_recursive_"):
+            base = 30.0 if mid.endswith("_500m") else 18.0 if mid.endswith("_100m") else 14.0
+            secs = round(max(5.0, base * mult), 1)
+            return secs, f"~{secs:g} s (1 MP->16 MP)"
         base = 25 * 3.65 if "vosr" in mid else 900.0 if "bf16" in mid else 650.0
         if "vosr" not in mid and profile.device_id.startswith("cuda") and not profile.is_integrated:
             # Graphics cards gain more on ImageSR than the classic multiplier says (RX 9060 XT
@@ -852,6 +857,12 @@ def _photo_previews(profile: MachineProfile) -> dict[str, dict]:
         ),
         patch.object(vosr_sr, "backend_for", return_value=profile.backend),
         patch.object(
+            steppe_sr,
+            "runtime_issue",
+            return_value=None if profile.has_torch_25 else "missing runtime",
+        ),
+        patch.object(steppe_sr, "backend_for", return_value=profile.backend),
+        patch.object(
             seedvr2_photo,
             "runtime_issue",
             return_value=None if profile.has_torch_25 else "missing runtime",
@@ -891,6 +902,7 @@ def _photo_features(profile: MachineProfile) -> list[str]:
         features.append("image_kandinsky_sr_flash")
     if profile.has_torch_25:
         features.append("image_vosr")
+        features.append("image_steppe")
     return features
 
 
@@ -909,11 +921,12 @@ def _video_preview(model: CatalogVideoModel, profile: MachineProfile):
 
 def _desktop_bundle_picks(profile: MachineProfile, photos: dict[str, dict]) -> dict[str, str]:
     picks = {}
-    # Recover (Labs) is chosen by hand only (hardwarePreset.ts::choosePhotoBundleForPreset).
+    # Recover and Steppe (Labs) are chosen by hand only (hardwarePreset.ts::choosePhotoBundleForPreset).
     avail_photo = [
         m
         for m in PHOTO_MODEL_CATALOG
-        if photos[m.model_id]["admitted"] and m.engine_kind != seedvr2_photo.ENGINE_KIND
+        if photos[m.model_id]["admitted"]
+        and m.engine_kind not in (seedvr2_photo.ENGINE_KIND, steppe_sr.ENGINE_KIND)
     ]
     for quality in ("quick", "best"):
         prefer_bf16 = quality == "best" and (
@@ -1315,6 +1328,28 @@ def _eval_photo_bundle(
                 admitted = True
                 admitted_plan = plan.sentence()
             except vosr_sr.VosrRefused as exc:
+                refusal = str(exc)
+    elif model.engine_kind == steppe_sr.ENGINE_KIND:
+        if profile.device_id.startswith("cuda") and profile.vram_gb < model.min_vram_gb:
+            refusal = "installed_gpu_too_small"
+        else:
+            try:
+                plan = steppe_sr.choose_plan(
+                    profile.device_id,
+                    budget,
+                    profile.free_ram_bytes,
+                    model_id=model.model_id,
+                    total_ram=profile.total_ram_bytes,
+                    total_vram=profile.total_memory_bytes
+                    if profile.device_id.startswith("cuda")
+                    else None,
+                    min_unified_memory_gb=model.min_unified_memory_gb,
+                    min_vram_gb=model.min_vram_gb,
+                    backend=profile.backend,
+                )
+                admitted = True
+                admitted_plan = plan.sentence(steppe_sr.shown_name(model.model_id))
+            except steppe_sr.SteppeRefused as exc:
                 refusal = str(exc)
 
     est_s, est_label = estimate_bundle_time("photo_bundle", model.model_id, profile)

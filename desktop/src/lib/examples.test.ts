@@ -31,7 +31,7 @@ const OUTPUT = JSON.parse(
 const RELEASE = (
   JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as { version: string }
 ).version.split('-')[0];
-const MADE_BY = ['0.7.0', '0.8.0', RELEASE];
+const MADE_BY = ['0.7.0', '0.8.0', '0.8.1', RELEASE];
 
 function pictures(example: ModelExampleEntry): [string, number, number][] {
   const pairs = [example, ...(example.whole ? [example.whole] : [])];

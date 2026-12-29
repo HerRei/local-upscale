@@ -1,0 +1,18 @@
+Steppe-AyVAE-2D and AyVAE (part of Steppe 2.0 / 2.1)
+Copyright (c) 2026 TensorForger. Licensed under the MIT License.
+Sources:
+- https://huggingface.co/TensorForger/Steppe-AyVAE-2D
+- https://huggingface.co/TensorForger/AyVAE-2D
+- https://github.com/TensorForger/ComfyUI-Steppe
+
+AyVAE network layers are adapted from STDev, a local derivative of KVAE-2D-3.0:
+KVAE-2D-3.0 Copyright (c) 2025 Kandinsky Lab. Licensed under the MIT License.
+Source: https://github.com/kandinskylab/kvae
+
+LocalSR adaptations:
+- Offline-only loading from verified local Safetensors paths (all huggingface_hub calls removed).
+- Video modules omitted; only AyVAE-2D image upscaling is wired.
+- Bounded AyVAE inner/outer tile caps (MAX_INNER = 64, MAX_OUTER = 128) and explicit tile_size
+  selection so AMD ROCm MIOpen im2col workspaces stay bounded at every resolution.
+- Optional math SDPA kernel context, component offloading between host RAM and device memory,
+  8-cell-aligned raised-cosine latent tiling above 4096 px output edges, and cancellation checks.

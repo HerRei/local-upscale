@@ -87,6 +87,14 @@ datas = spandrel_datas + [
         "localsr/image_models/vosr",
     ),
     (
+        str(SOURCE / "localsr" / "image_models" / "steppe" / "LICENSE"),
+        "localsr/image_models/steppe",
+    ),
+    (
+        str(SOURCE / "localsr" / "image_models" / "steppe" / "NOTICE"),
+        "localsr/image_models/steppe",
+    ),
+    (
         str(SOURCE / "localsr" / "video_models" / "rife" / "NOTICE.md"),
         "localsr/video_models/rife",
     ),
@@ -387,6 +395,7 @@ hiddenimports = sorted(
             "localsr.image_models.kandinsky_i2i.worker",
             "localsr.image_models.kandinsky_sr",
             "localsr.image_models.vosr.engine",
+            "localsr.image_models.steppe.engine",
             # Kandinsky VSR 2.0 (Labs) builds its models from Diffusers' Kandinsky 6 SR classes
             # (imported inside functions, like the ImageSR ones above).
             "diffusers.models.autoencoders.autoencoder_kandinsky6_sr",
@@ -756,6 +765,7 @@ executable = EXE(
     upx=False,
     console=True,
     target_arch=target_arch,
+    manifest=str(ROOT / "packaging" / "windows" / "worker-manifest.xml") if sys.platform == "win32" else None,
 )
 # Keep wheel dist-info third-party license texts (notably PyTorch's ~60 bundled
 # third-party licenses under torch-*.dist-info/licenses/third_party/) while

@@ -21,7 +21,7 @@ import psutil
 from PIL import Image
 
 import localsr.core.steps as step_registry
-from localsr.core import kandinsky_sr, raw_denoise, repair, seedvr2_photo, vosr_sr
+from localsr.core import kandinsky_sr, raw_denoise, repair, seedvr2_photo, steppe_sr, vosr_sr
 from localsr.core.disk_space import (
     failure_fields,
     low_step_room,
@@ -600,6 +600,19 @@ class SavePipeline:
             )
         finally:
             task.writer.cleanup()
+
+
+def stage_backend_of(engine: Any, stage: PipelineStage) -> tuple[str, str] | None:
+    """Resolve the loaded engine backend/dtype for ``stage`` (handling Steppe's shared bundle folder)."""
+    backend_of = getattr(engine, "backend_of", None)
+    if not callable(backend_of):
+        return None
+    if stage.model_path and steppe_sr.photo_model(stage.model_id) is not None:
+        for candidate in dict.fromkeys((stage.model_path, os.path.realpath(stage.model_path))):
+            found = backend_of(steppe_sr.cache_key(candidate, stage.model_id))
+            if found is not None:
+                return found
+    return backend_of(stage.model_path)
 
 
 def emit_save_status(emit, job_id, writer, info, data):
@@ -1939,6 +1952,8 @@ def primary_scale(pipeline: ImagePipeline, data: Mapping[str, Any]) -> int:
         return factor_for(primary.kind, requested_scale(data))
     if primary is not None and vosr_sr.photo_model(primary.model_id) is not None:
         return vosr_sr.factor_for(primary.kind, requested_scale(data))
+    if primary is not None and steppe_sr.photo_model(primary.model_id) is not None:
+        return steppe_sr.factor_for(primary.kind, requested_scale(data))
     if primary is not None and seedvr2_photo.photo_model(primary.model_id) is not None:
         return seedvr2_photo.factor_for(primary.kind, requested_scale(data))
     model = CATALOG_BY_ID.get(primary.model_id) if primary else None
@@ -2060,6 +2075,22 @@ class ImageJobRunner:
                     keep.add(str(Path(pipeline.primary.model_path).resolve()))
                 except OSError:
                     pass
+            if (
+                pipeline.primary is not None
+                and pipeline.primary.model_path
+                and steppe_sr.photo_model(pipeline.primary.model_id) is not None
+            ):
+                keep.add(
+                    steppe_sr.cache_key(pipeline.primary.model_path, pipeline.primary.model_id)
+                )
+                try:
+                    keep.add(
+                        steppe_sr.cache_key(
+                            Path(pipeline.primary.model_path).resolve(), pipeline.primary.model_id
+                        )
+                    )
+                except OSError:
+                    pass
         self.engine.release_models_except(keep)
         scratch = data.get("scratch_directory")
         if scratch and data.get("expected_scratch_dir_identity") is None:
@@ -2099,7 +2130,7 @@ class ImageJobRunner:
                     self.emit,
                     preview,
                     request=_speed_request(data, self.engine),
-                    backend=lambda stage: self.engine.backend_of(stage.model_path),
+                    backend=lambda stage: stage_backend_of(self.engine, stage),
                 )
                 self._check_cancelled()
                 self._log("Loading image...")
@@ -2231,6 +2262,8 @@ class ImageJobRunner:
                     return
                 if info.architecture == "DDColor" or primary_clears_grayscale:
                     manager.grayscale = False
+                if "alpha_image" in working_image:
+                    manager.alpha_channel = working_image["alpha_image"]
                 if pipeline.postprocess_stages:
                     finish_scale = (
                         info.scale
@@ -2931,7 +2964,11 @@ class ImageJobRunner:
         is_kandinsky = kandinsky_sr.photo_model(primary.model_id) is not None
         if not is_kandinsky and kandinsky_sr.CREATIVITY_PARAM in primary.params:
             raise PipelineStageError(primary, "Creativity applies to Kandinsky ImageSR only.")
-        if is_kandinsky or vosr_sr.photo_model(primary.model_id) is not None:
+        if (
+            is_kandinsky
+            or vosr_sr.photo_model(primary.model_id) is not None
+            or steppe_sr.photo_model(primary.model_id) is not None
+        ):
             return self._photo_bundle_primary(
                 image, pipeline, data, progress, resources, kept_writer
             )
@@ -3029,21 +3066,29 @@ class ImageJobRunner:
 
         primary = pipeline.primary
         assert primary is not None and pipeline.primary_index is not None
-        model = kandinsky_sr.photo_model(primary.model_id) or vosr_sr.photo_model(primary.model_id)
+        model = (
+            kandinsky_sr.photo_model(primary.model_id)
+            or vosr_sr.photo_model(primary.model_id)
+            or steppe_sr.photo_model(primary.model_id)
+        )
         assert model is not None
         is_vosr = model.engine_kind == "vosr"
-        tile_size = 512 if is_vosr else TILE_SIZE
+        is_steppe = model.engine_kind == steppe_sr.ENGINE_KIND
+        tile_size = 512 if (is_vosr or is_steppe) else TILE_SIZE
         status = self.engine.status_callback
         device = str(data["device"])
         try:
-            factor = (vosr_sr.factor_for if is_vosr else factor_for)(
-                primary.kind, requested_scale(data)
+            factor_fn = (
+                vosr_sr.factor_for if is_vosr else steppe_sr.factor_for if is_steppe else factor_for
             )
-            creativity = None if is_vosr else kandinsky_sr.creativity_of(primary.params)
+            factor = factor_fn(primary.kind, requested_scale(data))
+            creativity = (
+                None if (is_vosr or is_steppe) else kandinsky_sr.creativity_of(primary.params)
+            )
             directory = kandinsky_sr.verify_bundle(
                 model, primary.model_path, cancel_event=self.cancel_event, status=status
             )
-            if not is_vosr:
+            if not (is_vosr or is_steppe):
                 loaded = self.engine.loaded_entry(str(directory))
                 if loaded is not None and pipeline.preprocess_stages:
                     kandinsky_sr.empty_device_cache(device)
@@ -3073,7 +3118,7 @@ class ImageJobRunner:
             )
         require_image_room(data, width, height, factor, image.get("alpha_image") is not None)
         info = NormalizedModelInfo(
-            "VOSR 2.0" if is_vosr else "Kandinsky ImageSR",
+            "VOSR 2.0" if is_vosr else "Steppe 2.1" if is_steppe else "Kandinsky ImageSR",
             factor,
             3,
             3,
@@ -3130,6 +3175,36 @@ class ImageJobRunner:
                     cancel_event=self.cancel_event,
                     status=status,
                 )
+                dtype_name = str(network.dtype).removeprefix("torch.")
+                progress.work_finished()
+            elif is_steppe:
+                network = steppe_sr.load(
+                    self.engine,
+                    model,
+                    directory,
+                    device,
+                    output_height,
+                    output_width,
+                    cancel_event=self.cancel_event,
+                    status=status,
+                    log=self._log,
+                )
+                self._check_cancelled()
+                tile_size = int(getattr(network, "vae_tile", tile_size))
+                total, upscaled_alpha = steppe_sr.run_into(
+                    network,
+                    tensor,
+                    factor,
+                    writer.mmap,
+                    alpha_image=image.get("alpha_image"),
+                    bit_depth=bit_depth,
+                    on_tile_started=started,
+                    on_tile_done=done,
+                    cancel_event=self.cancel_event,
+                    status=status,
+                )
+                if upscaled_alpha is not None:
+                    image["alpha_image"] = upscaled_alpha
                 dtype_name = str(network.dtype).removeprefix("torch.")
                 progress.work_finished()
             else:
@@ -3226,17 +3301,24 @@ class ImageJobRunner:
             if finished and self.keep_partial is not None and self.keep_partial():
                 stopped = TilesStopped(writer, finished, int(getattr(stop, "total", 0)))
                 stopped.info = info
+                stopped.partial_alpha = getattr(stop, "partial_alpha", None)
                 raise stopped from None
             writer.cleanup()
             raise
         except Exception as error:  # noqa: BLE001
             writer.cleanup()
             if is_out_of_memory(error):
-                self.engine.release_model(str(directory))
+                release_key = (
+                    steppe_sr.cache_key(directory, model.model_id) if is_steppe else str(directory)
+                )
+                self.engine.release_model(release_key)
                 message = (
                     "VOSR 2.0 ran out of graphics memory. Close other programs using the GPU "
                     "or choose a smaller output."
                     if is_vosr
+                    else f"{kandinsky_sr.shown_name(model)} ran out of graphics memory. "
+                    "Close other programs using the GPU or choose a smaller output."
+                    if is_steppe
                     else kandinsky_sr.out_of_memory_message(model, device)
                 )
                 raise PipelineStageError(primary, message) from error
@@ -3469,6 +3551,19 @@ class ImageJobRunner:
         assert info is not None
         self._log("Saving the finished part...")
         fill_unfinished(stopped.writer.get_array(), stopped.finished, working_image["tensor"])
+        partial_alpha = getattr(stopped, "partial_alpha", None)
+        source_alpha = working_image.get("alpha_image") or image.get("alpha_image")
+        if partial_alpha is not None and source_alpha is not None:
+            alpha_tensor, _ = steppe_sr._alpha_to_tensor(source_alpha)
+            fill_unfinished(partial_alpha[None], stopped.finished, alpha_tensor[0])
+            if partial_alpha.dtype == np.uint16:
+                merged_alpha = Image.fromarray(np.ascontiguousarray(partial_alpha))
+            else:
+                merged_alpha = Image.fromarray(partial_alpha, mode="L")
+            image = {**image, "alpha_image": merged_alpha}
+            manager.alpha_channel = merged_alpha
+        elif source_alpha is not None:
+            manager.alpha_channel = source_alpha
         partial = {**data, "output_path": partial_output_path(str(data["output_path"]))}
         # The stop is what ends this job; the save itself must not be refused for it.
         emit_save_status(self.emit, job_id, stopped.writer, info, partial)

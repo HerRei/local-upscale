@@ -1,8 +1,9 @@
 import multiprocessing
 
-from localsr.worker.host_runtime import prefer_newer_host_runtime
+from localsr.worker.host_runtime import configure_windows_loader, prefer_newer_host_runtime
 
-# Before any C++ library loads (Linux only): see localsr/worker/host_runtime.py.
+# Before any native library loads: see localsr/worker/host_runtime.py.
+configure_windows_loader()
 prefer_newer_host_runtime()
 
 from localsr.worker.cli import main  # noqa: E402

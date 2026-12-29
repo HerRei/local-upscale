@@ -1357,6 +1357,9 @@ describe('Examples', () => {
       'seedvr2_7b_q4', // made on a large GPU; none yet, and none borrowed
       'seedvr2_7b_sharp_q4',
       'seedvr2_recover_3b_q4', // new Labs Recover: the blind-test scans are not ours to ship
+      'steppe_2_1_recursive_100m', // Labs Steppe 2.1 Recursive: no bundled example picture yet
+      'steppe_2_1_recursive_20m',
+      'steppe_2_1_recursive_500m',
       'vosr_2', // the VOSR benchmark pictures live outside the app
     ]);
     const choices = new Map(
@@ -1380,6 +1383,9 @@ describe('Examples', () => {
       'rawdenoise_treenet_xtrans',
       'seedvr2_7b_q4',
       'seedvr2_7b_sharp_q4',
+      'steppe_2_1_recursive_100m',
+      'steppe_2_1_recursive_20m',
+      'steppe_2_1_recursive_500m',
       'vosr_2',
     ]);
     for (const id of [

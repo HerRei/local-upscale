@@ -10502,3 +10502,511 @@ fn hardware_video_labs_environment_is_opt_in_and_respects_overrides() {
     assert_eq!(envs[0].0, std::ffi::OsStr::new("LOCALSR_HW_AV1_ENCODE"));
     assert_eq!(envs[0].1, Some(std::ffi::OsStr::new("auto")));
 }
+
+#[test]
+fn video_live_preview_frame_strips_jpeg_base64_and_attaches_preview_url() {
+    use base64::Engine as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    lock(&state.runtime).unwrap().active_job_id = "vid-1".into();
+    let jpeg = base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8\xff\xd9");
+
+    let mut live = envelope(
+        "live_preview_frame",
+        json!({
+            "job_id": "vid-1",
+            "preview_kind": "video",
+            "frame_index": 3,
+            "jpeg_base64": jpeg,
+        }),
+    );
+    apply_worker_envelope(&state, &live).unwrap();
+    let cached_url = lock(&state.runtime)
+        .unwrap()
+        .result_preview_data_url
+        .clone();
+    assert!(!cached_url.is_empty());
+
+    attach_preview_url_to_envelope(&state, &mut live);
+    assert!(live.data.get("jpeg_base64").is_none());
+    assert_eq!(live.data["preview_url"], json!(cached_url));
+
+    // If a subsequent video frame fails to cache (e.g. corrupt base64), the host retains the
+    // previous picture in runtime state without falsely attaching it as the failed frame's URL.
+    let mut bad_live = envelope(
+        "live_preview_frame",
+        json!({
+            "job_id": "vid-1",
+            "preview_kind": "video",
+            "frame_index": 4,
+            "jpeg_base64": "%%%not-valid-base64%%%",
+        }),
+    );
+    apply_worker_envelope(&state, &bad_live).unwrap();
+    assert_eq!(
+        lock(&state.runtime).unwrap().result_preview_data_url,
+        cached_url
+    );
+    attach_preview_url_to_envelope(&state, &mut bad_live);
+    assert!(bad_live.data.get("jpeg_base64").is_none());
+    assert!(bad_live.data.get("preview_url").is_none());
+
+    // Even when no cached URL is present (for example after the job ended), raw base64 is dropped.
+    lock(&state.runtime)
+        .unwrap()
+        .result_preview_data_url
+        .clear();
+    let mut stale_live = envelope(
+        "live_preview_frame",
+        json!({
+            "job_id": "vid-1",
+            "preview_kind": "video",
+            "jpeg_base64": "AAAA",
+        }),
+    );
+    attach_preview_url_to_envelope(&state, &mut stale_live);
+    assert!(stale_live.data.get("jpeg_base64").is_none());
+    assert!(stale_live.data.get("preview_url").is_none());
+
+    // Source video preview frames are cached and stripped identically without overwriting the
+    // enhanced result preview slot.
+    let mut source_live = envelope(
+        "live_preview_frame",
+        json!({
+            "job_id": "vid-1",
+            "preview_kind": "source_video",
+            "frame_index": 5,
+            "jpeg_base64": base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8\xff\xd9"),
+        }),
+    );
+    apply_worker_envelope(&state, &source_live).unwrap();
+    let source_url = lock(&state.worker.source_preview_data_url).unwrap().clone();
+    assert!(!source_url.is_empty());
+    attach_preview_url_to_envelope(&state, &mut source_live);
+    assert!(source_live.data.get("jpeg_base64").is_none());
+    assert_eq!(source_live.data["preview_url"], json!(source_url));
+
+    // Cache sweeps keep the active source preview file while deleting unreferenced preview files.
+    let source_path =
+        crate::preview_cache::confined_preview_path(&state.paths.preview_root, &source_url)
+            .expect("source preview path");
+    assert!(source_path.is_file());
+    let orphan_url =
+        crate::preview_cache::save_jpeg_bytes(&state.paths.preview_root, b"\xff\xd8\x00\xff\xd9")
+            .unwrap();
+    let orphan_path =
+        crate::preview_cache::confined_preview_path(&state.paths.preview_root, &orphan_url)
+            .expect("orphan preview path");
+    assert!(orphan_path.is_file());
+    {
+        let extra = state.active_extra_preview_urls();
+        let database = lock(&state.database).unwrap();
+        let runtime = lock(&state.runtime).unwrap();
+        crate::preview_cache::sweep_unreferenced_with_extras(
+            &state.paths.preview_root,
+            &database,
+            Some(&runtime),
+            &extra,
+        )
+        .unwrap();
+    }
+    assert!(source_path.is_file());
+    assert!(!orphan_path.exists());
+
+    // Non-video live previews keep their payload untouched.
+    let mut photo_live = envelope(
+        "live_preview_frame",
+        json!({
+            "job_id": "img-1",
+            "preview_kind": "image",
+            "jpeg_base64": "AAAA",
+        }),
+    );
+    attach_preview_url_to_envelope(&state, &mut photo_live);
+    assert_eq!(photo_live.data["jpeg_base64"], json!("AAAA"));
+
+    // A held source_video frame flushes immediately ahead of an admitted tile_update / video
+    // preview (including phase="reset") and in take_due batches without skipping due events.
+    let started = Instant::now();
+    let at = |ms: u64| started + Duration::from_millis(ms);
+    let mut gate = WorkerEventGate::default();
+    let src_0 = envelope(
+        "live_preview_frame",
+        json!({
+            "job_id": "vid-sync",
+            "preview_kind": "source_video",
+            "frame_index": 0,
+            "jpeg_base64": "AAAA",
+        }),
+    );
+    assert_eq!(gate.admit(src_0, at(0)).len(), 1);
+    let src_1 = envelope(
+        "live_preview_frame",
+        json!({
+            "job_id": "vid-sync",
+            "preview_kind": "source_video",
+            "frame_index": 1,
+            "jpeg_base64": "BBBB",
+        }),
+    );
+    assert!(gate.admit(src_1, at(100)).is_empty());
+    let tile_1 = envelope(
+        "tile_update",
+        json!({
+            "job_id": "vid-sync",
+            "phase": "started",
+            "frame_index": 1,
+        }),
+    );
+    let flushed = gate.admit(tile_1, at(105));
+    assert_eq!(flushed.len(), 2);
+    assert_eq!(flushed[0].message_type, "live_preview_frame");
+    assert_eq!(flushed[0].data["frame_index"], json!(1));
+    assert_eq!(flushed[1].message_type, "tile_update");
+
+    // Reset branch: held progress drains first, then source_video immediately precedes reset.
+    let _ = gate.admit(
+        envelope(
+            "video_tile_progress",
+            json!({ "job_id": "vid-sync", "frames_processed": 1, "total_frames": 10 }),
+        ),
+        at(110),
+    );
+    let src_2 = envelope(
+        "live_preview_frame",
+        json!({
+            "job_id": "vid-sync",
+            "preview_kind": "source_video",
+            "frame_index": 2,
+            "jpeg_base64": "CCCC",
+        }),
+    );
+    assert!(gate.admit(src_2, at(120)).is_empty());
+    let held_prog = envelope(
+        "video_tile_progress",
+        json!({ "job_id": "vid-sync", "frames_processed": 2, "total_frames": 10 }),
+    );
+    assert!(gate.admit(held_prog, at(130)).is_empty());
+    let reset_2 = envelope(
+        "tile_update",
+        json!({
+            "job_id": "vid-sync",
+            "phase": "reset",
+            "frame_index": 2,
+        }),
+    );
+    let reset_batch = gate.admit(reset_2, at(140));
+    assert_eq!(reset_batch.len(), 3);
+    assert_eq!(reset_batch[0].message_type, "video_tile_progress");
+    assert_eq!(reset_batch[1].message_type, "live_preview_frame");
+    assert_eq!(reset_batch[1].data["preview_kind"], json!("source_video"));
+    assert_eq!(reset_batch[1].data["frame_index"], json!(2));
+    assert_eq!(reset_batch[2].message_type, "tile_update");
+    assert_eq!(reset_batch[2].data["phase"], json!("reset"));
+
+    // take_due when source, progress, and enhanced video frame are all due: progress first,
+    // then source_video immediately ahead of enhanced video frame.
+    let mut due_gate = WorkerEventGate::default();
+    let _ = due_gate.admit(
+        envelope(
+            "live_preview_frame",
+            json!({ "job_id": "vid-due", "preview_kind": "source_video", "frame_index": 0, "jpeg_base64": "A" }),
+        ),
+        at(0),
+    );
+    let _ = due_gate.admit(
+        envelope(
+            "video_tile_progress",
+            json!({ "job_id": "vid-due", "frames_processed": 0, "total_frames": 10 }),
+        ),
+        at(0),
+    );
+    let _ = due_gate.admit(
+        envelope(
+            "live_preview_frame",
+            json!({ "job_id": "vid-due", "preview_kind": "video", "frame_index": 0, "jpeg_base64": "A" }),
+        ),
+        at(0),
+    );
+    assert!(due_gate
+        .admit(
+            envelope(
+                "live_preview_frame",
+                json!({ "job_id": "vid-due", "preview_kind": "source_video", "frame_index": 1, "jpeg_base64": "B" }),
+            ),
+            at(20),
+        )
+        .is_empty());
+    assert!(due_gate
+        .admit(
+            envelope(
+                "video_tile_progress",
+                json!({ "job_id": "vid-due", "frames_processed": 1, "total_frames": 10 }),
+            ),
+            at(30),
+        )
+        .is_empty());
+    assert!(due_gate
+        .admit(
+            envelope(
+                "live_preview_frame",
+                json!({ "job_id": "vid-due", "preview_kind": "video", "frame_index": 1, "jpeg_base64": "B" }),
+            ),
+            at(40),
+        )
+        .is_empty());
+    let due_all = due_gate.take_due(at(500));
+    assert_eq!(due_all.len(), 3);
+    assert_eq!(due_all[0].message_type, "video_tile_progress");
+    assert_eq!(due_all[1].data["preview_kind"], json!("source_video"));
+    assert_eq!(due_all[2].data["preview_kind"], json!("video"));
+
+    // take_due when source_video is not due yet (due at 550ms) while enhanced video (due at 400ms)
+    // and progress (due at 100ms) are both due: pulls source_video without skipping progress.
+    let mut mixed_gate = WorkerEventGate::default();
+    let _ = mixed_gate.admit(
+        envelope(
+            "live_preview_frame",
+            json!({ "job_id": "vid-mix", "preview_kind": "video", "frame_index": 0, "jpeg_base64": "A" }),
+        ),
+        at(0),
+    );
+    let _ = mixed_gate.admit(
+        envelope(
+            "live_preview_frame",
+            json!({ "job_id": "vid-mix", "preview_kind": "source_video", "frame_index": 0, "jpeg_base64": "A" }),
+        ),
+        at(150),
+    );
+    let _ = mixed_gate.admit(
+        envelope(
+            "video_tile_progress",
+            json!({ "job_id": "vid-mix", "frames_processed": 0, "total_frames": 10 }),
+        ),
+        at(350),
+    );
+    assert!(mixed_gate
+        .admit(
+            envelope(
+                "live_preview_frame",
+                json!({ "job_id": "vid-mix", "preview_kind": "source_video", "frame_index": 1, "jpeg_base64": "B" }),
+            ),
+            at(200),
+        )
+        .is_empty());
+    assert!(mixed_gate
+        .admit(
+            envelope(
+                "live_preview_frame",
+                json!({ "job_id": "vid-mix", "preview_kind": "video", "frame_index": 1, "jpeg_base64": "B" }),
+            ),
+            at(210),
+        )
+        .is_empty());
+    assert!(mixed_gate
+        .admit(
+            envelope(
+                "video_tile_progress",
+                json!({ "job_id": "vid-mix", "frames_processed": 1, "total_frames": 10 }),
+            ),
+            at(360),
+        )
+        .is_empty());
+    let mixed_due = mixed_gate.take_due(at(460));
+    assert_eq!(mixed_due.len(), 3);
+    assert_eq!(mixed_due[0].data["preview_kind"], json!("source_video"));
+    assert_eq!(mixed_due[1].data["preview_kind"], json!("video"));
+    assert_eq!(mixed_due[2].message_type, "video_tile_progress");
+}
+
+#[test]
+fn video_preview_frames_throttle_at_400ms_while_video_progress_stays_100ms() {
+    let started = Instant::now();
+    let at = |ms: u64| started + Duration::from_millis(ms);
+    let mut gate = WorkerEventGate::default();
+
+    let live_video = |frame: u64| {
+        envelope(
+            "live_preview_frame",
+            json!({
+                "job_id": "vid-1",
+                "preview_kind": "video",
+                "frame_index": frame,
+                "jpeg_base64": "AAAA",
+            }),
+        )
+    };
+    let completed_with_jpeg = |done: u64| {
+        envelope(
+            "video_frame_completed",
+            json!({
+                "job_id": "vid-1",
+                "frames_processed": done,
+                "total_frames": 100,
+                "jpeg_base64": "BBBB",
+            }),
+        )
+    };
+    let completed_progress_only = |done: u64| {
+        envelope(
+            "video_frame_completed",
+            json!({
+                "job_id": "vid-1",
+                "frames_processed": done,
+                "total_frames": 100,
+            }),
+        )
+    };
+
+    assert_eq!(sampler_of(&live_video(1)), Some(Sampler::VideoPreview));
+    assert_eq!(
+        sampler_of(&completed_with_jpeg(1)),
+        Some(Sampler::VideoPreview)
+    );
+    assert_eq!(
+        sampler_of(&completed_progress_only(1)),
+        Some(Sampler::VideoProgress)
+    );
+
+    // First video preview passes at t=0; bursts inside 400 ms are held on VideoPreview.
+    assert_eq!(gate.admit(live_video(1), at(0)).len(), 1);
+    assert!(gate.admit(live_video(2), at(150)).is_empty());
+    assert!(gate.admit(completed_with_jpeg(3), at(399)).is_empty());
+
+    // Progress-only video_frame_completed still samples at 100 ms without flushing VideoPreview.
+    assert_eq!(gate.admit(completed_progress_only(1), at(10)).len(), 1);
+    assert!(gate.admit(completed_progress_only(2), at(60)).is_empty());
+    let progress_out = gate.admit(completed_progress_only(3), at(110));
+    assert_eq!(progress_out.len(), 1);
+    assert!(progress_out[0].data.get("jpeg_base64").is_none());
+
+    // At 400 ms, a new VideoPreview passes and replaces the held one.
+    let preview_out = gate.admit(live_video(4), at(400));
+    assert_eq!(preview_out.len(), 1);
+    assert_eq!(preview_out[0].data["frame_index"], json!(4));
+    assert_eq!(gate.next_due(), None);
+
+    // Non-video live_preview_frame stays unthrottled.
+    let photo_live = envelope(
+        "live_preview_frame",
+        json!({"job_id": "vid-1", "preview_kind": "image", "jpeg_base64": "CCCC"}),
+    );
+    assert_eq!(gate.admit(photo_live.clone(), at(410)).len(), 1);
+    assert_eq!(gate.admit(photo_live, at(415)).len(), 1);
+}
+
+#[test]
+fn shorten_windows_engine_path_shortens_only_when_near_or_over_max_path_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let short_existing = dir.path().join("LOCALS~1.EXE");
+    std::fs::write(&short_existing, b"MZ").unwrap();
+
+    let shallow = PathBuf::from(r"C:\LocalSR\engine\localsr-worker.exe");
+    assert_eq!(
+        shorten_windows_engine_path_with(&shallow, |_| {
+            panic!("shallow path must not query short name");
+        }),
+        shallow
+    );
+
+    let deep = PathBuf::from(format!(r"C:\{}\localsr-worker.exe", "a".repeat(200)));
+    assert_eq!(
+        shorten_windows_engine_path_with(&deep, |_| Some(short_existing.clone())),
+        short_existing
+    );
+
+    // Missing target or non-shorter 8.3 output leaves the original path intact.
+    let missing = dir.path().join("MISSING.EXE");
+    assert_eq!(
+        shorten_windows_engine_path_with(&deep, |_| Some(missing)),
+        deep
+    );
+    assert_eq!(
+        shorten_windows_engine_path_with(&deep, |_| Some(deep.clone())),
+        deep
+    );
+    assert_eq!(shorten_windows_engine_path_with(&deep, |_| None), deep);
+}
+
+#[test]
+fn windows_path_limit_exit_surfaces_move_or_long_paths_hint() {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
+
+    #[cfg(unix)]
+    let failed_raw = 1 << 8;
+    #[cfg(windows)]
+    let failed_raw = 1;
+
+    let stderr = "ImportError: DLL load failed while importing _psutil_windows: The filename or extension is too long.";
+    let failed = Ok(std::process::ExitStatus::from_raw(failed_raw));
+    assert_eq!(
+        classify_engine_exit(&failed, stderr),
+        Some(EngineCrash::PathTooLong)
+    );
+    assert!(classify_engine_exit(&Ok(std::process::ExitStatus::from_raw(0)), stderr).is_none());
+
+    assert_eq!(
+        engine_give_up_detail(Some(EngineCrash::PathTooLong), true, false),
+        WINDOWS_PATH_LIMIT_HINT
+    );
+    assert_eq!(
+        engine_give_up_detail(None, false, true),
+        repeated_stop_detail(false, true)
+    );
+
+    let spawn_err = spawn_failure_fallback(
+        Some("windows-x86_64-cuda-abc"),
+        false,
+        "The filename or extension is too long. (os error 206)",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(spawn_err.contains(WINDOWS_PATH_LIMIT_HINT), "{spawn_err}");
+
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    lock(&state.settings).unwrap().crash_reports = true;
+    record_engine_exit_report(&state, &failed, false, stderr);
+    let reports = crate::crash_reports::list(&state.paths);
+    assert_eq!(reports.len(), 1);
+    assert!(
+        reports[0]
+            .report
+            .message
+            .contains("260-character path limit blocked loading the engine"),
+        "{}",
+        reports[0].report.message
+    );
+}
+
+#[test]
+fn engine_switch_reopens_video_preview_while_app_shutdown_keeps_it_closed() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap();
+
+    assert!(state.video_preview.begin("before-switch").is_ok());
+    assert!(claim_switch_shutdown(&state));
+    signal_worker_shutdown(&state);
+    assert!(state.video_preview.begin("during-switch").is_err());
+
+    assert!(clear_switch_shutdown(&state));
+    assert!(
+        state.video_preview.begin("req-after-switch").is_ok(),
+        "video preview must reopen after engine switch completes"
+    );
+
+    shutdown(&state);
+    let err = state.video_preview.begin("after-app-quit").unwrap_err();
+    assert!(
+        err.to_string().contains("invalid playback request"),
+        "{err}"
+    );
+    // Even a racing worker-restart reopen() cannot undo final application shutdown.
+    state.video_preview.reopen();
+    assert!(!clear_switch_shutdown(&state));
+    assert!(state.video_preview.begin("still-closed").is_err());
+}

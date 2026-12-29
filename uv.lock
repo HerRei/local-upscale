@@ -710,7 +710,7 @@ wheels = [
 
 [[package]]
 name = "localsr"
-version = "0.8.1b0"
+version = "0.8.2b0"
 source = { editable = "." }
 dependencies = [
     { name = "av" },

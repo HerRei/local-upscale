@@ -281,3 +281,196 @@ def test_diagnosis_path_drops_illustration_false_positive_and_keeps_antique_port
     assert len(portraits) == 7
     for portrait in portraits:
         assert len(_diagnosis_faces(portrait)) >= 1, portrait.name
+
+
+def _crop_mesh(five: np.ndarray) -> np.ndarray:
+    from localsr.core.faces import landmarks as lm
+
+    mesh = np.zeros((lm._MESH_POINTS, 3), dtype=np.float32)
+    mesh[:, :2] = five.mean(axis=0)
+    mesh[list(lm._EYE_A) + [lm._IRIS_A], :2] = five[0]
+    mesh[list(lm._EYE_B) + [lm._IRIS_B], :2] = five[1]
+    mesh[lm._NOSE_TIP, :2] = five[2]
+    mesh[lm._MOUTH_A, :2] = five[3]
+    mesh[lm._MOUTH_B, :2] = five[4]
+    return mesh
+
+
+def test_mesh_at_rejects_non_anatomical_and_high_residual_landmark_layouts():
+    """mesh_at validates upright eye/nose/mouth ordering and template similarity fit in the
+    eye-levelled 256 px crop before projecting back into the photo."""
+    import cv2
+
+    from localsr.core.faces import align
+    from localsr.core.faces import landmarks as lm
+
+    class _QueuedMeshNet:
+        def __init__(self, meshes: list[tuple[np.ndarray, float]]) -> None:
+            self._meshes = list(meshes)
+
+        def setInput(self, _blob) -> None:
+            pass
+
+        def forward(self, names):
+            mesh, logit = self._meshes.pop(0)
+            out = {
+                "Identity": mesh.reshape(1, lm._MESH_POINTS, 3).astype(np.float32),
+                "Identity_1": np.array([[[[logit]]]], dtype=np.float32),
+            }
+            return [out[name] for name in names]
+
+    valid = (align.TEMPLATE * 0.5).astype(np.float32)
+    high_residual = valid.copy()
+    # Keep upright eye/nose/mouth ordering intact while skewing the mouth 55 px sideways (>50 px
+    # similarity residual in 512 px template coordinates).
+    high_residual[3:, 0] += 55.0
+
+    collapsed_eyes = valid.copy()
+    collapsed_eyes[0, 0], collapsed_eyes[1, 0] = 120.0, 134.0
+
+    inverted_mouth = valid.copy()
+    inverted_mouth[3:, 1] = valid[0, 1] - 25.0
+
+    inverted_nose = valid.copy()
+    inverted_nose[2, 1] = valid[0, 1] - 12.0
+
+    fake = lm.FaceLandmarker.__new__(lm.FaceLandmarker)
+    fake._cv2 = cv2
+    fake._mesh_outputs = ("Identity", "Identity_1")
+
+    image = np.zeros((320, 320, 3), dtype=np.uint8)
+    identity_crop = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+
+    # A valid upright crop mesh passes, including when the photo itself is rolled >90 degrees,
+    # and five_points keeps anatomical left/right order instead of sorting by photo x.
+    rolled_box = (80.0, 80.0, 120.0, 120.0)
+    rolled_keypoints = np.array(
+        [
+            [165.0, 155.0],
+            [115.0, 125.0],
+            [140.0, 140.0],
+            [140.0, 115.0],
+            [170.0, 150.0],
+            [110.0, 130.0],
+        ],
+        dtype=np.float32,
+    )
+    rolled_crop = lm.FaceLandmarker.crop_matrix(rolled_box, rolled_keypoints)
+
+    fake._mesh = _QueuedMeshNet([(_crop_mesh(valid), 8.0), (_crop_mesh(valid), 8.0)])
+    assert fake.mesh_at(image, identity_crop) is not None
+    rolled_result = fake.mesh_at(image, rolled_crop)
+    assert rolled_result is not None
+    rolled_five = lm.five_points(rolled_result[0])
+    assert rolled_five[0, 0] > rolled_five[1, 0]
+
+    bad_cases = [
+        valid[[1, 0, 2, 3, 4]],  # swapped anatomical left/right eyes
+        collapsed_eyes,  # eye separation < 22 crop px
+        valid[[0, 1, 2, 4, 3]],  # crossed mouth corners
+        inverted_mouth,  # mouth above eye line
+        inverted_nose,  # nose above eye line
+        high_residual,  # >30 px similarity residual against align.TEMPLATE
+    ]
+    fake._mesh = _QueuedMeshNet([(_crop_mesh(case), 8.0) for case in bad_cases])
+    for index, _case in enumerate(bad_cases):
+        assert fake.mesh_at(image, identity_crop) is None, index
+
+
+def test_box_mismatch_and_unstable_two_pass_refinement_are_rejected():
+    """face_from_box requires the mesh's eye spacing and midpoint to agree with the triggering
+    detector box, and refine drops candidates whose second pass jumps onto different features."""
+    from localsr.core.faces import align
+    from localsr.core.faces import landmarks as lm
+
+    def _photo_mesh(five_photo: np.ndarray) -> np.ndarray:
+        return _crop_mesh(five_photo)
+
+    def _five_at(centre_x: float, centre_y: float, iod: float) -> np.ndarray:
+        scale = iod / align.TEMPLATE_EYE_DISTANCE
+        centred = align.TEMPLATE - align.TEMPLATE[:2].mean(axis=0)
+        return (centred * scale + np.array([centre_x, centre_y], dtype=np.float32)).astype(
+            np.float32
+        )
+
+    fake = lm.FaceLandmarker.__new__(lm.FaceLandmarker)
+    image = np.zeros((400, 400, 3), dtype=np.uint8)
+    box = (100.0, 100.0, 120.0, 120.0)
+    keypoints = np.array(
+        [
+            [136.0, 145.0],
+            [184.0, 145.0],
+            [160.0, 165.0],
+            [160.0, 185.0],
+            [115.0, 150.0],
+            [205.0, 150.0],
+        ],
+        dtype=np.float32,
+    )
+
+    meshes = [
+        _photo_mesh(_five_at(160.0, 148.0, 48.0)),  # agrees with 120 px box
+        _photo_mesh(_five_at(160.0, 148.0, 14.0)),  # iod / box_side = 0.117 < 0.18
+        _photo_mesh(_five_at(160.0, 148.0, 116.0)),  # iod / box_side = 0.967 > 0.90
+        _photo_mesh(
+            _five_at(250.0, 148.0, 48.0)
+        ),  # eye midpoint 90 px (> 0.60 * 120) from box centre
+    ]
+    fake.mesh_at = lambda _rgb, _matrix: (meshes.pop(0), 7.5)
+
+    good = fake.face_from_box(image, box, keypoints, 0.85)
+    assert good is not None
+    assert fake.face_from_box(image, box, keypoints, 0.85) is None
+    assert fake.face_from_box(image, box, keypoints, 0.85) is None
+    assert fake.face_from_box(image, box, keypoints, 0.85) is None
+
+    # Pass-2 refinement: small convergence passes, >24% landmark drift or large IOD jump drops.
+    pass1_five = _five_at(160.0, 148.0, 50.0)
+    pass1 = lm.DetectedFace(box=box, score=0.85, five=pass1_five, mesh=_photo_mesh(pass1_five))
+
+    refine_meshes = [
+        _photo_mesh(_five_at(162.0, 149.0, 51.0)),  # ~4.5% drift, 1.02x IOD -> kept
+        _photo_mesh(_five_at(178.0, 148.0, 50.0)),  # 36% drift (> 24% of IOD) -> dropped
+        _photo_mesh(_five_at(160.0, 148.0, 72.0)),  # 1.44x IOD (> 1.33) -> dropped
+    ]
+    fake.mesh_at = lambda _rgb, _matrix: (refine_meshes.pop(0), 7.5)
+
+    assert fake.refine(image, pass1) is not None
+    assert fake.refine(image, pass1) is None
+    assert fake.refine(image, pass1) is None
+
+
+def test_procedural_bokeh_twigs_and_chain_clutter_is_not_detected_as_a_face(landmarker):
+    """Out-of-focus woodland twigs and dark chain links can trigger pareidolia presence logits in
+    a single pass, but two-pass landmark verification rejects them."""
+    import math
+
+    import cv2
+
+    rng = np.random.default_rng(11)
+    height, width = 720, 960
+    canvas = np.full((height, width, 3), (0.50, 0.39, 0.31), dtype=np.float32)
+    noise = rng.normal(0.0, 0.14, (height // 12, width // 12, 3)).astype(np.float32)
+    canvas = np.clip(
+        canvas + cv2.resize(noise, (width, height), interpolation=cv2.INTER_CUBIC), 0.1, 0.9
+    )
+    for _ in range(260):
+        x0 = int(rng.integers(-60, width + 60))
+        y0 = int(rng.integers(-60, height + 60))
+        angle = float(rng.uniform(0.0, math.pi))
+        length = float(rng.uniform(40.0, 260.0))
+        x1 = int(round(x0 + length * math.cos(angle)))
+        y1 = int(round(y0 + length * math.sin(angle)))
+        shade = float(rng.uniform(0.10, 0.85))
+        colour = (shade * 1.12, shade * 0.92, shade * 0.76)
+        cv2.line(canvas, (x0, y0), (x1, y1), colour, int(rng.integers(2, 10)), cv2.LINE_AA)
+    for link in range(8):
+        cx, cy = 210 + 15 * link, 60 + 85 * link
+        cv2.ellipse(canvas, (cx, cy), (26, 48), 12.0, 0, 360, (0.12, 0.10, 0.10), 14, cv2.LINE_AA)
+        cv2.ellipse(
+            canvas, (cx - 5, cy - 4), (21, 41), 12.0, 110, 250, (0.62, 0.56, 0.52), 4, cv2.LINE_AA
+        )
+    scene = np.clip(cv2.GaussianBlur(canvas, (0, 0), 3.8), 0.0, 1.0).astype(np.float32)
+
+    assert find_faces(landmarker, scene, FaceSettings()) == []
+    assert landmarker.detect(scene, min_face=40.0, threshold=0.55) == []

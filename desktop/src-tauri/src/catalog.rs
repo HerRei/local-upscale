@@ -89,6 +89,15 @@ pub fn bundles_mut(catalog: &mut CatalogManifest) -> impl Iterator<Item = &mut C
 }
 
 pub const VOSR_MODEL_ID: &str = "vosr_2";
+/// Steppe 2.1 Recursive (Labs): AyVAE-2D one-step latent upscalers (`core/steppe_sr.py`).
+pub const STEPPE_ENGINE_KIND: &str = "steppe";
+pub const STEPPE_FEATURE: &str = "image_steppe";
+#[cfg(test)]
+pub const STEPPE_FAMILY: &str = "steppe_2_1";
+
+pub fn is_steppe_id(model_id: &str) -> bool {
+    model_id.starts_with("steppe_2_1_recursive_")
+}
 /// Recover (Labs): SeedVR2-3B Q4 on single photos (`core/seedvr2_photo.py`).
 pub const RECOVER_MODEL_ID: &str = "seedvr2_recover_3b_q4";
 pub const RECOVER_ENGINE_KIND: &str = "seedvr2_photo";

@@ -220,3 +220,62 @@ def test_the_smoke_check_matches_the_data_folder_however_it_is_spelled(tmp_path)
     assert portable.same_folder(str(tmp_path / "." / "LocalSR-Data"), data)
     assert not portable.same_folder("", data)
     assert not portable.same_folder(str(tmp_path / "other"), data)
+
+
+def test_build_command_uses_short_inner_folder_on_windows_only(tmp_path, monkeypatch) -> None:
+    host = tmp_path / "localsr-next.exe"
+    host.write_bytes(b"MZ host")
+    engine_dir = tmp_path / "engine"
+    (engine_dir / "_internal").mkdir(parents=True)
+    (engine_dir / "localsr-worker.exe").write_bytes(b"MZ worker")
+    appimage = tmp_path / "LocalSR-v0.8.2-beta-Linux-CPU-x86_64.AppImage"
+    appimage.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    out = tmp_path / "out"
+    for target_id, extra in (
+        ("windows-x86_64-cpu", ["--host", str(host), "--engine", str(engine_dir)]),
+        ("windows-x86_64-cuda", ["--host", str(host)]),
+    ):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "make_portable_zip.py",
+                "build",
+                "--target",
+                target_id,
+                "--version",
+                "0.8.2-beta",
+                "--out",
+                str(out),
+                *extra,
+            ],
+        )
+        assert portable.main() == 0
+        archive = out / portable.zip_name(target_id, "0.8.2-beta")
+        shape = portable.check(archive)
+        assert shape["top_folder"] == "LocalSR"
+        assert shape["app"] == "LocalSR/LocalSR.exe"
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "make_portable_zip.py",
+            "build",
+            "--target",
+            "linux-x86_64-cpu",
+            "--version",
+            "0.8.2-beta",
+            "--out",
+            str(out),
+            "--appimage",
+            str(appimage),
+        ],
+    )
+    assert portable.main() == 0
+    linux_archive = out / portable.zip_name("linux-x86_64-cpu", "0.8.2-beta")
+    assert (
+        portable.check(linux_archive)["top_folder"]
+        == "LocalSR-v0.8.2-beta-Linux-CPU-x86_64-portable"
+    )

@@ -154,6 +154,7 @@ enum Sampler {
     BenchmarkTile,
     VideoStarted,
     VideoPreview,
+    SourceVideoPreview,
     VideoProgress,
     BenchmarkProgress,
 }
@@ -181,6 +182,7 @@ struct WorkerEventGate {
     last_video_started: Option<Instant>,
     last_video_progress: Option<Instant>,
     last_video_preview: Option<Instant>,
+    last_source_video_preview: Option<Instant>,
     last_benchmark_progress: Option<Instant>,
     held: Vec<(Sampler, Instant, WorkerEnvelope)>,
     /// The stage of the last `video_stage_progress`: more of the same stage is not a new one.
@@ -240,7 +242,7 @@ impl WorkerEventGate {
                 &mut self.last_video_preview,
                 now,
                 false,
-                Duration::from_millis(150),
+                Duration::from_millis(400),
             ),
             "video_frame_completed" | "video_tile_progress" => sampled(
                 Sampler::VideoProgress,
@@ -249,6 +251,30 @@ impl WorkerEventGate {
                 is_last_item(data, "frames_processed", "total_frames"),
                 Duration::from_millis(100),
             ),
+            "live_preview_frame"
+                if string(data, "preview_kind") == "video"
+                    && !string(data, "jpeg_base64").is_empty() =>
+            {
+                sampled(
+                    Sampler::VideoPreview,
+                    &mut self.last_video_preview,
+                    now,
+                    false,
+                    Duration::from_millis(400),
+                )
+            }
+            "live_preview_frame"
+                if string(data, "preview_kind") == "source_video"
+                    && !string(data, "jpeg_base64").is_empty() =>
+            {
+                sampled(
+                    Sampler::SourceVideoPreview,
+                    &mut self.last_source_video_preview,
+                    now,
+                    false,
+                    Duration::from_millis(400),
+                )
+            }
             "live_preview_frame" => Pass::Now,
             // A job's finished picture exists in the engine (the message has no pixels): its
             // preview can be asked for by job_id. Only job_completed says the file is saved.
@@ -316,6 +342,7 @@ impl WorkerEventGate {
                     // This one is newer than the held one of its kind.
                     self.held.retain(|(kind, _, _)| *kind != sampler);
                 }
+                let held_source = self.take_held_source_for(&envelope, now);
                 if !keeps_held(&envelope, same_stage) {
                     let held = std::mem::take(&mut self.held);
                     for (sampler, _, held) in held {
@@ -323,6 +350,9 @@ impl WorkerEventGate {
                         *self.last_sent(sampler) = Some(now);
                         out.push(held);
                     }
+                }
+                if let Some(held_source) = held_source {
+                    out.push(held_source);
                 }
                 out.push(envelope);
                 out
@@ -337,18 +367,64 @@ impl WorkerEventGate {
 
     /// The held events whose interval has ended, oldest first; each counts as sent now.
     fn take_due(&mut self, now: Instant) -> Vec<WorkerEnvelope> {
-        let mut out = Vec::new();
-        let mut index = 0;
-        while index < self.held.len() {
-            if self.held[index].1 <= now {
-                let (sampler, _, envelope) = self.held.remove(index);
-                *self.last_sent(sampler) = Some(now);
-                out.push(envelope);
+        let existing = std::mem::take(&mut self.held);
+        let pair_due_source = existing.iter().any(|(kind, due, src)| {
+            *kind == Sampler::SourceVideoPreview
+                && *due <= now
+                && existing.iter().any(|(other_kind, other_due, other)| {
+                    *other_kind != Sampler::SourceVideoPreview
+                        && *other_due <= now
+                        && Self::matches_held_source(src, other)
+                })
+        });
+        let mut due_items = Vec::new();
+        for (sampler, due, envelope) in existing {
+            if due <= now && !(pair_due_source && sampler == Sampler::SourceVideoPreview) {
+                due_items.push((sampler, envelope));
             } else {
-                index += 1;
+                self.held.push((sampler, due, envelope));
             }
         }
+        let mut out = Vec::new();
+        for (sampler, envelope) in due_items {
+            *self.last_sent(sampler) = Some(now);
+            if let Some(held_source) = self.take_held_source_for(&envelope, now) {
+                out.push(held_source);
+            }
+            out.push(envelope);
+        }
         out
+    }
+
+    fn matches_held_source(held_source: &WorkerEnvelope, target: &WorkerEnvelope) -> bool {
+        let is_enhanced_frame = matches!(
+            target.message_type.as_str(),
+            "tile_update" | "live_preview_frame"
+        ) && string(&target.data, "preview_kind") != "source_video";
+        if !is_enhanced_frame {
+            return false;
+        }
+        let Some(target_frame) = target.data.get("frame_index").and_then(Value::as_u64) else {
+            return false;
+        };
+        held_source
+            .data
+            .get("frame_index")
+            .and_then(Value::as_u64)
+            .is_some_and(|frame| frame <= target_frame)
+    }
+
+    fn take_held_source_for(
+        &mut self,
+        envelope: &WorkerEnvelope,
+        now: Instant,
+    ) -> Option<WorkerEnvelope> {
+        let index = self.held.iter().position(|(kind, _, held)| {
+            *kind == Sampler::SourceVideoPreview && Self::matches_held_source(held, envelope)
+        })?;
+        let (_, _, held_source) = self.held.remove(index);
+        *self.last_sent(Sampler::SourceVideoPreview) = Some(now);
+        Some(held_source)
     }
 
     fn last_sent(&mut self, sampler: Sampler) -> &mut Option<Instant> {
@@ -358,6 +434,7 @@ impl WorkerEventGate {
             Sampler::BenchmarkTile => &mut self.last_benchmark_tile_completed,
             Sampler::VideoStarted => &mut self.last_video_started,
             Sampler::VideoPreview => &mut self.last_video_preview,
+            Sampler::SourceVideoPreview => &mut self.last_source_video_preview,
             Sampler::VideoProgress => &mut self.last_video_progress,
             Sampler::BenchmarkProgress => &mut self.last_benchmark_progress,
         }
@@ -371,6 +448,7 @@ impl WorkerEventGate {
         self.last_video_started = None;
         self.last_video_progress = None;
         self.last_video_preview = None;
+        self.last_source_video_preview = None;
         self.last_benchmark_progress = None;
         self.video_stage.clear();
     }
@@ -470,6 +548,14 @@ fn sampler_of(envelope: &WorkerEnvelope) -> Option<Sampler> {
         "benchmark_tile" if completed && jpeg => Some(Sampler::BenchmarkTile),
         "video_frame_started" => Some(Sampler::VideoStarted),
         "video_frame_completed" if jpeg => Some(Sampler::VideoPreview),
+        "live_preview_frame" if string(&envelope.data, "preview_kind") == "video" && jpeg => {
+            Some(Sampler::VideoPreview)
+        }
+        "live_preview_frame"
+            if string(&envelope.data, "preview_kind") == "source_video" && jpeg =>
+        {
+            Some(Sampler::SourceVideoPreview)
+        }
         "video_frame_completed" | "video_tile_progress" => Some(Sampler::VideoProgress),
         "benchmark_progress" => Some(Sampler::BenchmarkProgress),
         _ => None,
@@ -528,6 +614,101 @@ fn bundled_fallback_id(installed_id: Option<&str>, bundled_available: bool) -> O
     installed_id.filter(|_| bundled_available)
 }
 
+const WINDOWS_MAX_PATH: usize = 260;
+const WINDOWS_ENGINE_LEAF_SLACK: usize = 90;
+const WINDOWS_PATH_LIMIT_STDERR: &str = "The filename or extension is too long";
+const WINDOWS_PATH_LIMIT_HINT: &str = "Move LocalSR closer to the drive root (for example C:\\LocalSR) or turn on Windows Long Paths: Windows's 260-character path limit blocked loading the engine.";
+
+fn is_windows_path_limit_error(text: &str) -> bool {
+    text.contains(WINDOWS_PATH_LIMIT_STDERR)
+        || text.contains("WinError 206")
+        || text.contains("os error 206")
+}
+
+fn shorten_windows_engine_path_with(
+    path: &Path,
+    shorten: impl FnOnce(&Path) -> Option<PathBuf>,
+) -> PathBuf {
+    if path.as_os_str().len() + WINDOWS_ENGINE_LEAF_SLACK < WINDOWS_MAX_PATH {
+        return path.to_path_buf();
+    }
+    shorten(path)
+        .filter(|short| short.as_os_str().len() < path.as_os_str().len() && short.exists())
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+#[cfg(windows)]
+fn shorten_windows_engine_path(path: &Path) -> PathBuf {
+    use std::{
+        ffi::OsString,
+        os::windows::ffi::{OsStrExt, OsStringExt},
+    };
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetShortPathNameW(long_path: *const u16, short_path: *mut u16, buffer_chars: u32)
+            -> u32;
+    }
+
+    fn query_short(wide: &[u16]) -> Option<Vec<u16>> {
+        // SAFETY: `wide` is NUL-terminated; the first call obtains the required UTF-16 buffer
+        // length with terminator, and the second writes at most `needed` UTF-16 units.
+        unsafe {
+            let needed = GetShortPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0);
+            if needed == 0 {
+                return None;
+            }
+            let mut buffer = vec![0u16; needed as usize];
+            let written = GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), needed);
+            if written == 0 || written >= needed {
+                return None;
+            }
+            buffer.truncate(written as usize);
+            Some(buffer)
+        }
+    }
+
+    shorten_windows_engine_path_with(path, |target| {
+        let raw: Vec<u16> = target
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        if let Some(short) = query_short(&raw) {
+            return Some(PathBuf::from(OsString::from_wide(&short)));
+        }
+        let text = target.to_string_lossy();
+        if !text.starts_with(r"\\?\") {
+            let verbatim = if let Some(rest) = text.strip_prefix(r"\\") {
+                format!(r"\\?\UNC\{rest}")
+            } else {
+                format!(r"\\?\{text}")
+            };
+            let wide: Vec<u16> = std::ffi::OsStr::new(&verbatim)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            if let Some(short) = query_short(&wide) {
+                let decoded = String::from_utf16_lossy(&short);
+                let stripped = if let Some(rest) = decoded.strip_prefix(r"\\?\UNC\") {
+                    format!(r"\\{rest}")
+                } else if let Some(rest) = decoded.strip_prefix(r"\\?\") {
+                    rest.to_owned()
+                } else {
+                    decoded
+                };
+                return Some(PathBuf::from(stripped));
+            }
+        }
+        None
+    })
+}
+
+#[cfg(not(windows))]
+fn shorten_windows_engine_path(path: &Path) -> PathBuf {
+    shorten_windows_engine_path_with(path, |_| None)
+}
+
 /// Where to turn when an installed engine fails and no engine beside the app may take over
 /// (on Windows CUDA, only the one this version's installer named may).
 const INSTALLED_ENGINE_FAILED_HINT: &str =
@@ -543,13 +724,30 @@ fn repeated_stop_detail(installed_failed: bool, bundled_available: bool) -> Stri
     }
 }
 
+fn engine_give_up_detail(
+    crash: Option<EngineCrash>,
+    installed_failed: bool,
+    bundled_available: bool,
+) -> String {
+    if crash == Some(EngineCrash::PathTooLong) {
+        WINDOWS_PATH_LIMIT_HINT.to_owned()
+    } else {
+        repeated_stop_detail(installed_failed, bundled_available)
+    }
+}
+
 fn spawn_failure_fallback<'a>(
     installed_id: Option<&'a str>,
     bundled_available: bool,
     error: &str,
 ) -> AppResult<&'a str> {
     bundled_fallback_id(installed_id, bundled_available).ok_or_else(|| {
-        AppError::Worker(if installed_id.is_some() {
+        AppError::Worker(if is_windows_path_limit_error(error) {
+            format!(
+                "could not start the LocalSR inference engine: {error}. \
+                 {WINDOWS_PATH_LIMIT_HINT}"
+            )
+        } else if installed_id.is_some() {
             format!(
                 "could not start the LocalSR inference engine: {error}. \
                  {INSTALLED_ENGINE_FAILED_HINT}"
@@ -625,9 +823,12 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         .worker
         .engine_ready_seen
         .store(false, Ordering::SeqCst);
-    *lock(&state.edit_runtime)? =
-        crate::editing::runtime_path(&state.paths, specification.program.parent());
-    let mut command = Command::new(&specification.program);
+    if !app_shutdown_active(&state) {
+        state.video_preview.reopen();
+    }
+    let program = shorten_windows_engine_path(&specification.program);
+    *lock(&state.edit_runtime)? = crate::editing::runtime_path(&state.paths, program.parent());
+    let mut command = Command::new(&program);
     command.args(&specification.arguments);
     set_helper_overrides(&mut command)?;
     {
@@ -645,7 +846,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
     // to stop them too, so they stay in its process group (or Job Object).
     lead_own_group(&mut command);
     if let Some(directory) = &specification.working_directory {
-        command.current_dir(directory);
+        command.current_dir(shorten_windows_engine_path(directory));
     }
     if let Some(path) = &specification.python_path {
         command.env("PYTHONPATH", path);
@@ -1059,6 +1260,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                 Some(EngineCrash::Gpu) => {
                     format!("{}. {GPU_CRASH_HINT}", EngineCrash::Gpu.reason())
                 }
+                Some(EngineCrash::PathTooLong) => WINDOWS_PATH_LIMIT_HINT.to_owned(),
                 None => worker_interruption_detail(&exit_summary, &last_confirmed_stage),
             };
             runtime.worker = "unavailable".into();
@@ -1154,7 +1356,8 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             give_up_on_engine(
                 &state,
                 &app,
-                repeated_stop_detail(
+                engine_give_up_detail(
+                    crash,
                     specification.installed_engine_id.is_some(),
                     bundled_available,
                 ),
@@ -2098,6 +2301,7 @@ pub fn shutdown(state: &AppState) {
     state.worker.app_shutting_down.store(true, Ordering::SeqCst);
     state.worker.switch_shutdown.store(false, Ordering::SeqCst);
     state.worker.shutting_down.store(true, Ordering::SeqCst);
+    state.video_preview.shutdown_permanently();
     signal_worker_shutdown(state);
 }
 
@@ -2137,6 +2341,7 @@ pub(crate) fn clear_switch_shutdown(state: &AppState) -> bool {
             state.worker.shutting_down.store(true, Ordering::SeqCst);
             return false;
         }
+        state.video_preview.reopen();
         return true;
     }
     false
@@ -2584,10 +2789,11 @@ fn engine_exit_unexpected(
         && worker.exit_requested.load(Ordering::SeqCst) != generation
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EngineCrash {
     Memory,
     Gpu,
+    PathTooLong,
 }
 
 impl EngineCrash {
@@ -2595,6 +2801,7 @@ impl EngineCrash {
         match self {
             Self::Memory => "ran out of memory, try Safe memory or a smaller tile",
             Self::Gpu => "GPU failed",
+            Self::PathTooLong => "Windows's 260-character path limit blocked loading the engine",
         }
     }
 }
@@ -2664,6 +2871,9 @@ fn classify_engine_exit(
 
     if signal == Some(9) || exit.code() == Some(-9) {
         return Some(EngineCrash::Memory);
+    }
+    if !exit.success() && is_windows_path_limit_error(stderr) {
+        return Some(EngineCrash::PathTooLong);
     }
     let gpu_error = stderr.lines().any(|line| {
         let lower = line.to_ascii_lowercase();
@@ -4143,7 +4353,8 @@ pub(crate) fn apply_job_envelope(
             };
             lock(&state.database)?.update_job_progress(&id, progress)?;
             let encoded = string(data, "jpeg_base64");
-            let preview_url = if encoded.is_empty() {
+            let had_jpeg = !encoded.is_empty();
+            let preview_url = if !had_jpeg {
                 None
             } else {
                 crate::preview_cache::save_jpeg_base64(&state.paths.preview_root, &encoded).ok()
@@ -4169,6 +4380,12 @@ pub(crate) fn apply_job_envelope(
                 runtime.throughput = completed / elapsed;
                 runtime.throughput_unit = "frames/s".into();
             }
+            if had_jpeg {
+                state
+                    .worker
+                    .result_preview_fresh
+                    .store(preview_url.is_some(), Ordering::SeqCst);
+            }
             let stale = preview_url
                 .map(|url| std::mem::replace(&mut runtime.result_preview_data_url, url))
                 .unwrap_or_default();
@@ -4179,20 +4396,49 @@ pub(crate) fn apply_job_envelope(
             let id = string(data, "job_id");
             let encoded = string(data, "jpeg_base64");
             let preview_kind = string(data, "preview_kind");
+            let is_video_kind = preview_kind == "video" || preview_kind == "source_video";
             let active_matches = {
                 let runtime = lock(&state.runtime)?;
-                id == runtime.active_job_id && preview_kind == "video" && !encoded.is_empty()
+                let matches = id == runtime.active_job_id && is_video_kind && !encoded.is_empty();
+                if preview_kind == "video" {
+                    state
+                        .worker
+                        .result_preview_fresh
+                        .store(false, Ordering::SeqCst);
+                } else if preview_kind == "source_video" {
+                    state
+                        .worker
+                        .source_preview_fresh
+                        .store(false, Ordering::SeqCst);
+                }
+                matches
             };
             if active_matches {
                 if let Ok(url) =
                     crate::preview_cache::save_jpeg_base64(&state.paths.preview_root, &encoded)
                 {
-                    let stale = {
+                    let stale = if preview_kind == "video" {
                         let mut runtime = lock(&state.runtime)?;
                         if id == runtime.active_job_id {
+                            state
+                                .worker
+                                .result_preview_fresh
+                                .store(true, Ordering::SeqCst);
                             std::mem::replace(&mut runtime.result_preview_data_url, url)
                         } else {
-                            String::new()
+                            url
+                        }
+                    } else {
+                        let active = lock(&state.runtime)?.active_job_id == id;
+                        if active {
+                            let mut slot = lock(&state.worker.source_preview_data_url)?;
+                            state
+                                .worker
+                                .source_preview_fresh
+                                .store(true, Ordering::SeqCst);
+                            std::mem::replace(&mut *slot, url)
+                        } else {
+                            url
                         }
                     };
                     cleanup_stale_previews(state, vec![stale])?;
@@ -4605,7 +4851,7 @@ pub(crate) fn cleanup_stale_previews(state: &AppState, stale: Vec<String>) -> Ap
     if stale.iter().all(String::is_empty) {
         return Ok(());
     }
-    let extra = state.edit_reference_preview_urls();
+    let extra = state.active_extra_preview_urls();
     let database = lock(&state.database)?;
     let runtime = lock(&state.runtime)?;
     let refs: Vec<&str> = stale.iter().map(String::as_str).collect();
@@ -4650,10 +4896,13 @@ fn attach_preview_url_to_envelope(state: &AppState, envelope: &mut WorkerEnvelop
             }
         }
         "video_frame_completed" => {
+            let had_jpeg = !string(&envelope.data, "jpeg_base64").is_empty();
+            let fresh = state.worker.result_preview_fresh.load(Ordering::SeqCst);
             let url = state
                 .runtime
                 .lock()
                 .ok()
+                .filter(|_| !had_jpeg || fresh)
                 .map(|runtime| runtime.result_preview_data_url.clone())
                 .filter(|url| !url.is_empty());
             if let Some(data) = envelope.data.as_object_mut() {
@@ -4664,14 +4913,36 @@ fn attach_preview_url_to_envelope(state: &AppState, envelope: &mut WorkerEnvelop
             }
         }
         "live_preview_frame" if string(&envelope.data, "preview_kind") == "video" => {
+            let fresh = state.worker.result_preview_fresh.load(Ordering::SeqCst);
             let url = state
                 .runtime
                 .lock()
                 .ok()
+                .filter(|_| fresh)
                 .map(|runtime| runtime.result_preview_data_url.clone())
                 .filter(|url| !url.is_empty());
-            if let (Some(url), Some(data)) = (url, envelope.data.as_object_mut()) {
-                data.insert("preview_url".into(), Value::String(url));
+            if let Some(data) = envelope.data.as_object_mut() {
+                data.remove("jpeg_base64");
+                if let Some(url) = url {
+                    data.insert("preview_url".into(), Value::String(url));
+                }
+            }
+        }
+        "live_preview_frame" if string(&envelope.data, "preview_kind") == "source_video" => {
+            let fresh = state.worker.source_preview_fresh.load(Ordering::SeqCst);
+            let url = state
+                .worker
+                .source_preview_data_url
+                .lock()
+                .ok()
+                .filter(|_| fresh)
+                .map(|slot| slot.clone())
+                .filter(|url| !url.is_empty());
+            if let Some(data) = envelope.data.as_object_mut() {
+                data.remove("jpeg_base64");
+                if let Some(url) = url {
+                    data.insert("preview_url".into(), Value::String(url));
+                }
             }
         }
         // A saving photo's picture, answered by job id: in the preview folder now.
@@ -4797,7 +5068,8 @@ fn codec_helper_specification(state: &AppState) -> AppResult<WorkerCommand> {
 
 pub(crate) fn codec_helper_command(state: &AppState, _app: &AppHandle) -> AppResult<Command> {
     let specification = codec_helper_specification(state)?;
-    let mut command = Command::new(specification.program);
+    let program = shorten_windows_engine_path(&specification.program);
+    let mut command = Command::new(program);
     command.args(specification.arguments);
     set_helper_overrides(&mut command)?;
     let low_priority = if let Ok(settings) = state.settings.lock() {
@@ -4821,7 +5093,7 @@ pub(crate) fn codec_helper_command(state: &AppState, _app: &AppHandle) -> AppRes
         false
     };
     if let Some(directory) = specification.working_directory {
-        command.current_dir(directory);
+        command.current_dir(shorten_windows_engine_path(&directory));
     }
     if let Some(path) = specification.python_path {
         command.env("PYTHONPATH", path);

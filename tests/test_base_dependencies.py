@@ -29,6 +29,7 @@ DIST_TO_IMPORTS: dict[str, tuple[str, ...]] = {
 OPTIONAL_LAZY_SUBPACKAGES: tuple[str, ...] = (
     "localsr.image_models.kandinsky_i2i",
     "localsr.image_models.kandinsky_sr",
+    "localsr.image_models.steppe",
     "localsr.video_models.flashvsr.mlx_flashvsr",
     "localsr.video_models.flashvsr.torch_flashvsr",
     "localsr.video_models.seedvr2.vendor",

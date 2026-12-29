@@ -12806,9 +12806,29 @@ mod kandinsky {
                 "kandinsky_imagesr_2_int8",
                 "kandinsky_imagesr_2_flash_q8",
                 crate::catalog::VOSR_MODEL_ID,
-                crate::catalog::RECOVER_MODEL_ID
+                crate::catalog::RECOVER_MODEL_ID,
+                "steppe_2_1_recursive_20m",
+                "steppe_2_1_recursive_100m",
+                "steppe_2_1_recursive_500m",
             ]
         );
+        for model in catalog
+            .photo_models
+            .iter()
+            .filter(|model| model.engine_kind == crate::catalog::STEPPE_ENGINE_KIND)
+        {
+            assert_eq!(model.scales, [2, 4]);
+            assert!(model.parameters.is_empty());
+            assert_eq!(model.license_name, "MIT");
+            assert!(!model.attribution_required);
+            let parts: Vec<_> = model
+                .licenses
+                .iter()
+                .map(|l| l.license_name.as_str())
+                .collect();
+            assert_eq!(parts, ["MIT", "MIT"]);
+            assert!(!crate::catalog::photo_model_runs_at_1x(&model.model_id));
+        }
         for model in catalog
             .photo_models
             .iter()

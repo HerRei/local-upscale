@@ -99,7 +99,12 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Freeze and exercise installed worker
         if: success() || failure()
+        env:
+          LOCALSR_PRIVATE_PREVIEW_MEDIA: "1"
         run: |
+          # As on Linux and windows-realapp.yml: the smoke runs no edit, so an empty runtime folder
+          # stands in for sd-cli, and PyPI's PyAV never leaves the runner.
+          New-Item -ItemType Directory -Force .cache/edit-runtime | Out-Null
           python -m PyInstaller --noconfirm --clean --distpath build/acceptance/dist --workpath build/acceptance/pyinstaller packaging/tauri_worker.spec
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/check_release_has_no_devdiag.py engine build/acceptance/dist/engine

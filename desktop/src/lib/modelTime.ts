@@ -489,6 +489,10 @@ export function hardwareBundleSeconds(
     return 25 + 16 * perMp;
   }
   if (kind === 'photo_bundle') {
+    if (id.startsWith('steppe_2_1_recursive_')) {
+      const baseM1 = id.endsWith('_500m') ? 30 : id.endsWith('_100m') ? 18 : 14;
+      return Math.max(5, baseM1 * mult);
+    }
     // VOSR 2.0 was measured at ~34.7 s for 4096^2 (25 tiles) on RX 9060 XT (ratio 0.38):
     // 3.65 s/tile * 25 tiles = 91.25 s at M1 Pro baseline (1.0).
     // ImageSR at 4× uses about 30 tiles; the M1 Pro's newer MLX path took

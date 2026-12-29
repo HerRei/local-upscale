@@ -1153,9 +1153,15 @@ def test_seedvr2_descriptions_have_no_stale_dit_only_sizes_and_bundle_bytes_matc
 
     # Photo bundles whose descriptions state a weight size must match their full bundle bytes.
     for photo in PHOTO_MODEL_CATALOG:
-        expected_gb = f"{photo.total_size_bytes / 1e9:.1f} GB"
+        expected_gbs = (
+            f"{photo.total_size_bytes / 1e9:.1f} GB",
+            f"{photo.total_size_bytes / 1e9:.2f} GB",
+        )
         if re.search(r"\b\d+\.\d+\s*GB\b", photo.description):
-            assert expected_gb in photo.description, (photo.model_id, expected_gb)
+            assert any(gb in photo.description for gb in expected_gbs), (
+                photo.model_id,
+                expected_gbs,
+            )
 
 
 def test_model_store_bundle_missing_bytes_fresh_and_partial_shared_family_files(tmp_path: Path):

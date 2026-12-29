@@ -21,6 +21,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .align import TEMPLATE, _similarity
+
 DETECTOR_MEMBER = "face_detector.tflite"
 MESH_MEMBER = "face_landmarks_detector.tflite"
 
@@ -51,6 +53,13 @@ _NMS_IOU = 0.3
 # face and every face scored 4 or more, so 4 sits at the lowest face (the MediaPipe pipeline's own
 # default, 0, keeps the ornaments).
 _PRESENCE_LOGIT = 4.0
+# Upright 256 px crop geometry and 5-point similarity residual against align.TEMPLATE (512 px
+# space): 3/4-profile portraits reach 38.3 px max / 24.1 px mean residual from 3D nose-tip yaw,
+# while pareidolia meshes with inverted, collapsed or skewed landmarks sit outside these bounds.
+_MIN_CROP_EYE_DX = 22.0
+_MAX_TEMPLATE_RESIDUAL = 42.0
+_MEAN_TEMPLATE_RESIDUAL = 26.0
+_MAX_REFINE_DRIFT = 0.24
 # Detection windows overlap by a third (each step is two thirds of the side) and each size is 2.5 times the one before; measured on 47 photos: recall of 82.8 % of a dense scan's faces at 0.39 s a photo, against 82.5 % at 0.57 s for half overlap and 62 % with none.
 WINDOW_OVERLAP = 0.33
 WINDOW_GROWTH = 2.5
@@ -80,9 +89,7 @@ def five_points(mesh: np.ndarray) -> np.ndarray:
     xy = np.asarray(mesh, dtype=np.float32)[:, :2]
     eye_a = 0.5 * (xy[list(_EYE_A)].mean(axis=0) + xy[_IRIS_A])
     eye_b = 0.5 * (xy[list(_EYE_B)].mean(axis=0) + xy[_IRIS_B])
-    eyes = sorted((eye_a, eye_b), key=lambda point: float(point[0]))
-    mouth = sorted((xy[_MOUTH_A], xy[_MOUTH_B]), key=lambda point: float(point[0]))
-    return np.array([eyes[0], eyes[1], xy[_NOSE_TIP], mouth[0], mouth[1]], dtype=np.float32)
+    return np.array([eye_a, eye_b, xy[_NOSE_TIP], xy[_MOUTH_A], xy[_MOUTH_B]], dtype=np.float32)
 
 
 def _anchors() -> np.ndarray:
@@ -316,6 +323,36 @@ class FaceLandmarker:
         mesh = np.asarray(outputs["Identity"], dtype=np.float32).reshape(_MESH_POINTS, 3)
         if flag < _PRESENCE_LOGIT:
             return None
+        crop_five = five_points(mesh)
+        if not np.isfinite(crop_five).all():
+            return None
+        eye_a, eye_b, nose, mouth_a, mouth_b = crop_five
+        dx = float(eye_b[0] - eye_a[0])
+        if dx < _MIN_CROP_EYE_DX or abs(float(eye_b[1] - eye_a[1])) > 0.45 * dx:
+            return None
+        if float(mouth_b[0] - mouth_a[0]) < 0.20 * dx:
+            return None
+        eye_mid = 0.5 * (eye_a + eye_b)
+        mouth_mid = 0.5 * (mouth_a + mouth_b)
+        mouth_drop = float(mouth_mid[1] - eye_mid[1])
+        if not (0.45 * dx <= mouth_drop <= 1.85 * dx):
+            return None
+        if not (0.05 * mouth_drop <= float(nose[1] - eye_mid[1]) <= 1.10 * mouth_drop):
+            return None
+        crop_five_64 = crop_five.astype(np.float64)
+        template_64 = TEMPLATE.astype(np.float64)
+        fit = _similarity(crop_five_64, template_64)
+        if fit is None:
+            return None
+        residuals = np.linalg.norm(
+            crop_five_64 @ fit[:, :2].T + fit[:, 2] - template_64,
+            axis=1,
+        )
+        if (
+            float(residuals.max()) > _MAX_TEMPLATE_RESIDUAL
+            or float(residuals.mean()) > _MEAN_TEMPLATE_RESIDUAL
+        ):
+            return None
         xy1 = np.concatenate([mesh[:, :2], np.ones((_MESH_POINTS, 1), np.float32)], axis=1)
         photo_xy = xy1 @ crop_to_photo.T.astype(np.float32)
         scale = float(np.hypot(crop_to_photo[0, 0], crop_to_photo[1, 0]))
@@ -330,12 +367,23 @@ class FaceLandmarker:
         keypoints: np.ndarray,
         score: float,
     ) -> DetectedFace | None:
+        box_side = max(box[2], box[3])
+        if box_side <= 0.0:
+            return None
         matrix = self.crop_matrix(box, keypoints)
         result = self.mesh_at(rgb, matrix)
         if result is None:
             return None
         mesh, _flag = result
-        return DetectedFace(box=box, score=score, five=five_points(mesh), mesh=mesh)
+        five = five_points(mesh)
+        face = DetectedFace(box=box, score=score, five=five, mesh=mesh)
+        if not (0.18 <= face.eye_distance / box_side <= 0.90):
+            return None
+        eye_mid = 0.5 * (five[0] + five[1])
+        box_centre = np.array([box[0] + box[2] / 2.0, box[1] + box[3] / 2.0], dtype=np.float32)
+        if float(np.linalg.norm(eye_mid - box_centre)) > 0.60 * box_side:
+            return None
+        return face
 
     # ---- tiled detection ------------------------------------------------------------------
 
@@ -444,7 +492,13 @@ class FaceLandmarker:
         if result is None:
             return None
         mesh, _flag = result
-        return DetectedFace(box=face.box, score=face.score, five=five_points(mesh), mesh=mesh)
+        refined_five = five_points(mesh)
+        iod = max(face.eye_distance, 1e-6)
+        max_drift = float(np.linalg.norm(refined_five - face.five, axis=1).max()) / iod
+        refined_iod = float(np.linalg.norm(refined_five[1] - refined_five[0]))
+        if max_drift > _MAX_REFINE_DRIFT or not (0.75 <= refined_iod / iod <= 1.33):
+            return None
+        return DetectedFace(box=face.box, score=face.score, five=refined_five, mesh=mesh)
 
 
 def _merge(

@@ -60,6 +60,20 @@
       "alt": "Example: a photo enlarged {scale} times by {name}, before and after"
     },
     {
+      "id": "steppe-2-1",
+      "match": {"model_id_prefix": "steppe_2_1_"},
+      "kind": "upscale",
+      "status": "heavy",
+      "reason": "Steppe 2.1 Recursive uses the 362 MB-1.37 GB AyVAE + transformer Labs photo bundles on an Apple, NVIDIA or AMD GPU.",
+      "source": "clothes-line",
+      "before_name": "photo-upscale",
+      "scale": 4,
+      "prepare": [{"op": "resize", "width": 1000}],
+      "focus": [0.43, 0.585],
+      "job": {"type": "upscale"},
+      "alt": "Example: a photo enlarged {scale} times by {name}, before and after"
+    },
+    {
       "id": "recover-photo",
       "match": {"model_id": "seedvr2_recover_3b_q4"},
       "kind": "upscale",
