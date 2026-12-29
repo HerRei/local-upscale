@@ -3850,6 +3850,7 @@
               {#if context.slot === 'primary' && (context.task === 'upscale' || context.task === 'denoise') && jobBundles.some((item) => item.model_id === selectedVideo?.model_id)}
                 <button
                   class="button"
+                  class:primary={selectedVideo.installed}
                   type="button"
                   disabled={busy || Boolean(photoUnavailable[selectedVideo.model_id])}
                   title={photoUnavailable[selectedVideo.model_id]?.reason}
@@ -3889,6 +3890,7 @@
             {:else if context.slot === 'primary' && context.task === 'video' && !restoring && !isComingSoon(selectedVideo)}
               <button
                 class="button"
+                class:primary={selectedVideo.installed}
                 type="button"
                 disabled={busy || Boolean(videoUnavailable[selectedVideo.model_id])}
                 title={videoUnavailable[selectedVideo.model_id]?.reason}
@@ -4576,6 +4578,7 @@
               {#if !isAddon && !isReflection && (context.slot === 'edit' || context.task === 'edit') && !isComingSoon(selectedEdit)}
                 <button
                   class="button"
+                  class:primary={selectedEdit.installed}
                   type="button"
                   disabled={busy || editCannotUse(selectedEdit)}
                   title={editCannotUse(selectedEdit)
@@ -4782,6 +4785,7 @@
                 {#if canUseForJob(selected) && rightsAllowPreset(selected)}
                   <button
                     class="button"
+                    class:primary={selected.installed}
                     type="button"
                     disabled={busy || selectedTooHeavy}
                     title={selectedTooHeavy
@@ -4844,6 +4848,7 @@
               <div class="pair">
                 <button
                   class="button"
+                  class:primary={selected.installed}
                   type="button"
                   disabled={busy || selectedTooHeavy}
                   title={selectedTooHeavy
