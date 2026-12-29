@@ -468,6 +468,18 @@ impl AppState {
         urls
     }
 
+    pub(crate) fn take_source_preview_url(&self) -> Option<String> {
+        self.worker
+            .source_preview_fresh
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.worker
+            .source_preview_data_url
+            .lock()
+            .ok()
+            .map(|mut url| std::mem::take(&mut *url))
+            .filter(|url| !url.is_empty())
+    }
+
     pub fn snapshot(&self) -> AppResult<AppSnapshot> {
         // Keep every guard in a short, explicit scope. In particular, do not
         // lock `database` twice inside one struct literal: Rust extends those

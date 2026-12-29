@@ -10614,6 +10614,18 @@ fn video_live_preview_frame_strips_jpeg_base64_and_attaches_preview_url() {
     assert!(source_path.is_file());
     assert!(!orphan_path.exists());
 
+    // Ending the job clears source_preview_data_url and deletes its cached JPEG from disk.
+    apply_worker_envelope(
+        &state,
+        &envelope("job_cancelled", json!({ "job_id": "vid-1" })),
+    )
+    .unwrap();
+    assert!(lock(&state.worker.source_preview_data_url)
+        .unwrap()
+        .is_empty());
+    assert!(!state.worker.source_preview_fresh.load(Ordering::SeqCst));
+    assert!(!source_path.exists());
+
     // Non-video live previews keep their payload untouched.
     let mut photo_live = envelope(
         "live_preview_frame",

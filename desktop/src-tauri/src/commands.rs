@@ -2741,6 +2741,7 @@ pub(crate) fn clear_results_checked(state: &AppState) -> AppResult<()> {
     if runtime.active_job_id.is_empty() {
         runtime.last_output_path.clear();
         runtime.result_preview_data_url.clear();
+        let _ = state.take_source_preview_url();
     }
     let extra = state.active_extra_preview_urls();
     crate::preview_cache::sweep_unreferenced_with_extras(
@@ -2851,6 +2852,7 @@ fn cleanup_runtime_after_hide_result(
     {
         runtime.last_output_path.clear();
         runtime.result_preview_data_url.clear();
+        let _ = state.take_source_preview_url();
     }
     let extra = state.active_extra_preview_urls();
     crate::preview_cache::sweep_unreferenced_with_extras(
@@ -3466,6 +3468,7 @@ fn clear_all_media_and_previews(state: &AppState) -> AppResult<()> {
     runtime.compare.slots.clear();
     crate::step_results::release_locked(&mut runtime, None, false);
     clear_completed_result_locked(&mut runtime);
+    let _ = state.take_source_preview_url();
     let extra = state.active_extra_preview_urls();
     crate::preview_cache::sweep_unreferenced_with_extras(
         &state.paths.preview_root,

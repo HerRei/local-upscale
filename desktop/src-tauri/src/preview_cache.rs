@@ -443,6 +443,14 @@ pub(crate) fn prune_missing_references(state: &AppState) -> AppResult<()> {
         false
     };
     clear_if_missing(&mut runtime.result_preview_data_url);
+    if let Ok(mut source_url) = state.worker.source_preview_data_url.lock() {
+        if clear_if_missing(&mut source_url) {
+            state
+                .worker
+                .source_preview_fresh
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
     clear_if_missing(&mut runtime.comparison_preview_data_url);
     clear_if_missing(&mut runtime.comparison_pair.showing.preview_data_url);
     clear_if_missing(&mut runtime.comparison_pair.against.preview_data_url);
