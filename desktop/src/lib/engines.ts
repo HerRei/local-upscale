@@ -39,6 +39,7 @@ export interface EngineOffer {
   adapterName: string;
   shortName: string;
   sizeText: string;
+  currentEngine?: string;
   message: string;
 }
 
@@ -196,7 +197,7 @@ export function recommendedEngineOffer(
   if (backend === 'directml' && carriesDirectml) {
     return null;
   }
-  return engineOffer(
+  const offer = engineOffer(
     engines,
     backend,
     ({ adapterName, shortName, sizeText }) =>
@@ -209,6 +210,9 @@ export function recommendedEngineOffer(
         : tr('engine.offer.faster', { adapter: adapterName, engine: shortName }),
     tr,
   );
+  const current = engines.installed.find((item) => item.active && engineUsable(item));
+  if (offer && current) offer.currentEngine = engineDisplayName(current.backend);
+  return offer;
 }
 
 function engineOffer(
