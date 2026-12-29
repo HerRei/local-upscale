@@ -10587,6 +10587,33 @@ fn video_live_preview_frame_strips_jpeg_base64_and_attaches_preview_url() {
     assert!(source_live.data.get("jpeg_base64").is_none());
     assert_eq!(source_live.data["preview_url"], json!(source_url));
 
+    // Cache sweeps keep the active source preview file while deleting unreferenced preview files.
+    let source_path =
+        crate::preview_cache::confined_preview_path(&state.paths.preview_root, &source_url)
+            .expect("source preview path");
+    assert!(source_path.is_file());
+    let orphan_url =
+        crate::preview_cache::save_jpeg_bytes(&state.paths.preview_root, b"\xff\xd8\x00\xff\xd9")
+            .unwrap();
+    let orphan_path =
+        crate::preview_cache::confined_preview_path(&state.paths.preview_root, &orphan_url)
+            .expect("orphan preview path");
+    assert!(orphan_path.is_file());
+    {
+        let extra = state.active_extra_preview_urls();
+        let database = lock(&state.database).unwrap();
+        let runtime = lock(&state.runtime).unwrap();
+        crate::preview_cache::sweep_unreferenced_with_extras(
+            &state.paths.preview_root,
+            &database,
+            Some(&runtime),
+            &extra,
+        )
+        .unwrap();
+    }
+    assert!(source_path.is_file());
+    assert!(!orphan_path.exists());
+
     // Non-video live previews keep their payload untouched.
     let mut photo_live = envelope(
         "live_preview_frame",
@@ -10600,7 +10627,7 @@ fn video_live_preview_frame_strips_jpeg_base64_and_attaches_preview_url() {
     assert_eq!(photo_live.data["jpeg_base64"], json!("AAAA"));
 
     // A held source_video frame flushes immediately ahead of an admitted tile_update / video
-    // preview so enhanced frames never outrun and hide their matching source frame.
+    // preview (including phase="reset") and in take_due batches without skipping due events.
     let started = Instant::now();
     let at = |ms: u64| started + Duration::from_millis(ms);
     let mut gate = WorkerEventGate::default();
@@ -10637,6 +10664,160 @@ fn video_live_preview_frame_strips_jpeg_base64_and_attaches_preview_url() {
     assert_eq!(flushed[0].message_type, "live_preview_frame");
     assert_eq!(flushed[0].data["frame_index"], json!(1));
     assert_eq!(flushed[1].message_type, "tile_update");
+
+    // Reset branch: held progress drains first, then source_video immediately precedes reset.
+    let _ = gate.admit(
+        envelope(
+            "video_tile_progress",
+            json!({ "job_id": "vid-sync", "frames_processed": 1, "total_frames": 10 }),
+        ),
+        at(110),
+    );
+    let src_2 = envelope(
+        "live_preview_frame",
+        json!({
+            "job_id": "vid-sync",
+            "preview_kind": "source_video",
+            "frame_index": 2,
+            "jpeg_base64": "CCCC",
+        }),
+    );
+    assert!(gate.admit(src_2, at(120)).is_empty());
+    let held_prog = envelope(
+        "video_tile_progress",
+        json!({ "job_id": "vid-sync", "frames_processed": 2, "total_frames": 10 }),
+    );
+    assert!(gate.admit(held_prog, at(130)).is_empty());
+    let reset_2 = envelope(
+        "tile_update",
+        json!({
+            "job_id": "vid-sync",
+            "phase": "reset",
+            "frame_index": 2,
+        }),
+    );
+    let reset_batch = gate.admit(reset_2, at(140));
+    assert_eq!(reset_batch.len(), 3);
+    assert_eq!(reset_batch[0].message_type, "video_tile_progress");
+    assert_eq!(reset_batch[1].message_type, "live_preview_frame");
+    assert_eq!(reset_batch[1].data["preview_kind"], json!("source_video"));
+    assert_eq!(reset_batch[1].data["frame_index"], json!(2));
+    assert_eq!(reset_batch[2].message_type, "tile_update");
+    assert_eq!(reset_batch[2].data["phase"], json!("reset"));
+
+    // take_due when source, progress, and enhanced video frame are all due: progress first,
+    // then source_video immediately ahead of enhanced video frame.
+    let mut due_gate = WorkerEventGate::default();
+    let _ = due_gate.admit(
+        envelope(
+            "live_preview_frame",
+            json!({ "job_id": "vid-due", "preview_kind": "source_video", "frame_index": 0, "jpeg_base64": "A" }),
+        ),
+        at(0),
+    );
+    let _ = due_gate.admit(
+        envelope(
+            "video_tile_progress",
+            json!({ "job_id": "vid-due", "frames_processed": 0, "total_frames": 10 }),
+        ),
+        at(0),
+    );
+    let _ = due_gate.admit(
+        envelope(
+            "live_preview_frame",
+            json!({ "job_id": "vid-due", "preview_kind": "video", "frame_index": 0, "jpeg_base64": "A" }),
+        ),
+        at(0),
+    );
+    assert!(due_gate
+        .admit(
+            envelope(
+                "live_preview_frame",
+                json!({ "job_id": "vid-due", "preview_kind": "source_video", "frame_index": 1, "jpeg_base64": "B" }),
+            ),
+            at(20),
+        )
+        .is_empty());
+    assert!(due_gate
+        .admit(
+            envelope(
+                "video_tile_progress",
+                json!({ "job_id": "vid-due", "frames_processed": 1, "total_frames": 10 }),
+            ),
+            at(30),
+        )
+        .is_empty());
+    assert!(due_gate
+        .admit(
+            envelope(
+                "live_preview_frame",
+                json!({ "job_id": "vid-due", "preview_kind": "video", "frame_index": 1, "jpeg_base64": "B" }),
+            ),
+            at(40),
+        )
+        .is_empty());
+    let due_all = due_gate.take_due(at(500));
+    assert_eq!(due_all.len(), 3);
+    assert_eq!(due_all[0].message_type, "video_tile_progress");
+    assert_eq!(due_all[1].data["preview_kind"], json!("source_video"));
+    assert_eq!(due_all[2].data["preview_kind"], json!("video"));
+
+    // take_due when source_video is not due yet (due at 550ms) while enhanced video (due at 400ms)
+    // and progress (due at 100ms) are both due: pulls source_video without skipping progress.
+    let mut mixed_gate = WorkerEventGate::default();
+    let _ = mixed_gate.admit(
+        envelope(
+            "live_preview_frame",
+            json!({ "job_id": "vid-mix", "preview_kind": "video", "frame_index": 0, "jpeg_base64": "A" }),
+        ),
+        at(0),
+    );
+    let _ = mixed_gate.admit(
+        envelope(
+            "live_preview_frame",
+            json!({ "job_id": "vid-mix", "preview_kind": "source_video", "frame_index": 0, "jpeg_base64": "A" }),
+        ),
+        at(150),
+    );
+    let _ = mixed_gate.admit(
+        envelope(
+            "video_tile_progress",
+            json!({ "job_id": "vid-mix", "frames_processed": 0, "total_frames": 10 }),
+        ),
+        at(350),
+    );
+    assert!(mixed_gate
+        .admit(
+            envelope(
+                "live_preview_frame",
+                json!({ "job_id": "vid-mix", "preview_kind": "source_video", "frame_index": 1, "jpeg_base64": "B" }),
+            ),
+            at(200),
+        )
+        .is_empty());
+    assert!(mixed_gate
+        .admit(
+            envelope(
+                "live_preview_frame",
+                json!({ "job_id": "vid-mix", "preview_kind": "video", "frame_index": 1, "jpeg_base64": "B" }),
+            ),
+            at(210),
+        )
+        .is_empty());
+    assert!(mixed_gate
+        .admit(
+            envelope(
+                "video_tile_progress",
+                json!({ "job_id": "vid-mix", "frames_processed": 1, "total_frames": 10 }),
+            ),
+            at(360),
+        )
+        .is_empty());
+    let mixed_due = mixed_gate.take_due(at(460));
+    assert_eq!(mixed_due.len(), 3);
+    assert_eq!(mixed_due[0].data["preview_kind"], json!("source_video"));
+    assert_eq!(mixed_due[1].data["preview_kind"], json!("video"));
+    assert_eq!(mixed_due[2].message_type, "video_tile_progress");
 }
 
 #[test]

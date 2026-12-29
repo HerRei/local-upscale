@@ -342,6 +342,7 @@ impl WorkerEventGate {
                     // This one is newer than the held one of its kind.
                     self.held.retain(|(kind, _, _)| *kind != sampler);
                 }
+                let held_source = self.take_held_source_for(&envelope, now);
                 if !keeps_held(&envelope, same_stage) {
                     let held = std::mem::take(&mut self.held);
                     for (sampler, _, held) in held {
@@ -349,7 +350,8 @@ impl WorkerEventGate {
                         *self.last_sent(sampler) = Some(now);
                         out.push(held);
                     }
-                } else if let Some(held_source) = self.take_held_source_for(&envelope, now) {
+                }
+                if let Some(held_source) = held_source {
                     out.push(held_source);
                 }
                 out.push(envelope);
@@ -365,21 +367,51 @@ impl WorkerEventGate {
 
     /// The held events whose interval has ended, oldest first; each counts as sent now.
     fn take_due(&mut self, now: Instant) -> Vec<WorkerEnvelope> {
-        let mut out = Vec::new();
-        let mut index = 0;
-        while index < self.held.len() {
-            if self.held[index].1 <= now {
-                let (sampler, _, envelope) = self.held.remove(index);
-                *self.last_sent(sampler) = Some(now);
-                if let Some(held_source) = self.take_held_source_for(&envelope, now) {
-                    out.push(held_source);
-                }
-                out.push(envelope);
+        let existing = std::mem::take(&mut self.held);
+        let pair_due_source = existing.iter().any(|(kind, due, src)| {
+            *kind == Sampler::SourceVideoPreview
+                && *due <= now
+                && existing.iter().any(|(other_kind, other_due, other)| {
+                    *other_kind != Sampler::SourceVideoPreview
+                        && *other_due <= now
+                        && Self::matches_held_source(src, other)
+                })
+        });
+        let mut due_items = Vec::new();
+        for (sampler, due, envelope) in existing {
+            if due <= now && !(pair_due_source && sampler == Sampler::SourceVideoPreview) {
+                due_items.push((sampler, envelope));
             } else {
-                index += 1;
+                self.held.push((sampler, due, envelope));
             }
         }
+        let mut out = Vec::new();
+        for (sampler, envelope) in due_items {
+            *self.last_sent(sampler) = Some(now);
+            if let Some(held_source) = self.take_held_source_for(&envelope, now) {
+                out.push(held_source);
+            }
+            out.push(envelope);
+        }
         out
+    }
+
+    fn matches_held_source(held_source: &WorkerEnvelope, target: &WorkerEnvelope) -> bool {
+        let is_enhanced_frame = matches!(
+            target.message_type.as_str(),
+            "tile_update" | "live_preview_frame"
+        ) && string(&target.data, "preview_kind") != "source_video";
+        if !is_enhanced_frame {
+            return false;
+        }
+        let Some(target_frame) = target.data.get("frame_index").and_then(Value::as_u64) else {
+            return false;
+        };
+        held_source
+            .data
+            .get("frame_index")
+            .and_then(Value::as_u64)
+            .is_some_and(|frame| frame <= target_frame)
     }
 
     fn take_held_source_for(
@@ -387,21 +419,8 @@ impl WorkerEventGate {
         envelope: &WorkerEnvelope,
         now: Instant,
     ) -> Option<WorkerEnvelope> {
-        let is_enhanced_frame = matches!(
-            envelope.message_type.as_str(),
-            "tile_update" | "live_preview_frame"
-        ) && string(&envelope.data, "preview_kind") != "source_video";
-        if !is_enhanced_frame {
-            return None;
-        }
-        let target_frame = envelope.data.get("frame_index").and_then(Value::as_u64)?;
         let index = self.held.iter().position(|(kind, _, held)| {
-            *kind == Sampler::SourceVideoPreview
-                && held
-                    .data
-                    .get("frame_index")
-                    .and_then(Value::as_u64)
-                    .is_some_and(|frame| frame <= target_frame)
+            *kind == Sampler::SourceVideoPreview && Self::matches_held_source(held, envelope)
         })?;
         let (_, _, held_source) = self.held.remove(index);
         *self.last_sent(Sampler::SourceVideoPreview) = Some(now);
