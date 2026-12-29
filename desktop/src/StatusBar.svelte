@@ -1051,7 +1051,7 @@
           <button
             id="action-start"
             type="button"
-            class="button primary start"
+            class="button primary start start-rest"
             class:pressed={pressedButton === 'edit-rest'}
             disabled={!view.canStartRest}
             title={view.canStartRest
