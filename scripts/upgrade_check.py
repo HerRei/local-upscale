@@ -75,6 +75,7 @@ OLDER_RELEASES = (
     "v0.7.4-beta",
     "v0.8.0-beta",
     "v0.8.1-beta",
+    "v0.8.2-beta",
 )
 # CUDA downloads (Windows and Linux) of releases before v0.7.0-beta were withdrawn from
 # GitHub Releases because they contained NVIDIA profiling libraries that may not be
