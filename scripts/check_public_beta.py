@@ -11,6 +11,7 @@ import tomllib
 from pathlib import Path
 
 from check_beta_readiness import validate as validate_readiness
+from check_catalog_urls import validate_catalog_entries
 from release_targets import validate_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +62,7 @@ def check(tag: str | None = None, root: Path = ROOT) -> str:
         raise ValueError("ci/tauri-release-artifacts.json names another version")
     validate_manifest(artifacts)
     validate_readiness(root / plan["readiness"], root)
+    validate_catalog_entries(root)
     public = base64.b64decode((root / plan["update_public_key"]).read_text().strip(), validate=True)
     if not public.startswith(b"untrusted comment: minisign public key"):
         raise ValueError("The beta public update key has an unexpected format")

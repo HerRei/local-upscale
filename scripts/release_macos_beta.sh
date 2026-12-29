@@ -67,6 +67,7 @@ python scripts/check_release_version.py
 python scripts/check_beta_readiness.py --require-beta-ready
 python scripts/check_desktop_architecture.py
 python scripts/export_desktop_catalog.py --check
+python scripts/check_catalog_urls.py --online
 python scripts/export_desktop_steps.py --check
 # Every package of the venv must be the locked release: uv.lock for the release extras
 # (docs/releasing.md installs the venv with these), resolved for this Mac by the markers.

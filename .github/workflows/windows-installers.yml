@@ -140,6 +140,11 @@ jobs:
           python scripts/check_release_version.py
           python scripts/check_desktop_architecture.py
           python scripts/export_desktop_catalog.py --check
+          if ("${{ matrix.id }}" -eq "windows-x86_64-cpu") {
+            python scripts/check_catalog_urls.py --online
+          } else {
+            python scripts/check_catalog_urls.py
+          }
 
       - name: Give the build its update identity
         run: |
