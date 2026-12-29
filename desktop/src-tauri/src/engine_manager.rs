@@ -1786,19 +1786,38 @@ pub(crate) fn remove_engine_in(
         return Err(invalid("Cannot remove the bundled or invalid engine"));
     }
     let cuda_blocked = engine_id_blocked_for_hardware(&state.paths.next_root, id, config);
+    let managed_by_store = crate::distribution::managed_by_store();
+    let remove_host = updates::HostEngine {
+        compiled_id: &config.engine_id,
+        backend: &config.backend,
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        store: managed_by_store,
+        cuda_fallback: crate::gpu_notice::engine_recommendation().cuda_fallback(),
+    };
+    let bundled_available = state
+        .bundled_engine_path
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .is_some_and(|bundled| remove_host.compatible_bundle(Some(bundled)).is_some());
+    let superseded_by_bundled = updates::bundled_supersedes_installed_engine(
+        &state.paths,
+        &remove_host,
+        bundled_available,
+        id,
+        env!("CARGO_PKG_VERSION"),
+    );
     let active_file_id = fs::read_to_string(state.paths.next_root.join("active-engine.txt"))
         .ok()
         .map(|s| s.trim().to_owned());
     if hardware_fallback_is_running(state, id)
         || (!cuda_blocked
+            && !superseded_by_bundled
             && (active_file_id.as_deref() == Some(id)
                 || (!state.worker.use_bundled_fallback.load(Ordering::SeqCst)
-                    && active_engine_id(
-                        &state.paths,
-                        crate::distribution::managed_by_store(),
-                        &config.engine_id,
-                    )
-                    .as_deref()
+                    && active_engine_id(&state.paths, managed_by_store, &config.engine_id)
+                        .as_deref()
                         == Some(id))))
     {
         return Err(invalid(

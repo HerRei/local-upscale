@@ -3405,12 +3405,55 @@ fn engine_id_allows_start(paths: &crate::paths::AppPaths, host: &HostEngine, id:
     !id.contains("-cuda-") && (!id.contains("-cuda12-") || host.allows_backend("cuda12"))
 }
 
+/// Whether a packaged app carrying its own compatible bundled engine replaces an older
+/// same-backend engine left in `active-engine.txt` by a prior in-app update before a manual
+/// `.dmg` or package upgrade. Cross-backend selections (such as a downloaded GPU engine on a
+/// CPU package) stay active.
+pub(crate) fn bundled_supersedes_installed_engine(
+    paths: &crate::paths::AppPaths,
+    host: &HostEngine,
+    bundled_available: bool,
+    active_id: &str,
+    running_version: &str,
+) -> bool {
+    if host.store
+        || !bundled_available
+        || host.compiled_id.is_empty()
+        || host.backend.is_empty()
+        || active_id == host.compiled_id
+    {
+        return false;
+    }
+    let Ok(running) = semver::Version::parse(running_version.trim()) else {
+        return false;
+    };
+    let Some(meta) = read_engine_meta(&paths.next_root, active_id) else {
+        return false;
+    };
+    if meta.backend != host.backend {
+        return false;
+    }
+    semver::Version::parse(meta.version.trim()).is_ok_and(|installed| installed < running)
+}
+
 fn worker_candidate_ids(
     paths: &crate::paths::AppPaths,
     host: &HostEngine,
     bundled_available: bool,
 ) -> (Vec<String>, Option<String>) {
-    let (mut ids, active) = configured_engine_ids(paths, host);
+    let (mut ids, mut active) = configured_engine_ids(paths, host);
+    if let Some(active_id) = active.as_deref() {
+        if bundled_supersedes_installed_engine(
+            paths,
+            host,
+            bundled_available,
+            active_id,
+            env!("CARGO_PKG_VERSION"),
+        ) {
+            ids.retain(|id| id != active_id);
+            active = None;
+        }
+    }
     let Some(fallback) = host.cuda_fallback.filter(|_| {
         !host.store
             && (!host.allows_backend(host.backend)
@@ -3659,7 +3702,7 @@ impl HostEngine<'_> {
         !crate::types::nvidia_backend_blocked(backend, self.cuda_fallback)
     }
 
-    fn compatible_bundle(&self, bundled: Option<PathBuf>) -> Option<PathBuf> {
+    pub(crate) fn compatible_bundle(&self, bundled: Option<PathBuf>) -> Option<PathBuf> {
         bundled
             .filter(|path| self.allows_backend(self.backend) && bundled_engine_is_hosts(path, self))
     }
