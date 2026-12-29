@@ -1515,11 +1515,12 @@ def test_nsis_trusted_admin_sid_and_token_owner_preserve_registers_and_stack() -
     assert "IsWellKnownSid(p r0, i 26)" in sid_text
     assert "IsWellKnownSid(p r0, i 22)" in sid_text
     assert "IsWellKnownSid(p r0, i 38)" in sid_text
-    assert '"S-1-5-80-"' in sid_text
-    assert "$InstallerElevated" in sid_text
-    assert "$UninstallerElevated" in sid_text
-    assert "GetTokenInformation(p r3, i 1," in sid_text
-    assert "EqualSid(p r0, p r6)" in sid_text
+    assert "IsWellKnownSid(p r0, i 27)" in sid_text
+    assert "IsWellKnownSid(p r0, i 29)" in sid_text
+    assert '"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"' in sid_text
+    assert '"S-1-5-80-"' not in sid_text
+    assert "GetTokenInformation(p r3, i 1," not in sid_text
+    assert "EqualSid(" not in sid_text
 
     sid_lines = sid_text.splitlines()[1:]
     sid_prologue: list[str] = []
@@ -1528,21 +1529,21 @@ def test_nsis_trusted_admin_sid_and_token_owner_preserve_registers_and_stack() -
             break
         sid_prologue.append(line)
     sid_epilogue_start = next(
-        i for i, line in enumerate(sid_lines) if line.strip().startswith("Pop $6")
+        i for i, line in enumerate(sid_lines) if line.strip().startswith("Pop $3")
     )
     sid_epilogue = sid_lines[sid_epilogue_start:]
 
-    regs = {f"${i}": f"orig_{i}" for i in range(7)}
+    regs = {f"${i}": f"orig_{i}" for i in range(4)}
     stack = ["sentinel", "psid_ptr"]
     _simulate_nsis_stack_ops(sid_prologue, regs, stack)
     assert regs["$0"] == "psid_ptr"
     assert regs["$1"] == "0"
-    for idx in range(1, 7):
+    for idx in range(1, 4):
         regs[f"${idx}"] = f"clobbered_{idx}"
     regs["$0"] = "1"
     _simulate_nsis_stack_ops(sid_epilogue, regs, stack)
     assert stack == ["sentinel", "1"]
-    for idx in range(7):
+    for idx in range(4):
         assert regs[f"${idx}"] == f"orig_{idx}"
 
     owner_start = template.index("Function ${UN}SetElevatedTokenOwnerToAdmins")

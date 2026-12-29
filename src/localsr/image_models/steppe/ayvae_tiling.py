@@ -261,6 +261,8 @@ def encode_tiles(
             )
     for rows in outer_spans(outer, tail_halo, height):
         for columns in outer_spans(outer, tail_halo, width):
+            if on_tile is not None:
+                on_tile()
             latents = tail(store.region(rows.start, rows.end, columns.start, columns.end))
             core = crop(
                 latents,

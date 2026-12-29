@@ -695,7 +695,9 @@ test.describe('Model library layout & consistency guard', () => {
       await emit(page, 'native-menu-action', 'view.models');
       dialog = page.locator('.sheet[role="dialog"]');
       await expect(dialog).toBeVisible();
-      await dialog.locator('.list .row', { hasText: 'Steppe 2.1 Recursive' }).first().click();
+      const stepperow = dialog.locator('.list .row', { hasText: 'Steppe 2.1 Recursive' }).first();
+      await stepperow.click();
+      await expect(stepperow.locator('.role')).not.toContainText('20M');
       await maybeShot(page, `${testInfo.project.name}-steppe-sizes-${lang}-${appearance}`);
       const violations = await auditLibraryLayout(page, `steppe-sizes-${lang}-${appearance}`);
       expect(violations, JSON.stringify(violations, null, 2)).toEqual([]);

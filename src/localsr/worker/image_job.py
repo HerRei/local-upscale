@@ -3552,14 +3552,18 @@ class ImageJobRunner:
         self._log("Saving the finished part...")
         fill_unfinished(stopped.writer.get_array(), stopped.finished, working_image["tensor"])
         partial_alpha = getattr(stopped, "partial_alpha", None)
-        if partial_alpha is not None and image.get("alpha_image") is not None:
-            alpha_tensor, _ = steppe_sr._alpha_to_tensor(image["alpha_image"])
+        source_alpha = working_image.get("alpha_image") or image.get("alpha_image")
+        if partial_alpha is not None and source_alpha is not None:
+            alpha_tensor, _ = steppe_sr._alpha_to_tensor(source_alpha)
             fill_unfinished(partial_alpha[None], stopped.finished, alpha_tensor[0])
             if partial_alpha.dtype == np.uint16:
                 merged_alpha = Image.fromarray(np.ascontiguousarray(partial_alpha))
             else:
                 merged_alpha = Image.fromarray(partial_alpha, mode="L")
             image = {**image, "alpha_image": merged_alpha}
+            manager.alpha_channel = merged_alpha
+        elif source_alpha is not None:
+            manager.alpha_channel = source_alpha
         partial = {**data, "output_path": partial_output_path(str(data["output_path"]))}
         # The stop is what ends this job; the save itself must not be refused for it.
         emit_save_status(self.emit, job_id, stopped.writer, info, partial)

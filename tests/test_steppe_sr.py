@@ -580,3 +580,104 @@ def test_end_to_end_load_bundle_and_run_into_rgb_rgba_8bit_16bit_offload_tiling_
         model_path=str(bundle_dir),
     )
     assert stage_backend_of(_BackendEngine(), stage) == ("steppe-cuda", "bfloat16")
+
+    # 5. held_device_bytes accounts for both transformer AND AyVAE weights.
+    total_held = kandinsky_sr.held_device_bytes(small_tile_pipe, dev)
+    transformer_only = kandinsky_sr.held_device_bytes(small_tile_pipe.transformer, dev)
+    vae_only = sum(
+        kandinsky_sr.held_device_bytes(comp, dev)
+        for comp in small_tile_pipe.vae.components.values()
+    )
+    assert vae_only > 0
+    assert total_held == transformer_only + vae_only
+
+    # 6. Discrete-GPU resident admission enforces a 1 GiB free host-RAM floor even at <= 4096^2.
+    with pytest.raises(steppe_sr.SteppeRefused, match="available system memory"):
+        steppe_sr.choose_plan(
+            "cuda",
+            8 * steppe_sr.GIB,
+            16 * 1024**2,
+            model_id=steppe_sr.MODEL_20M,
+            output_shape=(2048, 2048),
+            backend="cuda",
+        )
+    starved_preview = kandinsky_sr.preview_photo_plans(
+        "cuda:0",
+        model_ids=(steppe_sr.MODEL_20M,),
+        total_ram=16 * steppe_sr.GIB,
+        ram_free=16 * 1024**2,
+        device_total=8 * steppe_sr.GIB,
+        device_free=8 * steppe_sr.GIB,
+        output_shape=(2048, 2048),
+    )[0]
+    assert starved_preview["admitted"] is False
+    assert starved_preview["reason_code"] == "host_shortage"
+
+    # 7. Overlapping transformer tiles never exceed max_target_cells including halos.
+    max_cells = 64
+    max_src = max(24, ((max_cells // 2) // 8) * 8)
+    src_halo = min(16, max(4, ((max_src // 8) // 4) * 4))
+    src_core = max(8, ((max_src - 2 * src_halo) // 8) * 8)
+    from localsr.image_models.steppe.engine import _source_tile_spans
+
+    for s0, s1 in _source_tile_spans(288, src_core, src_halo):
+        assert (s1 - s0) * 2 <= max_cells
+
+    # 8. _save_finished_part updates manager.alpha_channel so partial RGBA PNG saves keep
+    # finished decoded opacity instead of falling back to input-resolution alpha.
+    from types import SimpleNamespace
+
+    from localsr.core.image_io import ImageManager
+    from localsr.core.model_adapter import NormalizedModelInfo
+    from localsr.core.output_writer import OutputWriter
+    from localsr.core.partial_image import TilesStopped
+    from localsr.worker.image_job import ImageJobRunner
+
+    partial_dir = tmp_path / "partial_alpha"
+    partial_dir.mkdir()
+    src_rgba = np.zeros((16, 16, 4), dtype=np.uint8)
+    src_rgba[:, :8, :3] = 200
+    src_rgba[:, :8, 3] = 40
+    src_path = partial_dir / "cutout.png"
+    Image.fromarray(src_rgba, mode="RGBA").save(src_path)
+
+    mgr = ImageManager()
+    loaded = mgr.load(str(src_path))
+    assert mgr.alpha_channel is not None and mgr.alpha_channel.size == (16, 16)
+
+    writer = OutputWriter((3, 32, 32), dtype=np.uint8, temporary_directory=partial_dir)
+    writer.get_array()[:] = 180
+    partial_alpha_arr = np.zeros((32, 32), dtype=np.uint8)
+    partial_alpha_arr[:16, :16] = 251  # Distinctive decoded opacity in finished tile (0,0,16,16)
+    stopped = TilesStopped(writer, [(0, 0, 16, 16)], 4)
+    stopped.info = NormalizedModelInfo(
+        "Steppe 2.1", 2, 3, 3, True, False, 1, 1, steppe_sr.MODEL_20M, []
+    )
+    stopped.partial_alpha = partial_alpha_arr
+
+    runner = ImageJobRunner(
+        engine=SimpleNamespace(),
+        model_adapter=SimpleNamespace(),
+        cancel_event=Event(),
+        emit=lambda _ev: None,
+        emit_preview=lambda _p: None,
+    )
+    out_path = partial_dir / "cutout_out.png"
+    runner._save_finished_part(
+        "job-partial-alpha",
+        {
+            "output_path": str(out_path),
+            "output_format": "png",
+            "output_scale": 2,
+            "jpeg_quality": 95,
+            "preserve_metadata": True,
+        },
+        mgr,
+        loaded,
+        loaded,
+        stopped,
+        0.0,
+    )
+    saved_partial = np.asarray(Image.open(partial_dir / "cutout_out_partial.png").convert("RGBA"))
+    assert saved_partial.shape == (32, 32, 4)
+    assert int(saved_partial[4, 4, 3]) == 251

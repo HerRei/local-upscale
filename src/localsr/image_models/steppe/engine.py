@@ -103,6 +103,7 @@ class SteppePipeline(nn.Module):
             )
         self.vae = vae
         self.vae.memory_budget = float(vae_budget_bytes)
+        self.add_module("_vae_modules", nn.ModuleDict(vae.components))
         self.transformer = upscaler.model
         self.upscaler = upscaler
         self.device = device
@@ -201,8 +202,9 @@ class SteppePipeline(nn.Module):
                 on_step(pass_label, 1, 1)
             return result
 
-        src_core = max(8, ((max_target_cells // 2) // 8) * 8)
-        src_halo = min(16, max(4, ((src_core // 4) // 4) * 4))
+        max_src = max(24, ((max_target_cells // 2) // 8) * 8)
+        src_halo = min(16, max(4, ((max_src // 8) // 4) * 4))
+        src_core = max(8, ((max_src - 2 * src_halo) // 8) * 8)
         row_spans = _source_tile_spans(sh, src_core, src_halo)
         col_spans = _source_tile_spans(sw, src_core, src_halo)
         total_tiles = len(row_spans) * len(col_spans)

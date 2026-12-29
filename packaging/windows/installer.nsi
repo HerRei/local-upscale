@@ -638,20 +638,20 @@ FunctionEnd
 !insertmacro DEFINE_SET_ELEVATED_TOKEN_OWNER "un."
 
 ; Return "1" if SID pointer on stack is BUILTIN\Administrators, LocalSystem,
-; built-in Administrator (RID 500), an NT SERVICE\* SID (S-1-5-80-*), or
-; the current elevated administrator token's own user SID.
+; built-in Administrator (RID 500), Domain/Enterprise Admins, or
+; NT SERVICE\TrustedInstaller (never the elevated user's personal SID, which
+; non-elevated processes of that account also hold).
 !macro DEFINE_TRUSTED_ADMIN_SID UN
 Function ${UN}IsTrustedAdminSid
   Exch $0 ; PSID
   Push $1
   Push $2
   Push $3
-  Push $4
-  Push $5
-  Push $6
   StrCpy $1 "0"
   ${If} $0 != 0
-    ; WinBuiltinAdministratorsSid = 26, WinLocalSystemSid = 22, WinAccountAdministratorSid = 38
+    ; WinBuiltinAdministratorsSid = 26, WinLocalSystemSid = 22,
+    ; WinAccountAdministratorSid = 38, WinAccountDomainAdminsSid = 27,
+    ; WinAccountEnterpriseAdminsSid = 29
     System::Call 'advapi32::IsWellKnownSid(p r0, i 26) i .r1'
     ${If} $1 = 0
       System::Call 'advapi32::IsWellKnownSid(p r0, i 22) i .r1'
@@ -660,43 +660,19 @@ Function ${UN}IsTrustedAdminSid
       System::Call 'advapi32::IsWellKnownSid(p r0, i 38) i .r1'
     ${EndIf}
     ${If} $1 = 0
+      System::Call 'advapi32::IsWellKnownSid(p r0, i 27) i .r1'
+    ${EndIf}
+    ${If} $1 = 0
+      System::Call 'advapi32::IsWellKnownSid(p r0, i 29) i .r1'
+    ${EndIf}
+    ${If} $1 = 0
       System::Call 'advapi32::ConvertSidToStringSidW(p r0, *p .r2) i .r3'
       ${If} $3 <> 0
       ${AndIf} $2 != 0
         System::Call '*$2(&w256 .r3)'
         System::Call 'kernel32::LocalFree(p r2)'
-        StrCpy $2 $3 9
-        ${If} $2 == "S-1-5-80-"
+        ${If} $3 == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
           StrCpy $1 "1"
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
-    ${If} $1 = 0
-      !if "${UN}" == ""
-        StrCpy $2 $InstallerElevated
-      !else
-        StrCpy $2 $UninstallerElevated
-      !endif
-      ${If} $2 = 1
-        System::Call 'kernel32::GetCurrentProcess() p .r2'
-        ; TOKEN_QUERY = 0x0008
-        System::Call 'advapi32::OpenProcessToken(p r2, i 0x0008, *p .r3) i .r4'
-        ${If} $4 <> 0
-        ${AndIf} $3 != 0
-          System::Alloc 128
-          Pop $5
-          ${If} $5 != 0
-            ; TokenUser = 1
-            System::Call 'advapi32::GetTokenInformation(p r3, i 1, p r5, i 128, *i .r6) i .r4'
-            ${If} $4 <> 0
-              System::Call '*$5(p .r6)'
-              ${If} $6 != 0
-                System::Call 'advapi32::EqualSid(p r0, p r6) i .r1'
-              ${EndIf}
-            ${EndIf}
-            System::Free $5
-          ${EndIf}
-          System::Call 'kernel32::CloseHandle(p r3)'
         ${EndIf}
       ${EndIf}
     ${EndIf}
@@ -706,9 +682,6 @@ Function ${UN}IsTrustedAdminSid
   ${Else}
     StrCpy $0 "0"
   ${EndIf}
-  Pop $6
-  Pop $5
-  Pop $4
   Pop $3
   Pop $2
   Pop $1
@@ -3585,17 +3558,22 @@ Function .onInstSuccess
       nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
       Pop $0
       ${If} $0 != "0"
-        DetailPrint "$(relaunchFailed)"
+        ${If} $UpdateMode = 1
+          StrCpy $R9 "$(relaunchFailed)"
+        ${Else}
+          StrCpy $R9 "$(launchFailed)"
+        ${EndIf}
+        DetailPrint "$R9"
         ; Expose distinct status 3 when installation succeeded but relaunch failed.
         SetErrorLevel 3
         ${If} ${Silent}
           System::Call 'kernel32::AttachConsole(i -1)i.r1'
           ${If} $1 <> 0
             System::Call 'kernel32::GetStdHandle(i -11)i.r1'
-            FileWrite $1 "$(relaunchFailed)$\n"
+            FileWrite $1 "$R9$\n"
           ${EndIf}
         ${Else}
-          MessageBox MB_OK|MB_ICONINFORMATION "$(relaunchFailed)" /SD IDOK
+          MessageBox MB_OK|MB_ICONINFORMATION "$R9" /SD IDOK
         ${EndIf}
       ${EndIf}
     ${EndIf}
@@ -3740,7 +3718,7 @@ Function un.onInit
       Call un.IsAdminControlledDir
       Pop $R0
       ${If} $R0 != "1"
-        !insertmacro FailAdminDirWritable
+        !insertmacro FailAdminUninstallDirWritable
       ${EndIf}
       ${If} $UninstallerElevated <> 1
         ${If} ${Silent}
@@ -3759,13 +3737,13 @@ Function un.onInit
           Call un.IsAdminControlledDir
           Pop $R0
           ${If} $R0 != "1"
-            !insertmacro FailAdminDirWritable
+            !insertmacro FailAdminUninstallDirWritable
           ${EndIf}
           Push $R5
           Call un.ResolveRegisteredHklmUninstaller
           Pop $R3
           ${If} $R3 == ""
-            !insertmacro FailAdminDirWritable
+            !insertmacro FailAdminUninstallDirWritable
           ${EndIf}
           Push $R3
           Push "0"
@@ -3773,7 +3751,7 @@ Function un.onInit
           Call un.CheckAdminTarget
           Pop $R0
           ${If} $R0 != "1"
-            !insertmacro FailAdminDirWritable
+            !insertmacro FailAdminUninstallDirWritable
           ${EndIf}
           StrCpy $R2 "/AllUsers /ELEVATED"
           ${If} $PassiveMode = 1

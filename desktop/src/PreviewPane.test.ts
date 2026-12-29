@@ -5798,3 +5798,79 @@ describe('Expand mode gives the photo room', () => {
     expect(view.container.querySelector('.expand-stage')).toBeNull();
   });
 });
+
+it('paints cached preview_url frames when jpeg_base64 is stripped on live video previews (#316)', async () => {
+  const drawImage = vi.fn();
+  const loadedSrcs: string[] = [];
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    fillRect: vi.fn(),
+    clearRect: vi.fn(),
+    drawImage,
+  } as unknown as CanvasRenderingContext2D);
+  vi.stubGlobal(
+    'Image',
+    class {
+      onload?: () => void;
+      set src(value: string) {
+        loadedSrcs.push(value);
+        this.onload?.();
+      }
+    },
+  );
+  const selectedMedia: MediaItem = {
+    id: 'clip-1',
+    path: '/clip.mp4',
+    name: 'clip.mp4',
+    kind: 'video',
+    width: 640,
+    height: 360,
+    frame_count: 60,
+    fps: 30,
+    duration_seconds: 2,
+    preview_data_url: 'http://127.0.0.1:4123/initial.jpg',
+    probe_status: 'ready',
+    error: '',
+    selected: true,
+  };
+  const { component, container } = render(PreviewPane, {
+    selectedMedia,
+    processing: true,
+    resultPreview: '',
+    completedVideoOutput: '',
+  });
+  component.queueVideoSource(
+    {
+      type: 'live_preview_frame',
+      data: {
+        job_id: 'vid-316',
+        preview_kind: 'source_video',
+        frame_index: 5,
+        preview_url: 'http://127.0.0.1:4123/source-5.jpg',
+      },
+    },
+    'vid-316',
+  );
+  component.queueProgressiveTile(
+    {
+      type: 'tile_update',
+      data: {
+        job_id: 'vid-316',
+        preview_kind: 'video',
+        phase: 'completed',
+        frame_index: 5,
+        output_x: 0,
+        output_y: 0,
+        output_width: 1280,
+        output_height: 720,
+        image_width: 1280,
+        image_height: 720,
+        preview_url: 'http://127.0.0.1:4123/enhanced-5.jpg',
+      },
+    },
+    'vid-316',
+  );
+  await waitFor(() => expect(drawImage).toHaveBeenCalled());
+  expect(loadedSrcs).toContain('http://127.0.0.1:4123/enhanced-5.jpg');
+  const sourceImg = container.querySelector('img[src="http://127.0.0.1:4123/source-5.jpg"]');
+  expect(sourceImg).not.toBeNull();
+});

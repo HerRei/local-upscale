@@ -11,7 +11,7 @@ Source: https://github.com/kandinskylab/kvae
 
 LocalSR adaptations:
 - Offline-only loading from verified local Safetensors paths (all huggingface_hub calls removed).
-- Video and non-AyVAE translator modules omitted; only AyVAE-2D image upscaling is included.
+- Video modules omitted; only AyVAE-2D image upscaling is wired.
 - Bounded AyVAE inner/outer tile caps (MAX_INNER = 64, MAX_OUTER = 128) and explicit tile_size
   selection so AMD ROCm MIOpen im2col workspaces stay bounded at every resolution.
 - Optional math SDPA kernel context, component offloading between host RAM and device memory,

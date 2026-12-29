@@ -10,13 +10,14 @@
   decoder. Encodes RGB photos and transparent RGBA cut-outs once, doubles the latent grid in one
   step (`2×`) or chains two recursive passes (`4×`), and decodes color and straight opacity edges
   together on Apple Silicon (`8 GB+` for `20M`/`100M`, `16 GB+` for `500M`), NVIDIA CUDA and AMD
-  ROCm (`4 GB+`).
+  ROCm (`4 GB+`; offloading when graphics memory is tight also needs `4 GB+` of free RAM).
 
 ### Fixed
 
 - **Windows engine startup past 260-character paths (#315).** Added `longPathAware` application
   manifests to both `localsr-next.exe` and `localsr-worker.exe`, shortened the inner folder of
-  Windows portable zips to `LocalSR`, resolved deep Windows engine paths through short 8.3 names
+  Windows portable zips to `LocalSR` (unpack a new portable zip into its own folder before moving
+  `LocalSR-Data` over), resolved deep Windows engine paths through short 8.3 names
   when needed, and filtered oversized `PATH` entries so `_psutil_windows.pyd` and GPU runtime DLLs
   load cleanly inside deep `Downloads` or `OneDrive` folders.
 - **Windows installer custom folder validation and elevation (#303).** The NSIS directory page now
@@ -27,8 +28,8 @@
 - **Windows 11 `Everyone on this computer` fresh install ACL check (#320).** Updated the NSIS
   directory security validator to ignore read-only conditional callback ACEs
   (`ACCESS_ALLOWED_CALLBACK_ACE_TYPE`) on Windows 11 `C:\Program Files`, set the elevated installer
-  token owner to `BUILTIN\Administrators`, and trust `NT SERVICE\*`, built-in `Administrator` and
-  the elevated installer token user SID so fresh all-users installs into `C:\Program Files\LocalSR`
+  token owner to `BUILTIN\Administrators`, and trust `NT SERVICE\TrustedInstaller`, domain/enterprise
+  administrators and built-in `Administrator` so fresh all-users installs into `C:\Program Files\LocalSR`
   succeed while still rejecting user-writable folders.
 - **Video comparison playback after switching engines in-app (#322).** Reopened the video
   comparison session controller when clearing an engine-switch shutdown (`clear_switch_shutdown`
@@ -45,9 +46,9 @@
   feathered two-pass `50%` expansions across an overlap band so neither the photo border nor the
   midpoint between passes shows a hard vertical line.
 - **macOS `WKWebView` memory resets during fast `frame_by_frame` video jobs (#316).** Stripped raw
-  `jpeg_base64` payloads from `live_preview_frame` IPC messages once cached to `preview_url` and
-  throttled live video preview frames to `400 ms`, keeping WebKit decoded-image memory stable on
-  long Neural Engine runs.
+  `jpeg_base64` payloads from `video` and `source_video` `live_preview_frame` IPC messages once
+  cached to `preview_url` and throttled live video preview frames to `400 ms`, keeping WebKit
+  decoded-image memory stable on long Neural Engine runs.
 - **Face restoration false positives on foliage and background clutter (#304).** Added upright
   crop-frame landmark topology, 5-point template similarity residual, detector-box agreement and
   two-pass refinement stability checks to `FaceLandmarker` so non-face background textures at

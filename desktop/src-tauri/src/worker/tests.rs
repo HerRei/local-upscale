@@ -10569,6 +10569,24 @@ fn video_live_preview_frame_strips_jpeg_base64_and_attaches_preview_url() {
     assert!(stale_live.data.get("jpeg_base64").is_none());
     assert!(stale_live.data.get("preview_url").is_none());
 
+    // Source video preview frames are cached and stripped identically without overwriting the
+    // enhanced result preview slot.
+    let mut source_live = envelope(
+        "live_preview_frame",
+        json!({
+            "job_id": "vid-1",
+            "preview_kind": "source_video",
+            "frame_index": 5,
+            "jpeg_base64": base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8\xff\xd9"),
+        }),
+    );
+    apply_worker_envelope(&state, &source_live).unwrap();
+    let source_url = lock(&state.worker.source_preview_data_url).unwrap().clone();
+    assert!(!source_url.is_empty());
+    attach_preview_url_to_envelope(&state, &mut source_live);
+    assert!(source_live.data.get("jpeg_base64").is_none());
+    assert_eq!(source_live.data["preview_url"], json!(source_url));
+
     // Non-video live previews keep their payload untouched.
     let mut photo_live = envelope(
         "live_preview_frame",

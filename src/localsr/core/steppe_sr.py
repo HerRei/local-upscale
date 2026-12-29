@@ -124,14 +124,12 @@ def host_need_bytes(kind: str, output_shape: tuple[int, int] = (4096, 4096)) -> 
 
 
 def resident_host_need_bytes(kind: str, output_shape: tuple[int, int] = (4096, 4096)) -> int:
-    """Host RAM headroom required on discrete-GPU resident/compact runs for oversized outputs
-    above 4096^2 (CPU latent grid, tiled noise/accumulation buffers, and offloaded stem cores)."""
+    """Host RAM headroom required on discrete-GPU resident/compact runs for CPU image, latent,
+    and tiled accumulation buffers."""
     if kind == "mps":
         return 0
     pixels = max(1, int(output_shape[0])) * max(1, int(output_shape[1]))
     extra = max(0, pixels - ACCOUNTED_PIXELS)
-    if extra == 0:
-        return 0
     return 1 * GIB + 16 * extra
 
 

@@ -154,6 +154,7 @@ enum Sampler {
     BenchmarkTile,
     VideoStarted,
     VideoPreview,
+    SourceVideoPreview,
     VideoProgress,
     BenchmarkProgress,
 }
@@ -181,6 +182,7 @@ struct WorkerEventGate {
     last_video_started: Option<Instant>,
     last_video_progress: Option<Instant>,
     last_video_preview: Option<Instant>,
+    last_source_video_preview: Option<Instant>,
     last_benchmark_progress: Option<Instant>,
     held: Vec<(Sampler, Instant, WorkerEnvelope)>,
     /// The stage of the last `video_stage_progress`: more of the same stage is not a new one.
@@ -256,6 +258,18 @@ impl WorkerEventGate {
                 sampled(
                     Sampler::VideoPreview,
                     &mut self.last_video_preview,
+                    now,
+                    false,
+                    Duration::from_millis(400),
+                )
+            }
+            "live_preview_frame"
+                if string(data, "preview_kind") == "source_video"
+                    && !string(data, "jpeg_base64").is_empty() =>
+            {
+                sampled(
+                    Sampler::SourceVideoPreview,
+                    &mut self.last_source_video_preview,
                     now,
                     false,
                     Duration::from_millis(400),
@@ -370,6 +384,7 @@ impl WorkerEventGate {
             Sampler::BenchmarkTile => &mut self.last_benchmark_tile_completed,
             Sampler::VideoStarted => &mut self.last_video_started,
             Sampler::VideoPreview => &mut self.last_video_preview,
+            Sampler::SourceVideoPreview => &mut self.last_source_video_preview,
             Sampler::VideoProgress => &mut self.last_video_progress,
             Sampler::BenchmarkProgress => &mut self.last_benchmark_progress,
         }
@@ -383,6 +398,7 @@ impl WorkerEventGate {
         self.last_video_started = None;
         self.last_video_progress = None;
         self.last_video_preview = None;
+        self.last_source_video_preview = None;
         self.last_benchmark_progress = None;
         self.video_stage.clear();
     }
@@ -484,6 +500,11 @@ fn sampler_of(envelope: &WorkerEnvelope) -> Option<Sampler> {
         "video_frame_completed" if jpeg => Some(Sampler::VideoPreview),
         "live_preview_frame" if string(&envelope.data, "preview_kind") == "video" && jpeg => {
             Some(Sampler::VideoPreview)
+        }
+        "live_preview_frame"
+            if string(&envelope.data, "preview_kind") == "source_video" && jpeg =>
+        {
+            Some(Sampler::SourceVideoPreview)
         }
         "video_frame_completed" | "video_tile_progress" => Some(Sampler::VideoProgress),
         "benchmark_progress" => Some(Sampler::BenchmarkProgress),
@@ -4325,14 +4346,19 @@ pub(crate) fn apply_job_envelope(
             let id = string(data, "job_id");
             let encoded = string(data, "jpeg_base64");
             let preview_kind = string(data, "preview_kind");
+            let is_video_kind = preview_kind == "video" || preview_kind == "source_video";
             let active_matches = {
                 let runtime = lock(&state.runtime)?;
-                let matches =
-                    id == runtime.active_job_id && preview_kind == "video" && !encoded.is_empty();
+                let matches = id == runtime.active_job_id && is_video_kind && !encoded.is_empty();
                 if preview_kind == "video" {
                     state
                         .worker
                         .result_preview_fresh
+                        .store(false, Ordering::SeqCst);
+                } else if preview_kind == "source_video" {
+                    state
+                        .worker
+                        .source_preview_fresh
                         .store(false, Ordering::SeqCst);
                 }
                 matches
@@ -4341,7 +4367,7 @@ pub(crate) fn apply_job_envelope(
                 if let Ok(url) =
                     crate::preview_cache::save_jpeg_base64(&state.paths.preview_root, &encoded)
                 {
-                    let stale = {
+                    let stale = if preview_kind == "video" {
                         let mut runtime = lock(&state.runtime)?;
                         if id == runtime.active_job_id {
                             state
@@ -4350,7 +4376,19 @@ pub(crate) fn apply_job_envelope(
                                 .store(true, Ordering::SeqCst);
                             std::mem::replace(&mut runtime.result_preview_data_url, url)
                         } else {
-                            String::new()
+                            url
+                        }
+                    } else {
+                        let active = lock(&state.runtime)?.active_job_id == id;
+                        if active {
+                            let mut slot = lock(&state.worker.source_preview_data_url)?;
+                            state
+                                .worker
+                                .source_preview_fresh
+                                .store(true, Ordering::SeqCst);
+                            std::mem::replace(&mut *slot, url)
+                        } else {
+                            url
                         }
                     };
                     cleanup_stale_previews(state, vec![stale])?;
@@ -4763,7 +4801,12 @@ pub(crate) fn cleanup_stale_previews(state: &AppState, stale: Vec<String>) -> Ap
     if stale.iter().all(String::is_empty) {
         return Ok(());
     }
-    let extra = state.edit_reference_preview_urls();
+    let mut extra = state.edit_reference_preview_urls();
+    if let Ok(source_url) = state.worker.source_preview_data_url.lock() {
+        if !source_url.is_empty() {
+            extra.push(source_url.clone());
+        }
+    }
     let database = lock(&state.database)?;
     let runtime = lock(&state.runtime)?;
     let refs: Vec<&str> = stale.iter().map(String::as_str).collect();
@@ -4832,6 +4875,23 @@ fn attach_preview_url_to_envelope(state: &AppState, envelope: &mut WorkerEnvelop
                 .ok()
                 .filter(|_| fresh)
                 .map(|runtime| runtime.result_preview_data_url.clone())
+                .filter(|url| !url.is_empty());
+            if let Some(data) = envelope.data.as_object_mut() {
+                data.remove("jpeg_base64");
+                if let Some(url) = url {
+                    data.insert("preview_url".into(), Value::String(url));
+                }
+            }
+        }
+        "live_preview_frame" if string(&envelope.data, "preview_kind") == "source_video" => {
+            let fresh = state.worker.source_preview_fresh.load(Ordering::SeqCst);
+            let url = state
+                .worker
+                .source_preview_data_url
+                .lock()
+                .ok()
+                .filter(|_| fresh)
+                .map(|slot| slot.clone())
                 .filter(|url| !url.is_empty());
             if let Some(data) = envelope.data.as_object_mut() {
                 data.remove("jpeg_base64");
