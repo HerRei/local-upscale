@@ -223,9 +223,9 @@
     border-bottom: 1px solid var(--border);
     background: var(--panel);
   }
-  /* In wide macOS windows there is no compact toolbar above it, so the traffic lights sit in top-left. */
+  /* In wide macOS windows there is no compact toolbar above it, so the traffic lights (x 18-78) sit in top-left. */
   :global([data-layout='wide'] .app-shell.mac) .update-notice {
-    padding-left: 84px;
+    padding-left: 96px;
   }
   .glyph {
     display: grid;

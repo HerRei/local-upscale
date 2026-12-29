@@ -196,7 +196,7 @@
     background: var(--panel);
   }
   :global([data-layout='wide'] .app-shell.mac) .arm-notice {
-    padding-left: calc(var(--space-7) + var(--space-7) + var(--space-7) + var(--space-5));
+    padding-left: calc(var(--space-7) * 4);
   }
   .glyph {
     display: grid;

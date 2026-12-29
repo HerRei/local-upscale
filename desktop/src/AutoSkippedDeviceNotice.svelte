@@ -92,7 +92,7 @@
     background: var(--panel);
   }
   :global([data-layout='wide'] .app-shell.mac) .auto-skipped-notice {
-    padding-left: 84px;
+    padding-left: 96px;
   }
   .glyph {
     display: grid;
