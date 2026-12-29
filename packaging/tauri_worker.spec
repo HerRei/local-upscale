@@ -756,6 +756,7 @@ executable = EXE(
     upx=False,
     console=True,
     target_arch=target_arch,
+    manifest=str(ROOT / "packaging" / "windows" / "worker-manifest.xml") if sys.platform == "win32" else None,
 )
 # Keep wheel dist-info third-party license texts (notably PyTorch's ~60 bundled
 # third-party licenses under torch-*.dist-info/licenses/third_party/) while

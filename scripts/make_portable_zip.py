@@ -417,7 +417,9 @@ def main() -> int:
         name = zip_name(args.target, args.version or version())
         args.out.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="localsr-portable-", dir=args.out) as temporary:
-            folder = Path(temporary) / name.removesuffix(".zip")
+            folder = Path(temporary) / (
+                "LocalSR" if entry["platform"] == "windows" else name.removesuffix(".zip")
+            )
             stage(
                 entry["platform"],
                 folder,

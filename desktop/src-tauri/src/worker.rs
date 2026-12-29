@@ -240,7 +240,7 @@ impl WorkerEventGate {
                 &mut self.last_video_preview,
                 now,
                 false,
-                Duration::from_millis(150),
+                Duration::from_millis(400),
             ),
             "video_frame_completed" | "video_tile_progress" => sampled(
                 Sampler::VideoProgress,
@@ -249,6 +249,18 @@ impl WorkerEventGate {
                 is_last_item(data, "frames_processed", "total_frames"),
                 Duration::from_millis(100),
             ),
+            "live_preview_frame"
+                if string(data, "preview_kind") == "video"
+                    && !string(data, "jpeg_base64").is_empty() =>
+            {
+                sampled(
+                    Sampler::VideoPreview,
+                    &mut self.last_video_preview,
+                    now,
+                    false,
+                    Duration::from_millis(400),
+                )
+            }
             "live_preview_frame" => Pass::Now,
             // A job's finished picture exists in the engine (the message has no pixels): its
             // preview can be asked for by job_id. Only job_completed says the file is saved.
@@ -470,6 +482,9 @@ fn sampler_of(envelope: &WorkerEnvelope) -> Option<Sampler> {
         "benchmark_tile" if completed && jpeg => Some(Sampler::BenchmarkTile),
         "video_frame_started" => Some(Sampler::VideoStarted),
         "video_frame_completed" if jpeg => Some(Sampler::VideoPreview),
+        "live_preview_frame" if string(&envelope.data, "preview_kind") == "video" && jpeg => {
+            Some(Sampler::VideoPreview)
+        }
         "video_frame_completed" | "video_tile_progress" => Some(Sampler::VideoProgress),
         "benchmark_progress" => Some(Sampler::BenchmarkProgress),
         _ => None,
@@ -528,6 +543,101 @@ fn bundled_fallback_id(installed_id: Option<&str>, bundled_available: bool) -> O
     installed_id.filter(|_| bundled_available)
 }
 
+const WINDOWS_MAX_PATH: usize = 260;
+const WINDOWS_ENGINE_LEAF_SLACK: usize = 90;
+const WINDOWS_PATH_LIMIT_STDERR: &str = "The filename or extension is too long";
+const WINDOWS_PATH_LIMIT_HINT: &str = "Move LocalSR closer to the drive root (for example C:\\LocalSR) or turn on Windows Long Paths: Windows's 260-character path limit blocked loading the engine.";
+
+fn is_windows_path_limit_error(text: &str) -> bool {
+    text.contains(WINDOWS_PATH_LIMIT_STDERR)
+        || text.contains("WinError 206")
+        || text.contains("os error 206")
+}
+
+fn shorten_windows_engine_path_with(
+    path: &Path,
+    shorten: impl FnOnce(&Path) -> Option<PathBuf>,
+) -> PathBuf {
+    if path.as_os_str().len() + WINDOWS_ENGINE_LEAF_SLACK < WINDOWS_MAX_PATH {
+        return path.to_path_buf();
+    }
+    shorten(path)
+        .filter(|short| short.as_os_str().len() < path.as_os_str().len() && short.exists())
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+#[cfg(windows)]
+fn shorten_windows_engine_path(path: &Path) -> PathBuf {
+    use std::{
+        ffi::OsString,
+        os::windows::ffi::{OsStrExt, OsStringExt},
+    };
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetShortPathNameW(long_path: *const u16, short_path: *mut u16, buffer_chars: u32)
+            -> u32;
+    }
+
+    fn query_short(wide: &[u16]) -> Option<Vec<u16>> {
+        // SAFETY: `wide` is NUL-terminated; the first call obtains the required UTF-16 buffer
+        // length with terminator, and the second writes at most `needed` UTF-16 units.
+        unsafe {
+            let needed = GetShortPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0);
+            if needed == 0 {
+                return None;
+            }
+            let mut buffer = vec![0u16; needed as usize];
+            let written = GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), needed);
+            if written == 0 || written >= needed {
+                return None;
+            }
+            buffer.truncate(written as usize);
+            Some(buffer)
+        }
+    }
+
+    shorten_windows_engine_path_with(path, |target| {
+        let raw: Vec<u16> = target
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        if let Some(short) = query_short(&raw) {
+            return Some(PathBuf::from(OsString::from_wide(&short)));
+        }
+        let text = target.to_string_lossy();
+        if !text.starts_with(r"\\?\") {
+            let verbatim = if let Some(rest) = text.strip_prefix(r"\\") {
+                format!(r"\\?\UNC\{rest}")
+            } else {
+                format!(r"\\?\{text}")
+            };
+            let wide: Vec<u16> = std::ffi::OsStr::new(&verbatim)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            if let Some(short) = query_short(&wide) {
+                let decoded = String::from_utf16_lossy(&short);
+                let stripped = if let Some(rest) = decoded.strip_prefix(r"\\?\UNC\") {
+                    format!(r"\\{rest}")
+                } else if let Some(rest) = decoded.strip_prefix(r"\\?\") {
+                    rest.to_owned()
+                } else {
+                    decoded
+                };
+                return Some(PathBuf::from(stripped));
+            }
+        }
+        None
+    })
+}
+
+#[cfg(not(windows))]
+fn shorten_windows_engine_path(path: &Path) -> PathBuf {
+    shorten_windows_engine_path_with(path, |_| None)
+}
+
 /// Where to turn when an installed engine fails and no engine beside the app may take over
 /// (on Windows CUDA, only the one this version's installer named may).
 const INSTALLED_ENGINE_FAILED_HINT: &str =
@@ -543,13 +653,30 @@ fn repeated_stop_detail(installed_failed: bool, bundled_available: bool) -> Stri
     }
 }
 
+fn engine_give_up_detail(
+    crash: Option<EngineCrash>,
+    installed_failed: bool,
+    bundled_available: bool,
+) -> String {
+    if crash == Some(EngineCrash::PathTooLong) {
+        WINDOWS_PATH_LIMIT_HINT.to_owned()
+    } else {
+        repeated_stop_detail(installed_failed, bundled_available)
+    }
+}
+
 fn spawn_failure_fallback<'a>(
     installed_id: Option<&'a str>,
     bundled_available: bool,
     error: &str,
 ) -> AppResult<&'a str> {
     bundled_fallback_id(installed_id, bundled_available).ok_or_else(|| {
-        AppError::Worker(if installed_id.is_some() {
+        AppError::Worker(if is_windows_path_limit_error(error) {
+            format!(
+                "could not start the LocalSR inference engine: {error}. \
+                 {WINDOWS_PATH_LIMIT_HINT}"
+            )
+        } else if installed_id.is_some() {
             format!(
                 "could not start the LocalSR inference engine: {error}. \
                  {INSTALLED_ENGINE_FAILED_HINT}"
@@ -625,9 +752,12 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         .worker
         .engine_ready_seen
         .store(false, Ordering::SeqCst);
-    *lock(&state.edit_runtime)? =
-        crate::editing::runtime_path(&state.paths, specification.program.parent());
-    let mut command = Command::new(&specification.program);
+    if !app_shutdown_active(&state) {
+        state.video_preview.reopen();
+    }
+    let program = shorten_windows_engine_path(&specification.program);
+    *lock(&state.edit_runtime)? = crate::editing::runtime_path(&state.paths, program.parent());
+    let mut command = Command::new(&program);
     command.args(&specification.arguments);
     set_helper_overrides(&mut command)?;
     {
@@ -645,7 +775,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
     // to stop them too, so they stay in its process group (or Job Object).
     lead_own_group(&mut command);
     if let Some(directory) = &specification.working_directory {
-        command.current_dir(directory);
+        command.current_dir(shorten_windows_engine_path(directory));
     }
     if let Some(path) = &specification.python_path {
         command.env("PYTHONPATH", path);
@@ -1059,6 +1189,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                 Some(EngineCrash::Gpu) => {
                     format!("{}. {GPU_CRASH_HINT}", EngineCrash::Gpu.reason())
                 }
+                Some(EngineCrash::PathTooLong) => WINDOWS_PATH_LIMIT_HINT.to_owned(),
                 None => worker_interruption_detail(&exit_summary, &last_confirmed_stage),
             };
             runtime.worker = "unavailable".into();
@@ -1154,7 +1285,8 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             give_up_on_engine(
                 &state,
                 &app,
-                repeated_stop_detail(
+                engine_give_up_detail(
+                    crash,
                     specification.installed_engine_id.is_some(),
                     bundled_available,
                 ),
@@ -2137,6 +2269,7 @@ pub(crate) fn clear_switch_shutdown(state: &AppState) -> bool {
             state.worker.shutting_down.store(true, Ordering::SeqCst);
             return false;
         }
+        state.video_preview.reopen();
         return true;
     }
     false
@@ -2584,10 +2717,11 @@ fn engine_exit_unexpected(
         && worker.exit_requested.load(Ordering::SeqCst) != generation
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EngineCrash {
     Memory,
     Gpu,
+    PathTooLong,
 }
 
 impl EngineCrash {
@@ -2595,6 +2729,7 @@ impl EngineCrash {
         match self {
             Self::Memory => "ran out of memory, try Safe memory or a smaller tile",
             Self::Gpu => "GPU failed",
+            Self::PathTooLong => "Windows's 260-character path limit blocked loading the engine",
         }
     }
 }
@@ -2664,6 +2799,9 @@ fn classify_engine_exit(
 
     if signal == Some(9) || exit.code() == Some(-9) {
         return Some(EngineCrash::Memory);
+    }
+    if !exit.success() && is_windows_path_limit_error(stderr) {
+        return Some(EngineCrash::PathTooLong);
     }
     let gpu_error = stderr.lines().any(|line| {
         let lower = line.to_ascii_lowercase();
@@ -4670,8 +4808,11 @@ fn attach_preview_url_to_envelope(state: &AppState, envelope: &mut WorkerEnvelop
                 .ok()
                 .map(|runtime| runtime.result_preview_data_url.clone())
                 .filter(|url| !url.is_empty());
-            if let (Some(url), Some(data)) = (url, envelope.data.as_object_mut()) {
-                data.insert("preview_url".into(), Value::String(url));
+            if let Some(data) = envelope.data.as_object_mut() {
+                data.remove("jpeg_base64");
+                if let Some(url) = url {
+                    data.insert("preview_url".into(), Value::String(url));
+                }
             }
         }
         // A saving photo's picture, answered by job id: in the preview folder now.
@@ -4797,7 +4938,8 @@ fn codec_helper_specification(state: &AppState) -> AppResult<WorkerCommand> {
 
 pub(crate) fn codec_helper_command(state: &AppState, _app: &AppHandle) -> AppResult<Command> {
     let specification = codec_helper_specification(state)?;
-    let mut command = Command::new(specification.program);
+    let program = shorten_windows_engine_path(&specification.program);
+    let mut command = Command::new(program);
     command.args(specification.arguments);
     set_helper_overrides(&mut command)?;
     let low_priority = if let Ok(settings) = state.settings.lock() {
@@ -4821,7 +4963,7 @@ pub(crate) fn codec_helper_command(state: &AppState, _app: &AppHandle) -> AppRes
         false
     };
     if let Some(directory) = specification.working_directory {
-        command.current_dir(directory);
+        command.current_dir(shorten_windows_engine_path(&directory));
     }
     if let Some(path) = specification.python_path {
         command.env("PYTHONPATH", path);
