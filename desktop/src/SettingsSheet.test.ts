@@ -1641,12 +1641,14 @@ describe('SettingsSheet', () => {
     const { props } = renderSheet({ section: 'general' });
     const select = screen.getByLabelText('Language') as HTMLSelectElement;
     const jaComplete = isLocaleComplete('ja');
+    const ruComplete = isLocaleComplete('ru');
     expect([...select.options].map((option) => option.textContent)).toEqual([
       'System default',
       'English',
       'Deutsch (maschinell übersetzt)',
       '简体中文（机器翻译）',
       ...(jaComplete ? ['日本語（機械翻訳）'] : []),
+      ...(ruComplete ? ['Русский'] : []),
     ]);
     expect([...select.options].map((option) => option.value)).toEqual([
       'system',
@@ -1654,6 +1656,7 @@ describe('SettingsSheet', () => {
       'de',
       'zh-CN',
       ...(jaComplete ? ['ja'] : []),
+      ...(ruComplete ? ['ru'] : []),
     ]);
     expect(select.value).toBe('system');
     await user.selectOptions(select, 'en');
@@ -1688,6 +1691,7 @@ describe('SettingsSheet', () => {
       'Deutsch (maschinell übersetzt)',
       '简体中文（机器翻译）',
       '日本語（機械翻訳）',
+      'Русский',
       'Pseudo [Þšëüðö]',
     ]);
     expect([...select.options].map((option) => option.value)).toEqual([
@@ -1696,6 +1700,7 @@ describe('SettingsSheet', () => {
       'de',
       'zh-CN',
       'ja',
+      'ru',
       'pseudo',
     ]);
     await user.selectOptions(select, 'zh-CN');
@@ -1713,7 +1718,11 @@ describe('SettingsSheet', () => {
     const user = userEvent.setup();
     const originalLanguages = Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages');
     const jaComplete = isLocaleComplete('ja');
-    const jaLabel = jaComplete ? ['日本語（機械翻訳）'] : [];
+    const ruComplete = isLocaleComplete('ru');
+    const extraLabels = [
+      ...(jaComplete ? ['日本語（機械翻訳）'] : []),
+      ...(ruComplete ? ['Русский'] : []),
+    ];
     try {
       // English active: no machineNote, aria-describedby only references main desc.
       setLocalePreference('en');
@@ -1727,7 +1736,7 @@ describe('SettingsSheet', () => {
         'English',
         'Deutsch (maschinell übersetzt)',
         '简体中文（机器翻译）',
-        ...jaLabel,
+        ...extraLabels,
       ]);
       expect(document.getElementById('settings-language-machine-note')).toBeNull();
       expect(select.getAttribute('aria-describedby')).toBe('settings-language-desc');
@@ -1747,7 +1756,7 @@ describe('SettingsSheet', () => {
         'English',
         'Deutsch (maschinell übersetzt)',
         '简体中文（机器翻译）',
-        ...jaLabel,
+        ...extraLabels,
       ]);
 
       // Explicit Simplified Chinese: shows Chinese machineNote, option labels stay native.
@@ -1762,7 +1771,7 @@ describe('SettingsSheet', () => {
         'English',
         'Deutsch (maschinell übersetzt)',
         '简体中文（机器翻译）',
-        ...jaLabel,
+        ...extraLabels,
       ]);
       view.unmount();
 
