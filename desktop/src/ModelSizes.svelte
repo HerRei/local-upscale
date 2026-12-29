@@ -33,7 +33,7 @@
     lines[0]?.kind === 'edit' ||
     lines[0]?.kind === 'video' ||
     lines[0]?.kind === 'reflection' ||
-    lines[0]?.kind === 'photo_bundle';
+    (lines[0]?.kind === 'photo_bundle' && lines.some((line) => Boolean(quantBlurb(line, $t))));
   $: compactBoxes = lines.length > 4;
 
   const isBlocked = (line: SizeLine): boolean =>

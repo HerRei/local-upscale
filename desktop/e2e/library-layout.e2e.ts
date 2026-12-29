@@ -29,7 +29,11 @@ async function maybeShot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: join(SHOT_DIR, `${name}.png`) });
 }
 
-function localized(scenario: Scenario, lang: 'en' | 'de', appearance: 'dark' | 'light'): Scenario {
+function localized(
+  scenario: Scenario,
+  lang: 'en' | 'de' | 'ja' | 'zh-CN',
+  appearance: 'dark' | 'light',
+): Scenario {
   return {
     ...scenario,
     settings: {
@@ -400,6 +404,7 @@ const fullMacScenario: Scenario = {
   features: [
     ...(photoTimes.features ?? []),
     'image_kandinsky_sr',
+    'image_steppe',
     'image_dereflect',
     'stage_params_and_masks',
     'patch_preview',
@@ -444,9 +449,11 @@ test.describe('Model library layout & consistency guard', () => {
       // 1. Default group ("For this job")
       await check('01-for-this-job');
 
-      // 2. Kandinsky ImageSR 2.0 (multi-size Generative · Labs photo bundle on 16 GB Mac)
+      // 2. Kandinsky ImageSR 2.0 & Steppe 2.1 Recursive (multi-size Generative · Labs photo bundles)
       await dialog.getByRole('button', { name: /Kandinsky ImageSR 2\.0/ }).click();
       await check('02-kandinsky-detail');
+      await dialog.getByRole('button', { name: /Steppe 2\.1 Recursive/ }).click();
+      await check('02b-steppe-detail');
 
       // 3. Switch through every sidebar group
       const railButtons = dialog.locator('.rail .rail-item');
@@ -643,6 +650,56 @@ test.describe('Model library layout & consistency guard', () => {
     expect(matches24.length, `duplicate 24 GB in card: "${fullText}"`).toBeLessThanOrEqual(1);
     await fullCard.click();
     await expect(dialog.locator('.size-box-local-note')).toHaveCount(0);
+  });
+
+  test('Steppe 2.1 Recursive sizes card: layout, shared AyVAE download math, licences, and all 4 locales', async ({
+    page,
+  }, testInfo) => {
+    await openApp(page, localized(fullMacScenario, 'en', 'dark'));
+    await showEnhance(page, 'en');
+    let dialog = await openLibrary(page, 'en');
+    await dialog.getByRole('button', { name: /Steppe 2\.1 Recursive/ }).click();
+
+    await maybeShot(page, `${testInfo.project.name}-steppe-sizes-en-dark`);
+    expect(await auditLibraryLayout(page, 'steppe-sizes-en-dark')).toEqual([]);
+
+    const titleText = (await dialog.locator('.detail h3').innerText()).trim();
+    expect(titleText).toBe('Steppe 2.1 Recursive');
+    await expect(dialog.locator('.detail .title-line .pill.labs')).toBeVisible();
+    await expect(dialog.locator('.detail')).toContainText('MIT · TensorForger');
+    await expect(dialog.locator('.detail')).toContainText('Kandinsky Lab (KVAE-2D-3.0)');
+
+    const sizeBoxes = dialog.locator('.sizes .size-box');
+    await expect(sizeBoxes).toHaveCount(3);
+    await expect(
+      dialog.locator('.sizes-title .help-tip'),
+      'parameter-count Steppe family must not show the quantisation precision tooltip',
+    ).toHaveCount(0);
+    await expect(sizeBoxes.nth(0)).toContainText('404 MB');
+    await expect(sizeBoxes.nth(1)).toContainText('569 MB');
+    await expect(sizeBoxes.nth(2)).toContainText('1.4 GB');
+    for (let i = 0; i < 3; i++) {
+      await sizeBoxes.nth(i).click();
+      await maybeShot(page, `${testInfo.project.name}-steppe-size-${i}-en-dark`);
+      expect(await auditLibraryLayout(page, `steppe-size-${i}-en-dark`)).toEqual([]);
+    }
+
+    // Verify localized layout across light/dark and all 4 UI languages (en, de, ja, zh-CN).
+    for (const [lang, appearance] of [
+      ['en', 'light'],
+      ['de', 'light'],
+      ['ja', 'dark'],
+      ['zh-CN', 'dark'],
+    ] as const) {
+      await openApp(page, localized(fullMacScenario, lang, appearance));
+      await emit(page, 'native-menu-action', 'view.models');
+      dialog = page.locator('.sheet[role="dialog"]');
+      await expect(dialog).toBeVisible();
+      await dialog.locator('.list .row', { hasText: 'Steppe 2.1 Recursive' }).first().click();
+      await maybeShot(page, `${testInfo.project.name}-steppe-sizes-${lang}-${appearance}`);
+      const violations = await auditLibraryLayout(page, `steppe-sizes-${lang}-${appearance}`);
+      expect(violations, JSON.stringify(violations, null, 2)).toEqual([]);
+    }
   });
 
   test('list typography, Labs badges, section headers, and legacy row WCAG AA contrast', async ({
