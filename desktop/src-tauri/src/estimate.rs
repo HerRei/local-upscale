@@ -314,7 +314,9 @@ pub(crate) fn work_for(catalog: &CatalogManifest, request: &Value, media: &Media
         crate::queue_timing::photo_bundle_factor(data, target.as_ref().map(|plan| plan.model_scale))
     });
     let recover = data.as_object().and_then(|data| {
-        crate::queue_timing::recover_factor(data, target.as_ref().map(|plan| plan.model_scale))
+        let model_scale = target.as_ref().map(|plan| plan.model_scale);
+        crate::queue_timing::recover_factor(data, model_scale)
+            .or_else(|| crate::queue_timing::steppe_factor(data, model_scale))
     });
     if let Some(recover_factor) = recover.filter(|_| !video && !resample_only) {
         // Recover runs its own passes over the whole result: the work is its megapixels.
@@ -1289,7 +1291,7 @@ pub(crate) fn reference_work(
             if scale > 1 { "upscale" } else { "restore" },
             catalog_unit(Some(model)),
         )
-    } else if id == crate::catalog::RECOVER_MODEL_ID {
+    } else if id == crate::catalog::RECOVER_MODEL_ID || crate::catalog::is_steppe_id(id) {
         (4, "upscale", "out_mp")
     } else if crate::catalog::photo_model(catalog, id).is_some() {
         (4, "upscale", "tile1024")

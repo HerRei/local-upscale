@@ -1,7 +1,12 @@
 {
   "m1_pro_gpu": 0.8337,
   "m1_pro_neural_engine": 0.3878,
-  "m1_pro_model_rates": { "span_photo_x4": 0.0255208333 },
+  "m1_pro_model_rates": {
+    "span_photo_x4": 0.0255208333,
+    "steppe_2_1_recursive_20m": 0.875,
+    "steppe_2_1_recursive_100m": 1.125,
+    "steppe_2_1_recursive_500m": 1.875
+  },
   "apple_generation": { "m2": 0.92, "m3": 0.84, "m4": 0.72 },
   "apple_tier": { "ultra": 0.36, "max": 0.56, "pro": 1.0, "base": 1.45 },
   "integrated_gpu": 2.2,

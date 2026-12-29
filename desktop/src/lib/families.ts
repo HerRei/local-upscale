@@ -421,7 +421,7 @@ export function familyOf(
     const presentFiles = installedFamilyFilenames(siblings, context.installedFiles);
     lines = siblings.map((model) => {
       const shortTag =
-        /\b(Q\d+\S*|INT8|BF16|FP16|FP8)\b/i.exec(model.name)?.[1] ??
+        /\b(\d+M|Q\d+\S*|INT8|BF16|FP16|FP8)\b/i.exec(model.name)?.[1] ??
         model.name.replace(/\s+—\s+Labs$/, '');
       const missingBytes = model.installed
         ? 0
@@ -549,6 +549,22 @@ export function recommendedSizeForFamily(
     const candidates = available(snapshot.catalog.photo_models ?? []).filter((model) =>
       runnableIds.has(model.model_id),
     );
+    if (candidates.length > 0 && candidates.every((model) => model.engine_kind === 'steppe')) {
+      const findSteppe = (suffix: string) =>
+        candidates.find((model) => model.model_id.endsWith(suffix))?.model_id;
+      if (options.quality === 'quick') {
+        return findSteppe('_20m') ?? findSteppe('_100m') ?? findSteppe('_500m');
+      }
+      const isMac = options.device?.type.toLowerCase() === 'mps';
+      const ramGb = Math.round((snapshot.capabilities.system_ram_total ?? 0) / GIB);
+      const vramGb = Math.round((options.device?.total_memory ?? 0) / GIB);
+      const canPrefer500m = isMac ? ramGb >= 16 : !options.device?.is_integrated && vramGb >= 8;
+      if (canPrefer500m) {
+        const large = findSteppe('_500m');
+        if (large) return large;
+      }
+      return findSteppe('_100m') ?? findSteppe('_20m') ?? findSteppe('_500m');
+    }
     const picked = choosePhotoBundleForPreset(
       candidates,
       options.quality,

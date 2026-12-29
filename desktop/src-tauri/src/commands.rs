@@ -12994,6 +12994,11 @@ fn photo_bundle_feature(model: &crate::types::CatalogVideoModel) -> (&'static st
             crate::catalog::FLASH_FEATURE,
             "This engine cannot run Kandinsky ImageSR 2.0 Flash. Update LocalSR or choose another model.",
         )
+    } else if model.engine_kind == crate::catalog::STEPPE_ENGINE_KIND {
+        (
+            crate::catalog::STEPPE_FEATURE,
+            "This engine cannot run Steppe 2.1. Update LocalSR or choose another model.",
+        )
     } else if model.engine_kind == "vosr" {
         (
             "image_vosr",

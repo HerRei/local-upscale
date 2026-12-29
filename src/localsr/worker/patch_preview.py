@@ -616,6 +616,15 @@ class PatchRunner:
             self.model_adapter.cancel_event = self.cancel_event
             self.runner._take_engine_notes()
             keep = {chip.model_path for chip in chips if chip is not None and chip.model_path}
+            for chip in chips:
+                if chip is not None and chip.model_path:
+                    photo_entry = PHOTO_CATALOG_BY_ID.get(chip.model_id)
+                    if photo_entry is not None and photo_entry.engine_kind == "steppe":
+                        keep.add(f"{chip.model_path}:{chip.model_id}")
+                        try:
+                            keep.add(f"{Path(chip.model_path).resolve()}:{chip.model_id}")
+                        except OSError:
+                            pass
             if self.cache.colour_model is not None:
                 keep.add(self.cache.colour_model)
             self.engine.release_models_except(keep)

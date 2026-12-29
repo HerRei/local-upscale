@@ -128,7 +128,7 @@ export function videoFamilySummary(
       ? modelSummary({ model_id: summaryMember.model_id, summary: summaryMember.summary }, tr)
       : (summaryMember.summary?.trim() ?? '')
     : videoModelSummary(first, tr).replace(/\b(?:Sharp\s+)?Q\d+\s+/i, '');
-  return raw.replace(/\s*[,，]\s*(?:Q\d+\S*|BF16|FP16|FP8)(?=\s*(?:\]|$))/i, '');
+  return raw.replace(/\s*[,，]\s*(?:\d+M|Q\d+\S*|BF16|FP16|FP8)(?=\s*(?:\]|$))/i, '');
 }
 
 export const VSR_TUNING_PARAM = 'vsr_tuning';

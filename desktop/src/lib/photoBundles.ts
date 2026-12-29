@@ -23,6 +23,8 @@ const GIB = 1024 ** 3;
 /** The engine feature that runs photo bundles. */
 export const PHOTO_BUNDLE_FEATURE = 'image_kandinsky_sr';
 const VOSR_FEATURE = 'image_vosr';
+export const STEPPE_ENGINE_KIND = 'steppe';
+export const STEPPE_FEATURE = 'image_steppe';
 /** Recover (Labs): SeedVR2-3B Q4 on single photos (`core/seedvr2_photo.py`). */
 export const RECOVER_MODEL_ID = 'seedvr2_recover_3b_q4';
 export const RECOVER_ENGINE_KIND = 'seedvr2_photo';
@@ -42,6 +44,7 @@ function bundleFeature(
   model: Pick<CatalogVideoModel, 'engine_kind'> & { family?: string },
 ): string {
   if (model.engine_kind === RECOVER_ENGINE_KIND) return RECOVER_FEATURE;
+  if (model.engine_kind === STEPPE_ENGINE_KIND) return STEPPE_FEATURE;
   if (model.family === FLASH_FAMILY) return FLASH_FEATURE;
   return model.engine_kind === 'vosr' ? VOSR_FEATURE : PHOTO_BUNDLE_FEATURE;
 }
@@ -410,6 +413,74 @@ export function photoModelUnavailable(
       reason: tr('modelLibrary.photoBundle.unavail.unsupportedDeviceReason', { name, alternative }),
       tag: tr('modelLibrary.photoBundle.req.notOnDevice'),
     };
+  }
+  if (model.engine_kind === STEPPE_ENGINE_KIND) {
+    if (deviceId === 'cpu') {
+      return {
+        reason: tr('modelLibrary.photoBundle.unavail.cpuOnlyReason', { name }),
+        tag: tr('modelLibrary.photoBundle.req.notOnCpu'),
+      };
+    }
+    if (!/^cuda(?::\d+)?$/.test(deviceId) && deviceId !== 'mps') {
+      return {
+        reason: tr('modelLibrary.photoBundle.unavail.unsupportedDeviceGpu', { name }),
+        tag: tr('modelLibrary.photoBundle.req.notOnDevice'),
+      };
+    }
+    if (/^cuda(?::\d+)?$/.test(deviceId)) {
+      const gpu = capabilities.devices.find((device) => device.id === deviceId);
+      const memory = gpu ? Math.round(gpu.total_memory / GIB) : 0;
+      if (model.min_vram_gb > 0 && memory > 0 && memory < model.min_vram_gb) {
+        const need = fmtInt(model.min_vram_gb);
+        return photoUnavailable(
+          tr('modelLibrary.photoBundle.unavail.gpuTooSmallNoAlt', {
+            name,
+            need,
+            hasGb: fmtInt(memory),
+          }),
+          tr('modelLibrary.video.unavail.needsGpuTag', { needed: need }),
+          true,
+        );
+      }
+      const is500m = Boolean(model.model_id?.endsWith('_500m'));
+      const is100m = Boolean(model.model_id?.endsWith('_100m'));
+      const compactNeed =
+        gpu?.type === 'rocm'
+          ? Math.floor((is500m ? 3.7 : is100m ? 2.5 : 2.2) * GIB)
+          : Math.floor((is500m ? 2.85 : is100m ? 1.8 : 1.5) * GIB);
+      const offloadMin =
+        gpu?.type === 'rocm'
+          ? Math.floor((is500m ? 2.6 : 1.8) * GIB)
+          : Math.floor((is500m ? 2.2 : 1.35) * GIB);
+      const gpuFree = gpu?.free_memory ?? 0;
+      if (gpuFree > 0 && gpuFree < offloadMin) {
+        const need = formatNeedGb(offloadMin);
+        return photoUnavailable(
+          tr('modelLibrary.photoBundle.unavail.busyGpuReason', {
+            name,
+            need,
+            avail: formatAvailableGb(gpuFree),
+            alternative,
+          }),
+          tr('modelLibrary.photoBundle.unavail.busyGpuTag', { need }),
+          true,
+        );
+      }
+      const needsOffload =
+        gpuFree > 0 ? gpuFree < compactNeed : memory > 0 && memory * GIB <= compactNeed;
+      if (needsOffload && availableRam > 0 && availableRam < 4 * GIB) {
+        return photoUnavailable(
+          tr('modelLibrary.photoBundle.unavail.hostShortageReason', {
+            name,
+            need: fmtInt(4),
+            avail: formatAvailableGb(availableRam),
+            alternative,
+          }),
+          tr('modelLibrary.photoBundle.unavail.hostShortageTag', { need: fmtInt(4) }),
+          true,
+        );
+      }
+    }
   }
   if (model.engine_kind === 'vosr') {
     if (deviceId === 'cpu') {

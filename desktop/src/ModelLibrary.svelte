@@ -736,7 +736,10 @@
   }
 
   function videoFamilyTitle(model: CatalogVideoModel): string {
-    return videoModelShortName(model).replace(/\s+(?:Sharp\s+Q\d+|Q\d+\S*|FP8|FP16|BF16)$/i, '');
+    return videoModelShortName(model).replace(
+      /\s+(?:\d+M|Sharp\s+Q\d+|Q\d+\S*|FP8|FP16|BF16)$/i,
+      '',
+    );
   }
 
   $: groupVideoFamilies = (list: CatalogVideoModel[]): VideoFamily[] => {
