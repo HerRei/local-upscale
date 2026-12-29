@@ -1,6 +1,7 @@
 import de from '../../locales/de.json';
 import en from '../../locales/en.json';
 import ja from '../../locales/ja.json';
+import ru from '../../locales/ru.json';
 import zhCN from '../../locales/zh-CN.json';
 import type { ShippedLocale } from './detect';
 
@@ -22,6 +23,7 @@ export const SHIPPED_LOCALES: readonly LocaleOption[] = [
   { id: 'de', nativeName: 'Deutsch', dir: 'ltr', machineTranslated: true },
   { id: 'zh-CN', nativeName: '简体中文', dir: 'ltr', machineTranslated: true },
   { id: 'ja', nativeName: '日本語', dir: 'ltr', machineTranslated: true },
+  { id: 'ru', nativeName: 'Русский', dir: 'ltr' },
 ] as const;
 
 const MACHINE_TRANSLATED_OPTION_LABELS: Partial<Record<ShippedLocale, string>> = {
@@ -54,6 +56,7 @@ export const CATALOGS: Record<ShippedLocale, Catalog> = {
   'zh-CN': zhCN,
   de,
   ja,
+  ru,
 };
 
 /** Minimum fraction of en.json keys a catalog must translate before appearing in Settings or System default. */
