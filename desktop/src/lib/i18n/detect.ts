@@ -1,6 +1,6 @@
 import { COMPLETE_LOCALES } from './catalogs';
 
-export type ShippedLocale = 'en' | 'zh-CN' | 'de' | 'ja';
+export type ShippedLocale = 'en' | 'zh-CN' | 'de' | 'ja' | 'ru';
 
 const TRADITIONAL_CHINESE_REGIONS = new Set(['tw', 'hk', 'mo']);
 
@@ -13,6 +13,7 @@ function matchLanguageTag(raw: string): ShippedLocale | null {
   if (lang === 'en') return 'en';
   if (lang === 'de') return 'de';
   if (lang === 'ja') return 'ja';
+  if (lang === 'ru') return 'ru';
   if (lang === 'zh') {
     const rest = parts.slice(1);
     if (rest.includes('hant') || rest.some((sub) => TRADITIONAL_CHINESE_REGIONS.has(sub))) {

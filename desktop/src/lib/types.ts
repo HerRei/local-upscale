@@ -840,7 +840,7 @@ export interface RecipeStage {
 
 export type OutputLocation = 'folder' | 'beside' | 'ask';
 
-export type LanguageSetting = 'system' | 'en' | 'zh-CN' | 'de' | 'ja';
+export type LanguageSetting = 'system' | 'en' | 'zh-CN' | 'de' | 'ja' | 'ru';
 
 export interface UiSettings {
   appearance: 'dark' | 'black' | 'light' | 'system' | 'christmas';
