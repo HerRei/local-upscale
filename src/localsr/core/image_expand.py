@@ -50,6 +50,19 @@ FINE_SIGMA_SHARE = 0.01  # of the model picture's short side
 COARSE_SIGMA_SHARE = 0.05  # the slow part: the model's colour offset along the photo's edge
 COARSE_LIMIT = 40.0  # levels; the slow part never moves the new area further than this
 RING_DEPTH = 3  # model pixels along the photo's edge where the seam correction is measured
+EDGE_BAND_MIN = 8
+EDGE_BAND_SHARE = 0.012  # 1D border match carried into the new area
+EDGE_SIGMA = 1.5  # tangential blur along the border, in canvas pixels
+EDGE_LIMIT = 35.0  # levels; ceiling on the 1D border match
+PASS_OVERLAP_SHARE = 0.55  # outer share of an earlier pass's strip blended into the next pass
+DETAIL_STRIP = 16  # inner border width where the photo's fine luma detail is measured
+DETAIL_HIGH_PASS_SIGMA = 1.2
+DETAIL_CORR_SIGMA = 0.65
+DETAIL_FLOOR = 0.6  # cleaner than this: treat as smooth and add nothing
+DETAIL_GAP = 0.4  # minimum deficit before adding fine luma detail
+DETAIL_CAP = 3.0  # levels; noisy photos are never matched past this
+DETAIL_GAIN = 0.65
+REMAP_TILE = 8192  # well below OpenCV's SHRT_MAX remap limit
 MONOCHROME_CHROMA = 12  # 99th percentile of max-min over RGB, 8-bit levels
 SR_TILE = 256  # model-picture pixels per tile of the photo model
 SR_HALO = 16  # context round each tile
@@ -194,6 +207,363 @@ def _neutral(picture: np.ndarray, like: np.ndarray) -> np.ndarray:
     return np.clip((picture @ LUMA)[..., None] + tint, 0.0, 255.0).astype(np.float32)
 
 
+def _aligned_model_axis(
+    canvas_size: int, o0: int, o1: int, model_size: int, m0: int, m1: int
+) -> np.ndarray:
+    """Continuous model coordinate (0..model_size) at each canvas pixel centre so that
+    (0, o0, o1, canvas_size) lands on (0, m0, m1, model_size) without rounding drift."""
+    if o0 == 0:
+        xp = [0.0]
+        mp = [float(m0)]
+    else:
+        xp = [0.0, float(o0)]
+        mp = [0.0, float(m0)]
+    if o1 == canvas_size:
+        xp.append(float(canvas_size))
+        mp.append(float(m1))
+    else:
+        xp.extend([float(o1), float(canvas_size)])
+        mp.extend([float(m1), float(model_size)])
+    return np.interp(np.arange(canvas_size, dtype=np.float64) + 0.5, xp, mp)
+
+
+def _warp_enlarged(out: np.ndarray, ex_idx: np.ndarray, ey_idx: np.ndarray) -> None:
+    import cv2
+
+    height, width = out.shape[:2]
+    if float(np.max(np.abs(ex_idx - np.arange(width, dtype=np.float32)))) > 1e-3:
+        for top in range(0, height, CHUNK_ROWS):
+            bottom = min(height, top + CHUNK_ROWS)
+            ch = bottom - top
+            row_src = out[top:bottom].copy() if width > REMAP_TILE else out[top:bottom]
+            map_y = np.arange(ch, dtype=np.float32)[:, None]
+            for start in range(0, width, REMAP_TILE):
+                end = min(width, start + REMAP_TILE)
+                sub = ex_idx[start:end]
+                sx0 = max(0, int(math.floor(float(sub.min()))) - 3)
+                sx1 = min(width, int(math.ceil(float(sub.max()))) + 4)
+                mx = np.broadcast_to((sub - sx0)[None, :], (ch, end - start))
+                my = np.broadcast_to(map_y, (ch, end - start))
+                out[top:bottom, start:end] = cv2.remap(
+                    row_src[:, sx0:sx1], mx, my, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
+                )
+    if float(np.max(np.abs(ey_idx - np.arange(height, dtype=np.float32)))) > 1e-3:
+        for left in range(0, width, CHUNK_ROWS):
+            right = min(width, left + CHUNK_ROWS)
+            cw = right - left
+            col_src = out[:, left:right].copy() if height > REMAP_TILE else out[:, left:right]
+            map_x = np.arange(cw, dtype=np.float32)[None, :]
+            for start in range(0, height, REMAP_TILE):
+                end = min(height, start + REMAP_TILE)
+                sub = ey_idx[start:end]
+                sy0 = max(0, int(math.floor(float(sub.min()))) - 3)
+                sy1 = min(height, int(math.ceil(float(sub.max()))) + 4)
+                mx = np.broadcast_to(map_x, (end - start, cw))
+                my = np.broadcast_to((sub - sy0)[:, None], (end - start, cw))
+                out[start:end, left:right] = cv2.remap(
+                    col_src[sy0:sy1], mx, my, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
+                )
+
+
+def _blur_border_1d(values: np.ndarray, sigma: float = EDGE_SIGMA) -> np.ndarray:
+    radius = max(1, math.ceil(3.5 * sigma))
+    offsets = np.arange(-radius, radius + 1, dtype=np.float32)
+    kernel = np.exp(-0.5 * (offsets / sigma) ** 2)
+    kernel /= kernel.sum()
+    padded = np.pad(values, ((radius, radius), (0, 0)), mode="edge")
+    smooth = np.zeros_like(values, dtype=np.float32)
+    for index, tap in enumerate(kernel):
+        smooth += float(tap) * padded[index : index + len(values)]
+    if len(values) <= 4:
+        return smooth
+    detail = values - smooth
+    lap = values[2:] - 2.0 * values[1:-1] + values[:-2]
+    noise = 1.4826 * float(np.median(np.abs(lap))) / math.sqrt(6.0)
+    thresh = max(0.5, 2.5 * noise)
+    mag = np.max(np.abs(detail), axis=1, keepdims=True)
+    return smooth + detail * _smoothstep((mag - 0.5 * thresh) / (1.5 * thresh))
+
+
+def _apply_border_continuity(
+    out: np.ndarray,
+    original: np.ndarray,
+    add: Expand,
+    ox0: int,
+    oy0: int,
+    ox1: int,
+    oy1: int,
+    protected: tuple[int, int, int, int],
+    tint: np.ndarray | None,
+) -> None:
+    canvas_h, canvas_w = out.shape[:2]
+    height, width = oy1 - oy0, ox1 - ox0
+    px0, py0, px1, py1 = protected
+    orig_rgb = original[..., :3].astype(np.float32)
+    base_band = round(EDGE_BAND_SHARE * min(canvas_w, canvas_h))
+
+    def border_delta(raw: np.ndarray) -> np.ndarray:
+        if tint is not None:
+            raw = np.repeat((raw @ LUMA)[:, None], 3, axis=1)
+        return np.clip(_blur_border_1d(raw), -EDGE_LIMIT, EDGE_LIMIT)
+
+    diff_l = diff_r = diff_t = diff_b = None
+    diff_l_pad = diff_r_pad = diff_t_pad = diff_b_pad = None
+    band_l = band_r = band_t = band_b = 0.0
+
+    if add.left > 0:
+        band_l = float(max(EDGE_BAND_MIN, min(add.left, base_band)))
+        diff_l = border_delta(orig_rgb[:, 0] - out[oy0:oy1, ox0 - 1].astype(np.float32))
+        diff_l_pad = np.pad(diff_l, ((oy0, canvas_h - oy1), (0, 0)), mode="edge")
+    if add.right > 0:
+        band_r = float(max(EDGE_BAND_MIN, min(add.right, base_band)))
+        diff_r = border_delta(orig_rgb[:, -1] - out[oy0:oy1, ox1].astype(np.float32))
+        diff_r_pad = np.pad(diff_r, ((oy0, canvas_h - oy1), (0, 0)), mode="edge")
+    if add.top > 0:
+        band_t = float(max(EDGE_BAND_MIN, min(add.top, base_band)))
+        diff_t = border_delta(orig_rgb[0, :] - out[oy0 - 1, ox0:ox1].astype(np.float32))
+        diff_t_pad = np.pad(diff_t, ((ox0, canvas_w - ox1), (0, 0)), mode="edge")
+    if add.bottom > 0:
+        band_b = float(max(EDGE_BAND_MIN, min(add.bottom, base_band)))
+        diff_b = border_delta(orig_rgb[-1, :] - out[oy1, ox0:ox1].astype(np.float32))
+        diff_b_pad = np.pad(diff_b, ((ox0, canvas_w - ox1), (0, 0)), mode="edge")
+
+    max_band = max(band_l, band_r, band_t, band_b)
+    if max_band <= 0.0:
+        return
+
+    xs = np.arange(canvas_w)
+    dx = np.maximum(np.maximum(ox0 - xs, xs - (ox1 - 1)), 0).astype(np.float32)
+    for top in range(0, canvas_h, CHUNK_ROWS):
+        bottom = min(canvas_h, top + CHUNK_ROWS)
+        ys = np.arange(top, bottom)
+        dy = np.maximum(np.maximum(oy0 - ys, ys - (oy1 - 1)), 0).astype(np.float32)
+        dist = np.hypot(dx[None, :], dy[:, None])
+        active = (dist > 0.0) & (dist < max_band + 1.0)
+        if not active.any():
+            continue
+        ch = bottom - top
+        reach = np.maximum(dist - 1.0, 0.0)
+        term_x = np.zeros((ch, canvas_w, 3), dtype=np.float32)
+        if diff_l_pad is not None:
+            wl = _smoothstep(1.0 - reach[:, :ox0] / band_l)[..., None]
+            term_x[:, :ox0] = diff_l_pad[top:bottom, None, :] * wl
+        if diff_r_pad is not None:
+            wr = _smoothstep(1.0 - reach[:, ox1:] / band_r)[..., None]
+            term_x[:, ox1:] = diff_r_pad[top:bottom, None, :] * wr
+        term_y = np.zeros((ch, canvas_w, 3), dtype=np.float32)
+        if diff_t_pad is not None and top < oy0:
+            cut = min(ch, oy0 - top)
+            wt = _smoothstep(1.0 - reach[:cut, :] / band_t)[..., None]
+            term_y[:cut] = diff_t_pad[None, :, :] * wt
+        if diff_b_pad is not None and bottom > oy1:
+            start = max(0, oy1 - top)
+            wb = _smoothstep(1.0 - reach[start:, :] / band_b)[..., None]
+            term_y[start:] = diff_b_pad[None, :, :] * wb
+        share_x = _smoothstep(dx[None, :] / np.maximum(dx[None, :] + dy[:, None], 1e-6))[..., None]
+        delta = share_x * term_x + (1.0 - share_x) * term_y
+        view = out[top:bottom].astype(np.float32) + np.where(active[..., None], delta, 0.0)
+        if tint is not None:
+            outer = dist > 0.0
+            projected = (view @ LUMA)[..., None] + tint
+            view = np.where(outer[..., None], projected, view)
+        out[top:bottom] = np.rint(np.clip(view, 0.0, 255.0)).astype(np.uint8)
+
+    # Carry the same 1D match just inside an earlier pass's strip before blending the passes, so
+    # both sides of the pass join sit at the same level and edges line up through the feather.
+    overlap_l = diff_l is not None and px0 > 0
+    overlap_r = diff_r is not None and px1 < width
+    overlap_t = diff_t is not None and py0 > 0
+    overlap_b = diff_b is not None and py1 < height
+    if not (overlap_l or overlap_r or overlap_t or overlap_b):
+        return
+    lx = np.arange(width, dtype=np.float32)
+    wx_l = _smoothstep(1.0 - lx / band_l) if overlap_l else np.zeros(width, np.float32)
+    wx_r = (
+        _smoothstep(1.0 - (width - 1.0 - lx) / band_r) if overlap_r else np.zeros(width, np.float32)
+    )
+    wx_mag = np.maximum(wx_l, wx_r)
+    for r0 in range(0, height, CHUNK_ROWS):
+        r1 = min(height, r0 + CHUNK_ROWS)
+        ly = np.arange(r0, r1, dtype=np.float32)
+        wy_t = _smoothstep(1.0 - ly / band_t) if overlap_t else np.zeros(r1 - r0, np.float32)
+        wy_b = (
+            _smoothstep(1.0 - (height - 1.0 - ly) / band_b)
+            if overlap_b
+            else np.zeros(r1 - r0, np.float32)
+        )
+        wy_mag = np.maximum(wy_t, wy_b)
+        if not (wx_mag.any() or wy_mag.any()):
+            continue
+        in_x = np.zeros((r1 - r0, width, 3), dtype=np.float32)
+        if overlap_l and diff_l is not None:
+            in_x += diff_l[r0:r1, None, :] * wx_l[None, :, None]
+        if overlap_r and diff_r is not None:
+            in_x += diff_r[r0:r1, None, :] * wx_r[None, :, None]
+        in_y = np.zeros((r1 - r0, width, 3), dtype=np.float32)
+        if overlap_t and diff_t is not None:
+            in_y += diff_t[None, :, :] * wy_t[:, None, None]
+        if overlap_b and diff_b is not None:
+            in_y += diff_b[None, :, :] * wy_b[:, None, None]
+        scale = np.maximum(wx_mag[None, :], wy_mag[:, None]) / np.maximum(
+            wx_mag[None, :] + wy_mag[:, None], 1e-6
+        )
+        inside_view = out[oy0 + r0 : oy0 + r1, ox0:ox1].astype(np.float32)
+        inside_view += (in_x + in_y) * scale[..., None]
+        if tint is not None:
+            inside_view = (inside_view @ LUMA)[..., None] + tint
+        out[oy0 + r0 : oy0 + r1, ox0:ox1] = np.rint(np.clip(inside_view, 0.0, 255.0)).astype(
+            np.uint8
+        )
+
+
+def _high_pass_mad_sigma(samples: list[np.ndarray]) -> float:
+    if not samples:
+        return 0.0
+    values = np.concatenate([part.ravel() for part in samples])
+    if values.size == 0:
+        return 0.0
+    return 1.4826 * float(np.median(np.abs(values)))
+
+
+def _match_fine_luma_detail(
+    out: np.ndarray,
+    orig_true: np.ndarray,
+    add: Expand,
+    ox0: int,
+    oy0: int,
+    ox1: int,
+    oy1: int,
+    true_box: tuple[int, int, int, int],
+) -> None:
+    import cv2
+
+    canvas_h, canvas_w = out.shape[:2]
+    tx0, ty0, tx1, ty1 = true_box
+    th, tw = orig_true.shape[:2]
+    sw = min(DETAIL_STRIP, tw // 2, th // 2)
+    if sw < 4:
+        return
+
+    halo = 4
+    orig_hp: list[np.ndarray] = []
+    if tx0 > 0:
+        sub = orig_true[:, : min(tw, sw + halo)].astype(np.float32) @ LUMA
+        orig_hp.append(
+            (
+                sub
+                - cv2.GaussianBlur(
+                    sub, (0, 0), DETAIL_HIGH_PASS_SIGMA, borderType=cv2.BORDER_REFLECT
+                )
+            )[:, :sw]
+        )
+    if tx1 < canvas_w:
+        sub = orig_true[:, max(0, tw - sw - halo) :].astype(np.float32) @ LUMA
+        orig_hp.append(
+            (
+                sub
+                - cv2.GaussianBlur(
+                    sub, (0, 0), DETAIL_HIGH_PASS_SIGMA, borderType=cv2.BORDER_REFLECT
+                )
+            )[:, -sw:]
+        )
+    if ty0 > 0:
+        sub = orig_true[: min(th, sw + halo), :].astype(np.float32) @ LUMA
+        orig_hp.append(
+            (
+                sub
+                - cv2.GaussianBlur(
+                    sub, (0, 0), DETAIL_HIGH_PASS_SIGMA, borderType=cv2.BORDER_REFLECT
+                )
+            )[:sw, :]
+        )
+    if ty1 < canvas_h:
+        sub = orig_true[max(0, th - sw - halo) :, :].astype(np.float32) @ LUMA
+        orig_hp.append(
+            (
+                sub
+                - cv2.GaussianBlur(
+                    sub, (0, 0), DETAIL_HIGH_PASS_SIGMA, borderType=cv2.BORDER_REFLECT
+                )
+            )[-sw:, :]
+        )
+    sigma_orig = _high_pass_mad_sigma(orig_hp)
+    if sigma_orig < DETAIL_FLOOR:
+        return
+    sigma_orig = min(sigma_orig, DETAIL_CAP)
+
+    gen_hp: list[np.ndarray] = []
+    reach = 32
+    if add.left >= 4:
+        sub = out[oy0:oy1, max(0, ox0 - reach) : ox0].astype(np.float32) @ LUMA
+        gen_hp.append(
+            sub
+            - cv2.GaussianBlur(sub, (0, 0), DETAIL_HIGH_PASS_SIGMA, borderType=cv2.BORDER_REFLECT)
+        )
+    if add.right >= 4:
+        sub = out[oy0:oy1, ox1 : min(canvas_w, ox1 + reach)].astype(np.float32) @ LUMA
+        gen_hp.append(
+            sub
+            - cv2.GaussianBlur(sub, (0, 0), DETAIL_HIGH_PASS_SIGMA, borderType=cv2.BORDER_REFLECT)
+        )
+    if add.top >= 4:
+        sub = out[max(0, oy0 - reach) : oy0, ox0:ox1].astype(np.float32) @ LUMA
+        gen_hp.append(
+            sub
+            - cv2.GaussianBlur(sub, (0, 0), DETAIL_HIGH_PASS_SIGMA, borderType=cv2.BORDER_REFLECT)
+        )
+    if add.bottom >= 4:
+        sub = out[oy1 : min(canvas_h, oy1 + reach), ox0:ox1].astype(np.float32) @ LUMA
+        gen_hp.append(
+            sub
+            - cv2.GaussianBlur(sub, (0, 0), DETAIL_HIGH_PASS_SIGMA, borderType=cv2.BORDER_REFLECT)
+        )
+    sigma_gen = _high_pass_mad_sigma(gen_hp)
+    if sigma_orig <= sigma_gen + DETAIL_GAP:
+        return
+
+    amp = DETAIL_GAIN * math.sqrt(max(0.0, sigma_orig * sigma_orig - sigma_gen * sigma_gen))
+    crc = zlib.crc32(np.ascontiguousarray(orig_true[0]).tobytes())
+    crc = zlib.crc32(np.ascontiguousarray(orig_true[-1]).tobytes(), crc)
+    crc = zlib.crc32(np.ascontiguousarray(orig_true[:, 0]).tobytes(), crc)
+    crc = zlib.crc32(np.ascontiguousarray(orig_true[:, -1]).tobytes(), crc)
+    seed = (crc ^ ((canvas_w & 0xFFFF) << 16) ^ (canvas_h & 0xFFFF)) & 0xFFFFFFFF
+    rng = np.random.default_rng(seed)
+
+    impulse = np.zeros((9, 9), dtype=np.float32)
+    impulse[4, 4] = 1.0
+    unit_std = max(
+        float(np.linalg.norm(cv2.GaussianBlur(impulse, (0, 0), DETAIL_CORR_SIGMA))), 1e-6
+    )
+    noise_halo = 3
+    tail = rng.standard_normal((2 * noise_halo, canvas_w), dtype=np.float32)
+    xs = np.arange(canvas_w)
+    dtx = np.maximum(np.maximum(tx0 - xs, xs - (tx1 - 1)), 0).astype(np.float32)
+
+    for top in range(0, canvas_h, CHUNK_ROWS):
+        bottom = min(canvas_h, top + CHUNK_ROWS)
+        ch = bottom - top
+        fresh = rng.standard_normal((ch, canvas_w), dtype=np.float32)
+        raw = np.concatenate([tail, fresh], axis=0)
+        tail = raw[-2 * noise_halo :]
+        ys = np.arange(top, bottom)
+        dty = np.maximum(np.maximum(ty0 - ys, ys - (ty1 - 1)), 0).astype(np.float32)
+        dist_true = np.hypot(dtx[None, :], dty[:, None])
+        fade = _smoothstep((dist_true - 1.0) / 3.0)
+        if not fade.any():
+            continue
+        corr = (
+            cv2.GaussianBlur(raw, (0, 0), DETAIL_CORR_SIGMA, borderType=cv2.BORDER_REFLECT)[
+                noise_halo:-noise_halo
+            ]
+            / unit_std
+        )
+        view = out[top:bottom].astype(np.float32)
+        luma_norm = (view @ LUMA) / 255.0
+        tone = np.clip(1.0 - (2.0 * luma_norm - 1.0) ** 4, 0.0, 1.0)
+        delta = (amp * tone * fade * corr)[..., None]
+        out[top:bottom] = np.rint(np.clip(view + delta, 0.0, 255.0)).astype(np.uint8)
+
+
 def compose(
     photo: Image.Image,
     add: Expand,
@@ -202,17 +572,30 @@ def compose(
     box: tuple[int, int, int, int],
     *,
     upscale: Callable[[Image.Image, tuple[int, int]], Image.Image] | None = None,
+    protected_box: tuple[int, int, int, int] | None = None,
 ) -> Image.Image:
     """The photo on its larger canvas, the new area from ``model``, the photo's pixels exact.
 
     ``reference`` and ``box`` are what ``build_reference`` gave; ``model`` is what the model
     returned for it. ``upscale`` brings the model's picture to the canvas size (default
-    bicubic; the host may pass a super-resolution step)."""
+    bicubic; the host may pass a super-resolution step). ``protected_box`` marks the true
+    original photo inside ``photo`` during a second pass so the earlier pass's outer strip
+    can blend smoothly into the new pass while the original photo stays untouched."""
     import cv2
 
     has_alpha = photo.mode in ("RGBA", "LA") or photo.has_transparency_data
     original = np.asarray(photo.convert("RGBA" if has_alpha else "RGB"))
     height, width = original.shape[:2]
+    px0, py0, px1, py1 = (0, 0, width, height) if protected_box is None else protected_box
+    px0, py0 = max(0, min(px0, width)), max(0, min(py0, height))
+    px1, py1 = max(px0, min(px1, width)), max(py0, min(py1, height))
+    has_pass_overlap = (
+        (px0 > 0 and add.left > 0)
+        or (py0 > 0 and add.top > 0)
+        or (px1 < width and add.right > 0)
+        or (py1 < height and add.bottom > 0)
+    )
+
     canvas_w, canvas_h = add.canvas(width, height)
     if model.size != reference.size:
         model = model.convert("RGB").resize(reference.size, Image.Resampling.LANCZOS)
@@ -246,41 +629,56 @@ def compose(
 
         return blur(residual * ring[..., None]) / np.maximum(blur(ring), 1e-6)[..., None]
 
-    fine = ring_blur(max(2.0, FINE_SIGMA_SHARE * short))
+    fine_sigma = max(2.0, FINE_SIGMA_SHARE * short)
+    fine = ring_blur(fine_sigma)
     coarse = np.clip(ring_blur(max(4.0, COARSE_SIGMA_SHARE * short)), -COARSE_LIMIT, COARSE_LIMIT)
+    interior_fine = fine
+    if has_pass_overlap:
+        full_fine = cv2.GaussianBlur(residual, (0, 0), fine_sigma, borderType=cv2.BORDER_REFLECT)
+        bh, bw = residual.shape[:2]
+        d_box = np.minimum(
+            np.minimum(np.arange(bh), np.arange(bh)[::-1])[:, None],
+            np.minimum(np.arange(bw), np.arange(bw)[::-1])[None, :],
+        ).astype(np.float32)
+        edge_w = _smoothstep(1.0 - d_box / max(float(depth + 1), 4.0))[..., None]
+        interior_fine = edge_w * fine + (1.0 - edge_w) * full_fine
     pad = ((y0, model_h - y1), (x0, model_w - x1), (0, 0))
-    fields = [np.pad(coarse, pad, mode="edge"), np.pad(fine - coarse, pad, mode="edge")]
-    channels = [
-        [Image.fromarray(np.ascontiguousarray(field[..., c])) for c in range(3)] for field in fields
-    ]
+    coarse_field = np.pad(coarse, pad, mode="edge")
+    detail_field = np.pad(interior_fine - coarse, pad, mode="edge")
 
-    # 3. The model's picture at the canvas size.
+    # 3. The model's picture at the canvas size, aligned to the exact photo border.
+    ox0, oy0 = add.left, add.top
+    ox1, oy1 = ox0 + width, oy0 + height
+    model_x = _aligned_model_axis(canvas_w, ox0, ox1, model_w, x0, x1)
+    model_y = _aligned_model_axis(canvas_h, oy0, oy1, model_h, y0, y1)
+    ex_idx = (model_x * (canvas_w / model_w) - 0.5).astype(np.float32)
+    ey_idx = (model_y * (canvas_h / model_h) - 0.5).astype(np.float32)
+
     model_image = Image.fromarray(np.rint(model_f).astype(np.uint8))
     enlarge = upscale or (lambda image, size: image.resize(size, Image.Resampling.BICUBIC))
     enlarged = enlarge(model_image, (canvas_w, canvas_h)).convert("RGB")
     model_image.close()
     out = np.array(enlarged, dtype=np.uint8)
     enlarged.close()
+    _warp_enlarged(out, ex_idx, ey_idx)
 
     # 4. Add the correction to the new area, in strips of rows.
     feather = max(FEATHER_MIN, round(FEATHER_SHARE * min(canvas_w, canvas_h)))
-    ox0, oy0 = add.left, add.top
-    ox1, oy1 = ox0 + width, oy0 + height
     xs = np.arange(canvas_w)
     dx = np.maximum(np.maximum(ox0 - xs, xs - (ox1 - 1)), 0).astype(np.float32)
+    fx_idx = np.clip(model_x - 0.5, 0.0, float(model_w - 1)).astype(np.float32)
+    fy_idx = np.clip(model_y - 0.5, 0.0, float(model_h - 1)).astype(np.float32)
+    fx0 = np.floor(fx_idx).astype(np.intp)
+    fx1 = np.minimum(fx0 + 1, model_w - 1)
+    fwx = (fx_idx - fx0)[None, :, None]
 
-    def field_rows(parts, top, bottom):
-        source = (0.0, top * model_h / canvas_h, float(model_w), bottom * model_h / canvas_h)
-        return np.stack(
-            [
-                np.asarray(
-                    channel.resize((canvas_w, bottom - top), Image.Resampling.BILINEAR, box=source),
-                    dtype=np.float32,
-                )
-                for channel in parts
-            ],
-            axis=-1,
-        )
+    def field_rows(field: np.ndarray, top: int, bottom: int) -> np.ndarray:
+        sub_y = fy_idx[top:bottom]
+        fy0 = np.floor(sub_y).astype(np.intp)
+        fy1 = np.minimum(fy0 + 1, model_h - 1)
+        fwy = (sub_y - fy0)[:, None, None]
+        vert = field[fy0] * (1.0 - fwy) + field[fy1] * fwy
+        return vert[:, fx0] * (1.0 - fwx) + vert[:, fx1] * fwx
 
     for top in range(0, canvas_h, CHUNK_ROWS):
         bottom = min(canvas_h, top + CHUNK_ROWS)
@@ -288,15 +686,68 @@ def compose(
         dy = np.maximum(np.maximum(oy0 - ys, ys - (oy1 - 1)), 0).astype(np.float32)
         distance = np.hypot(dx[None, :], dy[:, None])
         weight = _smoothstep(1.0 - distance / float(feather))
-        correction = field_rows(channels[0], top, bottom)
+        correction = field_rows(coarse_field, top, bottom)
         if weight.any():
-            correction += field_rows(channels[1], top, bottom) * weight[..., None]
+            correction += field_rows(detail_field, top, bottom) * weight[..., None]
         view = out[top:bottom].astype(np.float32)
         if tint is not None:
             view = (view @ LUMA)[..., None] + tint
         out[top:bottom] = np.rint(np.clip(view + correction, 0.0, 255.0)).astype(np.uint8)
 
-    # 5. The photo itself, untouched.
+    _apply_border_continuity(out, original, add, ox0, oy0, ox1, oy1, (px0, py0, px1, py1), tint)
+    true_box = (ox0 + px0, oy0 + py0, ox0 + px1, oy0 + py1)
+    if px1 > px0 and py1 > py0:
+        _match_fine_luma_detail(
+            out, original[py0:py1, px0:px1, :3], add, ox0, oy0, ox1, oy1, true_box
+        )
+
+    # 5. The photo itself, untouched (with an earlier pass's outer strip feathered if present).
+    if has_pass_overlap:
+        wx = np.ones(width, dtype=np.float32)
+        lx = np.arange(width, dtype=np.float32)
+        if add.left > 0 and px0 > 0:
+            wx = np.minimum(wx, _smoothstep((lx + 0.5) / max(1.0, PASS_OVERLAP_SHARE * px0)))
+        if add.right > 0 and px1 < width:
+            wx = np.minimum(
+                wx, _smoothstep((width - lx - 0.5) / max(1.0, PASS_OVERLAP_SHARE * (width - px1)))
+            )
+        wy = np.ones(height, dtype=np.float32)
+        ly = np.arange(height, dtype=np.float32)
+        if add.top > 0 and py0 > 0:
+            wy = np.minimum(wy, _smoothstep((ly + 0.5) / max(1.0, PASS_OVERLAP_SHARE * py0)))
+        if add.bottom > 0 and py1 < height:
+            wy = np.minimum(
+                wy, _smoothstep((height - ly - 0.5) / max(1.0, PASS_OVERLAP_SHARE * (height - py1)))
+            )
+        for r0 in range(0, height, CHUNK_ROWS):
+            r1 = min(height, r0 + CHUNK_ROWS)
+            keep = (wy[r0:r1, None] * wx[None, :])[..., None]
+            cur_rgb = original[r0:r1, :, :3].astype(np.float32)
+            gen_rgb = out[oy0 + r0 : oy0 + r1, ox0:ox1].astype(np.float32)
+            blended = cur_rgb * keep + gen_rgb * (1.0 - keep)
+            if tint is not None:
+                blended = (blended @ LUMA)[..., None] + tint
+            out[oy0 + r0 : oy0 + r1, ox0:ox1] = np.rint(np.clip(blended, 0.0, 255.0)).astype(
+                np.uint8
+            )
+        if has_alpha:
+            result = np.empty((canvas_h, canvas_w, 4), dtype=np.uint8)
+            result[..., :3] = out
+            result[..., 3] = 255
+            for r0 in range(0, height, CHUNK_ROWS):
+                r1 = min(height, r0 + CHUNK_ROWS)
+                keep_a = wy[r0:r1, None] * wx[None, :]
+                alpha = original[r0:r1, :, 3].astype(np.float32) * keep_a + 255.0 * (1.0 - keep_a)
+                result[oy0 + r0 : oy0 + r1, ox0:ox1, 3] = np.rint(
+                    np.clip(alpha, 0.0, 255.0)
+                ).astype(np.uint8)
+            result[true_box[1] : true_box[3], true_box[0] : true_box[2]] = original[
+                py0:py1, px0:px1
+            ]
+            return Image.fromarray(result, mode="RGBA")
+        out[true_box[1] : true_box[3], true_box[0] : true_box[2]] = original[py0:py1, px0:px1]
+        return Image.fromarray(out, mode="RGB")
+
     if has_alpha:
         result = np.empty((canvas_h, canvas_w, 4), dtype=np.uint8)
         result[..., :3] = out
@@ -455,6 +906,7 @@ def run_passes(
     add_total = parse_expand(expand, photo.width, photo.height)
     passes = plan_passes(add_total, photo.width, photo.height)
     current = photo
+    protected = (0, 0, photo.width, photo.height)
     for index, add in enumerate(passes):
         if cancel.is_set():
             raise InterruptedError("Expanding cancelled.")
@@ -471,7 +923,15 @@ def run_passes(
         with Image.open(result_path) as answer:
             model = answer.convert("RGB")
         result_path.unlink(missing_ok=True)
-        expanded = compose(current, add, model, reference, box, upscale=upscale)
+        expanded = compose(
+            current, add, model, reference, box, upscale=upscale, protected_box=protected
+        )
+        protected = (
+            protected[0] + add.left,
+            protected[1] + add.top,
+            protected[2] + add.left,
+            protected[3] + add.top,
+        )
         model.close()
         reference.close()
         if current is not photo:
