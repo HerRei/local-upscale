@@ -78,8 +78,8 @@ test('add during a run, queue it, drag it to the front of the waiting rows', asy
   expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
   await expect(rows.nth(3).locator('.queue-state')).toHaveText('Not in this run');
 
-  // Pressing Add 1 to queue queues it behind the waiting rows with append: true.
-  const addBtn = page.getByRole('button', { name: 'Add 1 to queue' });
+  // Pressing Process all images, which counts the 1 new file, queues it behind the waiting rows with append: true.
+  const addBtn = page.getByRole('button', { name: 'Process all images 1' });
   await expect(addBtn).toBeEnabled();
   await addBtn.click();
   await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);

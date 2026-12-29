@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, showPane, startOne, startWithDownload } from './app';
 import { finishDownload, hostCalls, type Scenario } from './fake-host';
 import { qwenCard, qwenMac16 } from './fixtures';
 
@@ -181,7 +181,7 @@ test.describe('Edit quality', () => {
     await expect(lightningRow(page).locator('.edit-lightning-meta')).toContainText(
       '850 MB download',
     );
-    await page.getByRole('button', { name: 'Download 12.4 GB, then edit' }).click();
+    await (await startWithDownload(page, '12.4 GB')).click();
     expect(await startsEdits(page)).toBe(0);
     await finishDownload(page, MODEL);
     expect(await startsEdits(page)).toBe(0);
@@ -202,7 +202,7 @@ test.describe('Edit quality', () => {
     await page.getByLabel('What to change', { exact: true }).fill('Add snow');
     await lightning(page).click();
     await expect(page.locator('.foot-cost')).toHaveCount(0);
-    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await startOne(page).click();
     await expect.poll(() => startsEdits(page)).toBe(1);
     expect(await lastEdit(page)).toMatchObject({
       model_id: 'qwen_edit_2511_q4_k_m',
@@ -240,7 +240,7 @@ test.describe('Edit quality', () => {
   test('the cost line shows a time once two edits of the same kind have run', async ({ page }) => {
     await openPanel(page, { ...qwenCard, estimateEditSeconds: 140 });
     await page.getByLabel('What to change', { exact: true }).fill('Add snow');
-    const start = page.getByRole('button', { name: 'Edit', exact: true });
+    const start = startOne(page);
     await start.click();
     await expect.poll(() => startsEdits(page)).toBe(1);
     // A start shows the viewer when the panes are pages; come back to the panel.

@@ -37,46 +37,12 @@
   export let anchor: HTMLElement | undefined;
   export let button: HTMLButtonElement | undefined;
   export let previewMenuOpen: boolean;
+  /** How many start buttons stand in the slot at the bar's end. */
+  export let barStarts = 0;
+  /** The single-page layout, whose bar has the least room. */
+  export let narrow = false;
 
-  $: actionVerb =
-    view.settings.task === 'denoise' ||
-    view.startVerb === 'restore' ||
-    view.startVerb === $t('startReasons.verbRestore')
-      ? 'restore'
-      : view.settings.task === 'edit'
-        ? 'edit'
-        : 'upscale';
   $: expanding = Boolean(view.expand || view.expandMode) && view.settings.task === 'edit';
-  $: actionVerbTitle = expanding
-    ? $t('statusBar.action.expand')
-    : actionVerb === 'restore'
-      ? $t('statusBar.action.restore')
-      : actionVerb === 'edit'
-        ? $t('statusBar.action.edit')
-        : $t('statusBar.action.upscale');
-  $: actionThisOne =
-    actionVerb === 'restore'
-      ? $t('statusBar.action.restoreThisOne')
-      : actionVerb === 'edit'
-        ? $t('statusBar.action.editThisOne')
-        : $t('statusBar.action.upscaleThisOne');
-  $: downloadThenAction = expanding
-    ? $t('statusBar.action.downloadThenExpand', { size: formatBytes(view.downloads.bytes) })
-    : actionVerb === 'restore'
-      ? $t('statusBar.action.downloadThenRestore', { size: formatBytes(view.downloads.bytes) })
-      : actionVerb === 'edit'
-        ? $t('statusBar.action.downloadThenEdit', { size: formatBytes(view.downloads.bytes) })
-        : $t('statusBar.action.downloadThenUpscale', { size: formatBytes(view.downloads.bytes) });
-  // With a download pending the one-item button names it like its neighbours: the same
-  // "Download {{size}}, then {{phrase}}" with the phrase "upscale this one".
-  $: thisOnePhrase = actionThisOne.charAt(0).toLowerCase() + actionThisOne.slice(1);
-  $: thisOneLabel = view.canPrepareOne
-    ? $t('statusBar.action.downloadThenAll', {
-        size: formatBytes(view.downloads.bytes),
-        phrase: thisOnePhrase,
-      })
-    : actionThisOne;
-  $: askEllipsis = view.settings.output_location === 'ask' ? '…' : '';
 
   $: isRunning = Boolean(
     view.runtime.active_job_id || view.queueStuck || view.optimisticRun || view.startingEngine,
@@ -94,14 +60,6 @@
   $: sectionRunning = view.sectionOn && view.sectionState.kind === 'running';
   $: footPreview = footPreviewButtonFor(view, $t);
   $: squareMenuItem = squareMenuItemFor(view, $t);
-
-  let pressedButton: string | null = null;
-  function pressStart(id: string): void {
-    pressedButton = id;
-  }
-  function clearPress(): void {
-    pressedButton = null;
-  }
 
   $: showingQueueSummary = Boolean(
     view.queueEndSummary &&
@@ -546,16 +504,19 @@
     actions.shareBenchmark &&
     isBenchmarkCompleteTitle(view.effectiveStatusTitle, $t),
   );
+  $: startsBesidePrimary = barStarts > 1 ? barStarts : 0;
+  // Two start buttons and a result's buttons do not fit a narrow bar: the result's go into More.
+  $: tight = narrow && startsBesidePrimary > 0;
   $: nonPrimaryBeforeResult = sectionRunning
-    ? 1
+    ? startsBesidePrimary + 1
     : isRunning && !view.sectionOn
       ? isBenchmarkJob
-        ? 1
-        : (view.addLabel.pair ? 1 : 0) + (view.canCancelSelectedImage ? 1 : 0) + 1
+        ? startsBesidePrimary + 1
+        : startsBesidePrimary + (view.canCancelSelectedImage ? 1 : 0) + 1
       : view.preparing
-        ? 1 + (view.sectionOn ? 1 : 0)
+        ? startsBesidePrimary + 1 + (view.sectionOn ? 1 : 0)
         : (showBenchmarkShare ? 1 : 0) +
-          (view.scopeChoice ? (view.offerEditRest ? 2 : 1) : 0) +
+          startsBesidePrimary +
           (view.sectionOn || (hasPreview && !view.resultActionsVisible) ? 1 : 0);
 
   $: showEngineRetryDirect = Boolean(view.runtime.engine_retry && nonPrimaryBeforeResult < 3);
@@ -574,10 +535,10 @@
   $: showDownloadCancelDirect = Boolean(canCancelDownloads && usedAfterRetry < 3);
   $: usedAfterDl = usedAfterRetry + (showDownloadCancelDirect ? 1 : 0);
 
-  $: showRevealDirect = Boolean(view.resultActionsVisible && usedAfterDl < 3);
+  $: showRevealDirect = Boolean(view.resultActionsVisible && !tight && usedAfterDl < 3);
   $: usedAfterReveal = usedAfterDl + (showRevealDirect ? 1 : 0);
 
-  $: showOpenDirect = Boolean(view.resultActionsVisible && usedAfterReveal < 3);
+  $: showOpenDirect = Boolean(view.resultActionsVisible && !tight && usedAfterReveal < 3);
 
   $: moreItems = ((): MoreMenuItem[] => {
     const items: MoreMenuItem[] = [];
@@ -722,7 +683,8 @@
     if (!gone) return;
     const next =
       actionsEl?.querySelector<HTMLElement>('button.danger:not(:disabled)') ??
-      actionsEl?.querySelector<HTMLElement>('button.primary:not(:disabled)') ??
+      document.querySelector<HTMLElement>('button.start.scope-one:not(:disabled)') ??
+      document.querySelector<HTMLElement>('button.start.scope-all:not(:disabled)') ??
       actionsEl?.querySelector<HTMLElement>('button:not(:disabled)') ??
       barEl.querySelector<HTMLElement>('button:not(:disabled)') ??
       document.querySelector<HTMLElement>(
@@ -737,6 +699,7 @@
 
 <div
   class="status-bar"
+  class:tight
   bind:this={barEl}
   data-section-open={view.sectionOn ? 'true' : undefined}
   role="region"
@@ -921,48 +884,20 @@
       </span>
     {/if}
     {#if isRunning && !view.sectionOn}
-      {#if !isBenchmarkJob}
-        <!-- The button stays for the whole run, so the bar keeps its width (EQ-2). -->
-        {#if view.addLabel.pair}<button
-            type="button"
-            class="button queue-more"
-            disabled={view.addSingleDisabled}
-            title={view.addSingleTitle}
-            on:click={() => void actions.addToQueue(false)}
-          >
-            {$t('statusBar.action.addThisOne')}
-          </button><button
-            type="button"
-            class="button primary queue-more"
-            disabled={!view.canAddMore}
-            title={view.addMoreTitle}
-            on:click={() => void actions.addToQueue(true)}
-          >
-            {view.addLabel.rest}
-          </button>{:else}<button
-            type="button"
-            class="button primary queue-more"
-            disabled={view.addSingleDisabled}
-            title={view.addSingleTitle}
-            on:click={() => void actions.addToQueue(false)}
-          >
-            {$t('statusBar.action.addToQueue')}
-          </button>{/if}
-        {#if view.canCancelSelectedImage}
-          <button
-            type="button"
-            class="button"
-            disabled={view.cancelling || view.cancellingImage || view.selectedIsSaving}
-            title={view.selectedIsSaving
-              ? $t('statusBar.action.cancelSelectedSavingTitle')
-              : view.selectedIsRunning
-                ? $t('statusBar.action.cancelSelectedRunningTitle')
-                : $t('statusBar.action.cancelSelectedWaitingTitle')}
-            on:click={() => void actions.cancelSelectedImage()}
-          >
-            {$t('statusBar.action.removeFromQueue')}
-          </button>
-        {/if}
+      {#if !isBenchmarkJob && view.canCancelSelectedImage}
+        <button
+          type="button"
+          class="button"
+          disabled={view.cancelling || view.cancellingImage || view.selectedIsSaving}
+          title={view.selectedIsSaving
+            ? $t('statusBar.action.cancelSelectedSavingTitle')
+            : view.selectedIsRunning
+              ? $t('statusBar.action.cancelSelectedRunningTitle')
+              : $t('statusBar.action.cancelSelectedWaitingTitle')}
+          on:click={() => void actions.cancelSelectedImage()}
+        >
+          {$t('statusBar.action.removeFromQueue')}
+        </button>
       {/if}
       {#key 'cancel-action'}
         <button
@@ -998,158 +933,7 @@
               count: Math.max(view.activeDownloads.length, view.preparingPendingIds.length),
             })}
       </button>
-    {:else if !sectionRunning}
-      {#if view.scopeChoice}
-        <button
-          type="button"
-          class="button start scope-one"
-          class:pressed={pressedButton === 'scope-one'}
-          disabled={!view.canStartOne && !view.canPrepareOne}
-          title={view.oneTitle ||
-            (!view.canStartOne && !view.canPrepareOne ? view.startBlockReason : '') ||
-            undefined}
-          on:pointerdown={() => pressStart('scope-one')}
-          on:pointerup={clearPress}
-          on:pointerleave={clearPress}
-          on:pointercancel={clearPress}
-          on:blur={clearPress}
-          on:click={() => {
-            clearPress();
-            void actions.startScope(false);
-          }}
-        >
-          {thisOneLabel}{askEllipsis}
-        </button>
-        <button
-          id={view.offerEditRest ? undefined : 'action-start'}
-          type="button"
-          class="button start"
-          class:primary={!view.offerEditRest}
-          class:pressed={pressedButton === 'scope-all'}
-          disabled={!view.canStartAll && !view.canPrepareAll}
-          title={view.allTitle ||
-            (!view.canStartAll && !view.canPrepareAll ? view.allBlockReason : '') ||
-            undefined}
-          on:pointerdown={() => pressStart('scope-all')}
-          on:pointerup={clearPress}
-          on:pointerleave={clearPress}
-          on:pointercancel={clearPress}
-          on:blur={clearPress}
-          on:click={() => {
-            clearPress();
-            void actions.startScope(true);
-          }}
-        >
-          {view.canPrepareAll
-            ? $t('statusBar.action.downloadThenAll', {
-                size: formatBytes((view.allDownloads ?? view.downloads).bytes),
-                phrase: view.allPhrase,
-              })
-            : view.allPhrase.charAt(0).toUpperCase() + view.allPhrase.slice(1)}{askEllipsis}
-        </button>
-        {#if view.offerEditRest}
-          <button
-            id="action-start"
-            type="button"
-            class="button primary start"
-            class:pressed={pressedButton === 'edit-rest'}
-            disabled={!view.canStartRest}
-            title={view.canStartRest
-              ? $t('statusBar.action.editOtherTitle', {
-                  count: view.editBatchLeft.length,
-                  seed: view.settings.edit_seed,
-                })
-              : view.startBlockReason}
-            on:pointerdown={() => pressStart('edit-rest')}
-            on:pointerup={clearPress}
-            on:pointerleave={clearPress}
-            on:pointercancel={clearPress}
-            on:blur={clearPress}
-            on:click={() => {
-              clearPress();
-              void actions.startEditRest();
-            }}
-          >
-            {$t('statusBar.action.editOther', {
-              count: view.editBatchLeft.length,
-            })}{askEllipsis}
-          </button>
-        {/if}
-      {:else if view.canPrepare}
-        <button
-          id="action-start"
-          type="button"
-          class="button primary start"
-          class:pressed={pressedButton === 'prepare'}
-          title={view.singleHint || undefined}
-          on:pointerdown={() => pressStart('prepare')}
-          on:pointerup={clearPress}
-          on:pointerleave={clearPress}
-          on:pointercancel={clearPress}
-          on:blur={clearPress}
-          on:click={() => {
-            clearPress();
-            void actions.prepareAndStart();
-          }}
-        >
-          {downloadThenAction}{askEllipsis}
-        </button>
-      {:else if view.startAfterOffer && (!view.batchLabel || view.queueSelection.length)}
-        <button
-          id="action-start"
-          type="button"
-          class="button primary start"
-          aria-pressed={Boolean(view.startAfterDownload)}
-          title={view.startAfterDownload
-            ? $t('statusBar.action.startAfterArmedTitle')
-            : $t('statusBar.action.startAfterTitle')}
-          on:click={actions.armStartAfterDownload}
-        >
-          {view.startAfterDownload
-            ? $t('statusBar.action.startsWhenDownloaded')
-            : `${$t('statusBar.action.whenDownloaded', { action: actionVerbTitle })}${askEllipsis}`}
-        </button>
-      {:else if expanding && view.expand?.tryAnotherSeed != null && actions.tryAnother}
-        <button
-          id="action-start"
-          type="button"
-          class="button primary start"
-          class:pressed={pressedButton === 'start'}
-          disabled={!view.canStart}
-          title={$t('statusBar.action.tryAnotherTitle', { seed: view.expand.tryAnotherSeed })}
-          on:pointerdown={() => pressStart('start')}
-          on:pointerup={clearPress}
-          on:pointerleave={clearPress}
-          on:pointercancel={clearPress}
-          on:blur={clearPress}
-          on:click={() => {
-            clearPress();
-            void actions.tryAnother?.();
-          }}
-        >
-          {$t('statusBar.action.tryAnother')}
-        </button>
-      {:else if !view.batchLabel || view.queueSelection.length}
-        <button
-          id="action-start"
-          type="button"
-          class="button primary start"
-          class:pressed={pressedButton === 'start'}
-          disabled={!view.canStart}
-          title={view.singleHint || (!view.canStart ? view.startBlockReason : '') || undefined}
-          on:pointerdown={() => pressStart('start')}
-          on:pointerup={clearPress}
-          on:pointerleave={clearPress}
-          on:pointercancel={clearPress}
-          on:blur={clearPress}
-          on:click={() => {
-            clearPress();
-            void actions.start();
-          }}
-        >
-          {actionVerbTitle}{askEllipsis}
-        </button>
-      {/if}
     {/if}
+    <slot />
   </div>
 </div>

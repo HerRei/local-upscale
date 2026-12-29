@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp } from './app';
+import { openApp, startOne } from './app';
 import { benchmarkRun, emit, failDownload, finishDownload, hostCalls } from './fake-host';
 import { ready } from './fixtures';
 
@@ -182,7 +182,7 @@ test('a normal job using the model clears the offer', async ({ page }) => {
     benchmark: 'finished',
     settings: { ...ready.settings, output_directory: '/tmp' },
   });
-  await page.getByRole('button', { name: 'Upscale', exact: true }).click();
+  await startOne(page).click();
   await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
   await expect
     .poll(async () =>

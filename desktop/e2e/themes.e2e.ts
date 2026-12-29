@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { contrastOnPage, openApp, openUpscalerLibrary, showPane } from './app';
+import { contrastOnPage, openApp, openUpscalerLibrary, showPane, startOne } from './app';
 import { emit } from './fake-host';
 import { dusty, lettered, ready, withOutputs } from './fixtures';
 
@@ -173,9 +173,7 @@ for (const appearance of ['dark', 'light'] as const) {
     expect(await contrastOnPage(page.locator('.fix-row .fix-name').first())).toBeGreaterThanOrEqual(
       7,
     );
-    expect(
-      await contrastOnPage(page.getByRole('button', { name: 'Upscale', exact: true })),
-    ).toBeGreaterThanOrEqual(7);
+    expect(await contrastOnPage(startOne(page))).toBeGreaterThanOrEqual(7);
 
     await page.locator('.foot-plan').click();
     expect(await contrastOnPage(page.locator('.plan-row .stage').first())).toBeGreaterThanOrEqual(

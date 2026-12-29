@@ -1,5 +1,13 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { classicScrollbars, contrastOnPage, isCompactLayout, openApp, showPane } from './app';
+import {
+  classicScrollbars,
+  contrastOnPage,
+  isCompactLayout,
+  openApp,
+  showPane,
+  startAll,
+  startOne,
+} from './app';
 import { emit, hostCalls, refuse, type Scenario } from './fake-host';
 import {
   grainy,
@@ -242,9 +250,7 @@ test('the Media pane has no Process line', async ({ page }) => {
   expect(overflow).toBe(0);
 });
 
-test('while a queue runs the bar keeps its cancel buttons inside and shows no scope buttons', async ({
-  page,
-}) => {
+test('while a queue runs the bar keeps its cancel buttons inside', async ({ page }) => {
   for (const size of [
     { width: 880, height: 640 },
     { width: 1380, height: 860 },
@@ -253,7 +259,6 @@ test('while a queue runs the bar keeps its cancel buttons inside and shows no sc
     await openApp(page, { ...ready, photos: 7, running: true });
     const bar = page.locator('.status-bar');
     await expect(bar.getByRole('button', { name: 'Cancel all' })).toBeVisible();
-    await expect(bar.getByRole('button', { name: 'Upscale this one' })).toHaveCount(0);
     const barBox = await box(bar);
     for (const button of await bar.locator('.status-actions button').all()) {
       const rect = await box(button);
@@ -286,16 +291,16 @@ test.describe('status bar start buttons', () => {
         await page.setViewportSize(size);
         await openApp(page, scenario);
         const bar = page.locator('.status-bar');
-        const buttons = bar.locator(
-          '.status-actions > button, .status-actions > .more-menu > button',
-        );
-        await expect(bar.getByRole('button', { name: 'Upscale this one' })).toBeVisible();
-        const revealBtn = bar.getByRole('button', { name: /^Show in / });
-        const openBtn = bar.getByRole('button', { name: 'Open', exact: true });
+        const buttons = bar.locator('.status-actions button');
+        // From 920 px each start button stands by what it starts; below, both are in the bar.
+        const inBar = size.width < 920;
+        await expect(bar.locator('.start')).toHaveCount(inBar ? 2 : 0);
+        await expect(startOne(page)).toBeVisible();
         const moreBtn = bar.getByRole('button', { name: 'More actions' });
-        await expect(revealBtn).toBeVisible();
-        await expect(openBtn).toBeVisible();
         await expect(moreBtn).toBeVisible();
+        // With both start buttons in the bar, the result buttons move into More.
+        for (const name of [/^Show in /, /^Open$/])
+          await expect(bar.getByRole('button', { name })).toHaveCount(inBar ? 0 : 1);
         const barBox = await box(bar);
         const text = await box(bar.locator('.status-copy'));
         const rects = [];
@@ -312,23 +317,22 @@ test.describe('status bar start buttons', () => {
           // The status text ends before the first button starts.
           expect(text.x + text.width).toBeLessThanOrEqual(rects[0].x + 0.5);
         }
-        // More sits after Open; one row of equal height; the primary is the rightmost.
-        const open2 = await box(openBtn);
-        const moreBox = await box(moreBtn);
-        expect(moreBox.x).toBeGreaterThanOrEqual(open2.x + open2.width);
         expect(new Set(rects.map((rect) => Math.round(rect.height))).size).toBe(1);
-        const last = await buttons.last().textContent();
-        expect(last).toMatch(/all 7$/);
-        // The gap between the two starts is the gap between Show in Finder and Open;
-        // from 1024 px More keeps 8 px of extra room before the start buttons.
-        const reveal = await box(revealBtn);
-        const one = await box(bar.getByRole('button', { name: 'Upscale this one' }));
-        const all = rects[rects.length - 1];
-        const baseGap = Math.round(open2.x - (reveal.x + reveal.width));
-        expect(Math.round(all.x - (one.x + one.width))).toBe(baseGap);
-        expect(Math.round(one.x - (moreBox.x + moreBox.width))).toBe(
-          size.width >= 1024 ? baseGap + 8 : baseGap,
-        );
+        if (inBar) {
+          await expect(buttons.last()).toHaveText('Process all images 7');
+        } else {
+          // Each button is inside the pane of what it starts, and not cut off.
+          const all = await box(startAll(page));
+          const list = await box(page.locator('.media-pane'));
+          expect(all.x).toBeGreaterThanOrEqual(list.x);
+          expect(all.x + all.width).toBeLessThanOrEqual(list.x + list.width);
+          const one = await box(startOne(page));
+          const viewer = await box(page.getByRole('region', { name: 'Viewer', exact: true }));
+          expect(one.x).toBeGreaterThanOrEqual(viewer.x);
+          expect(one.x + one.width).toBeLessThanOrEqual(viewer.x + viewer.width);
+          expect(one.y + one.height).toBeLessThanOrEqual(barBox.y);
+          expect(all.y + all.height).toBeLessThanOrEqual(barBox.y);
+        }
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
           size.width,
         );
@@ -349,46 +353,36 @@ test.describe('status bar start buttons', () => {
   }
 });
 
-test.describe('D-8 reserved primary Start button width', () => {
-  const cases = [
-    { name: 'upscale', task: 'upscale' as const, one: 'Upscale', all: 'Upscale all 2' },
-    { name: 'restore', task: 'denoise' as const, one: 'Restore', all: 'Restore all 2' },
-    { name: 'edit', task: 'edit' as const, one: 'Edit', all: 'Edit all 2' },
-  ];
-
-  for (const entry of cases) {
-    test(`${entry.name}: identical Start width between 1 and 2 files, and 54 px bar on run`, async ({
+test.describe('D-8 the start button of the open file stays put', () => {
+  for (const task of ['upscale', 'denoise', 'edit'] as const) {
+    test(`${task}: same name, place and width with 1 file, 2 files and a run, and a 54 px bar`, async ({
       page,
     }) => {
       const base =
-        entry.task === 'edit'
+        task === 'edit'
           ? {
               ...ready,
-              task: 'edit' as const,
+              task,
               features: ['image_edit'],
               editRuntime: '/fixture/sd-cli',
               settings: { edit_model_id: 'flux2_klein_4b_q4_0' },
               installed: ['flux2_klein_4b_q4_0'],
             }
-          : { ...ready, task: entry.task };
-
-      await openApp(page, { ...base, photos: 1 });
+          : { ...ready, task };
       const bar = page.locator('.status-bar');
-      const oneBtn = bar.getByRole('button', { name: entry.one, exact: true });
-      await expect(oneBtn).toBeVisible();
-      const oneWidth = Math.round((await box(oneBtn)).width);
-      expect(Math.round((await box(bar)).height)).toBe(54);
-
-      await openApp(page, { ...base, photos: 2 });
-      const allBtn = bar.getByRole('button', { name: entry.all, exact: true });
-      await expect(allBtn).toBeVisible();
-      const allWidth = Math.round((await box(allBtn)).width);
-      expect(allWidth).toBe(oneWidth);
-      expect(Math.round((await box(bar)).height)).toBe(54);
-
-      await openApp(page, { ...base, photos: 2, running: true });
-      await expect(bar.getByRole('button', { name: 'Cancel all' })).toBeVisible();
-      expect(Math.round((await box(bar)).height)).toBe(54);
+      const places = [];
+      for (const extra of [{ photos: 1 }, { photos: 2 }, { photos: 2, running: true }]) {
+        await openApp(page, { ...base, ...extra });
+        if ('running' in extra)
+          await expect(bar.getByRole('button', { name: 'Cancel all' })).toBeVisible();
+        await expect(startOne(page)).toHaveText('Process this image');
+        await expect(startAll(page)).toHaveCount(extra.photos > 1 ? 1 : 0);
+        const { x, y, width } = await box(startOne(page));
+        places.push([x, y, width].map(Math.round));
+        expect(Math.round((await box(bar)).height)).toBe(54);
+      }
+      expect(places[1]).toEqual(places[0]);
+      expect(places[2]).toEqual(places[0]);
     });
   }
 });

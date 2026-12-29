@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, showPane, startOne } from './app';
 import { answer, hostCalls, refuse } from './fake-host';
 import { ready, webpTooBig, withOutputs } from './fixtures';
 
@@ -123,7 +123,7 @@ test.describe('a size the output format cannot store', () => {
     await openApp(page, webpTooBig);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    const start = page.locator('.status-actions button.primary.start');
+    const start = startOne(page);
     await expect(page.locator('.panel-foot .inline-warning')).toHaveText(
       '4× makes this photo 24000 px wide. A WebP image holds at most 16383 pixels on a side.',
     );
@@ -192,7 +192,7 @@ test.describe('generative size limit', () => {
     const useMigan = footWarning.getByRole('button', { name: 'Use MI-GAN' });
     await expect(useMigan).toBeVisible();
 
-    const start = page.locator('.status-actions button.primary.start');
+    const start = startOne(page);
     await expect(start).toBeDisabled();
     await expect(start).toHaveAttribute('title', expectedTitle);
 
@@ -241,7 +241,7 @@ test('WebP 4× of a 24 MP photo in a batch of three: two run, one is skipped wit
   const notNow = page.getByRole('button', { name: 'Not now' });
   if (await notNow.isVisible()) await notNow.click();
 
-  const allBtn = page.getByRole('button', { name: 'Upscale all 2' });
+  const allBtn = page.getByRole('button', { name: 'Process all images 2' });
   await expect(allBtn).toBeEnabled();
   await expect(allBtn).toHaveAttribute(
     'title',

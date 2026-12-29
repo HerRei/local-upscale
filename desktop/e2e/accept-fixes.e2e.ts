@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane, openUpscalerLibrary } from './app';
+import { openApp, openUpscalerLibrary, showPane, startOne } from './app';
 import { answer, hostCalls, type Scenario } from './fake-host';
 import { ready } from './fixtures';
 import { explanation, quicker } from './apx-fixture';
@@ -230,7 +230,7 @@ test('polish keeps duration numbers with their units', async ({ page }) => {
 test('1 quicker Use changes settings for later jobs while a job runs', async ({ page }) => {
   await suggest(page, { ...suggestion(), startRuns: true });
   const card = page.getByRole('group', { name: 'Custom recipe' });
-  await page.locator('.status-actions button.primary.start').click();
+  await startOne(page).click();
   await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
   await showPane(page, 'enhance');
   await expect(card.getByRole('button', { name: 'Use the quicker plan' })).toBeEnabled();

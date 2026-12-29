@@ -2003,6 +2003,47 @@ select:focus-visible {
 .media-row.drop-after::after {
   bottom: -1px;
 }
+.media-start,
+.viewer-actions {
+  flex: none;
+  min-width: 0;
+}
+.media-start {
+  padding: var(--space-3) var(--space-6);
+}
+/* One name on one full-width button; a second action or a note goes under it. */
+.media-start .start-buttons {
+  flex-wrap: wrap;
+}
+.media-start .start-buttons .button {
+  flex: 1 1 100%;
+  min-width: 0;
+  white-space: normal;
+}
+/* Left-aligned: the Enhance drawer covers the right side of the viewer. */
+.viewer-actions {
+  padding: var(--space-3) var(--space-6);
+  border-top: 1px solid var(--divider);
+  background: var(--panel);
+}
+/* A narrow bar keeps some of its status text; the start buttons' names give way before they
+   would be pushed out of the window. */
+.status-bar.tight .status-copy {
+  min-width: 96px;
+}
+.status-bar.tight :is(.status-actions, .start-buttons) {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.status-bar.tight .start-buttons .button {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.viewer-actions .start {
+  min-width: calc(150px * var(--ui-scale));
+}
 .media-actions {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
@@ -4840,10 +4881,6 @@ select {
 .status-actions .button {
   flex: none;
   white-space: nowrap;
-}
-/* Reserved width keeps the primary Start button identical between 1 and 2 files (D-8 / U30). */
-.status-actions .start:not(.scope-one) {
-  min-width: calc(150px * var(--ui-scale));
 }
 /* ---- Finished result: the result's buttons stand a little apart from the run buttons ---- */
 @media (min-width: 1024px) {

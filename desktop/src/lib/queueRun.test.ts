@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  addLabels,
   editJobLabel,
   jobCountText,
   photoJobLabel,
@@ -98,17 +97,6 @@ describe('photoJobLabel', () => {
     expect(photoJobLabel('upscale', 4)).toBe('Upscale 4×');
     expect(photoJobLabel('upscale', 1)).toBe('Upscale');
     expect(photoJobLabel('restore', 1)).toBe('Restore');
-  });
-});
-
-describe('addLabels', () => {
-  it('names the buttons by how many a press would add', () => {
-    expect(addLabels(1, 1, true)).toEqual({ pair: false });
-    expect(addLabels(3, 3, true)).toEqual({ pair: true, rest: 'Add all 3' });
-    expect(addLabels(3, 2, true)).toEqual({ pair: true, rest: 'Add 2 to queue' });
-    expect(addLabels(3, 1, true)).toEqual({ pair: false });
-    expect(addLabels(3, 1, false)).toEqual({ pair: true, rest: 'Add 1 to queue' });
-    expect(addLabels(3, 0, false)).toEqual({ pair: false });
   });
 });
 

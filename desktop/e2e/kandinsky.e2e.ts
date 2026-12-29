@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp, openUpscalerLibrary, showPane } from './app';
+import { openApp, openUpscalerLibrary, showPane, startOne, startWithDownload } from './app';
 import { hostCalls } from './fake-host';
 import { kandinsky, kandinskyMid, kandinskySmall, ready, upscale, video } from './fixtures';
 
@@ -58,7 +58,7 @@ test.describe('Kandinsky ImageSR', () => {
     await expect(page.locator('.upscale-model-row .plan-note:not(.try-others)')).toContainText(
       '4.4 GB download',
     );
-    await page.getByRole('button', { name: 'Download 4.4 GB, then upscale' }).click();
+    await (await startWithDownload(page, '4.4 GB')).click();
     await expect(page.locator('.status-copy strong')).toContainText('Downloading Kandinsky');
     expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
   });
@@ -108,9 +108,9 @@ test.describe('Kandinsky ImageSR', () => {
     await panel(page);
     await size(page, 'Same size').click();
     await expect(plan(page)).toHaveAttribute('title', 'Enhance');
-    await expect(page.getByRole('button', { name: 'Restore' })).toBeEnabled();
+    await expect(startOne(page)).toBeEnabled();
     await expect(creativityGroup(page)).toBeVisible();
-    await page.getByRole('button', { name: 'Restore' }).click();
+    await startOne(page).click();
     await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
     const input = (
       (await hostCalls(page, 'start_jobs'))[0].args as {
@@ -253,7 +253,7 @@ test.describe('Kandinsky ImageSR', () => {
     await expect(page.locator('.inline-warning')).toHaveText(
       'Kandinsky ImageSR 2.0 BF16 needs 16 GB of GPU memory. This GPU has 12 GB.',
     );
-    await expect(page.getByRole('button', { name: 'Upscale', exact: true })).toBeDisabled();
+    await expect(startOne(page)).toBeDisabled();
     for (const stop of ['Faithful', 'Balanced', 'Creative'] as const) {
       await expect(creativityStop(page, stop)).toBeDisabled();
     }

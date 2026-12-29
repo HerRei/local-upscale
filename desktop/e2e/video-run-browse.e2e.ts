@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import type { CatalogManifest } from '../src/lib/types';
-import { openApp, showPane } from './app';
+import { openApp, showPane, startOne } from './app';
 import { noisyClip, sectionClip } from './fixtures';
 import { hostCalls } from './fake-host';
 import type { Scenario } from './fake-host';
@@ -170,7 +170,7 @@ for (const language of ['en', 'de']) {
       language === 'de' ? '1,3 GB laden, dann Vorschau' : 'Download 1.3 GB, then preview',
     );
     const action = await previewButton(page).boundingBox();
-    const primary = await page.locator('.status-bar .primary.start').boundingBox();
+    const primary = await page.locator('.status-bar .start.scope-one').boundingBox();
     expect(action).not.toBeNull();
     expect(primary).not.toBeNull();
     expect(action!.x).toBeGreaterThanOrEqual(0);
@@ -266,7 +266,7 @@ test('Stop cancels the job of this video and the bar is ready again', async ({ p
     start_frame: 24,
     end_frame: 72,
   });
-  await page.getByRole('button', { name: 'Upscale', exact: true }).click();
+  await startOne(page).click();
   await expect(bar).toHaveCount(0);
   const both = await hostCalls(page, 'start_jobs');
   expect(both).toHaveLength(2);
@@ -348,7 +348,7 @@ test('closing returns the player to the time and rate it had, and the range stay
 
 test('Start closes the preview and sends no range', async ({ page }) => {
   const bar = await openSection(page, sectionClip);
-  await page.getByRole('button', { name: 'Upscale', exact: true }).click();
+  await startOne(page).click();
   await expect(bar).toHaveCount(0);
   const calls = await hostCalls(page, 'start_jobs');
   expect(calls).toHaveLength(1);

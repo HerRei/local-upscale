@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { contrastOnPage, openApp, openUpscalerLibrary, showPane } from './app';
+import { contrastOnPage, openApp, openUpscalerLibrary, showPane, startOne } from './app';
 import { emit, failDownload, progressDownload, type Scenario } from './fake-host';
 import { glass, kandinsky, photoTimes, ready } from './fixtures';
 
@@ -509,10 +509,7 @@ test.describe('Model library layout & consistency guard', () => {
     };
     await openApp(page, scenario);
     // Trigger the start error on the main window
-    await page
-      .getByRole('button', { name: /Upscale/ })
-      .last()
-      .click();
+    await startOne(page).click();
     await expect(page.locator('.status-detail')).toContainText('DSC00505.jpg');
 
     // Now open the Model library while the error is active
@@ -815,10 +812,7 @@ test.describe('Model library layout & consistency guard', () => {
       },
     };
     await openApp(page, scenario);
-    await page
-      .getByRole('button', { name: /Upscale/ })
-      .last()
-      .click();
+    await startOne(page).click();
     await showEnhance(page, 'en');
     const dialog = await openLibrary(page, 'en');
     await dialog.locator('.list .row', { hasText: 'Kandinsky ImageSR 2.0' }).click();

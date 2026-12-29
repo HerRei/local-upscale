@@ -98,22 +98,6 @@ export function queueMatch(
   return null;
 }
 
-/** What the Add buttons say, for `files` of the task's kind and `n` that a press would add.
- *  One button, `Add to queue`, unless several files are listed and the open one is not the
- *  only one to add. */
-export function addLabels(
-  files: number,
-  n: number,
-  openIsNew: boolean,
-  tr: Translator = translate,
-): { pair: boolean; rest?: string } {
-  if (files <= 1 || n === 0 || (n === 1 && openIsNew)) return { pair: false };
-  return {
-    pair: true,
-    rest: n === files ? tr('queueRun.addAll', { count: n }) : tr('queueRun.addCount', { count: n }),
-  };
-}
-
 /** Items in `media` that have no waiting or running job in the active queue (W-23). */
 export function unqueued(media: readonly MediaItem[], jobs: readonly JobRecord[]): MediaItem[] {
   const since = queueRunSince([...jobs], null);

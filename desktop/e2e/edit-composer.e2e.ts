@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, showPane, startOne } from './app';
 import { answer, dropFilesAt, emit, hostCalls, type Scenario } from './fake-host';
 import { qwenMac16 } from './fixtures';
 
@@ -266,7 +266,7 @@ test.describe('Edit composer and mask', () => {
     const note = page.locator('.composer-note');
     await expect(note).toContainText('This model takes no references.');
     await expect(shelf.locator('.ref-tile.over')).toHaveCount(1);
-    const startBtn = page.getByRole('button', { name: 'Edit', exact: true });
+    const startBtn = startOne(page);
     await expect(startBtn).toBeDisabled();
     await expect(startBtn).toHaveAttribute(
       'title',

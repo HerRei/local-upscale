@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, showPane, startOne } from './app';
 import type { Scenario } from './fake-host';
 import { editRecipes, ready } from './fixtures';
 
@@ -815,10 +815,7 @@ test.describe('Recipes library layout & consistency guard', () => {
       settings: { ...(ready.settings ?? {}), appearance: 'light' },
     };
     await openApp(page, scenario);
-    await page
-      .getByRole('button', { name: /Upscale/ })
-      .last()
-      .click();
+    await startOne(page).click();
     await expect(page.locator('.status-detail')).toContainText('DSC00505.jpg');
 
     await showEnhance(page, 'en');

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, showPane, startOne } from './app';
 import { hostCalls, type Scenario } from './fake-host';
 
 const CUDA_EDIT: Scenario = {
@@ -217,7 +217,7 @@ test.describe('Edit Expert settings', () => {
     await expect(page.locator('#edit-size option[value="1024"]')).toBeEnabled();
     await page.locator('#edit-size').selectOption('1024');
     await page.getByLabel('What to change', { exact: true }).fill('Brighten the sky');
-    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await startOne(page).click();
 
     await expect.poll(async () => (await hostCalls(page, 'start_edit')).length).toBe(1);
     const start = (await hostCalls(page, 'start_edit')).at(-1);

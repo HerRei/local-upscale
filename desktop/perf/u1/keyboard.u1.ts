@@ -219,9 +219,9 @@ test('keyboard list navigation and start without the pointer', async ({ page, br
   // macOS WebKit skips buttons on plain Tab unless Full Keyboard Access is on, so Option+Tab
   // exercises full keyboard navigation (FINAL U26 / B-7).
   const fullNavKey = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
-  const startLabel = /^(Upscale|Restore|Edit|Download)/;
+  const startLabel = /^Process this/;
   const selectedRow = page.locator('.media-list .media-row.selected .media-select');
-  const primaryStart = page.locator('.status-bar button.primary.start');
+  const primaryStart = page.locator('.start.scope-one');
   await expect(primaryStart).toBeVisible();
 
   // U26 intended paths from the selected Media row to primary Start (budget <= 3 presses):
@@ -234,30 +234,24 @@ test('keyboard list navigation and start without the pointer', async ({ page, br
   const skipPresses = 2;
   const startedBySkip = (await hostCalls(page, 'start_jobs')).length;
 
-  // 2) Shift+F6 (1 press): directly to primary Start.
+  // 2) Shift+F6 (1 press) and F6 x3: Viewer (first control) -> Enhance (checked Task radio) ->
+  //    back to the selected Media row.
   await selectedRow.focus();
   await page.keyboard.press('Shift+F6');
   const afterShiftF6 = await focusInfo(page);
-  const shiftF6Presses = 1;
-
-  // 3) F6 x3 (3 presses): Viewer (first Viewer control) -> Enhance (checked Task radio) -> Actions (Start),
-  //    then 4th F6 wraps back to the selected Media row.
   await selectedRow.focus();
   await page.keyboard.press('F6');
   const f6Viewer = await focusInfo(page);
   await page.keyboard.press('F6');
   const f6Enhance = await focusInfo(page);
   await page.keyboard.press('F6');
-  const f6Actions = await focusInfo(page);
-  const f6Presses = 3;
-  await page.keyboard.press('F6');
   const f6Wrap = await focusInfo(page);
 
   log.push({
     step: 'U26 intended paths from row to Start',
     skipLink: { presses: skipPresses, skipInfo, afterSkip, startedBySkip },
-    shiftF6: { presses: shiftF6Presses, afterShiftF6 },
-    f6Cycle: { presses: f6Presses, f6Viewer, f6Enhance, f6Actions, f6Wrap },
+    shiftF6: { afterShiftF6 },
+    f6Cycle: { f6Viewer, f6Enhance, f6Wrap },
   });
 
   // Plain Tab regression guard: <= 27 stops, no positive tabindex, focus order = DOM order.
@@ -278,7 +272,7 @@ test('keyboard list navigation and start without the pointer', async ({ page, br
   let listStops = 1;
   for (; presses < 120; presses++) {
     const info = await focusInfo(page);
-    if (info && info.region === 'status' && startLabel.test(info.label)) {
+    if (info && startLabel.test(info.label)) {
       reachedStart = true;
       break;
     }
@@ -322,27 +316,23 @@ test('keyboard list navigation and start without the pointer', async ({ page, br
   expect(skipInfo?.tag, 'Skip link is an <a>').toBe('a');
   expect(skipInfo?.label, 'Skip link label').toBe('Skip to Start');
   expect(skipInfo?.inViewport, 'Skip link visible on focus').toBe(true);
-  expect(afterSkip?.region, 'Skip link lands in Actions region').toBe('status');
+  expect(afterSkip?.region, 'Skip link lands in Viewer region').toBe('viewer');
   expect(afterSkip?.label, 'Skip link lands on primary Start').toMatch(startLabel);
   expect(startedBySkip, 'Skip link Enter does not start a job').toBe(0);
   expect(skipPresses, 'Skip link path budget <= 3').toBeLessThanOrEqual(3);
 
-  expect(afterShiftF6?.region, 'Shift+F6 lands in Actions region').toBe('status');
-  expect(afterShiftF6?.label, 'Shift+F6 lands on primary Start').toMatch(startLabel);
-  expect(shiftF6Presses, 'Shift+F6 path budget <= 3').toBeLessThanOrEqual(3);
+  // The start buttons stand by the list and the viewer, so an idle bar has no button to stop at.
+  expect(afterShiftF6?.region, 'Shift+F6 passes the idle bar and lands in Enhance').toBe('enhance');
 
   expect(f6Viewer?.region, 'F6 1 lands in Viewer').toBe('viewer');
   expect(f6Viewer?.label, 'F6 1 lands on Viewer control').toBe('Fit');
   expect(f6Enhance?.region, 'F6 2 lands in Enhance').toBe('enhance');
   expect(f6Enhance?.role, 'F6 2 lands on checked Task radio').toBe('radio');
-  expect(f6Actions?.region, 'F6 3 lands in Actions').toBe('status');
-  expect(f6Actions?.label, 'F6 3 lands on primary Start').toMatch(startLabel);
-  expect(f6Presses, 'F6 x3 path budget <= 3').toBeLessThanOrEqual(3);
-  expect(f6Wrap?.cls, 'F6 4 wraps to selected Media row').toContain('media-select');
+  expect(f6Wrap?.cls, 'F6 3 wraps to selected Media row').toContain('media-select');
 
   // Plain Tab regression guard: list stays 1 Tab stop, <= 27 stops, no positive tabindex, DOM order.
   expect(listStops, 'MediaQueue contributes exactly 1 Tab stop').toBe(1);
-  expect(reachedStart, `${browserName} (${fullNavKey}) reached Start in status bar`).toBe(true);
+  expect(reachedStart, `${browserName} (${fullNavKey}) reached Start under the viewer`).toBe(true);
   expect(
     presses,
     `${browserName} (${fullNavKey}) plain Tab stops from list to Start (regression guard <= 27)`,

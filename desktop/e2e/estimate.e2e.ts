@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { isCompactLayout, openApp, showPane, openUpscalerLibrary } from './app';
+import { isCompactLayout, openApp, openUpscalerLibrary, showPane, startOne } from './app';
 import { answer, hostCalls, type Scenario } from './fake-host';
 import { ready } from './fixtures';
 import type { Estimate } from '../src/lib/types';
@@ -173,7 +173,7 @@ test('Start during a measurement queues the job and stops the measurement', asyn
   await expect(card.getByRole('button', { name: 'Stop' })).toBeVisible();
   await advance(page);
   await expect(card).toContainText('2 of 2');
-  const start = page.locator('.status-actions button.primary.start');
+  const start = startOne(page);
   await expect(start).toBeEnabled();
   await start.click();
   await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);

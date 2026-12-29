@@ -16,7 +16,7 @@ test.describe('Save as', () => {
     });
     const bar = page.locator('.status-bar');
     const buttons = bar.locator('.status-actions > button, .status-actions > .more-menu > button');
-    await expect(buttons).toHaveCount(5);
+    await expect(buttons).toHaveCount(3);
     await expect(buttons.nth(0)).toHaveText(/^Show in /);
     await expect(buttons.nth(1)).toHaveText('Open');
     await expect(buttons.nth(2)).toHaveAttribute('aria-label', 'More actions');

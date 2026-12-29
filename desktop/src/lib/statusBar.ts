@@ -3,7 +3,6 @@ import type { DownloadLine } from './downloadSummary';
 import { formatEta, type etaView } from './eta-display';
 import { translate, type Translator } from './i18n';
 import type { SectionPhase } from './videoSection';
-import type { PendingDownloads } from './plan';
 import type { TrashErrorState } from './trashOutputs';
 import type { Estimate, MediaItem, ModelDownloadStatus, RuntimeStatus, UiSettings } from './types';
 
@@ -76,11 +75,6 @@ export interface StatusBarView {
   canSaveResultAs: boolean;
   savingResultCopy: boolean;
   queueStuck: boolean;
-  addLabel: { pair: boolean; rest?: string };
-  addSingleDisabled: boolean;
-  addSingleTitle: string;
-  canAddMore: boolean;
-  addMoreTitle: string;
   canCancelSelectedImage: boolean;
   cancellingImage: boolean;
   selectedIsRunning: boolean;
@@ -106,44 +100,16 @@ export interface StatusBarView {
   squareDisabledReason: string;
   sectionDisabled: boolean;
   sectionDisabledReason: string;
-  scopeChoice: boolean;
-  canStartOne: boolean;
-  canPrepareOne: boolean;
-  oneTitle: string;
-  startBlockReason: string;
-  offerEditRest: boolean;
-  canStartAll: boolean;
-  canPrepareAll: boolean;
-  allTitle: string;
-  allBlockReason: string;
-  downloads: PendingDownloads;
-  /** Union of downloads across all queued items when items have their own settings (W-25). */
-  allDownloads?: PendingDownloads;
-  allPhrase: string;
-  canStartRest: boolean;
-  editBatchLeft: readonly MediaItem[];
-  canPrepare: boolean;
-  singleHint: string;
-  startVerb: string;
-  startAfterOffer: boolean;
-  batchLabel: boolean;
-  queueSelection: readonly MediaItem[];
-  startAfterDownload: string;
-  canStart: boolean;
   /** Latest finished benchmark is eligible and not yet uploaded to the public leaderboard. */
   canShareBenchmark?: boolean;
-  /**
-   * Expand (Labs): an expansion is set on the open photo. Its sizes make the Ready line;
-   * `tryAnotherSeed` is set while the last finished expand equals the settings now.
-   */
-  /** Edit › Mode = Expand: Start is named Expand even before a new size is set. */
+  /** Edit › Mode = Expand, even before a new size is set. */
   expandMode?: boolean;
+  /** Expand (Labs): an expansion is set on the open photo. Its sizes make the Ready line. */
   expand?: {
     width: number;
     height: number;
     newWidth: number;
     newHeight: number;
-    tryAnotherSeed: number | null;
   } | null;
 }
 
@@ -161,7 +127,6 @@ export interface StatusBarActions {
   revealTrashError?: () => Promise<void>;
   showTrashErrorDetails?: () => void;
   showActionErrorDetails?: () => void;
-  addToQueue: (all: boolean) => Promise<void>;
   cancelSelectedImage: () => Promise<void>;
   cancelWork: () => Promise<void>;
   cancelPreparation: () => Promise<void>;
@@ -171,13 +136,6 @@ export interface StatusBarActions {
   stopSection: () => Promise<void>;
   openSquarePreview: () => Promise<void>;
   openSectionPreview: () => Promise<void>;
-  startScope: (batch: boolean) => Promise<void>;
-  startEditRest: () => Promise<void>;
-  prepareAndStart: () => Promise<void>;
-  armStartAfterDownload: () => Promise<void>;
-  start: () => Promise<boolean>;
-  /** Expand: the next seed, same settings. */
-  tryAnother?: () => Promise<boolean>;
   /** Open Settings > Benchmark directly from the bottom status bar. */
   openBenchmark?: () => void;
   /** Open Settings > Benchmark with the public leaderboard share dialog open. */

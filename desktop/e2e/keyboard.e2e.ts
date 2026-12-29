@@ -570,8 +570,9 @@ test.describe('pane cycling, skip link, and U26 Tab guard (R5-04)', () => {
     expect(await hasFocusRing(skipLink)).toBe(true);
 
     await page.keyboard.press('Enter');
-    const actionsRegion = page.getByRole('region', { name: 'Actions', exact: true });
-    const primaryStart = actionsRegion.getByRole('button', { name: 'Upscale all 2', exact: true });
+    const primaryStart = page
+      .getByRole('region', { name: 'Viewer', exact: true })
+      .getByRole('button', { name: 'Process this image', exact: true });
     await expect(primaryStart).toBeFocused();
     await page.waitForTimeout(100);
     expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
@@ -595,14 +596,20 @@ test.describe('pane cycling, skip link, and U26 Tab guard (R5-04)', () => {
     const checkedTask = page
       .getByRole('radiogroup', { name: 'Task' })
       .locator('[role="radio"][aria-checked="true"]');
-    const primaryStart = page
-      .getByRole('region', { name: 'Actions', exact: true })
-      .locator('button.primary.start');
+    const actionsRegion = page.getByRole('region', { name: 'Actions', exact: true });
+    const inActions = () => actionsRegion.evaluate((node) => node.contains(document.activeElement));
 
-    // Shift+F6 from the selected row focuses primary Start (1 press).
+    // An idle bar without a result has no button to stop at: Shift+F6 goes on to Enhance.
     await selectedRow.focus();
     await page.keyboard.press('Shift+F6');
-    await expect(primaryStart).toBeFocused();
+    await expect(checkedTask).toBeFocused();
+
+    // With a result, the bar's first button takes the focus (1 press).
+    await openApp(page, { ...withOutputs, worker: 'ready', finished: true });
+    await expect(actionsRegion.getByRole('button', { name: /^Show in / })).toBeEnabled();
+    await selectedRow.focus();
+    await page.keyboard.press('Shift+F6');
+    await expect.poll(inActions).toBe(true);
 
     // F6 four times from the selected row visits Viewer -> Enhance -> Actions -> Media.
     await selectedRow.focus();
@@ -611,7 +618,7 @@ test.describe('pane cycling, skip link, and U26 Tab guard (R5-04)', () => {
     await page.keyboard.press('F6');
     await expect(checkedTask).toBeFocused();
     await page.keyboard.press('F6');
-    await expect(primaryStart).toBeFocused();
+    await expect.poll(inActions).toBe(true);
     await page.keyboard.press('F6');
     await expect(selectedRow).toBeFocused();
 
@@ -661,7 +668,7 @@ test.describe('pane cycling, skip link, and U26 Tab guard (R5-04)', () => {
     for (; presses < 60; presses++) {
       const atStart = await page.evaluate(() => {
         const el = document.activeElement;
-        return Boolean(el?.closest('.status-bar') && el.matches('button.start'));
+        return Boolean(el?.matches('button.start.scope-one'));
       });
       if (atStart) {
         reachedStart = true;

@@ -38,7 +38,7 @@ test('the Mode row swaps What to change for the Expand section, and back', async
   await expect(section.getByRole('combobox', { name: 'Shape' })).toBeVisible();
   await expect(section.getByText('Paint mask…')).toHaveCount(0);
   await expect(page.locator('.recipe-bar')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Expand', exact: true }).last()).toBeDisabled();
+  await expect(page.locator('#action-start')).toBeDisabled();
   await expect(
     page.getByText('Set the new size first: drag an edge or choose a shape.').first(),
   ).toBeVisible();
@@ -92,9 +92,9 @@ test('a shape sets the frame on the viewer; Expand sends the open photo only', a
   await expect(page.getByRole('slider', { name: 'Right edge' })).toBeVisible();
   await expect(page.getByRole('toolbar', { name: 'Expand' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Done' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /all 3/i })).toHaveCount(0);
+  await expect(page.locator('.start.scope-all')).toHaveCount(0);
   const start = page.locator('#action-start');
-  await expect(start).toHaveText('Expand');
+  await expect(start).toHaveText('Process this image');
   await start.click();
   await expect.poll(async () => (await hostCalls(page, 'start_edit')).length).toBe(1);
   const [call] = await hostCalls(page, 'start_edit');

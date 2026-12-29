@@ -64,6 +64,28 @@ export async function showPane(page: Page, pane: Pane): Promise<void> {
   if (await button.isVisible()) await button.click();
 }
 
+/** The start buttons: the open file's under the viewer, the one for all under the file list. */
+export const startOne = (page: Page) => page.locator('.start.scope-one');
+export const startAll = (page: Page) => page.locator('.start.scope-all');
+
+/** What stands beside a start button: a download that comes first. */
+export const startNote = (page: Page, scope: 'one' | 'all' = 'one') =>
+  page.locator(`.start.scope-${scope} ~ .start-note`);
+
+/** The start button once its note names the download (of `size`). */
+export async function startWithDownload(
+  page: Page,
+  size = '',
+  scope: 'one' | 'all' = 'one',
+): Promise<Locator> {
+  // The bottom bar has room for the size alone.
+  const amount = size ? size.replace(/\./g, '\\.') : '.+';
+  await expect(startNote(page, scope)).toHaveText(
+    new RegExp(`^(Downloads ${amount} first\\.|↓ ${amount})$`),
+  );
+  return scope === 'all' ? startAll(page) : startOne(page);
+}
+
 /**
  * The plan line, e.g. `Upscale 4× → Noise`. The foot's Advanced settings row shows only the
  * number of steps and carries the plan in its title.

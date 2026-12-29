@@ -16,6 +16,7 @@ import {
   withOutputs,
 } from '../../e2e/fixtures';
 import { dismissNotice } from './lib';
+import { startWithDownload } from '../../e2e/app';
 
 export type PaneName = 'media' | 'preview' | 'enhance';
 
@@ -310,7 +311,7 @@ export const STATES: StateSpec[] = [
     setup: async (page) => {
       await showPane(page, 'enhance');
       await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
-      await page.getByRole('button', { name: /^Download .*, then upscale$/ }).click();
+      await (await startWithDownload(page)).click();
       await page.waitForFunction(async () => {
         const calls = (
           window as unknown as {

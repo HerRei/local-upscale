@@ -6,6 +6,9 @@ import {
   openUpscalerLibrary,
   planText,
   showPane,
+  startNote,
+  startOne,
+  startWithDownload,
 } from './app';
 import { emit, hostCalls } from './fake-host';
 import {
@@ -179,7 +182,7 @@ test('RAW noise is a Labs step that downloads both sensor models for a RAW photo
   const row = fix(page, 'RAW noise');
   await expect(row.locator('../..')).toContainText('Labs');
   await row.check();
-  await expect(page.getByRole('button', { name: 'Download 20 MB, then upscale' })).toBeVisible();
+  await expect(await startWithDownload(page, '20 MB')).toBeVisible();
   await expect.poll(() => planText(page)).toContain('RAW noise');
 
   await openApp(page, {
@@ -321,7 +324,7 @@ test('loading and failed plans prevent a premature start', async ({ page }) => {
   await openApp(page, { ...ready, plan: 'error' });
   await showPane(page, 'enhance');
   await expect(page.getByText('Could not work out the plan.')).toBeVisible();
-  await expect(page.locator('.status-actions button.primary.start')).toBeDisabled();
+  await expect(startOne(page)).toBeDisabled();
   await page.evaluate(() =>
     (
       window as unknown as { __fakeHost: { setPlan: (plan: undefined) => void } }
@@ -334,7 +337,7 @@ test('loading and failed plans prevent a premature start', async ({ page }) => {
 test('LocalSR accent fills Start and checked fixes', async ({ page }) => {
   await openApp(page, ready);
   await showPane(page, 'enhance');
-  const start = page.locator('.status-actions button.primary.start');
+  const start = startOne(page);
   await expect(start).toHaveCSS('background-color', 'rgb(41, 104, 222)');
   await expect(start).toHaveCSS('color', 'rgb(255, 255, 255)');
   expect(await contrastOnPage(start)).toBeGreaterThanOrEqual(4.5);
@@ -354,7 +357,7 @@ test('a custom checkpoint needs a file in the foot', async ({ page }) => {
   await expect(
     page.locator('.panel-foot').getByRole('button', { name: 'Choose checkpoint…' }),
   ).toBeVisible();
-  await expect(page.locator('.status-actions button.primary.start')).toBeDisabled();
+  await expect(startOne(page)).toBeDisabled();
 });
 
 test('a custom checkpoint path stays on one line with middle ellipsis and full path tooltip', async ({
@@ -470,7 +473,7 @@ test('system accent and accessible palette overrides', async ({ page }) => {
       settings: { ...ready.settings, appearance: 'light', accent: 'system', ...extra },
     });
     await showPane(page, 'enhance');
-    const start = page.locator('.status-actions button.primary.start');
+    const start = startOne(page);
     await expect(start).toHaveCSS('background-color', expected);
     expect(await contrastOnPage(start)).toBeGreaterThanOrEqual(4.5);
     if (!Object.keys(extra).length) {
@@ -553,7 +556,7 @@ test('Backgr.: Remove fills the plan, the Output line and the cost', async ({ pa
   await background(page).check();
   await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Background/);
   await expect(page.locator('.foot-output-value')).toHaveText('PNG · transparent · Desktop');
-  await expect(page.locator('.status-actions button.primary.start')).toContainText('444 MB');
+  await expect(startNote(page)).toContainText('444 MB');
   expect(Math.abs((await top(size)) - sizeTop)).toBeLessThanOrEqual(0.5);
   expect(Math.abs((await top(quality)) - qualityTop)).toBeLessThanOrEqual(0.5);
 });
@@ -883,10 +886,8 @@ test('Dust & scratches with its model: the cost line asks for 28 MB and no row m
   const other = await page.context().newPage();
   await other.setViewportSize(page.viewportSize()!);
   const after = await ticked(other, scratchedModel);
-  await expect(other.locator('.status-actions button.primary.start')).toContainText('28 MB');
-  await expect(
-    other.getByRole('button', { name: 'Download 28 MB, then upscale all 2' }),
-  ).toBeVisible();
+  await expect(startNote(other)).toContainText('28 MB');
+  await expect(await startWithDownload(other, '28 MB', 'all')).toBeVisible();
   expect(after.rows).toHaveLength(before.rows.length);
   after.rows.forEach((y, i) => expect(Math.abs(y - before.rows[i])).toBeLessThanOrEqual(0.5));
   expect(Math.abs(after.result - before.result)).toBeLessThanOrEqual(0.5);
@@ -1139,8 +1140,8 @@ test('Low light: ticking fills the plan and the cost and moves no other row', as
   await lowLight(page).check();
   await expect(lowLightValue(page)).toHaveText('50% · 8 MB');
   await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Low light/);
-  await expect(page.locator('.status-actions button.primary.start')).toContainText('8 MB');
-  await expect(page.getByRole('button', { name: 'Download 8 MB, then upscale' })).toBeVisible();
+  await expect(startNote(page)).toContainText('8 MB');
+  await expect(await startWithDownload(page, '8 MB')).toBeVisible();
   // Ticking does not auto-open the options; opening and closing the popover moves no row.
   await expect(lowLightOptions(page)).toHaveCount(0);
   await lowLightValue(page).click();
@@ -1298,8 +1299,8 @@ test('Reflections: ticking fills the plan and the cost and moves no other row', 
     'Reflections options, WindowSeat · Medium · 10.2 GB',
   );
   await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Reflections/);
-  await expect(page.locator('.status-actions button.primary.start')).toContainText('10.2 GB');
-  await expect(page.getByRole('button', { name: 'Download 10.2 GB, then upscale' })).toBeVisible();
+  await expect(startNote(page)).toContainText('10.2 GB');
+  await expect(await startWithDownload(page, '10.2 GB')).toBeVisible();
   // Ticking does not auto-open; opening and closing the popover moves no row.
   await expect(page.getByRole('group', { name: 'Reflections options' })).toHaveCount(0);
   await reflectionsValue(page).click();
@@ -1325,17 +1326,17 @@ test('Reflections: the arrow keys choose a size and the cost follows', async ({ 
   await expect(size(page, 'Medium')).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(size(page, 'Small')).toBeChecked();
-  await expect(page.locator('.status-actions button.primary.start')).toContainText('7.9 GB');
+  await expect(startNote(page)).toContainText('7.9 GB');
   await page.keyboard.press('ArrowRight');
   await expect(size(page, 'Medium')).toBeChecked();
-  await expect(page.locator('.status-actions button.primary.start')).toContainText('10.2 GB');
+  await expect(startNote(page)).toContainText('10.2 GB');
   await page.keyboard.press('End');
   await expect(size(page, 'Large')).toBeChecked();
-  await expect(page.locator('.status-actions button.primary.start')).toContainText('13.5 GB');
+  await expect(startNote(page)).toContainText('13.5 GB');
   await expect(reflectionsValue(page)).toHaveText('Large · 13.5 GB');
   await page.keyboard.press('Home');
   await expect(size(page, 'Small')).toBeChecked();
-  await expect(page.locator('.status-actions button.primary.start')).toContainText('7.9 GB');
+  await expect(startNote(page)).toContainText('7.9 GB');
   const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
     settings: { step_stages: unknown[] };
   };
@@ -1372,7 +1373,7 @@ test('Reflections: a popover opened near the foot of the panel clears the viewpo
   await page.getByRole('button', { name: 'Not now' }).click();
   await reflections(page).check();
   // The download state: the footer carries the cost line, which makes it taller.
-  await expect(page.locator('.status-actions button.primary.start')).toContainText('10.2 GB');
+  await expect(startNote(page)).toContainText('10.2 GB');
   await reflectionsValue(page).click();
   const popEl = page.getByRole('group', { name: 'Reflections options' });
   const link = popEl.getByRole('button', { name: 'See it on this photo' });

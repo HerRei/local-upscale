@@ -19,7 +19,7 @@
     waitingOrder,
     type QueueRowState,
   } from './lib/rowRun';
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, type Snippet } from 'svelte';
   import FileName from './FileName.svelte';
   import OutputsList from './OutputsList.svelte';
   import { type OutputGroup } from './lib/compareOutputs';
@@ -92,6 +92,9 @@
     /** When Start is enabled, moves keyboard focus directly to the primary Start button. */
     onSkipToStart?: (() => void) | undefined;
     skipToStartHref?: string;
+    /** The start button for every listed file; it stands right under the list, and in
+     *  the same place while the outputs are shown. */
+    startAll?: Snippet | undefined;
     /** Rows that Upscale all leaves out, with the reason: the window's own size and model checks. */
     skipReasons?: ReadonlyMap<string, string>;
   }
@@ -150,6 +153,7 @@
     clearMedia,
     onSkipToStart = undefined,
     skipToStartHref = '#action-start',
+    startAll = undefined,
     skipReasons = new Map<string, string>(),
   }: Props = $props();
 
@@ -1115,6 +1119,7 @@
     {/if}
   {/if}
 
+  {#if list.length && startAll}<div class="media-start">{@render startAll()}</div>{/if}
   {#if list.length && tab === 'inputs'}
     <div class="media-actions">
       <button

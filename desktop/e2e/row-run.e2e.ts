@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp } from './app';
+import { openApp, startOne } from './app';
 import { emit, hostCalls, refuse } from './fake-host';
 import { editBatch, ready, video } from './fixtures';
 
@@ -135,7 +135,7 @@ for (const scale of [100, 150] as const) {
     const notNow = page.getByRole('button', { name: 'Not now' });
     if (await notNow.isVisible()) await notNow.click();
     await page.getByLabel('What to change', { exact: true }).fill('Make the sky warmer');
-    await page.locator('.status-bar').getByRole('button', { name: 'Add this one' }).click();
+    await startOne(page).click();
     const photoRow = rows(page).first();
     await expect(photoRow).toHaveClass(/several/);
     await expect(photoRow.locator('.queue-state')).toHaveText([
@@ -182,19 +182,19 @@ test.describe('adding to a running queue', () => {
       4: { status: 'running', progress: 38 },
     },
   };
-  const add = (page: Page) => page.getByRole('button', { name: /^Add \d+ to queue$/ });
+  const add = (page: Page) => page.getByRole('button', { name: /^Process all images/ });
 
   test('offers the finished photos again, not the ones waiting or running', async ({ page }) => {
     await openApp(page, { ...queue, photos: 7 });
     await expect(page.getByRole('button', { name: 'Cancel all' })).toBeVisible();
-    await expect(add(page)).toHaveText('Add 3 to queue');
+    await expect(add(page)).toHaveText('Process all images 3');
   });
 
   test('counts the inputs added after the queue started with the finished ones', async ({
     page,
   }) => {
     await openApp(page, { ...queue, photos: 9, jobPhotos: 7 });
-    await expect(add(page)).toHaveText('Add 5 to queue');
+    await expect(add(page)).toHaveText('Process all images 5');
   });
 });
 
@@ -291,9 +291,8 @@ test('after Cancel queue the window says Stopping until the engine is idle', asy
   );
   await expect(bar).not.toContainText(/ETA|≈|%/);
   await expect(bar.getByRole('button', { name: 'Stopping…' })).toBeDisabled();
-  await expect(
-    bar.getByRole('button', { name: /Cancel|Add \d+ to queue|Upscale this one/ }),
-  ).toHaveCount(0);
+  await expect(bar.getByRole('button', { name: /Cancel/ })).toHaveCount(0);
+  await expect(startOne(page)).toBeDisabled();
   await expect(rows(page).nth(0)).toContainText('Done · 31 s');
   await expect(rows(page).nth(1)).toContainText('Stopping…');
   await expect(rows(page).nth(2)).toContainText('Stopping…');
@@ -344,13 +343,11 @@ test('D-2 & D-8: footer height delta is 0 across idle, single-job, multi-file, a
   await openApp(page, { ...ready, photos: 1, running: false });
   const bar = page.locator('.status-bar');
   const idleH = (await bar.boundingBox())!.height;
-  const startOneW = (await bar.locator('.status-actions .button.primary.start').boundingBox())!
-    .width;
+  const startOneW = (await startOne(page).boundingBox())!.width;
 
   await openApp(page, { ...ready, photos: 2, running: false });
   const twoH = (await bar.boundingBox())!.height;
-  const startTwoW = (await bar.locator('.status-actions .button.primary.start').boundingBox())!
-    .width;
+  const startTwoW = (await startOne(page).boundingBox())!.width;
   expect(Math.round(startTwoW)).toBe(Math.round(startOneW));
 
   // Single job: % in bar only, not in row text
@@ -394,7 +391,7 @@ test('F-1b: drag-off starts nothing; click swaps to Cancel in same frame, invoke
   await openApp(page, { ...ready, photos: 1, running: false, startRuns: true });
 
   const bar = page.locator('.status-bar');
-  const startBtn = bar.getByRole('button', { name: 'Upscale', exact: true });
+  const startBtn = startOne(page);
   const box = (await startBtn.boundingBox())!;
 
   // Pointerdown gives pressed look; dragging off and releasing starts nothing.

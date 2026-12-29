@@ -32,7 +32,7 @@ const text = {
     settings: 'Settings',
     switch: 'Recover damaged photos',
     notNow: 'Not now',
-    run: 'Upscale',
+    run: 'Process this image',
     // The note Macs had before Recover was timed on an M1 Pro (lane 441); it must stay gone.
     macNote: 'Time not measured on a Mac yet',
   },
@@ -40,7 +40,7 @@ const text = {
     settings: 'Einstellungen',
     switch: 'Beschädigte Fotos wiederherstellen',
     notNow: 'Nicht jetzt',
-    run: 'Hochskalieren',
+    run: 'Dieses Bild verarbeiten',
     macNote: 'Zeit auf dem Mac noch nicht gemessen',
   },
 } as const;

@@ -10,7 +10,8 @@ const INSTRUCTION = 'Add natural colour to this black-and-white photo.';
 
 const box = async (locator: Locator) => (await locator.boundingBox())!;
 const bar = (page: Page) => page.locator('.status-bar');
-const starts = (page: Page) => bar(page).locator('.status-actions .start');
+/** In page order: the one for all under the list, the open photo's under the viewer. */
+const starts = (page: Page) => page.locator('.button.start');
 const rows = (page: Page) => page.locator('.media-list .media-row');
 
 async function ready(page: Page, scenario = editBatch): Promise<void> {
@@ -30,28 +31,37 @@ for (const [name, size, scale] of [
   ['880 × 640', { width: 880, height: 640 }, 100],
   ['1024 × 700 at 125 %', { width: 1024, height: 700 }, 125],
 ] as const) {
-  test(`the two buttons fit the bar at ${name}`, async ({ page }) => {
+  test(`the two start buttons fit their place at ${name}`, async ({ page }) => {
     await page.setViewportSize(size);
     await ready(page, {
       ...editBatch,
       settings: { ...editBatch.settings, interface_scale: scale },
     });
-    await expect(starts(page)).toHaveText(['Edit this one', 'Edit all 12']);
-    const barBox = await box(bar(page));
-    const text = await box(bar(page).locator('.status-copy'));
-    const rects = [];
-    for (const button of await starts(page).all()) rects.push(await box(button));
-    for (const [index, rect] of rects.entries()) {
-      expect(rect.x).toBeGreaterThanOrEqual(barBox.x);
-      expect(rect.x + rect.width).toBeLessThanOrEqual(barBox.x + barBox.width);
-      expect(rect.y).toBeGreaterThanOrEqual(barBox.y);
-      expect(rect.y + rect.height).toBeLessThanOrEqual(barBox.y + barBox.height + 0.5);
-      if (index > 0)
-        expect(rect.x).toBeGreaterThanOrEqual(rects[index - 1].x + rects[index - 1].width);
-      expect(text.x + text.width).toBeLessThanOrEqual(rects[0].x + 0.5);
+    // From 920 px of layout width: the one for all in the list pane, the photo's in the viewer.
+    const inBar = (await bar(page).locator('.start').count()) > 0;
+    expect(inBar).toBe(size.width < 920);
+    const one = page.locator('.start.scope-one');
+    const all = page.locator('.start.scope-all');
+    await expect(one).toHaveText('Process this image');
+    await expect(all).toHaveText('Process all images 12');
+    for (const [button, place] of [
+      [one, inBar ? bar(page) : page.getByRole('region', { name: 'Viewer', exact: true })],
+      [all, inBar ? bar(page) : page.locator('.media-pane')],
+    ]) {
+      const rect = await box(button);
+      const room = await box(place);
+      expect(rect.x).toBeGreaterThanOrEqual(room.x);
+      expect(rect.x + rect.width).toBeLessThanOrEqual(room.x + room.width);
+      expect(rect.y).toBeGreaterThanOrEqual(room.y);
+      expect(rect.y + rect.height).toBeLessThanOrEqual(room.y + room.height + 0.5);
+      await expect(button).toHaveClass(/primary/);
     }
-    expect(new Set(rects.map((rect) => Math.round(rect.height))).size).toBe(1);
-    await expect(starts(page).last()).toHaveClass(/primary/);
+    if (inBar) {
+      const text = await box(bar(page).locator('.status-copy'));
+      const first = await box(one);
+      expect(text.x + text.width).toBeLessThanOrEqual(first.x + 0.5);
+      expect((await box(all)).x).toBeGreaterThanOrEqual(first.x + first.width);
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       size.width,
     );
@@ -83,7 +93,7 @@ test('the panel of a batch is the panel of one photo, but for the count on the c
 test('Edit all 12 queues the list, and Cancel queue keeps the finished edit', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await ready(page, editBatchRunning);
-  await page.getByRole('button', { name: 'Edit all 12' }).click();
+  await page.getByRole('button', { name: 'Process all images 12' }).click();
   await expect
     .poll(() => startEdits(page))
     .toEqual([Array.from({ length: 12 }, (_, index) => `photo-${index + 1}`)]);
@@ -102,7 +112,8 @@ test('Edit all 12 queues the list, and Cancel queue keeps the finished edit', as
       ),
     );
   }
-  await expect(starts(page)).toHaveCount(0);
+  // Both start buttons stay in place; only the finished photo 1 can be queued again.
+  await expect(starts(page)).toHaveText(['Process all images 1', 'Process this image']);
 
   await bar(page).getByRole('button', { name: 'Cancel all' }).click();
   // Selected photo 1 finished before the cancel; cancelled rows 2–12 show Cancelled.
@@ -133,15 +144,19 @@ test('after a stop after 2 of 5, Edit the other 3 runs exactly the remaining thr
       3: { status: 'running', progress: 12 },
     },
   });
-  await page.getByRole('button', { name: 'Edit all 5' }).click();
+  await page.getByRole('button', { name: 'Process all images 5' }).click();
   await bar(page).getByRole('button', { name: 'Cancel all' }).click();
-  await expect(starts(page)).toHaveText(['Edit this one', 'Edit all 5', 'Edit the other 3']);
-  await expect(starts(page).last()).toHaveClass(/primary/);
+  await expect(starts(page)).toHaveText(['Process all images 5', 'Process this image']);
+  const rest = page.getByRole('button', { name: 'Edit the other 3' });
+  await expect(page.locator('.media-pane').locator(rest)).toBeVisible();
   // The three fit the bar of the smallest window, side by side.
   await page.setViewportSize({ width: 880, height: 640 });
+  await expect(bar(page).locator(rest)).toBeVisible();
   const barBox = await box(bar(page));
   const rects = [];
-  for (const button of await starts(page).all()) rects.push(await box(button));
+  for (const button of await bar(page).locator('.start-buttons .button').all())
+    rects.push(await box(button));
+  expect(rects).toHaveLength(3);
   for (const [index, rect] of rects.entries()) {
     expect(rect.x + rect.width).toBeLessThanOrEqual(barBox.x + barBox.width);
     expect(rect.y + rect.height).toBeLessThanOrEqual(barBox.y + barBox.height + 0.5);
@@ -150,7 +165,7 @@ test('after a stop after 2 of 5, Edit the other 3 runs exactly the remaining thr
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(880);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await starts(page).last().click();
+  await rest.click();
   await expect
     .poll(() => startEdits(page))
     .toEqual([
@@ -181,24 +196,20 @@ const ringed = (locator: Locator) =>
     return element.matches(':focus-visible') && (outline || style.boxShadow !== 'none');
   });
 
-test('Tab reaches Only this one, then Edit all 12, each with a focus ring', async ({
-  page,
-  browserName,
-}) => {
+test('Tab reaches each start button with a focus ring', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await ready(page);
-  const one = page.getByRole('button', { name: 'Edit this one' });
-  const all = page.getByRole('button', { name: 'Edit all 12' });
-  // From the last control before the two buttons.
-  await one.focus();
-  await page.keyboard.press(`Shift+${tabKey(browserName)}`);
-  await expect(one).not.toBeFocused();
-  await page.keyboard.press(tabKey(browserName));
-  await expect(one).toBeFocused();
-  expect(await ringed(one)).toBe(true);
-  await page.keyboard.press(tabKey(browserName));
-  await expect(all).toBeFocused();
-  expect(await ringed(all)).toBe(true);
+  const one = page.getByRole('button', { name: 'Process this image' });
+  const all = page.getByRole('button', { name: 'Process all images 12' });
+  for (const button of [all, one]) {
+    // From the last control before the button.
+    await button.focus();
+    await page.keyboard.press(`Shift+${tabKey(browserName)}`);
+    await expect(button).not.toBeFocused();
+    await page.keyboard.press(tabKey(browserName));
+    await expect(button).toBeFocused();
+    expect(await ringed(button)).toBe(true);
+  }
 });
 
 test('edit all three, one painted, then upscale each', async ({ page }) => {
@@ -235,7 +246,7 @@ test('edit all three, one painted, then upscale each', async ({ page }) => {
     'Painted on 1 of 3 photos. Each of those changes only inside its paint; the others are edited whole.',
   );
 
-  const editAll = page.getByRole('button', { name: 'Edit all 3' });
+  const editAll = page.getByRole('button', { name: 'Process all images 3' });
   await expect(editAll).toHaveAttribute(
     'title',
     'Edits 3 photos one after another, each with this instruction and seed 42. 1 of them has a painted area and changes only there.',

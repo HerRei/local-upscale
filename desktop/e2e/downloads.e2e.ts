@@ -1,5 +1,13 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { contrastOnPage, openApp, openUpscalerLibrary, showPane } from './app';
+import {
+  contrastOnPage,
+  openApp,
+  openUpscalerLibrary,
+  showPane,
+  startNote,
+  startOne,
+  startWithDownload,
+} from './app';
 import { emit, failDownload, finishDownload, hostCalls, progressDownload } from './fake-host';
 import {
   dim,
@@ -31,7 +39,7 @@ const box = async (locator: Locator) => (await locator.boundingBox())!;
 async function prepareEditDownload(page: Page): Promise<void> {
   await showPane(page, 'enhance');
   await page.getByLabel('What to change', { exact: true }).fill('Add snow');
-  await page.getByRole('button', { name: 'Download 5.3 GB, then edit' }).click();
+  await (await startWithDownload(page, '5.3 GB')).click();
 }
 
 test.describe('downloads', () => {
@@ -88,7 +96,7 @@ test.describe('downloads', () => {
     await openApp(page, qwenMac16);
     await showPane(page, 'enhance');
     await page.getByLabel('What to change', { exact: true }).fill('Add snow');
-    await page.getByRole('button', { name: 'Download 12.4 GB, then edit' }).click();
+    await (await startWithDownload(page, '12.4 GB')).click();
     await progressDownload(page, 'qwen_edit_2511_q2_k', 9);
     await progressDownload(page, 'qwen_edit_2511_lightning_4step', 9);
 
@@ -101,7 +109,7 @@ test.describe('downloads', () => {
     const matches = await page.evaluate(() => document.body.innerText.match(/9%/g)?.length ?? 0);
     expect(matches).toBe(1);
     // A second Start is refused while it runs: the button is the download line, not Start.
-    await expect(page.getByRole('button', { name: /^Download .*, then edit$/ })).toHaveCount(0);
+    await expect(startNote(page)).toHaveCount(0);
   });
 
   for (const viewport of [
@@ -121,7 +129,7 @@ test.describe('downloads', () => {
       expect(count).toBeGreaterThan(0);
       const before = await Promise.all((await rows.all()).map(async (row) => (await box(row)).y));
 
-      await page.getByRole('button', { name: 'Download 5.3 GB, then edit' }).click();
+      await (await startWithDownload(page, '5.3 GB')).click();
       await progressDownload(page, 'flux2_klein_4b_q4_0', 9);
 
       await expect(page.locator('.panel-foot')).toBeHidden();
@@ -141,7 +149,7 @@ test.describe('downloads', () => {
       'title',
       /28 MB download/,
     );
-    await page.getByRole('button', { name: 'Download 28 MB, then upscale all 2' }).click();
+    await (await startWithDownload(page, '28 MB', 'all')).click();
     await expect(page.locator('.status-copy strong')).toContainText('Downloading MI-GAN');
     expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
     await progressDownload(page, 'migan', 60);
@@ -151,7 +159,7 @@ test.describe('downloads', () => {
     expect((start.args as { input: { step_stages: unknown[] } }).input.step_stages).toEqual([
       { step: 'repair' },
     ]);
-    await expect(page.getByRole('button', { name: /^Download / })).toHaveCount(0);
+    await expect(startNote(page).filter({ hasText: /^Downloads/ })).toHaveCount(0);
   });
 
   test('Start with the Low light model missing downloads it first, then starts the job', async ({
@@ -164,7 +172,7 @@ test.describe('downloads', () => {
     await expect(fix(page, 'Low light').locator('../..').locator('.fix-value')).toContainText(
       '8 MB',
     );
-    await page.getByRole('button', { name: 'Download 8 MB, then upscale' }).click();
+    await (await startWithDownload(page, '8 MB')).click();
     await expect(page.locator('.status-copy strong')).toContainText('Downloading HVI-CIDNet');
     expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
     await progressDownload(page, 'cidnet_lowlight', 60);
@@ -174,7 +182,7 @@ test.describe('downloads', () => {
     expect((start.args as { input: { step_stages: unknown[] } }).input.step_stages).toEqual([
       { step: 'lowlight', model_id: 'cidnet_lowlight', params: { lowlight_strength: 0.5 } },
     ]);
-    await expect(page.getByRole('button', { name: /^Download / })).toHaveCount(0);
+    await expect(startNote(page).filter({ hasText: /^Downloads/ })).toHaveCount(0);
   });
 
   test('Start with the Reflections model missing downloads it first, then starts the job', async ({
@@ -187,7 +195,7 @@ test.describe('downloads', () => {
     await expect(fix(page, 'Reflections').locator('../..').locator('.fix-value')).toContainText(
       '10.2 GB',
     );
-    await page.getByRole('button', { name: 'Download 10.2 GB, then upscale' }).click();
+    await (await startWithDownload(page, '10.2 GB')).click();
     await expect(page.locator('.status-copy strong')).toContainText('Downloading WindowSeat');
     // One download for the three files of the size, one percentage.
     expect(await hostCalls(page, 'download_model')).toHaveLength(1);
@@ -201,7 +209,7 @@ test.describe('downloads', () => {
     expect((start.args as { input: { step_stages: unknown[] } }).input.step_stages).toEqual([
       { step: 'dereflect', model_id: 'windowseat_q3' },
     ]);
-    await expect(page.getByRole('button', { name: /^Download / })).toHaveCount(0);
+    await expect(startNote(page).filter({ hasText: /^Downloads/ })).toHaveCount(0);
   });
 
   test('Start with the Kandinsky model missing downloads its two files as one, then starts the job', async ({
@@ -213,7 +221,7 @@ test.describe('downloads', () => {
     await expect(page.locator('.upscale-model-row .plan-note:not(.try-others)')).toContainText(
       '4.4 GB download',
     );
-    await page.getByRole('button', { name: 'Download 4.4 GB, then upscale' }).click();
+    await (await startWithDownload(page, '4.4 GB')).click();
     await expect(page.locator('.status-copy strong')).toContainText('Downloading Kandinsky');
     // One download for the two files (the transformer and the shared VAE), one percentage.
     expect(await hostCalls(page, 'download_model')).toHaveLength(1);
@@ -227,7 +235,7 @@ test.describe('downloads', () => {
     expect(
       (start.args as { input: { model_id: string; output_scale: number } }).input,
     ).toMatchObject({ model_id: 'kandinsky_imagesr_2_q8', output_scale: 4 });
-    await expect(page.getByRole('button', { name: /^Download / })).toHaveCount(0);
+    await expect(startNote(page).filter({ hasText: /^Downloads/ })).toHaveCount(0);
   });
 
   test('several downloads show one combined line and keep percentage from dropping when one finishes', async ({
@@ -238,7 +246,7 @@ test.describe('downloads', () => {
     await fix(page, 'Blur').check();
     await fix(page, 'Noise').check();
 
-    await page.getByRole('button', { name: /^Download .*, then upscale$/ }).click();
+    await (await startWithDownload(page)).click();
 
     await expect(page.locator('.status-copy strong')).toContainText('Downloading 3 models');
     await expect(page.getByRole('progressbar')).toHaveCount(1);
@@ -270,7 +278,7 @@ test.describe('downloads', () => {
     await expect(page.locator('.status-copy strong')).toHaveText('Download interrupted');
     await expect(page.locator('.status-detail')).toContainText('kept at 1.3 of 5.3 GB');
     // Start names what is left: the retry continues from the kept part.
-    const retry = page.getByRole('button', { name: 'Download 4.0 GB, then edit' });
+    const retry = await startWithDownload(page, '4.0 GB');
     await expect(retry).toBeVisible();
     await expect(retry).toBeEnabled();
     await expect(page.locator('.foot-cost')).toHaveCount(0);
@@ -308,7 +316,7 @@ test.describe('downloads', () => {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await fix(page, 'Colour').check();
-    await page.getByRole('button', { name: /^Download .*, then upscale$/ }).click();
+    await (await startWithDownload(page)).click();
     await progressDownload(page, 'ddcolor_modelscope', 40);
 
     await openUpscalerLibrary(page);
@@ -335,7 +343,7 @@ test.describe('downloads', () => {
     await page.getByRole('button', { name: 'Cancel download' }).click();
     await expect(page.locator('.status-copy strong')).toHaveText('Download stopped');
 
-    await expect(page.getByRole('button', { name: 'Download 3.2 GB, then edit' })).toBeEnabled();
+    await expect(await startWithDownload(page, '3.2 GB')).toBeEnabled();
     await expect(page.locator('.foot-cost')).toHaveCount(0);
   });
 
@@ -344,11 +352,11 @@ test.describe('downloads', () => {
     await prepareEditDownload(page);
     await progressDownload(page, 'flux2_klein_4b_q4_0', 50);
     await failDownload(page, 'flux2_klein_4b_q4_0', 'network timeout', { reason: 'offline' });
-    await expect(page.getByRole('button', { name: 'Download 2.6 GB, then edit' })).toBeVisible();
-    await page.getByRole('button', { name: 'Download 2.6 GB, then edit' }).click();
+    await expect(await startWithDownload(page, '2.6 GB')).toBeVisible();
+    await (await startWithDownload(page, '2.6 GB')).click();
     await progressDownload(page, 'flux2_klein_4b_q4_0', 100);
     await finishDownload(page, 'flux2_klein_4b_q4_0');
-    await expect(page.getByRole('button', { name: /^Download / })).toHaveCount(0);
+    await expect(startNote(page).filter({ hasText: /^Downloads/ })).toHaveCount(0);
   });
 
   test('library download shows in the status bar after closing library and cancels cleanly', async ({
@@ -396,10 +404,11 @@ test.describe('downloads', () => {
     await library.getByRole('button', { name: 'Close model library' }).click();
 
     const bar = page.locator('.status-bar');
-    const buttons = bar.locator('.status-actions > button, .status-actions > .more-menu > button');
+    const buttons = bar.locator('.status-actions button');
     await expect(bar.getByRole('button', { name: 'Cancel download' })).toBeVisible();
-    await expect(bar.getByRole('button', { name: 'Upscale this one' })).toBeVisible();
-    await expect(bar.getByRole('button', { name: /^Show in / })).toBeVisible();
+    await expect(startOne(page)).toBeVisible();
+    // Cancel and the two start buttons take the room, so the result buttons are in More.
+    await expect(bar.getByRole('button', { name: /^Show in / })).toHaveCount(0);
     await expect(bar.getByRole('button', { name: 'More actions' })).toBeVisible();
 
     const barBox = await box(bar);

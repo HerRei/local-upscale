@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { chooseContent, contentButton, openApp, showPane } from './app';
+import { chooseContent, contentButton, openApp, showPane, startWithDownload } from './app';
 import {
   emit,
   failDownload,
@@ -871,7 +871,7 @@ test('Look More detail at Best remembers setting, shows Updating…, Labs warnin
   await expect(
     page.getByRole('radiogroup', { name: 'Creativity' }).getByRole('radio', { name: 'Faithful' }),
   ).toHaveAttribute('aria-checked', 'true');
-  await expect(page.getByRole('button', { name: /Download 4\.4 GB, then upscale/ })).toBeVisible();
+  await expect(await startWithDownload(page)).toBeVisible();
 
   await card(page).getByRole('button', { name: 'Undo' }).click();
   await expect(card(page).getByText('More detail in use · redraws fine detail')).toHaveCount(0);

@@ -11,6 +11,7 @@ import {
 } from '../../e2e/fake-host';
 import { ready, video, withOutputs } from '../../e2e/fixtures';
 import { dismissNotice, open, saveJson, shot, themed } from './lib';
+import { startWithDownload } from '../../e2e/app';
 
 type Step = Record<string, unknown>;
 
@@ -20,7 +21,7 @@ async function look(page: Page) {
       [...document.querySelectorAll(sel)]
         .map((el) => (el as HTMLElement).innerText.trim().replace(/\s+/g, ' '))
         .filter(Boolean);
-    const foot = [...document.querySelectorAll('.status-actions button')]
+    const foot = [...document.querySelectorAll('.status-actions button, .button.start')]
       .filter((b) => (b as HTMLElement).offsetParent)
       .map(
         (b) =>
@@ -75,7 +76,7 @@ test('T1 upscale one photo, from an empty window', async ({ page }) => {
     await page.getByText('Harbour at dusk.jpg').first().waitFor();
   });
   await r.step('Upscale selected', async () => {
-    await page.locator('.status-actions button.start').last().click();
+    await page.locator('.start.scope-all, .start.scope-one').first().click();
     await page.waitForTimeout(500);
   });
   const starts = await hostCalls(page, 'start_jobs');
@@ -127,9 +128,9 @@ test('T2 a batch from a folder', async ({ page }) => {
     await page.getByRole('button', { name: 'Add folder…' }).first().click();
     await page.getByText('IMG_1015.jpg').first().waitFor();
   });
-  await r.step('look at the foot: Only this one / Upscale all', async () => {}, 0);
-  await r.step('Upscale all', async () => {
-    await page.getByRole('button', { name: /^Upscale all/ }).click();
+  await r.step('look at the foot: Process this image / Process all images', async () => {}, 0);
+  await r.step('Process all images', async () => {
+    await page.getByRole('button', { name: /^Process all/ }).click();
     await page.waitForTimeout(500);
   });
   const starts = await hostCalls(page, 'start_jobs');
@@ -338,7 +339,7 @@ test('T8 recover from errors', async ({ page }) => {
   await dismissNotice(page);
   const d = recorder(page, 'T8b');
   await d.step('Download …, then upscale', async () => {
-    await page.getByRole('button', { name: /^Download .*, then upscale$/ }).click();
+    await (await startWithDownload(page)).click();
     await progressDownload(page, 'localsr_quick_x4_v1', 30);
   });
   await d.step(

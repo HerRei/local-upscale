@@ -336,11 +336,6 @@ it('strips SOV download title suffixes when dlPrefix is empty in StatusBar', () 
     canSaveResultAs: false,
     savingResultCopy: false,
     queueStuck: false,
-    addLabel: { pair: false },
-    addSingleDisabled: false,
-    addSingleTitle: '',
-    canAddMore: false,
-    addMoreTitle: '',
     canCancelSelectedImage: false,
     cancellingImage: false,
     selectedIsRunning: true,
@@ -362,28 +357,6 @@ it('strips SOV download title suffixes when dlPrefix is empty in StatusBar', () 
     squareDisabledReason: '',
     sectionDisabled: false,
     sectionDisabledReason: '',
-    scopeChoice: false,
-    canStartOne: false,
-    canPrepareOne: false,
-    oneTitle: '',
-    startBlockReason: '',
-    offerEditRest: false,
-    canStartAll: false,
-    canPrepareAll: false,
-    allTitle: '',
-    allBlockReason: '',
-    downloads: { models: [], totalBytes: 0, missing: false },
-    allPhrase: '',
-    canStartRest: false,
-    editBatchLeft: [],
-    canPrepare: false,
-    singleHint: '',
-    startVerb: 'Start',
-    startAfterOffer: false,
-    batchLabel: false,
-    queueSelection: [],
-    startAfterDownload: '',
-    canStart: false,
   } as unknown as StatusBarView;
   const actions = {
     openDownloadLibrary: () => {},
@@ -394,7 +367,6 @@ it('strips SOV download title suffixes when dlPrefix is empty in StatusBar', () 
     openResult: noop,
     saveResultAs: noop,
     useResultAsInput: noop,
-    addToQueue: noop,
     cancelSelectedImage: noop,
     cancelWork: noop,
     cancelPreparation: noop,
@@ -404,10 +376,6 @@ it('strips SOV download title suffixes when dlPrefix is empty in StatusBar', () 
     stopSection: noop,
     openSquarePreview: noop,
     openSectionPreview: noop,
-    startScope: noop,
-    startEditRest: noop,
-    prepareAndStart: noop,
-    armStartAfterDownload: noop,
   } as unknown as StatusBarActions;
 
   const { container } = render(StatusBar, {
@@ -449,7 +417,7 @@ it('offers View benchmark while running and View benchmark + Dismiss when finish
   render(App);
   const bar = await screen.findByRole('region', { name: 'Actions' });
   expect(await within(bar).findByRole('button', { name: 'View benchmark' })).toBeTruthy();
-  expect(within(bar).queryByRole('button', { name: /Add to queue/ })).toBeNull();
+  expect(within(bar).queryByRole('button', { name: /^Process/ })).toBeNull();
 
   workerListener?.({
     type: 'benchmark_completed',
@@ -520,8 +488,8 @@ it('rescues keyboard focus to an enabled control when dismissing a benchmark wit
 
   await fireEvent.click(dismissBtn);
   expect(within(bar).queryByRole('button', { name: 'Dismiss' })).toBeNull();
-  const startBtn = within(bar).getByRole('button', { name: 'Upscale' }) as HTMLButtonElement;
-  expect(startBtn.disabled).toBe(true);
+  // Without a file there is nothing to start.
+  expect(document.querySelector('.button.start')).toBeNull();
   expect(document.activeElement).not.toBe(document.body);
   expect(document.activeElement instanceof HTMLButtonElement).toBe(true);
   expect((document.activeElement as HTMLButtonElement).disabled).toBe(false);

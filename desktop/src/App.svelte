@@ -1,6 +1,7 @@
 <script lang="ts">
   import DetailsDialog from './DetailsDialog.svelte';
   import StatusBar from './StatusBar.svelte';
+  import StartButtons from './StartButtons.svelte';
   import InlineMessage from './InlineMessage.svelte';
   import {
     formatActionErrorLine,
@@ -147,7 +148,6 @@
   import { EtaDisplay, etaView, withEta } from './lib/eta-display';
   import MediaQueue from './MediaQueue.svelte';
   import {
-    addLabels,
     editJobLabel,
     jobCountText,
     mediaInRun,
@@ -393,6 +393,7 @@
   import { createEditEstimate, createStartEstimate } from './lib/startEstimate';
   import { combineEstimates } from './lib/timeText';
   import type { StatusBarActions, StatusBarView } from './lib/statusBar';
+  import { startExtras, type StartActions, type StartView } from './lib/startButtons';
   import { measurementAnnouncement } from './lib/improveEstimate';
   import { patchAnswer, patchPlanEntries } from './lib/previewPatch';
   import {
@@ -773,11 +774,26 @@
     }
   }
 
+  /** After a refused start: back to the button that was pressed, unless the user has moved on. */
+  function focusStartOf(batch: boolean, rest = false): void {
+    const active = document.activeElement;
+    if (active && active !== document.body && !active.closest('.status-actions, .start-buttons'))
+      return;
+    const order = [
+      ...(rest ? ['start-rest'] : []),
+      ...(batch || rest ? ['start.scope-all'] : []),
+      'start.scope-one',
+    ];
+    for (const name of order) {
+      const button = document.querySelector<HTMLElement>(`.button.${name}:not(:disabled)`);
+      if (button) return button.focus();
+    }
+  }
+
   function focusPrimaryStart(): void {
     const start =
-      document.querySelector<HTMLButtonElement>(
-        '.status-bar button.primary.start:not(:disabled)',
-      ) ?? document.querySelector<HTMLButtonElement>('.status-bar button.start:not(:disabled)');
+      document.querySelector<HTMLButtonElement>('button.start.scope-one:not(:disabled)') ??
+      document.querySelector<HTMLButtonElement>('button.start.scope-all:not(:disabled)');
     start?.focus();
   }
 
@@ -3220,9 +3236,7 @@
     !optimisticRun &&
     !preparing &&
     (scopeChoice
-      ? offerEditRest
-        ? canStartRest
-        : canStartAll || canPrepareAll
+      ? canStartOne || canPrepareOne || canStartAll || canPrepareAll
       : canPrepare ||
         (startAfterOffer && (!batchLabel || queueSelection.length > 0)) ||
         ((!batchLabel || queueSelection.length > 0) && canStart));
@@ -3363,7 +3377,6 @@
     addCandidates.some((media) => media.id === selectedMedia?.id)
       ? selectedMedia
       : null;
-  $: addLabel = addLabels(taskMedia.length, addCandidates.length, Boolean(addOpen), $t);
   $: addNeeds =
     queueReady || cancelling
       ? ''
@@ -10210,10 +10223,7 @@
           }
           finishStartAttempt(attempt);
           await tick();
-          const startButton = settings.batch_mode
-            ? '.button.start:not(.scope-one)'
-            : '.button.start';
-          document.querySelector<HTMLElement>(`.status-actions ${startButton}`)?.focus();
+          focusStartOf(settings.batch_mode);
         }
         return false;
       }
@@ -10232,10 +10242,7 @@
           reportError($t('app.error.saveSettings'), mediaSettingsSaved.error ?? '');
           finishStartAttempt(attempt);
           await tick();
-          const startButton = settings.batch_mode
-            ? '.button.start:not(.scope-one)'
-            : '.button.start';
-          document.querySelector<HTMLElement>(`.status-actions ${startButton}`)?.focus();
+          focusStartOf(settings.batch_mode);
         }
         return false;
       }
@@ -10327,10 +10334,7 @@
           startingJob = false;
           finishStartAttempt(attempt);
           await tick();
-          const startButton = settings.batch_mode
-            ? '.button.start:not(.scope-one)'
-            : '.button.start';
-          document.querySelector<HTMLElement>(`.status-actions ${startButton}`)?.focus();
+          focusStartOf(settings.batch_mode);
           reportError($t('app.error.start'), error);
         }
         return false;
@@ -10509,7 +10513,13 @@
       if (attempt) failAttemptSubmission(attempt);
       if (attempt?.cancelled) return false;
       if (adding) noteAdd(plainError(error).message);
-      else reportError($t('app.error.startEdit'), error);
+      else {
+        reportError($t('app.error.startEdit'), error);
+        startingJob = false;
+        finishStartAttempt(attempt);
+        await tick();
+        focusStartOf(ids.length > 1, rest);
+      }
       return false;
     } finally {
       startingJob = false;
@@ -12220,7 +12230,6 @@
     showActionErrorDetails: () => {
       if (actionError) openDetailsDialog(actionError);
     },
-    addToQueue,
     cancelSelectedImage,
     cancelWork,
     cancelPreparation,
@@ -12230,12 +12239,6 @@
     stopSection,
     openSquarePreview,
     openSectionPreview,
-    startScope,
-    startEditRest,
-    prepareAndStart,
-    armStartAfterDownload,
-    start,
-    tryAnother: expandTryAnotherRun,
     openBenchmark: () => {
       if (rawBenchmarkOutcomeKey) dismissedBenchmarkKey = rawBenchmarkOutcomeKey;
       openSettings('benchmark');
@@ -12249,6 +12252,74 @@
     dismissBenchmark: () => {
       if (rawBenchmarkOutcomeKey) dismissedBenchmarkKey = rawBenchmarkOutcomeKey;
     },
+  };
+
+  const startActions: StartActions = {
+    addToQueue,
+    startScope,
+    startEditRest,
+    prepareAndStart: () => prepareAndStart(),
+    armStartAfterDownload,
+    start: () => start(),
+    tryAnother: expandTryAnotherRun,
+  };
+  // The start buttons stand by what they start: the open file's under the viewer, the one for
+  // all under the file list. Only the single-page layout, where the two panes are never both on
+  // screen, keeps them together in the bar.
+  $: startsInBar = layout.mode === 'single';
+  // Compare needs the height for the results, so there the button is in the bar as well.
+  $: startOneInBar = startsInBar || (mainTab === 'compare' && Boolean(selectedMedia));
+  $: compareMediaFolded =
+    mainTab === 'compare' &&
+    layout.compareMediaToggle &&
+    compareMediaHidden &&
+    (!compactLayout || page !== 'media');
+  // With the Media pane hidden, the button for all has no list to stand under.
+  $: startAllInBar = startView.offerAll && (startsInBar || photoFocus || compareMediaFolded);
+  $: startExtra = startExtras(startView);
+  $: barStarts =
+    (startOneInBar ? (startExtra.another ? 2 : 1) : 0) +
+    (startAllInBar ? (startExtra.rest ? 2 : 1) : 0);
+  let startView: StartView;
+  $: startView = {
+    selectedKind: selectedMedia?.kind ?? (settings.task === 'video' ? 'video' : 'image'),
+    taskKind: settings.task === 'video' ? 'video' : 'image',
+    offerAll: !expandModeNow && taskMedia.length > 1,
+    allCount:
+      snapshot.runtime.active_job_id || queueStuck
+        ? addCandidates.length
+        : queueableMedia.filter((media) => !rowSkipReasons.has(media.id)).length,
+    asksFolder: settings.output_location === 'ask',
+    starting: !snapshot.runtime.active_job_id && (Boolean(optimisticRun) || startingEngine),
+    running: Boolean(snapshot.runtime.active_job_id) || queueStuck,
+    exclusive:
+      snapshot.runtime.active_job_id.startsWith('benchmark-') ||
+      (sectionOn && sectionState.kind === 'running'),
+    preparing,
+    addOneDisabled: addSingleDisabled,
+    addOneTitle: addSingleTitle,
+    addAllDisabled: !canAddMore,
+    addAllTitle: addMoreTitle,
+    scopeChoice,
+    canStartOne,
+    canPrepareOne,
+    oneTitle,
+    startBlockReason,
+    canStartAll,
+    canPrepareAll,
+    allTitle,
+    allBlockReason,
+    canStart: canStart && queueSelection.length > 0,
+    canPrepare,
+    singleHint,
+    startAfterOffer: startAfterOffer && queueSelection.length > 0,
+    startAfterArmed: Boolean(startAfterDownload),
+    downloads,
+    allDownloads,
+    editRestCount: offerEditRest ? editBatchLeft.length : 0,
+    canStartRest,
+    editSeed: settings.edit_seed,
+    tryAnotherSeed: editExpandNow && expandTryAnother ? expandNextSeed : null,
   };
 
   const enhanceActions: EnhancePanelActions = {
@@ -12619,11 +12690,6 @@
     canSaveResultAs,
     savingResultCopy,
     queueStuck,
-    addLabel,
-    addSingleDisabled,
-    addSingleTitle,
-    canAddMore,
-    addMoreTitle,
     canCancelSelectedImage,
     cancellingImage,
     selectedIsRunning,
@@ -12649,29 +12715,6 @@
     squareDisabledReason,
     sectionDisabled,
     sectionDisabledReason,
-    scopeChoice,
-    canStartOne,
-    canPrepareOne,
-    oneTitle,
-    startBlockReason,
-    offerEditRest,
-    canStartAll,
-    canPrepareAll,
-    allTitle,
-    allBlockReason,
-    downloads,
-    allDownloads,
-    allPhrase,
-    canStartRest,
-    editBatchLeft,
-    canPrepare,
-    singleHint,
-    startVerb,
-    startAfterOffer,
-    batchLabel,
-    queueSelection,
-    startAfterDownload,
-    canStart,
     canShareBenchmark,
     expandMode: expandModeNow,
     expand:
@@ -12682,7 +12725,6 @@
               newWidth: line.newWidth * editResultScale,
               newHeight: line.newHeight * editResultScale,
             }))(expandSizeLine(selectedMedia, editExpandNow)),
-            tryAnotherSeed: expandTryAnother ? expandNextSeed : null,
           }
         : null,
   } satisfies StatusBarView}
@@ -12692,7 +12734,20 @@
     bind:anchor={previewMenuAnchor}
     bind:button={previewMenuBtn}
     bind:previewMenuOpen
-  />
+    {barStarts}
+    narrow={startsInBar}
+  >
+    {#if startOneInBar}{@render startOne(true)}{/if}
+    {#if startAllInBar}{@render startAll(true)}{/if}
+  </StatusBar>
+{/snippet}
+
+{#snippet startOne(inBar = false)}
+  <StartButtons scope="one" view={startView} actions={startActions} {inBar} />
+{/snippet}
+
+{#snippet startAll(inBar = false)}
+  <StartButtons scope="all" view={startView} actions={startActions} {inBar} />
 {/snippet}
 
 <svelte:head>
@@ -12753,10 +12808,7 @@
   />
   <main
     class="workspace"
-    class:compare-media-hidden={mainTab === 'compare' &&
-      layout.compareMediaToggle &&
-      compareMediaHidden &&
-      (!compactLayout || page !== 'media')}
+    class:compare-media-hidden={compareMediaFolded}
     class:photo-focus={photoFocus}
   >
     <MediaQueue
@@ -12825,6 +12877,7 @@
       ownPlanLine={ownPlanLineFor}
       clearMedia={askClearMedia}
       onSkipToStart={primaryStartEnabled ? focusPrimaryStart : undefined}
+      startAll={startView.offerAll && !startAllInBar ? startAll : undefined}
     />
 
     <div
@@ -13075,6 +13128,9 @@
           {photoFocus}
           onExitPhotoFocus={exitPhotoFocus}
         />
+      {/if}
+      {#if selectedMedia && !startOneInBar}
+        <div class="viewer-actions">{@render startOne()}</div>
       {/if}
     </div>
 

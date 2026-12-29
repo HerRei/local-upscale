@@ -27,7 +27,7 @@ import { stepLabel } from './lib/jobSteps';
 import { scopeLabel } from './lib/ownSettings';
 import { interpolationLabel } from './lib/plan';
 import { PROMPT_EXAMPLES } from './lib/promptExamples';
-import { addLabels, queueSummary, skippedNote } from './lib/queueRun';
+import { queueSummary, skippedNote } from './lib/queueRun';
 import { formatRefusal } from './lib/refusals';
 import { preparingNote } from './lib/startReasons';
 import { batchFailureTitle, translateRuntimeTitle } from './lib/statusText';
@@ -300,9 +300,6 @@ describe('Lane E i18n extraction', () => {
 
     expect(scopeLabel('image', false).all).toMatch(PSEUDO_RE);
     expect(scopeLabel('image', false).all).not.toBe('All photos');
-
-    expect(addLabels(3, 3, true).rest).toMatch(PSEUDO_RE);
-    expect(addLabels(3, 3, true).rest).not.toBe('Add all 3');
 
     const guess = guessContentFromMetadata(
       makeMedia({ name: 'nebula.fits', path: '/tmp/nebula.fits' }),

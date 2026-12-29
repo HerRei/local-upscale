@@ -97,7 +97,7 @@ test.describe('dialog keyboard behaviour', () => {
     });
     await refuse(page, 'start_jobs', 'No GPU.');
     // Two photos: the primary starts them all.
-    const start = page.getByRole('button', { name: 'Upscale all 2' });
+    const start = page.getByRole('button', { name: 'Process all images 2' });
     await start.focus();
     await page.keyboard.press('Enter');
     await expect(dialogOf(page)).toHaveCount(0);
@@ -171,7 +171,7 @@ test.describe('dialog keyboard behaviour', () => {
 
   test('About: open from the menu event, close with Esc', async ({ page }) => {
     await openApp(page, { ...withOutputs, worker: 'ready' });
-    const start = page.getByRole('button', { name: 'Upscale all 2' });
+    const start = page.getByRole('button', { name: 'Process all images 2' });
     await start.focus();
     await emit(page, 'native-menu-action', 'open_about');
     const about = page.getByRole('dialog', { name: 'About LocalSR' });
@@ -559,7 +559,7 @@ test.describe('no OK-only raw error dialogs (G-4)', () => {
       installed: [...(withOutputs.installed ?? []), 'realesrgan_x4plus_anime_6b'],
     });
     await refuse(page, 'start_jobs', 'Error: No GPU available right now.');
-    await page.getByRole('button', { name: 'Upscale all 2' }).click();
+    await page.getByRole('button', { name: 'Process all images 2' }).click();
 
     // No OK-only error dialog opens automatically.
     await expect(dialogOf(page)).toHaveCount(0);

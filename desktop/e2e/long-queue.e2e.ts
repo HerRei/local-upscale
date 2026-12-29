@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, showPane, startAll } from './app';
 import { ready } from './fixtures';
 
 // A queue of 500 photos draws only the rows around the visible part of the Inputs list; the
@@ -74,11 +74,11 @@ test('ArrowDown walks on past the rows drawn at first while Tab leaves the list 
   });
   expect(focused.posinset).toBeGreaterThan(drawn);
   expect(focused.inView).toBe(true);
-  // A single Tab leaves the entire 500-row list for the Skip to Start link, then the media foot.
+  // A single Tab leaves the entire 500-row list for the Skip to Start link, then the button for all under it.
   await page.keyboard.press(tabKey(browserName));
   await expect(page.getByRole('link', { name: 'Skip to Start', exact: true })).toBeFocused();
   await page.keyboard.press(tabKey(browserName));
-  await expect(page.getByRole('button', { name: 'Add files…', exact: true })).toBeFocused();
+  await expect(startAll(page)).toBeFocused();
 });
 
 test('End and ArrowUp walk back from the last row before the list has handled its scroll', async ({
@@ -107,7 +107,7 @@ test('Shift+Tab from below the list returns to the active last row and ArrowUp w
   const back = tabKey(browserName).replace('Tab', 'Shift+Tab');
   await row(page, 1).locator('.media-select').focus();
   await page.keyboard.press('End');
-  await page.getByRole('button', { name: 'Add files…', exact: true }).focus();
+  await startAll(page).focus();
   const focusedRow = () =>
     page.evaluate(() => {
       const element = document.activeElement as HTMLElement;

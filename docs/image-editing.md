@@ -49,8 +49,8 @@ text back); it starts nothing. A recipe whose model the catalog no longer lists 
 instruction and the values and keeps the chosen model.
 
 The model row under **Model** shows the chosen editing bundle and its size
-variant; when the bundle is not on this computer yet, the start button names the
-download ("Download 5.3 GB, then edit"). **Change…** opens the model library on
+variant; when the bundle is not on this computer yet, the note
+beside the start button gives the download ("Downloads 5.3 GB first."). **Change…** opens the model library on
 the **Edit with a prompt** group, which groups the bundles by model family and
 lists the sizes that fit this computer, with the memory each needs and the
 largest edit size it starts with. Heavier sizes stay behind **Show … more that

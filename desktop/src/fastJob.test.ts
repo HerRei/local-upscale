@@ -7,6 +7,9 @@ import App from './App.svelte';
 import { demoSnapshot } from './lib/demo';
 import type { AppSnapshot, MediaItem, WorkerEnvelope } from './lib/types';
 
+/** The start button of the open file: one name in every state (`…` while the folder is asked). */
+const START_ONE = /^Process this (image|video)…?$/;
+
 const api = vi.hoisted(() => {
   let workerHandler: ((message: WorkerEnvelope) => void) | null = null;
   return {
@@ -397,7 +400,7 @@ describe('F2 fast-job perceived speed (F-1a, F-2, F-3, F-4a/b)', () => {
     expect(bar.textContent).not.toContain('Warming up model…');
 
     // Pressing Start while engine is still starting reveals Starting engine…
-    const startBtn = screen.getByRole('button', { name: 'Upscale' }) as HTMLButtonElement;
+    const startBtn = screen.getByRole('button', { name: START_ONE }) as HTMLButtonElement;
     expect(startBtn.disabled).toBe(false);
     await fireEvent.click(startBtn);
     await tick();
@@ -421,7 +424,7 @@ describe('F2 fast-job perceived speed (F-1a, F-2, F-3, F-4a/b)', () => {
     await flushMicrotasks();
 
     const startOne = screen.getByRole('button', {
-      name: 'Upscale this one',
+      name: 'Process this image',
     }) as HTMLButtonElement;
     expect(startOne.disabled).toBe(false);
     await fireEvent.click(startOne);
@@ -468,7 +471,7 @@ describe('F2 fast-job perceived speed (F-1a, F-2, F-3, F-4a/b)', () => {
     await flushMicrotasks();
 
     const startAll = screen.getByRole('button', {
-      name: 'Upscale all 2',
+      name: 'Process all images 2',
     }) as HTMLButtonElement;
     expect(startAll.disabled).toBe(false);
     await fireEvent.click(startAll);
@@ -508,7 +511,7 @@ describe('F2 fast-job perceived speed (F-1a, F-2, F-3, F-4a/b)', () => {
     await flushMicrotasks();
 
     const startOne = screen.getByRole('button', {
-      name: 'Upscale this one',
+      name: 'Process this image',
     }) as HTMLButtonElement;
     await fireEvent.click(startOne);
     await tick();
@@ -549,7 +552,7 @@ describe('F2 fast-job perceived speed (F-1a, F-2, F-3, F-4a/b)', () => {
       render(App);
       await flushMicrotasks();
 
-      await fireEvent.click(screen.getByRole('button', { name: 'Upscale' }));
+      await fireEvent.click(screen.getByRole('button', { name: START_ONE }));
       await tick();
       expect(api.startJobs).not.toHaveBeenCalled();
 
@@ -617,7 +620,7 @@ describe('F2 fast-job perceived speed (F-1a, F-2, F-3, F-4a/b)', () => {
     render(App);
     await flushMicrotasks();
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Upscale' }));
+    await fireEvent.click(screen.getByRole('button', { name: START_ONE }));
     await tick();
 
     // Change scale from 4× to 2× while the engine is still booting.

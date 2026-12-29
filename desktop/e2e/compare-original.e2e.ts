@@ -85,6 +85,8 @@ test.describe('Compare on small windows: hide the original', () => {
       const wellBox = await box(page.locator('.compare-well'));
       expect(Math.round(wellBox.width)).toBe(canvas.width);
       expect(Math.round(wellBox.height)).toBe(canvas.height);
+      // The start button is in the bar here, so it takes no height from the results.
+      await expect(page.locator('.status-bar .start.scope-one')).toBeVisible();
 
       const imgs = page.locator('.compare-pane .box-well img');
       const beforeBoxes = await Promise.all([0, 1, 2].map((i) => box(imgs.nth(i))));

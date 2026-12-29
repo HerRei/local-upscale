@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { isCompactLayout, openApp, showPane } from './app';
+import { isCompactLayout, openApp, showPane, startOne } from './app';
 import { emit, hostCalls, type Scenario } from './fake-host';
 import { editBatch, ready, scratched } from './fixtures';
 
@@ -47,8 +47,8 @@ for (const appearance of ['light', 'dark'] as const) {
     await expect(page.getByText('Locked while running')).toHaveCount(0);
     const instruction = page.getByLabel('What to change', { exact: true });
     await instruction.fill('Remove the cable on the left');
-    const addOne = bar(page).getByRole('button', { name: 'Add this one' });
-    await expect(bar(page).getByRole('button', { name: 'Add all 12' })).toBeEnabled();
+    const addOne = startOne(page);
+    await expect(page.getByRole('button', { name: 'Process all images 12' })).toBeEnabled();
     await expect(addOne).toBeEnabled();
     await look(page, `eq2-button-running-${appearance}`);
     await addOne.click();
@@ -158,7 +158,7 @@ test('the panel stays open while a job runs and a change is saved', async ({ pag
 
 test('the Add button keeps the bar its width when a setting changes', async ({ page }) => {
   await openEdit(page, editWhileUpscaleRuns('dark'));
-  const add = bar(page).getByRole('button', { name: 'Add all 12' });
+  const add = page.getByRole('button', { name: 'Process all images 12' });
   const width = (await add.boundingBox())!.width;
   await page.getByLabel('What to change', { exact: true }).fill('A');
   expect((await add.boundingBox())!.width).toBe(width);
@@ -177,7 +177,7 @@ for (const appearance of ['light', 'dark'] as const) {
       settings: { ...ready.settings, appearance },
     });
     await showPane(page, 'enhance');
-    const addOne = bar(page).getByRole('button', { name: 'Add this one' });
+    const addOne = startOne(page);
     await addOne.click();
     await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
     // The same photo with the same settings is offered once.
@@ -230,7 +230,8 @@ for (const appearance of ['light', 'dark'] as const) {
     await look(page, `save-to-folder-${appearance}`);
     await select.selectOption('ask');
     await page.locator('.foot-output').click();
-    const start = bar(page).getByRole('button', { name: 'Upscale…' });
+    const start = startOne(page);
+    await expect(start).toHaveText('Process this image…');
     await start.click();
     await expect
       .poll(async () => (await hostCalls(page, 'choose_output_directory')).length)
@@ -258,7 +259,7 @@ for (const appearance of ['light', 'dark'] as const) {
     });
     await showPane(page, 'enhance');
     await expect(page.locator('.foot-output-value')).toContainText('Chosen');
-    const add = bar(page).getByRole('button', { name: 'Add to queue' });
+    const add = startOne(page);
     await expect(add).toHaveAttribute('title', /\/run\/Chosen/);
     await add.click();
     await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
@@ -278,7 +279,7 @@ for (const mixed of [false, true]) {
       settings: { ...ready.settings, output_location: 'ask', output_directory: '/stored' },
     });
     await showPane(page, 'enhance');
-    await bar(page).getByRole('button', { name: 'Upscale all 2…' }).click();
+    await page.getByRole('button', { name: 'Process all images… 2' }).click();
     await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
     const picks = await hostCalls(page, 'choose_output_directory');
     expect(picks).toHaveLength(1);
@@ -299,7 +300,7 @@ test('Ask adds an edit during an upscale run without opening a picker', async ({
     settings: { ...scenario.settings, output_location: 'ask', output_directory: '/stored' },
   });
   await page.getByLabel('What to change', { exact: true }).fill('Make the sky warmer');
-  const add = bar(page).getByRole('button', { name: 'Add this one' });
+  const add = startOne(page);
   await expect(add).toHaveAttribute('title', /\/run\/Edit/);
   await add.click();
   await expect.poll(async () => (await hostCalls(page, 'start_edit')).length).toBe(1);
@@ -361,7 +362,7 @@ test('changing the folder does not make an already queued recipe appear new', as
     settings: { ...ready.settings, output_directory: '/old/folder' },
   });
   await showPane(page, 'enhance');
-  const add = bar(page).getByRole('button', { name: 'Add to queue' });
+  const add = startOne(page);
   await add.click();
   await expect(add).toBeDisabled();
   await page.locator('.foot-output').click();

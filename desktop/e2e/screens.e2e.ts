@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 import type { EditMemoryPreview } from '../src/lib/editing';
 import { layoutFor } from '../src/lib/layoutMode';
-import { openApp, openUpscalerLibrary, showPane } from './app';
+import { openApp, openUpscalerLibrary, showPane, startWithDownload } from './app';
 import { emit, failDownload, progressDownload } from './fake-host';
 import {
   areas,
@@ -505,9 +505,7 @@ test.describe('screens @visual', () => {
     await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
     await expect(page.locator('.fix-value[data-paints]')).toHaveText('3 marks');
     await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Dust & scratches → /);
-    await expect(
-      page.getByRole('button', { name: 'Download 28 MB, then upscale all 2' }),
-    ).toBeVisible();
+    await expect(await startWithDownload(page, '28 MB', 'all')).toBeVisible();
     await shoot(page, 'panel-dust-download');
   });
 
@@ -608,7 +606,7 @@ test.describe('screens @visual', () => {
     if ((await lowLightValue.getAttribute('aria-expanded')) === 'true') await lowLightValue.click();
     await expect(page.locator('.fix-value').filter({ hasText: '50% · 8 MB' })).toHaveCount(1);
     await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Low light/);
-    await expect(page.getByRole('button', { name: 'Download 8 MB, then upscale' })).toBeVisible();
+    await expect(await startWithDownload(page, '8 MB')).toBeVisible();
     await shoot(page, 'panel-lowlight');
   });
 
@@ -639,9 +637,7 @@ test.describe('screens @visual', () => {
       'Reflections options, WindowSeat · Medium · 10.2 GB',
     );
     await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Reflections/);
-    await expect(
-      page.getByRole('button', { name: 'Download 10.2 GB, then upscale' }),
-    ).toBeVisible();
+    await expect(await startWithDownload(page, '10.2 GB')).toBeVisible();
     await shoot(page, 'panel-reflections');
   });
 
@@ -671,7 +667,7 @@ test.describe('screens @visual', () => {
     await expect(
       page.getByRole('radiogroup', { name: 'Creativity' }).getByRole('radio', { name: 'Balanced' }),
     ).toHaveAttribute('aria-checked', 'true');
-    await expect(page.getByRole('button', { name: 'Download 4.4 GB, then upscale' })).toBeVisible();
+    await expect(await startWithDownload(page, '4.4 GB')).toBeVisible();
     // At 1024 × 700 the new line is under the fold of the scrolling body.
     await page.locator('.creativity-row').scrollIntoViewIfNeeded();
     await shoot(page, 'panel-kandinsky');
@@ -783,7 +779,7 @@ test.describe('screens @visual', () => {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.getByLabel('What to change', { exact: true }).fill('Add snow');
-    await page.getByRole('button', { name: 'Download 5.3 GB, then edit' }).click();
+    await (await startWithDownload(page, '5.3 GB')).click();
     for (let pct = 5; pct <= 9; pct += 1) {
       await progressDownload(page, 'flux2_klein_4b_q4_0', pct);
       if (pct < 9) await page.clock.runFor(2_000);
@@ -799,7 +795,7 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.getByRole('checkbox', { name: 'Blur', exact: true }).check();
     await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
-    await page.getByRole('button', { name: /^Download .*, then upscale$/ }).click();
+    await (await startWithDownload(page)).click();
     await progressDownload(page, 'nafnet_gopro_deblur', 80);
     await progressDownload(page, 'denoise_realplksr_1x', 12);
     await progressDownload(page, 'localsr_quick_x4_v1', 33);
@@ -821,7 +817,7 @@ test.describe('screens @visual', () => {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     await page.getByLabel('What to change', { exact: true }).fill('Add snow');
-    await page.getByRole('button', { name: 'Download 5.3 GB, then edit' }).click();
+    await (await startWithDownload(page, '5.3 GB')).click();
     await progressDownload(page, 'flux2_klein_4b_q4_0', 24);
     await failDownload(page, 'flux2_klein_4b_q4_0', 'network timeout', { reason: 'offline' });
     await expect(page.locator('.status-copy strong')).toHaveText('Download interrupted');
@@ -1007,7 +1003,7 @@ test.describe('screens @visual', () => {
       .getByLabel('What to change', { exact: true })
       .fill('Add natural colour to this black-and-white photo');
     await expect(page.getByRole('switch', { name: 'Lightning' })).toBeChecked();
-    await expect(page.getByRole('button', { name: 'Download 12.4 GB, then edit' })).toBeVisible();
+    await expect(await startWithDownload(page, '12.4 GB')).toBeVisible();
     await page.mouse.move(0, 0);
     await shoot(page, 'edit-quality-mac');
   });
@@ -1216,7 +1212,7 @@ test.describe('screens @visual', () => {
     await page
       .getByLabel('What to change', { exact: true })
       .fill('Add natural colour to this black-and-white photo');
-    await page.getByRole('button', { name: 'Edit all 12' }).click();
+    await page.getByRole('button', { name: 'Process all images 12' }).click();
     await expect(page.locator('.status-bar strong')).toContainText('Editing · 38% · 10 waiting');
     await showPane(page, 'media');
     await expect(page.locator('.media-list .queue-state').first()).toHaveText('Done · 2 min 5 s');

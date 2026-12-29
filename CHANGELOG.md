@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- **Start buttons stand by what they start and keep their names.** "Process this image" (or
+  "video") is under the viewer and "Process all images", with the count, is under the file list.
+  They no longer change to Upscale, Restore, Edit, "Add to queue" or "Download …, then upscale":
+  during a run a press adds to the queue, and a download that comes first is noted beside the
+  button and read out with it. Where the list or the viewer has no room for its button (narrow
+  windows, Compare, photo focus), it is in the bottom bar.
+- **Keyboard focus after a refused edit.** It returns to the start button that was pressed.
+
 ## [0.8.1-beta] - 2026-12-27
 
 ### New

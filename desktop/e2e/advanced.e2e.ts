@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, showPane, startOne, startWithDownload } from './app';
 import { answer, emit, hostCalls } from './fake-host';
 import { upscale, video, windows } from './fixtures';
 
@@ -144,7 +144,7 @@ test.describe('Settings: hardware', () => {
     await expect(page.locator('#settings-device')).toHaveValue('cpu');
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog', { name: 'Settings' })).toHaveCount(0);
-    await page.getByRole('button', { name: 'Upscale', exact: true }).click();
+    await startOne(page).click();
     await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
     const start = (await hostCalls(page, 'start_jobs')).at(-1);
     expect((start?.args as { input: { device: string } }).input.device).toBe('cpu');
@@ -299,7 +299,7 @@ test('chooses the editing runtime through the host and sends that path to Start 
   await expect(page.getByRole('button', { name: 'Choose runtime…' })).toHaveCount(0);
   expect((await hostCalls(page, 'choose_edit_runtime')).length).toBe(1);
   await page.getByLabel('What to change', { exact: true }).fill('Add snow');
-  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await startOne(page).click();
   await expect.poll(async () => (await hostCalls(page, 'start_edit')).length).toBe(1);
   const start = (await hostCalls(page, 'start_edit')).at(-1);
   expect((start?.args as { input: { runtime_path: string } }).input.runtime_path).toBe(
@@ -373,7 +373,7 @@ test.describe('Video audio cleanup', () => {
     await expect(page.getByRole('list', { name: 'Stages' })).toContainText('DPDFNet');
     await page.keyboard.press('Escape');
 
-    await page.getByRole('button', { name: 'Upscale', exact: true }).click();
+    await startOne(page).click();
     await expect
       .poll(
         async () =>
@@ -403,7 +403,7 @@ test.describe('Video audio cleanup', () => {
       .click();
     await page.keyboard.press('Escape');
 
-    await page.getByRole('button', { name: /Download .* upscale/i }).click();
+    await (await startWithDownload(page)).click();
     await expect
       .poll(
         async () =>

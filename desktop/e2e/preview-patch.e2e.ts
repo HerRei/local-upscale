@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { layoutFor } from '../src/lib/layoutMode';
-import { openApp, showPane } from './app';
+import { openApp, showPane, startOne } from './app';
 import { emit, finishDownload, hostCalls, progressDownload } from './fake-host';
 import { dim, glass, kandinsky, ready, scratchedModel, video } from './fixtures';
 
@@ -988,7 +988,7 @@ test.describe('preview patch, lifecycle', () => {
     await turnOn(page);
     await expect.poll(async () => (await requests(page)).length).toBe(1);
     await showPane(page, 'enhance');
-    await page.getByRole('button', { name: 'Upscale', exact: true }).click();
+    await startOne(page).click();
     await showPane(page, 'preview');
     await expect(squareControls(page)).toHaveCount(0);
     await expect(frame(page)).toHaveCount(0);

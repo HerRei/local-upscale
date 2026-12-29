@@ -32,6 +32,9 @@ import type {
   UiSettings,
 } from './lib/types';
 
+/** The start button of the open file: one name in every state (`…` while the folder is asked). */
+const START_ONE = /^Process this (image|video)…?$/;
+
 function row(id: string, overrides: Partial<ResultSummary> = {}): ResultSummary {
   return {
     job_id: id,
@@ -704,7 +707,7 @@ describe('Lane 552 viewer & scope regressions', () => {
     await waitFor(() =>
       expect(screen.getAllByText('This photo is too small to expand.').length).toBeGreaterThan(0),
     );
-    const startBtn = screen.getByRole('button', { name: /^Expand$/ }) as HTMLButtonElement;
+    const startBtn = screen.getByRole('button', { name: START_ONE }) as HTMLButtonElement;
     expect(startBtn.disabled).toBe(true);
   });
 
@@ -738,7 +741,9 @@ describe('Lane 552 viewer & scope regressions', () => {
 
     render(App);
     await waitFor(() => {
-      const addOneBtn = screen.getByRole('button', { name: 'Add this one' }) as HTMLButtonElement;
+      const addOneBtn = screen.getByRole('button', {
+        name: 'Process this image',
+      }) as HTMLButtonElement;
       expect(addOneBtn.disabled).toBe(false);
     });
   });
@@ -833,7 +838,7 @@ describe('Lane 552 viewer & scope regressions', () => {
     wireLiveSnapshot(snapBatch);
     render(App);
     const allBtn = (await screen.findByRole('button', {
-      name: 'Upscale all 2',
+      name: 'Process all images 2',
     })) as HTMLButtonElement;
     await waitFor(() => expect(allBtn.disabled).toBe(false));
     expect(nativeMenuHandler).toBeTruthy();
@@ -899,12 +904,12 @@ describe('Lane 552 viewer & scope regressions', () => {
 
     await user.clear(promptBox);
     await user.type(promptBox, promptA);
-    await user.click(await screen.findByRole('button', { name: 'Add this one' }));
+    await user.click(await screen.findByRole('button', { name: 'Process this image' }));
     await waitFor(() => expect(live.jobs).toHaveLength(2));
 
     await user.clear(promptBox);
     await user.type(promptBox, promptB);
-    await user.click(await screen.findByRole('button', { name: 'Add this one' }));
+    await user.click(await screen.findByRole('button', { name: 'Process this image' }));
     await waitFor(() => expect(live.jobs).toHaveLength(3));
 
     // Remove Edit A ('job-1') while Edit B ('job-2') stays queued on p1.
@@ -916,7 +921,9 @@ describe('Lane 552 viewer & scope regressions', () => {
     await user.clear(promptBox);
     await user.type(promptBox, promptA);
     await waitFor(() => {
-      const addBtn = screen.getByRole('button', { name: 'Add this one' }) as HTMLButtonElement;
+      const addBtn = screen.getByRole('button', {
+        name: 'Process this image',
+      }) as HTMLButtonElement;
       expect(addBtn.disabled).toBe(false);
     });
   });
@@ -952,7 +959,7 @@ describe('Lane 552 viewer & scope regressions', () => {
     const promptBox = await screen.findByLabelText('What to change');
     await user.type(promptBox, 'brighten shadows');
 
-    const whenBtn = await screen.findByRole('button', { name: /Edit when downloaded/i });
+    const whenBtn = await screen.findByRole('button', { name: START_ONE, pressed: false });
     await user.click(whenBtn);
 
     // Toggle Upscale the result ON while the download is still running.
@@ -964,7 +971,7 @@ describe('Lane 552 viewer & scope regressions', () => {
     live.edit.models.find((m) => m.model_id === 'flux2_klein_4b_q4_0')!.installed = true;
     live.runtime.downloads = [];
     stateChangeCb?.();
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('button', { name: START_ONE })).toBeTruthy());
     await tick();
     expect(api.startEdit).not.toHaveBeenCalled();
   });
@@ -1016,7 +1023,7 @@ describe('Lane 552 viewer & scope regressions', () => {
     const promptBox = await screen.findByLabelText('What to change');
     await user.type(promptBox, 'match reference style');
 
-    await user.click(await screen.findByRole('button', { name: 'Edit all 2' }));
+    await user.click(await screen.findByRole('button', { name: 'Process all images 2' }));
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Edit the other photo' })).toBeTruthy(),
     );
@@ -1055,7 +1062,7 @@ describe('Lane 552 viewer & scope regressions', () => {
     });
 
     render(App);
-    const startBtn = await screen.findByRole('button', { name: 'Upscale' });
+    const startBtn = await screen.findByRole('button', { name: START_ONE });
     // Two synchronous clicks before the async pre-checks settle!
     await fireEvent.click(startBtn);
     await fireEvent.click(startBtn);

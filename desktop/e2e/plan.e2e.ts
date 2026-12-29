@@ -1,5 +1,12 @@
 import { expect, test, type Page } from '@playwright/test';
-import { chooseContent, openApp, openUpscalerLibrary, showPane } from './app';
+import {
+  chooseContent,
+  openApp,
+  openUpscalerLibrary,
+  showPane,
+  startNote,
+  startWithDownload,
+} from './app';
 import { hostCalls, progressDownload } from './fake-host';
 import { ready, upscale } from './fixtures';
 
@@ -202,7 +209,7 @@ test('Plan sheet Stages show no percentage or Waiting while a model downloads', 
   await showPane(page, 'enhance');
   await chooseContent(page, /^Photo/);
   await fix(page, 'Noise').check();
-  await page.getByRole('button', { name: /^Download .*, then upscale$/ }).click();
+  await (await startWithDownload(page)).click();
   await progressDownload(page, 'localsr_quick_x4_v1', 42);
   await openPlanSheet(page);
   const stages = page.getByRole('list', { name: 'Stages' });
@@ -283,9 +290,9 @@ test('two photos, one at 4× with Noise of its own: both plans, one total', asyn
   // Photo 2's plan line shows Noise -> Upscale 4×.
   await expect(page.locator('.foot-plan')).toHaveAttribute('title', /Noise.*Upscale 4×/);
   // Start all carries the download total for the queue (Noise model) and notes 1 of 2 own settings.
-  const allBtn = page.locator('.status-actions button.primary.start');
-  await expect(allBtn).toContainText(/^Download .*, then upscale all 2$/);
-  const totalWithPhoto2Open = (await allBtn.textContent())?.trim() ?? '';
+  const allBtn = await startWithDownload(page, '', 'all');
+  const allNote = startNote(page, 'all');
+  const totalWithPhoto2Open = (await allNote.textContent())?.trim() ?? '';
   await expect(allBtn).toHaveAttribute('title', /1 of 2 have their own settings\./);
 
   // Switch back to photo 1 (uses shared 2×, no Noise): its plan line is Upscale 2×,
@@ -296,5 +303,5 @@ test('two photos, one at 4× with Noise of its own: both plans, one total', asyn
   await page.getByRole('button', { name: /^Alpine lake 1\.jpg/ }).click();
   await showPane(page, 'enhance');
   await expect(page.locator('.foot-plan')).toHaveAttribute('title', /^Upscale 2×$/);
-  await expect(allBtn).toHaveText(totalWithPhoto2Open);
+  await expect(allNote).toHaveText(totalWithPhoto2Open);
 });
