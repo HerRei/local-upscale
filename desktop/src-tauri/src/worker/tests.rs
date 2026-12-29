@@ -10598,6 +10598,45 @@ fn video_live_preview_frame_strips_jpeg_base64_and_attaches_preview_url() {
     );
     attach_preview_url_to_envelope(&state, &mut photo_live);
     assert_eq!(photo_live.data["jpeg_base64"], json!("AAAA"));
+
+    // A held source_video frame flushes immediately ahead of an admitted tile_update / video
+    // preview so enhanced frames never outrun and hide their matching source frame.
+    let started = Instant::now();
+    let at = |ms: u64| started + Duration::from_millis(ms);
+    let mut gate = WorkerEventGate::default();
+    let src_0 = envelope(
+        "live_preview_frame",
+        json!({
+            "job_id": "vid-sync",
+            "preview_kind": "source_video",
+            "frame_index": 0,
+            "jpeg_base64": "AAAA",
+        }),
+    );
+    assert_eq!(gate.admit(src_0, at(0)).len(), 1);
+    let src_1 = envelope(
+        "live_preview_frame",
+        json!({
+            "job_id": "vid-sync",
+            "preview_kind": "source_video",
+            "frame_index": 1,
+            "jpeg_base64": "BBBB",
+        }),
+    );
+    assert!(gate.admit(src_1, at(100)).is_empty());
+    let tile_1 = envelope(
+        "tile_update",
+        json!({
+            "job_id": "vid-sync",
+            "phase": "started",
+            "frame_index": 1,
+        }),
+    );
+    let flushed = gate.admit(tile_1, at(105));
+    assert_eq!(flushed.len(), 2);
+    assert_eq!(flushed[0].message_type, "live_preview_frame");
+    assert_eq!(flushed[0].data["frame_index"], json!(1));
+    assert_eq!(flushed[1].message_type, "tile_update");
 }
 
 #[test]

@@ -458,6 +458,16 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    pub(crate) fn active_extra_preview_urls(&self) -> Vec<String> {
+        let mut urls = self.edit_reference_preview_urls();
+        if let Ok(source_url) = self.worker.source_preview_data_url.lock() {
+            if !source_url.is_empty() {
+                urls.push(source_url.clone());
+            }
+        }
+        urls
+    }
+
     pub fn snapshot(&self) -> AppResult<AppSnapshot> {
         // Keep every guard in a short, explicit scope. In particular, do not
         // lock `database` twice inside one struct literal: Rust extends those

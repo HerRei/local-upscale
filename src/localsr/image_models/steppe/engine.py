@@ -37,6 +37,19 @@ def check_cancel(cancel_event: Event | None) -> None:
         raise InterruptedError("Cancelled during Steppe inference.")
 
 
+def _tile_grid(max_target_cells: int) -> tuple[int, int]:
+    """Return (src_core, src_halo) so 4-cell-aligned source tiles stay <= max_target_cells // 2."""
+    max_src = max(8, (max_target_cells // 2 // 4) * 4)
+    if max_src <= 8:
+        return 6, 1
+    if max_src < 24:
+        halo = 2
+        return max(4, ((max_src - 2 * halo) // 4) * 4), halo
+    halo = min(16, max(4, ((max_src // 8) // 4) * 4))
+    core = max(8, ((max_src - 2 * halo) // 8) * 8)
+    return core, halo
+
+
 def _source_tile_spans(length: int, core: int, halo: int) -> list[tuple[int, int]]:
     """Return 4-cell-aligned source spans (8-cell-aligned in 2x target latents) covering [0, length)."""
     tile = min(length, ((core + 2 * halo + 3) // 4) * 4)
@@ -48,7 +61,7 @@ def _source_tile_spans(length: int, core: int, halo: int) -> list[tuple[int, int
     while start + tile < length:
         spans.append((start, start + tile))
         start += stride
-    last_start = max(0, ((length - tile) // 4) * 4)
+    last_start = max(0, ((length - tile + 3) // 4) * 4)
     if spans and last_start <= spans[-1][0]:
         spans[-1] = (spans[-1][0], length)
     else:
@@ -155,8 +168,7 @@ class SteppePipeline(nn.Module):
             sizes.add((th, tw))
             sizes.add((pad_th, pad_tw))
             if max(th, tw) > max_target_cells:
-                src_core = max(8, ((max_target_cells // 2) // 8) * 8)
-                src_halo = min(16, max(4, ((src_core // 4) // 4) * 4))
+                src_core, src_halo = _tile_grid(max_target_cells)
                 for y0, y1 in _source_tile_spans(cur_h, src_core, src_halo):
                     for x0, x1 in _source_tile_spans(cur_w, src_core, src_halo):
                         sub_h, sub_w = y1 - y0, x1 - x0
@@ -202,9 +214,7 @@ class SteppePipeline(nn.Module):
                 on_step(pass_label, 1, 1)
             return result
 
-        max_src = max(24, ((max_target_cells // 2) // 8) * 8)
-        src_halo = min(16, max(4, ((max_src // 8) // 4) * 4))
-        src_core = max(8, ((max_src - 2 * src_halo) // 8) * 8)
+        src_core, src_halo = _tile_grid(max_target_cells)
         row_spans = _source_tile_spans(sh, src_core, src_halo)
         col_spans = _source_tile_spans(sw, src_core, src_halo)
         total_tiles = len(row_spans) * len(col_spans)

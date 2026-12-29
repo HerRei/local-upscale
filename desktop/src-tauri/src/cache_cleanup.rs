@@ -299,7 +299,7 @@ fn guarded_cleanup(state: &AppState, bases: &[PathBuf], clear: bool) -> AppResul
         // The start-up rule (age, size) never takes a preview the media list or the window
         // still shows: unreferenced ones were swept when the app opened, so the rule would
         // only ever hit thumbnails in use.
-        let extra = state.edit_reference_preview_urls();
+        let extra = state.active_extra_preview_urls();
         let database = lock(&state.database)?;
         let runtime = lock(&state.runtime)?;
         crate::preview_cache::referenced_paths_with_extras(

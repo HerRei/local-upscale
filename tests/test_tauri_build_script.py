@@ -1515,8 +1515,10 @@ def test_nsis_trusted_admin_sid_and_token_owner_preserve_registers_and_stack() -
     assert "IsWellKnownSid(p r0, i 26)" in sid_text
     assert "IsWellKnownSid(p r0, i 22)" in sid_text
     assert "IsWellKnownSid(p r0, i 38)" in sid_text
-    assert "IsWellKnownSid(p r0, i 27)" in sid_text
-    assert "IsWellKnownSid(p r0, i 29)" in sid_text
+    assert "IsWellKnownSid(p r0, i 41)" in sid_text
+    assert "IsWellKnownSid(p r0, i 48)" in sid_text
+    assert "IsWellKnownSid(p r0, i 27)" not in sid_text
+    assert "IsWellKnownSid(p r0, i 29)" not in sid_text
     assert '"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"' in sid_text
     assert '"S-1-5-80-"' not in sid_text
     assert "GetTokenInformation(p r3, i 1," not in sid_text

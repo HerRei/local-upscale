@@ -650,8 +650,8 @@ Function ${UN}IsTrustedAdminSid
   StrCpy $1 "0"
   ${If} $0 != 0
     ; WinBuiltinAdministratorsSid = 26, WinLocalSystemSid = 22,
-    ; WinAccountAdministratorSid = 38, WinAccountDomainAdminsSid = 27,
-    ; WinAccountEnterpriseAdminsSid = 29
+    ; WinAccountAdministratorSid = 38, WinAccountDomainAdminsSid = 41,
+    ; WinAccountEnterpriseAdminsSid = 48
     System::Call 'advapi32::IsWellKnownSid(p r0, i 26) i .r1'
     ${If} $1 = 0
       System::Call 'advapi32::IsWellKnownSid(p r0, i 22) i .r1'
@@ -660,10 +660,10 @@ Function ${UN}IsTrustedAdminSid
       System::Call 'advapi32::IsWellKnownSid(p r0, i 38) i .r1'
     ${EndIf}
     ${If} $1 = 0
-      System::Call 'advapi32::IsWellKnownSid(p r0, i 27) i .r1'
+      System::Call 'advapi32::IsWellKnownSid(p r0, i 41) i .r1'
     ${EndIf}
     ${If} $1 = 0
-      System::Call 'advapi32::IsWellKnownSid(p r0, i 29) i .r1'
+      System::Call 'advapi32::IsWellKnownSid(p r0, i 48) i .r1'
     ${EndIf}
     ${If} $1 = 0
       System::Call 'advapi32::ConvertSidToStringSidW(p r0, *p .r2) i .r3'

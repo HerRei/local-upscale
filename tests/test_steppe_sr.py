@@ -613,15 +613,17 @@ def test_end_to_end_load_bundle_and_run_into_rgb_rgba_8bit_16bit_offload_tiling_
     assert starved_preview["admitted"] is False
     assert starved_preview["reason_code"] == "host_shortage"
 
-    # 7. Overlapping transformer tiles never exceed max_target_cells including halos.
-    max_cells = 64
-    max_src = max(24, ((max_cells // 2) // 8) * 8)
-    src_halo = min(16, max(4, ((max_src // 8) // 4) * 4))
-    src_core = max(8, ((max_src - 2 * src_halo) // 8) * 8)
-    from localsr.image_models.steppe.engine import _source_tile_spans
+    # 7. Overlapping transformer tiles never exceed max_target_cells including halos across
+    # small and production limits and non-multiple-of-4 latent edges.
+    from localsr.image_models.steppe.engine import _source_tile_spans, _tile_grid
 
-    for s0, s1 in _source_tile_spans(288, src_core, src_halo):
-        assert (s1 - s0) * 2 <= max_cells
+    for max_cells in (16, 24, 32, 64, 512):
+        src_core, src_halo = _tile_grid(max_cells)
+        for length in (14, 18, 37, 257, 288, 375):
+            spans = _source_tile_spans(length, src_core, src_halo)
+            assert spans[0][0] == 0 and spans[-1][1] == length
+            for s0, s1 in spans:
+                assert (s1 - s0) * 2 <= max_cells
 
     # 8. _save_finished_part updates manager.alpha_channel so partial RGBA PNG saves keep
     # finished decoded opacity instead of falling back to input-resolution alpha.

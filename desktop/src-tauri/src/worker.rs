@@ -349,6 +349,8 @@ impl WorkerEventGate {
                         *self.last_sent(sampler) = Some(now);
                         out.push(held);
                     }
+                } else if let Some(held_source) = self.take_held_source_for(&envelope, now) {
+                    out.push(held_source);
                 }
                 out.push(envelope);
                 out
@@ -369,12 +371,41 @@ impl WorkerEventGate {
             if self.held[index].1 <= now {
                 let (sampler, _, envelope) = self.held.remove(index);
                 *self.last_sent(sampler) = Some(now);
+                if let Some(held_source) = self.take_held_source_for(&envelope, now) {
+                    out.push(held_source);
+                }
                 out.push(envelope);
             } else {
                 index += 1;
             }
         }
         out
+    }
+
+    fn take_held_source_for(
+        &mut self,
+        envelope: &WorkerEnvelope,
+        now: Instant,
+    ) -> Option<WorkerEnvelope> {
+        let is_enhanced_frame = matches!(
+            envelope.message_type.as_str(),
+            "tile_update" | "live_preview_frame"
+        ) && string(&envelope.data, "preview_kind") != "source_video";
+        if !is_enhanced_frame {
+            return None;
+        }
+        let target_frame = envelope.data.get("frame_index").and_then(Value::as_u64)?;
+        let index = self.held.iter().position(|(kind, _, held)| {
+            *kind == Sampler::SourceVideoPreview
+                && held
+                    .data
+                    .get("frame_index")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|frame| frame <= target_frame)
+        })?;
+        let (_, _, held_source) = self.held.remove(index);
+        *self.last_sent(Sampler::SourceVideoPreview) = Some(now);
+        Some(held_source)
     }
 
     fn last_sent(&mut self, sampler: Sampler) -> &mut Option<Instant> {
@@ -4801,12 +4832,7 @@ pub(crate) fn cleanup_stale_previews(state: &AppState, stale: Vec<String>) -> Ap
     if stale.iter().all(String::is_empty) {
         return Ok(());
     }
-    let mut extra = state.edit_reference_preview_urls();
-    if let Ok(source_url) = state.worker.source_preview_data_url.lock() {
-        if !source_url.is_empty() {
-            extra.push(source_url.clone());
-        }
-    }
+    let extra = state.active_extra_preview_urls();
     let database = lock(&state.database)?;
     let runtime = lock(&state.runtime)?;
     let refs: Vec<&str> = stale.iter().map(String::as_str).collect();
