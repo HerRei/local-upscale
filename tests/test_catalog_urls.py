@@ -183,3 +183,37 @@ def test_probe_url_retries_transient_503_and_supports_405_range_fallback():
         opener=opener,
     )
     assert methods == [("HEAD", None), ("HEAD", None), ("GET", "bytes=0-0")]
+
+
+def test_probe_url_falls_back_to_range_when_head_omits_size_and_rejects_unverifiable_sizes():
+    methods: list[tuple[str, str | None]] = []
+
+    def range_fallback_opener(request, timeout=20.0):
+        method = request.get_method()
+        range_hdr = request.headers.get("Range")
+        methods.append((method, range_hdr))
+        if method == "HEAD":
+            return _FakeResponse(200, {})
+        return _FakeResponse(206, {"Content-Range": "bytes 0-0/28079181", "Content-Length": "1"})
+
+    url = (
+        "https://huggingface.co/andraniksargsyan/migan/resolve/"
+        "1538c135034b8cfe7a8472f34d09c8a5a45b17a7/migan_pipeline_v2.onnx"
+    )
+    catalog_urls.probe_url(url, 28_079_181, opener=range_fallback_opener)
+    assert methods == [("HEAD", None), ("GET", "bytes=0-0")]
+
+    for bad_get_response in (
+        _FakeResponse(200, {}),
+        _FakeResponse(200, {"Content-Length": "invalid"}),
+        _FakeResponse(206, {"Content-Length": "1"}),
+        _FakeResponse(206, {"Content-Range": "bytes 0-0/*", "Content-Length": "1"}),
+    ):
+        with pytest.raises(catalog_urls.CatalogUrlError, match="verifiable file size"):
+            catalog_urls.probe_url(
+                url,
+                1,
+                opener=lambda req, timeout=20.0, resp=bad_get_response: (
+                    _FakeResponse(200, {}) if req.get_method() == "HEAD" else resp
+                ),
+            )

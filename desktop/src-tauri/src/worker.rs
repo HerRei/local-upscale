@@ -971,7 +971,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         runtime.engine_retry = false;
         runtime.take_saving()
     };
-    let _ = cleanup_stale_previews(&state, unsaved);
+    cleanup_stopped_worker_previews(&state, unsaved);
     crate::patch_preview::engine_started(&state);
     crate::autopilot::engine_started(&state);
     emit_state_changed(&app);
@@ -1296,7 +1296,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                 settle_stopped_jobs(&database, &active_ids, &forced, &interruption);
             }
         }
-        let _ = cleanup_stale_previews(&state, stale_steps);
+        cleanup_stopped_worker_previews(&state, stale_steps);
         crate::stay_awake::sync(&state);
         emit_state_changed(&app);
 
@@ -4853,6 +4853,11 @@ fn trace_region_answer(
             trace.note("store_failed", &format!("{slot}: {error}"))
         }
     }
+}
+
+pub(crate) fn cleanup_stopped_worker_previews(state: &AppState, mut stale: Vec<String>) {
+    stale.extend(state.take_source_preview_url());
+    let _ = cleanup_stale_previews(state, stale);
 }
 
 pub(crate) fn cleanup_stale_previews(state: &AppState, stale: Vec<String>) -> AppResult<()> {

@@ -541,10 +541,10 @@ fn build_application(
             state::emit_state_changed(&detecting_app)
         });
         authorize_asset_caches(&app.asset_protocol_scope(), &state.paths)?;
+        *lock(&state.bundled_engine_path)? = worker::bundled_engine_executable(app.handle());
         if !smoke_test {
             show_startup_notices(app.handle(), &state);
         }
-        *lock(&state.bundled_engine_path)? = worker::bundled_engine_executable(app.handle());
         let pins = lock(&state.settings)?.recipe_pins.clone();
         native_menu::install(app, &lock(&state.recipes)?, &pins)?;
         tray::install(app.handle());

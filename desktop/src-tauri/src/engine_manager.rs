@@ -689,12 +689,21 @@ pub(crate) fn snapshot_for(
     }
     show_file_list_errors(state, &mut installed);
     let bundled_backend = effective_bundled_backend(config);
+    let bundled_available = host.compatible_bundle(bundled_path.clone()).is_some();
     let use_bundled = state.worker.use_bundled_fallback.load(Ordering::SeqCst)
         || matches!(worker_choice, Some((_, None)));
     if use_bundled && host.allows_backend(&bundled_backend) {
         for engine in &mut installed {
             engine.active = engine.bundled;
-            if !engine.bundled {
+            if !engine.bundled
+                && updates::bundled_supersedes_installed_engine(
+                    &state.paths,
+                    &host,
+                    bundled_available,
+                    &engine.id,
+                    env!("CARGO_PKG_VERSION"),
+                )
+            {
                 engine.selected = false;
             }
         }

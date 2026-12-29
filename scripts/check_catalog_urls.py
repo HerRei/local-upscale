@@ -233,9 +233,15 @@ def _extract_remote_size(status: int, headers) -> int | None:
         match = CONTENT_RANGE_TOTAL_RE.match(content_range.strip())
         if match:
             return int(match.group(1))
-    content_length = headers.get("Content-Length")
-    if content_length is not None and content_length.strip().isdigit():
-        return int(content_length.strip())
+        return None
+    if status == 200:
+        content_length = headers.get("Content-Length")
+        if (
+            content_length is not None
+            and content_length.strip().isascii()
+            and content_length.strip().isdigit()
+        ):
+            return int(content_length.strip())
     return None
 
 
@@ -264,7 +270,15 @@ def probe_url(
                 if status not in (200, 206):
                     raise CatalogUrlError(f"{prefix}: expected HTTP 200/206, got HTTP {status}")
                 remote_size = _extract_remote_size(status, response.headers)
-                if remote_size is not None and remote_size != expected_size:
+                if remote_size is None:
+                    if method == "HEAD":
+                        method = "GET"
+                        attempt -= 1
+                        continue
+                    raise CatalogUrlError(
+                        f"{prefix}: server did not report a verifiable file size (HTTP {status})"
+                    )
+                if remote_size != expected_size:
                     raise CatalogUrlError(
                         f"{prefix}: remote size {remote_size} != catalog size_bytes {expected_size}"
                     )
@@ -273,7 +287,7 @@ def probe_url(
             code = exc.code
             err_code = exc.headers.get("X-Error-Code", "") if exc.headers else ""
             detail = f" ({err_code})" if err_code else ""
-            if code == 405 and method == "HEAD":
+            if code in {405, 501} and method == "HEAD":
                 method = "GET"
                 attempt -= 1
                 continue
