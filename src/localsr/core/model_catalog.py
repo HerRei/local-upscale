@@ -3088,6 +3088,33 @@ _VOSR_LICENSES = (
         "https://github.com/facebookresearch/dinov2/blob/main/LICENSE",
     ),
 )
+_STEPPE_AYVAE_REV = "7e98b5c01cb1a531032fcfabab90b5a4e44740fd"
+_STEPPE_REV = "e6ff1f3b1e3082cc58ebe798a9974a465b137fc0"
+_STEPPE_BASE = f"https://huggingface.co/TensorForger/Steppe-AyVAE-2D/resolve/{_STEPPE_REV}"
+_STEPPE_AYVAE_2D = ModelFile(
+    role="vae",
+    filename="ayvae_2d.safetensors",
+    size_bytes=363_890_612,
+    sha256="a11885cc512098dccb8320ca52ae1e77c26775cf0dfed03bc5d0c9a6de08c927",
+    download_url=(
+        f"https://huggingface.co/TensorForger/AyVAE-2D/resolve/{_STEPPE_AYVAE_REV}/"
+        "ayvae_2d.safetensors?download=true"
+    ),
+)
+_STEPPE_LICENSES = (
+    ComponentLicense(
+        part="transformer",
+        license_name="MIT",
+        holder="TensorForger",
+        url=f"https://huggingface.co/TensorForger/Steppe-AyVAE-2D/blob/{_STEPPE_REV}/README.md",
+    ),
+    ComponentLicense(
+        part="vae",
+        license_name="MIT",
+        holder="TensorForger · Kandinsky Lab (KVAE-2D-3.0)",
+        url=f"https://huggingface.co/TensorForger/AyVAE-2D/blob/{_STEPPE_AYVAE_REV}/README.md",
+    ),
+)
 
 PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
     CatalogPhotoModel(
@@ -3423,6 +3450,147 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
                 url="https://huggingface.co/numz/SeedVR2_comfyUI",
             ),
         ),
+    ),
+    CatalogPhotoModel(
+        model_id="steppe_2_1_recursive_20m",
+        detail=ModelDetail.GENERATIVE,
+        name="Steppe 2.1 Recursive 20M — Labs",
+        variant="Small",
+        description=(
+            "Enlarges a photo or transparent PNG 2× in one latent step with AyVAE-2D, or 4× by "
+            "running the 2× pass twice. Opacity edges are upscaled together with the colour "
+            "instead of stretched separately. Like the other generative models, it invents fine "
+            "texture of its own, so small faces and fine lettering can change. Not on the CPU, "
+            "DirectML, Intel or OpenVINO devices, and not for video. 20M weights, 404 MB with "
+            "the shared 364 MB AyVAE-2D codec: it runs on Macs with 8 GB of memory and on "
+            "graphics cards with 4 GB."
+        ),
+        summary="One-step latent upscaling for photos and transparent PNGs, 20M",
+        family="steppe_2_1",
+        engine_kind="steppe",
+        files=(
+            ModelFile(
+                role="transformer",
+                filename="steppe_ayvae_recursive_20M_1step.safetensors",
+                size_bytes=40_582_800,
+                sha256="8794280ca6dfe788d76ada9c1fdaf0386199199b22b7be95d83eeeeb35aad47e",
+                download_url=(
+                    f"{_STEPPE_BASE}/steppe_ayvae_recursive_20M_1step.safetensors?download=true"
+                ),
+            ),
+            _STEPPE_AYVAE_2D,
+        ),
+        license_name="MIT",
+        author="TensorForger",
+        source_url="https://huggingface.co/TensorForger/Steppe-AyVAE-2D",
+        min_unified_memory_gb=8,
+        min_vram_gb=4,
+        temporal_window=0,
+        temporal_overlap=0,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+        scales=(2, 4),
+        parameters=(),
+        quantized=False,
+        gpu_only=True,
+        peak_memory_bytes=int(2.2 * _GIB),
+        peak_vram_bytes=int(1.8 * _GIB),
+        licenses=_STEPPE_LICENSES,
+    ),
+    CatalogPhotoModel(
+        model_id="steppe_2_1_recursive_100m",
+        detail=ModelDetail.GENERATIVE,
+        name="Steppe 2.1 Recursive 100M — Labs",
+        variant="Medium",
+        description=(
+            "Enlarges a photo or transparent PNG 2× in one latent step with AyVAE-2D, or 4× by "
+            "running the 2× pass twice. Opacity edges are upscaled together with the colour "
+            "instead of stretched separately. The 100M model keeps cleaner edges and texture "
+            "than 20M while still running quickly. Like the other generative models, it invents "
+            "fine texture of its own, so small faces and fine lettering can change. Not on the "
+            "CPU, DirectML, Intel or OpenVINO devices, and not for video. 100M weights, 569 MB "
+            "with the shared 364 MB AyVAE-2D codec: it runs on Macs with 8 GB of memory and on "
+            "graphics cards with 4 GB."
+        ),
+        summary="One-step latent upscaling for photos and transparent PNGs, 100M",
+        family="steppe_2_1",
+        engine_kind="steppe",
+        files=(
+            ModelFile(
+                role="transformer",
+                filename="steppe_ayvae_recursive_100M_1step.safetensors",
+                size_bytes=205_144_008,
+                sha256="4e29c6b974b3ad121a3ff4a9dfaeeeff27cfae0cbd25218654f080b620374e03",
+                download_url=(
+                    f"{_STEPPE_BASE}/steppe_ayvae_recursive_100M_1step.safetensors?download=true"
+                ),
+            ),
+            _STEPPE_AYVAE_2D,
+        ),
+        license_name="MIT",
+        author="TensorForger",
+        source_url="https://huggingface.co/TensorForger/Steppe-AyVAE-2D",
+        min_unified_memory_gb=8,
+        min_vram_gb=4,
+        temporal_window=0,
+        temporal_overlap=0,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+        scales=(2, 4),
+        parameters=(),
+        quantized=False,
+        gpu_only=True,
+        peak_memory_bytes=int(2.5 * _GIB),
+        peak_vram_bytes=int(2.1 * _GIB),
+        licenses=_STEPPE_LICENSES,
+    ),
+    CatalogPhotoModel(
+        model_id="steppe_2_1_recursive_500m",
+        detail=ModelDetail.GENERATIVE,
+        name="Steppe 2.1 Recursive 500M — Labs",
+        variant="Large",
+        description=(
+            "Enlarges a photo or transparent PNG 2× in one latent step with AyVAE-2D, or 4× by "
+            "running the 2× pass twice. Opacity edges are upscaled together with the colour "
+            "instead of stretched separately. The 500M model is the largest Recursive 2.1 "
+            "checkpoint and reconstructs finer detail than 20M and 100M. Like the other "
+            "generative models, it invents fine texture of its own, so small faces and fine "
+            "lettering can change. Not on the CPU, DirectML, Intel or OpenVINO devices, and not "
+            "for video. 500M weights, 1.37 GB with the shared 364 MB AyVAE-2D codec: it needs a "
+            "Mac with 16 GB of memory or a graphics card with 4 GB (4 GB cards also need 4 GB of "
+            "free RAM)."
+        ),
+        summary="One-step latent upscaling for photos and transparent PNGs, 500M",
+        family="steppe_2_1",
+        engine_kind="steppe",
+        files=(
+            ModelFile(
+                role="transformer",
+                filename="steppe_ayvae_recursive_500M_1step.safetensors",
+                size_bytes=1_005_438_248,
+                sha256="ff903012c9ff37b2bd5df817e070aa377e56099628e26e0887a22ff8806bf84c",
+                download_url=(
+                    f"{_STEPPE_BASE}/steppe_ayvae_recursive_500M_1step.safetensors?download=true"
+                ),
+            ),
+            _STEPPE_AYVAE_2D,
+        ),
+        license_name="MIT",
+        author="TensorForger",
+        source_url="https://huggingface.co/TensorForger/Steppe-AyVAE-2D",
+        min_unified_memory_gb=16,
+        min_vram_gb=4,
+        temporal_window=0,
+        temporal_overlap=0,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+        scales=(2, 4),
+        parameters=(),
+        quantized=False,
+        gpu_only=True,
+        peak_memory_bytes=int(3.7 * _GIB),
+        peak_vram_bytes=int(3.2 * _GIB),
+        licenses=_STEPPE_LICENSES,
     ),
 )
 PHOTO_CATALOG_BY_ID = {model.model_id: model for model in PHOTO_MODEL_CATALOG}

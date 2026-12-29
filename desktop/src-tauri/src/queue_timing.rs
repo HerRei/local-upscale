@@ -69,9 +69,9 @@ pub fn work_profile_of(
     let photo_bundle = (!video && !resized_only)
         .then(|| photo_bundle_factor(data, None))
         .flatten();
-    // Recover runs at 1× too, in passes of its own: the work is the result's megapixels.
+    // Recover and Steppe count output megapixels rather than Kandinsky's 1024 px tiles.
     let recover = (!video && !resized_only)
-        .then(|| recover_factor(data, None))
+        .then(|| recover_factor(data, None).or_else(|| steppe_factor(data, None)))
         .flatten();
     let skipped_upscale_stage = output_scale_one
         && photo_bundle.is_none()
@@ -211,7 +211,9 @@ pub(crate) fn photo_bundle_factor(
         .find(|stage| stage["kind"] == "upscale")
         .and_then(|stage| stage["model_id"].as_str())
         .filter(|id| {
-            *id != crate::catalog::VOSR_MODEL_ID && *id != crate::catalog::RECOVER_MODEL_ID
+            *id != crate::catalog::VOSR_MODEL_ID
+                && *id != crate::catalog::RECOVER_MODEL_ID
+                && !crate::catalog::is_steppe_id(id)
         })
         .and_then(crate::catalog::photo_bundle_scales)?;
     let scale = target_scale
@@ -248,6 +250,29 @@ pub(crate) fn recover_factor(
         2 => 2,
         _ => 4,
     })
+}
+
+/// The factor Steppe 2.1 Recursive runs a photo job at: x2 at 2×, x4 at 3× or 4× (`factor_for`
+/// in `core/steppe_sr.py`). None at 1× or when the job's main model is not Steppe.
+pub(crate) fn steppe_factor(
+    data: &serde_json::Map<String, Value>,
+    target_scale: Option<u32>,
+) -> Option<u32> {
+    data.get("stages")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|stage| stage["kind"] == "upscale")
+        .and_then(|stage| stage["model_id"].as_str())
+        .filter(|id| crate::catalog::is_steppe_id(id))?;
+    let scale = target_scale
+        .map(u64::from)
+        .or_else(|| data.get("output_scale").and_then(Value::as_u64))
+        .unwrap_or(4);
+    match scale {
+        0 | 1 => None,
+        2 => Some(2),
+        _ => Some(4),
+    }
 }
 
 /// Tiles along one side: every `stride`, the last flush with the end (`tile_positions`).
@@ -647,6 +672,18 @@ mod tests {
         assert_eq!(photo_bundle_tiles(1025, 100, 1), 2);
         assert_eq!(photo_bundle_tiles(1160, 864, 4), 30);
         assert_eq!(photo_bundle_tiles(2000, 3001, 2), 5 * 8);
+    }
+
+    #[test]
+    fn steppe_counts_output_megapixels_and_skips_1x() {
+        let steppe = |scale: u32| {
+            let stage = json!({"kind":"upscale","role":"primary","model_id":"steppe_2_1_recursive_100m","model_path":"/m/steppe_2_1"});
+            json!({"type":"job_request","data":{"model_path":"/m/steppe_2_1","device":"mps","tile_size":256,"halo":16,"output_scale":scale,"image_path":"a.png","stages":[stage]}}).to_string()
+        };
+        assert_eq!(work_profile(&steppe(2), 1000, 1000, 0, "").1, 4.0);
+        assert_eq!(work_profile(&steppe(3), 1000, 1000, 0, "").1, 16.0);
+        assert_eq!(work_profile(&steppe(4), 1000, 1000, 0, "").1, 16.0);
+        assert_eq!(work_profile(&steppe(1), 1000, 1000, 0, ""), (String::new(), 0.0));
     }
 
     #[test]

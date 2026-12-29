@@ -2304,6 +2304,39 @@ mod tests {
     }
 
     #[test]
+    fn steppe_downloads_as_a_verified_bundle_that_shares_its_ayvae() {
+        let manifest: crate::types::CatalogManifest =
+            serde_json::from_str(include_str!("../resources/model-catalog.json")).unwrap();
+        let m20 = bundle_model(&manifest, "steppe_2_1_recursive_20m").unwrap();
+        let m100 = bundle_model(&manifest, "steppe_2_1_recursive_100m").unwrap();
+        let m500 = bundle_model(&manifest, "steppe_2_1_recursive_500m").unwrap();
+        for model in [&m20, &m100, &m500] {
+            assert_eq!(model.engine_kind, crate::catalog::STEPPE_ENGINE_KIND);
+            assert_eq!(model.family, crate::catalog::STEPPE_FAMILY);
+            assert!(model.automated_download_allowed);
+            assert!(!model.terms_acceptance_required);
+            assert_eq!(model.files.len(), 2);
+            assert_eq!(model.files[1].filename, "ayvae_2d.safetensors");
+            for file in &model.files {
+                assert!(
+                    validate_artifact_metadata(&file.download_url, file.size_bytes, &file.sha256)
+                        .is_ok(),
+                    "{}",
+                    file.filename
+                );
+            }
+            assert!(DownloadTarget::Video(Box::new(model.clone()))
+                .validate_policy(false)
+                .is_ok());
+        }
+        assert_eq!(m20.files[1].sha256, m100.files[1].sha256);
+        assert_eq!(m20.files[1].sha256, m500.files[1].sha256);
+        assert_ne!(m20.files[0].filename, m100.files[0].filename);
+        assert_ne!(m20.files[0].filename, m500.files[0].filename);
+        assert_ne!(m100.files[0].filename, m500.files[0].filename);
+    }
+
+    #[test]
     fn declared_cc_by_downloads_are_policy_valid_and_no_weights_have_unresolved_rights() {
         let manifest: crate::types::CatalogManifest =
             serde_json::from_str(include_str!("../resources/model-catalog.json")).unwrap();
