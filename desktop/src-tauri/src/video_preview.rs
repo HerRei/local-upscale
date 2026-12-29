@@ -99,15 +99,19 @@ pub struct VideoPreviewControl {
     gate: Mutex<()>,
     cache: Mutex<Option<TempDir>>,
     closed: AtomicBool,
+    permanently_closed: AtomicBool,
     active_pid: AtomicU32,
 }
 
 impl VideoPreviewControl {
     pub fn begin(&self, request: &str) -> AppResult<Arc<AtomicBool>> {
-        if request.is_empty() || request.len() > 128 || self.closed.load(Ordering::SeqCst) {
+        if request.is_empty() || request.len() > 128 {
             return Err(AppError::Validation("invalid playback request".into()));
         }
         let mut active = lock(&self.active)?;
+        if self.closed.load(Ordering::SeqCst) || self.permanently_closed.load(Ordering::SeqCst) {
+            return Err(AppError::Validation("invalid playback request".into()));
+        }
         if let Some((_, cancel)) = active.as_ref() {
             cancel.store(true, Ordering::SeqCst);
         }
@@ -125,9 +129,16 @@ impl VideoPreviewControl {
         Ok(())
     }
 
-    pub fn shutdown(&self) {
+    fn close_internal(&self, permanent: bool) {
+        if permanent {
+            self.permanently_closed.store(true, Ordering::SeqCst);
+        }
         self.closed.store(true, Ordering::SeqCst);
         if let Ok(active) = self.active.lock() {
+            if permanent {
+                self.permanently_closed.store(true, Ordering::SeqCst);
+            }
+            self.closed.store(true, Ordering::SeqCst);
             if let Some((_, cancel)) = active.as_ref() {
                 cancel.store(true, Ordering::SeqCst);
             }
@@ -140,8 +151,20 @@ impl VideoPreviewControl {
         }
     }
 
+    pub fn shutdown(&self) {
+        self.close_internal(false);
+    }
+
+    pub fn shutdown_permanently(&self) {
+        self.close_internal(true);
+    }
+
     pub fn reopen(&self) {
-        self.closed.store(false, Ordering::SeqCst);
+        if let Ok(_active) = self.active.lock() {
+            if !self.permanently_closed.load(Ordering::SeqCst) {
+                self.closed.store(false, Ordering::SeqCst);
+            }
+        }
     }
 
     pub fn apply_low_priority(&self, low_priority: bool) {
@@ -161,7 +184,7 @@ impl VideoPreviewControl {
     ) -> AppResult<PathBuf> {
         let _guard = lock(&self.gate)?;
         check_cancelled(&cancel)?;
-        if self.closed.load(Ordering::SeqCst) {
+        if self.closed.load(Ordering::SeqCst) || self.permanently_closed.load(Ordering::SeqCst) {
             return Err(AppError::Validation(PLAYBACK_CANCELLED_MESSAGE.into()));
         }
         let mut cache = lock(&self.cache)?;

@@ -857,6 +857,12 @@ def _photo_previews(profile: MachineProfile) -> dict[str, dict]:
         ),
         patch.object(vosr_sr, "backend_for", return_value=profile.backend),
         patch.object(
+            steppe_sr,
+            "runtime_issue",
+            return_value=None if profile.has_torch_25 else "missing runtime",
+        ),
+        patch.object(steppe_sr, "backend_for", return_value=profile.backend),
+        patch.object(
             seedvr2_photo,
             "runtime_issue",
             return_value=None if profile.has_torch_25 else "missing runtime",

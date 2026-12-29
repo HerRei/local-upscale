@@ -602,6 +602,19 @@ class SavePipeline:
             task.writer.cleanup()
 
 
+def stage_backend_of(engine: Any, stage: PipelineStage) -> tuple[str, str] | None:
+    """Resolve the loaded engine backend/dtype for ``stage`` (handling Steppe's shared bundle folder)."""
+    backend_of = getattr(engine, "backend_of", None)
+    if not callable(backend_of):
+        return None
+    if stage.model_path and steppe_sr.photo_model(stage.model_id) is not None:
+        for candidate in dict.fromkeys((stage.model_path, os.path.realpath(stage.model_path))):
+            found = backend_of(steppe_sr.cache_key(candidate, stage.model_id))
+            if found is not None:
+                return found
+    return backend_of(stage.model_path)
+
+
 def emit_save_status(emit, job_id, writer, info, data):
     height, width = writer.shape[-2:]
     if data.get("target_pixels"):
@@ -2117,7 +2130,7 @@ class ImageJobRunner:
                     self.emit,
                     preview,
                     request=_speed_request(data, self.engine),
-                    backend=lambda stage: self.engine.backend_of(stage.model_path),
+                    backend=lambda stage: stage_backend_of(self.engine, stage),
                 )
                 self._check_cancelled()
                 self._log("Loading image...")
@@ -3288,6 +3301,7 @@ class ImageJobRunner:
             if finished and self.keep_partial is not None and self.keep_partial():
                 stopped = TilesStopped(writer, finished, int(getattr(stop, "total", 0)))
                 stopped.info = info
+                stopped.partial_alpha = getattr(stop, "partial_alpha", None)
                 raise stopped from None
             writer.cleanup()
             raise
@@ -3537,6 +3551,15 @@ class ImageJobRunner:
         assert info is not None
         self._log("Saving the finished part...")
         fill_unfinished(stopped.writer.get_array(), stopped.finished, working_image["tensor"])
+        partial_alpha = getattr(stopped, "partial_alpha", None)
+        if partial_alpha is not None and image.get("alpha_image") is not None:
+            alpha_tensor, _ = steppe_sr._alpha_to_tensor(image["alpha_image"])
+            fill_unfinished(partial_alpha[None], stopped.finished, alpha_tensor[0])
+            if partial_alpha.dtype == np.uint16:
+                merged_alpha = Image.fromarray(np.ascontiguousarray(partial_alpha))
+            else:
+                merged_alpha = Image.fromarray(partial_alpha, mode="L")
+            image = {**image, "alpha_image": merged_alpha}
         partial = {**data, "output_path": partial_output_path(str(data["output_path"]))}
         # The stop is what ends this job; the save itself must not be refused for it.
         emit_save_status(self.emit, job_id, stopped.writer, info, partial)

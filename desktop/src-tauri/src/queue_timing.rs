@@ -683,7 +683,10 @@ mod tests {
         assert_eq!(work_profile(&steppe(2), 1000, 1000, 0, "").1, 4.0);
         assert_eq!(work_profile(&steppe(3), 1000, 1000, 0, "").1, 16.0);
         assert_eq!(work_profile(&steppe(4), 1000, 1000, 0, "").1, 16.0);
-        assert_eq!(work_profile(&steppe(1), 1000, 1000, 0, ""), (String::new(), 0.0));
+        assert_eq!(
+            work_profile(&steppe(1), 1000, 1000, 0, ""),
+            (String::new(), 0.0)
+        );
     }
 
     #[test]

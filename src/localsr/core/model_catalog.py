@@ -3463,7 +3463,8 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
             "texture of its own, so small faces and fine lettering can change. Not on the CPU, "
             "DirectML, Intel or OpenVINO devices, and not for video. 20M weights, 404 MB with "
             "the shared 364 MB AyVAE-2D codec: it runs on Macs with 8 GB of memory and on "
-            "graphics cards with 4 GB."
+            "graphics cards with 4 GB (when graphics memory is tight, offloading also needs at "
+            "least 4 GB of free RAM)."
         ),
         summary="One-step latent upscaling for photos and transparent PNGs, 20M",
         family="steppe_2_1",
@@ -3510,7 +3511,8 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
             "fine texture of its own, so small faces and fine lettering can change. Not on the "
             "CPU, DirectML, Intel or OpenVINO devices, and not for video. 100M weights, 569 MB "
             "with the shared 364 MB AyVAE-2D codec: it runs on Macs with 8 GB of memory and on "
-            "graphics cards with 4 GB."
+            "graphics cards with 4 GB (when graphics memory is tight, offloading also needs at "
+            "least 4 GB of free RAM)."
         ),
         summary="One-step latent upscaling for photos and transparent PNGs, 100M",
         family="steppe_2_1",
@@ -3557,8 +3559,8 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
             "generative models, it invents fine texture of its own, so small faces and fine "
             "lettering can change. Not on the CPU, DirectML, Intel or OpenVINO devices, and not "
             "for video. 500M weights, 1.37 GB with the shared 364 MB AyVAE-2D codec: it needs a "
-            "Mac with 16 GB of memory or a graphics card with 4 GB (4 GB cards also need 4 GB of "
-            "free RAM)."
+            "Mac with 16 GB of memory or a graphics card with 4 GB (when graphics memory is "
+            "tight, offloading also needs at least 4 GB of free RAM)."
         ),
         summary="One-step latent upscaling for photos and transparent PNGs, 500M",
         family="steppe_2_1",

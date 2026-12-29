@@ -6,7 +6,7 @@ Sources:
 - https://github.com/TensorForger/ComfyUI-Steppe
 
 AyVAE network layers are adapted from STDev, a local derivative of KVAE-2D-3.0:
-KVAE-2D-3.0 Copyright (c) Kandinsky Lab. Licensed under the MIT License.
+KVAE-2D-3.0 Copyright (c) 2025 Kandinsky Lab. Licensed under the MIT License.
 Source: https://github.com/kandinskylab/kvae
 
 LocalSR adaptations:

@@ -2230,6 +2230,7 @@ pub fn shutdown(state: &AppState) {
     state.worker.app_shutting_down.store(true, Ordering::SeqCst);
     state.worker.switch_shutdown.store(false, Ordering::SeqCst);
     state.worker.shutting_down.store(true, Ordering::SeqCst);
+    state.video_preview.shutdown_permanently();
     signal_worker_shutdown(state);
 }
 
@@ -4281,7 +4282,8 @@ pub(crate) fn apply_job_envelope(
             };
             lock(&state.database)?.update_job_progress(&id, progress)?;
             let encoded = string(data, "jpeg_base64");
-            let preview_url = if encoded.is_empty() {
+            let had_jpeg = !encoded.is_empty();
+            let preview_url = if !had_jpeg {
                 None
             } else {
                 crate::preview_cache::save_jpeg_base64(&state.paths.preview_root, &encoded).ok()
@@ -4307,6 +4309,12 @@ pub(crate) fn apply_job_envelope(
                 runtime.throughput = completed / elapsed;
                 runtime.throughput_unit = "frames/s".into();
             }
+            if had_jpeg {
+                state
+                    .worker
+                    .result_preview_fresh
+                    .store(preview_url.is_some(), Ordering::SeqCst);
+            }
             let stale = preview_url
                 .map(|url| std::mem::replace(&mut runtime.result_preview_data_url, url))
                 .unwrap_or_default();
@@ -4319,7 +4327,15 @@ pub(crate) fn apply_job_envelope(
             let preview_kind = string(data, "preview_kind");
             let active_matches = {
                 let runtime = lock(&state.runtime)?;
-                id == runtime.active_job_id && preview_kind == "video" && !encoded.is_empty()
+                let matches =
+                    id == runtime.active_job_id && preview_kind == "video" && !encoded.is_empty();
+                if preview_kind == "video" {
+                    state
+                        .worker
+                        .result_preview_fresh
+                        .store(false, Ordering::SeqCst);
+                }
+                matches
             };
             if active_matches {
                 if let Ok(url) =
@@ -4328,6 +4344,10 @@ pub(crate) fn apply_job_envelope(
                     let stale = {
                         let mut runtime = lock(&state.runtime)?;
                         if id == runtime.active_job_id {
+                            state
+                                .worker
+                                .result_preview_fresh
+                                .store(true, Ordering::SeqCst);
                             std::mem::replace(&mut runtime.result_preview_data_url, url)
                         } else {
                             String::new()
@@ -4788,10 +4808,13 @@ fn attach_preview_url_to_envelope(state: &AppState, envelope: &mut WorkerEnvelop
             }
         }
         "video_frame_completed" => {
+            let had_jpeg = !string(&envelope.data, "jpeg_base64").is_empty();
+            let fresh = state.worker.result_preview_fresh.load(Ordering::SeqCst);
             let url = state
                 .runtime
                 .lock()
                 .ok()
+                .filter(|_| !had_jpeg || fresh)
                 .map(|runtime| runtime.result_preview_data_url.clone())
                 .filter(|url| !url.is_empty());
             if let Some(data) = envelope.data.as_object_mut() {
@@ -4802,10 +4825,12 @@ fn attach_preview_url_to_envelope(state: &AppState, envelope: &mut WorkerEnvelop
             }
         }
         "live_preview_frame" if string(&envelope.data, "preview_kind") == "video" => {
+            let fresh = state.worker.result_preview_fresh.load(Ordering::SeqCst);
             let url = state
                 .runtime
                 .lock()
                 .ok()
+                .filter(|_| fresh)
                 .map(|runtime| runtime.result_preview_data_url.clone())
                 .filter(|url| !url.is_empty());
             if let Some(data) = envelope.data.as_object_mut() {

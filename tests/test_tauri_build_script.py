@@ -1398,6 +1398,8 @@ def test_nsis_directory_page_validates_install_root_and_elevates_on_demand() -> 
     assert "$(dirNotWritableCurrentUser)" in body
 
     for key in (
+        "adminUninstallDirWritable",
+        "launchFailed",
         "dirRootNotAllowed",
         "dirNeedsElevationPrompt",
         "dirNotWritableCurrentUser",
@@ -1418,6 +1420,9 @@ def test_nsis_can_current_user_write_install_root_preserves_registers_and_stack(
     assert "GetTickCount" in body_text
     assert "0x04200100" in body_text
     assert "CloseHandle" in body_text
+    assert "${If} $1 == $0" in body_text
+    assert "CreateDirectoryW" in body_text
+    assert "RemoveDirectoryW" in body_text
     assert "RMDir /r" not in body_text
 
     body = body_text.splitlines()[1:]
@@ -1472,6 +1477,8 @@ def test_nsis_install_section_checks_setoutpath_and_main_binary_and_run_main_bin
     assert '${If} ${FileExists} "$INSTDIR\\${MAINBINARYNAME}.exe"' in run_body
     assert "Pop $0" in run_body
     assert "$(relaunchFailed)" in run_body
+    assert "$(launchFailed)" in run_body
+    assert "$(mainBinaryMissingAfterCopy)" in run_body
 
 
 def test_nsis_check_object_admin_only_handles_callback_and_object_aces_fail_closed() -> None:

@@ -1,13 +1,12 @@
 """AyVAE: the Steppe 2.0/2.1 image VAE (8x spatial compression, 32 RGB + 16 opacity latent channels).
 
 Adapted from the MIT-licensed Steppe AyVAE-2D reference implementation by TensorForger;
-network blocks adapted from STDev / KVAE-2D-3.0 (MIT, Copyright Kandinsky Lab).
+network blocks adapted from STDev / KVAE-2D-3.0 (MIT, Copyright (c) 2025 Kandinsky Lab).
 """
 
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -30,7 +29,6 @@ COMPRESSION = 8
 WINDOW = 8
 EFFORTS = {"low": "preview", "medium": "wit", "high": "teacher"}
 DECODERS = ("teacher", "wit", "preview")
-COMPONENTS = ("encoder", *DECODERS)
 DEFAULT_COMPONENTS = ("encoder", "teacher")
 ALPHA_JOIN = 1 / 32
 
@@ -337,9 +335,6 @@ class AyVAEEncoder(nn.Module):
 
     def tail_alpha(self, features: torch.Tensor) -> torch.Tensor:
         return self.alpha[1](self.alpha[0].tail(features)).float()
-
-    def encode_rgb(self, pixels: torch.Tensor) -> torch.Tensor:
-        return self.tail_rgb(self.stem_rgb(pixels))
 
     def encode_alpha(self, alpha: torch.Tensor) -> torch.Tensor:
         return self.tail_alpha(self.stem_alpha(alpha))
@@ -814,7 +809,12 @@ class AyVAE:
 
     @torch.no_grad()
     def encode(
-        self, pixels: torch.Tensor, alpha: torch.Tensor | None = None, tile_size: int | None = 0
+        self,
+        pixels: torch.Tensor,
+        alpha: torch.Tensor | None = None,
+        tile_size: int | None = 0,
+        *,
+        output_device: str | torch.device | None = None,
     ) -> torch.Tensor:
         if (
             pixels.ndim != 4
@@ -824,15 +824,25 @@ class AyVAE:
         ):
             raise ValueError("Expected [B, 3, H, W] RGB with H and W divisible by 8")
         device = self.device("encoder")
+        out_device = torch.device(output_device) if output_device is not None else device
         batch, _, height, width = pixels.shape
         height, width = height // COMPRESSION, width // COMPRESSION
-        latents = torch.zeros(batch, LATENT_CHANNELS, height, width, device=device)
+        latents = torch.zeros(
+            batch, LATENT_CHANNELS, height, width, dtype=torch.float32, device=out_device
+        )
         encoder = self.encoder
         budget = self.budget(device)
         plan = self.plan("encoder", device, tile_size, height, width)
+        rgb_center = self.rgb_center.to(device)
+        rgb_scale = self.rgb_scale.to(device)
+        alpha_scale = self.alpha_scale.to(device)
 
         def run(
-            source: torch.Tensor, stem: Callable, tail: Callable, channels: int
+            source: torch.Tensor,
+            stem: Callable,
+            tail: Callable,
+            target: torch.Tensor,
+            normalize: Callable[[torch.Tensor, int, int, int, int], torch.Tensor],
         ) -> torch.Tensor:
             def region(top: int, bottom: int, left: int, right: int) -> torch.Tensor:
                 values = source[
@@ -842,7 +852,6 @@ class AyVAE:
                 ]
                 return values.to(device=device, dtype=torch.float32, non_blocking=True)
 
-            result = torch.empty(1, channels, height, width, device=device)
             feature_bytes = FEATURE_BYTES_PER_CELL["encoder"] * height * width
             return encode_tiles(
                 stem=stem,
@@ -854,32 +863,33 @@ class AyVAE:
                 tail_halo=encoder.TAIL_HALO,
                 outer=plan.outer,
                 inner=plan.inner,
-                result=result,
+                result=target,
+                compute_device=device,
+                normalize=normalize,
                 offload=feature_bytes > 0.25 * budget,
                 on_tile=self.tile_callback,
             )
 
         for index in range(batch):
-            rgb = run(
+            run(
                 pixels[index : index + 1],
                 self.function("stem_rgb", encoder.stem_rgb),
                 encoder.tail_rgb,
-                RGB_CHANNELS,
+                latents[index : index + 1, :RGB_CHANNELS],
+                lambda core, _r0, _r1, _c0, _c1: (core - rgb_center) / rgb_scale,
             )
-            latents[index, :RGB_CHANNELS] = (
-                (rgb - self.rgb_center.to(device)) / self.rgb_scale.to(device)
-            )[0]
             if alpha is None or bool((alpha[index] >= 1).all()):
                 continue
             sample = alpha[index : index + 1].clamp(0, 1)
-            raw = run(
+            run(
                 sample,
                 self.function("stem_alpha", encoder.stem_alpha),
                 encoder.tail_alpha,
-                ALPHA_CHANNELS,
+                latents[index : index + 1, RGB_CHANNELS:],
+                lambda core, r0, r1, c0, c1: (
+                    (core - self.opaque_region(height, width, r0, r1, c0, c1, device)) / alpha_scale
+                ),
             )
-            opaque = self.opaque_region(height, width, 0, height, 0, width, device)
-            latents[index, RGB_CHANNELS:] = ((raw - opaque) / self.alpha_scale.to(device))[0]
         return latents
 
     @torch.no_grad()
@@ -1028,7 +1038,3 @@ def load_ayvae(
 ) -> AyVAE:
     info = read_metadata(path)
     return AyVAE(load_components(path, names=names, dtype=dtype), info).to(device)
-
-
-def alpha_rms_scale(center: list[float], scale: list[float], opaque: list[float]) -> list[float]:
-    return [math.sqrt(s * s + (c - u) ** 2) for c, s, u in zip(center, scale, opaque, strict=True)]

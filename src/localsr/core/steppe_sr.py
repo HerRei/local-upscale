@@ -19,7 +19,6 @@ if TYPE_CHECKING:
 
 FEATURE = "image_steppe"
 ENGINE_KIND = "steppe"
-FAMILY = "steppe_2_1"
 MODEL_20M = "steppe_2_1_recursive_20m"
 MODEL_100M = "steppe_2_1_recursive_100m"
 MODEL_500M = "steppe_2_1_recursive_500m"
@@ -122,6 +121,18 @@ def host_need_bytes(kind: str, output_shape: tuple[int, int] = (4096, 4096)) -> 
     if kind == "mps":
         return MPS_OFFLOAD_RAM + 16 * extra
     return OFFLOAD_RAM + 16 * extra
+
+
+def resident_host_need_bytes(kind: str, output_shape: tuple[int, int] = (4096, 4096)) -> int:
+    """Host RAM headroom required on discrete-GPU resident/compact runs for oversized outputs
+    above 4096^2 (CPU latent grid, tiled noise/accumulation buffers, and offloaded stem cores)."""
+    if kind == "mps":
+        return 0
+    pixels = max(1, int(output_shape[0])) * max(1, int(output_shape[1]))
+    extra = max(0, pixels - ACCOUNTED_PIXELS)
+    if extra == 0:
+        return 0
+    return 1 * GIB + 16 * extra
 
 
 def plan_ladder(
@@ -238,11 +249,13 @@ def choose_plan(
     resolved = backend if backend is not None else backend_for(device)
     ladder = plan_ladder(model_id, vae_tile=vae_tile, output_shape=output_shape, backend=resolved)
     host_need = host_need_bytes(kind, output_shape)
+    resident_host_need = resident_host_need_bytes(kind, output_shape)
     effective_gpu = min(gpu_free, ram_free) if kind == "mps" else gpu_free
     fitting = [
         plan
         for plan in ladder
-        if plan.need_bytes <= effective_gpu and (not plan.offload or ram_free >= host_need)
+        if plan.need_bytes <= effective_gpu
+        and ram_free >= (host_need if plan.offload else resident_host_need)
     ]
     if fitting:
         return fitting[0]
@@ -259,9 +272,14 @@ def choose_plan(
             f"This GPU has {gpu_free / GIB:.2f} GiB free. Close other programs that use the GPU. "
             "Use Faithful."
         )
+    needed_ram = min(
+        host_need if plan.offload else resident_host_need
+        for plan in ladder
+        if plan.need_bytes <= effective_gpu
+    )
     raise SteppeRefused(
         f"{label} has {gpu_free / GIB:.2f} GiB of free graphics memory. "
-        f"The plans that fit need about {host_need / GIB:.2f} GiB of available system memory. "
+        f"The plans that fit need about {needed_ram / GIB:.2f} GiB of available system memory. "
         f"This computer has {ram_free / GIB:.2f} GiB available. Close other programs. Use Faithful."
     )
 
@@ -531,6 +549,8 @@ def run_into(
     except InterruptedError as error:
         error.finished = finished
         error.total = seen_total[0]
+        if alpha_buf is not None and finished:
+            error.partial_alpha = alpha_buf
         raise
 
     alpha_out = None

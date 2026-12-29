@@ -93,6 +93,7 @@ def test_catalog_pins_all_three_steppe_variants_and_shared_ayvae() -> None:
         text = (ROOT / doc).read_text(encoding="utf-8")
         assert AYVAE_REV in text and STEPPE_REV in text
         assert AYVAE_FILE[2] in text
+        assert "Copyright (c) 2025 Kandinsky Lab" in text
         for _, _, digest, _, _ in TRANSFORMER_FILES.values():
             assert digest in text
 
@@ -100,6 +101,8 @@ def test_catalog_pins_all_three_steppe_variants_and_shared_ayvae() -> None:
     license_text = (vendor_dir / "LICENSE").read_text(encoding="utf-8")
     notice_text = (vendor_dir / "NOTICE").read_text(encoding="utf-8")
     assert "MIT License" in license_text and "Copyright (c) 2026 TensorForger" in license_text
+    assert "Copyright (c) 2025 Kandinsky Lab" in license_text
+    assert "Copyright (c) 2025 Kandinsky Lab" in notice_text
     assert "TensorForger" in notice_text and "KVAE-2D-3.0" in notice_text
 
 
@@ -207,6 +210,18 @@ def test_admission_across_mps_cuda_rocm_and_cpu() -> None:
             model_id=steppe_sr.MODEL_500M,
             total_vram=4 * GIB,
             backend="rocm",
+        )
+
+    # Oversized (> 4096^2) resident discrete-GPU run also refuses when host RAM cannot hold CPU buffers.
+    with pytest.raises(steppe_sr.SteppeRefused, match="system memory"):
+        steppe_sr.choose_plan(
+            "cuda:0",
+            16 * GIB,
+            int(1.5 * GIB),
+            model_id=steppe_sr.MODEL_20M,
+            total_vram=24 * GIB,
+            output_shape=(16384, 16384),
+            backend="cuda",
         )
 
     # < 4 GB GPU refuses even when free VRAM exceeds compact/offload floor.
@@ -537,10 +552,31 @@ def test_end_to_end_load_bundle_and_run_into_rgb_rgba_8bit_16bit_offload_tiling_
             rgb,
             4,
             cancel_target,
+            alpha_image=alpha8,
             on_tile_started=_cancel_on_first_decode_tile,
             on_tile_done=lambda _b, _s, _i, _t: None,
             cancel_event=cancel,
         )
     assert hasattr(exc_info.value, "finished")
     assert hasattr(exc_info.value, "total")
+    assert hasattr(exc_info.value, "partial_alpha")
+    assert exc_info.value.partial_alpha.shape == (144, 112)
     assert exc_info.value.total > 1
+
+    # 4. stage_backend_of resolves Steppe's shared-folder variant cache key.
+    from localsr.core.pipeline import PipelineStage
+    from localsr.worker.image_job import stage_backend_of
+
+    class _BackendEngine:
+        def backend_of(self, path: str) -> tuple[str, str] | None:
+            if path == steppe_sr.cache_key(bundle_dir.resolve(), steppe_sr.MODEL_100M):
+                return ("steppe-cuda", "bfloat16")
+            return None
+
+    stage = PipelineStage(
+        kind="upscale",
+        step_id="upscale",
+        model_id=steppe_sr.MODEL_100M,
+        model_path=str(bundle_dir),
+    )
+    assert stage_backend_of(_BackendEngine(), stage) == ("steppe-cuda", "bfloat16")

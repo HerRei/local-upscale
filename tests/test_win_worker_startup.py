@@ -19,12 +19,14 @@ class FakeKernel32:
         self,
         *,
         initial_mode: int = 0,
+        initial_thread_mode: int = 0,
         with_thread_mode: bool = True,
         short_paths: dict[str, str] | None = None,
     ) -> None:
         self.mode = initial_mode
+        self.thread_mode = initial_thread_mode
         self.set_error_mode_calls: list[int] = []
-        self.thread_error_mode_calls: list[tuple[int, object]] = []
+        self.thread_error_mode_calls: list[int] = []
         self.short_paths = short_paths or {}
         if with_thread_mode:
             self.SetThreadErrorMode = self._set_thread_error_mode
@@ -36,7 +38,11 @@ class FakeKernel32:
         return previous
 
     def _set_thread_error_mode(self, mode: int, old_mode: object) -> int:
-        self.thread_error_mode_calls.append((mode, old_mode))
+        previous = self.thread_mode
+        self.thread_mode = mode
+        self.thread_error_mode_calls.append(mode)
+        if old_mode is not None and hasattr(old_mode, "_obj"):
+            old_mode._obj.value = previous
         return 1
 
     def GetShortPathNameW(
@@ -69,8 +75,8 @@ def test_non_windows_platforms_leave_loader_and_path_untouched() -> None:
 
 
 def test_windows_loader_preserves_existing_error_mode_flags() -> None:
-    # SEM_NOGPFAULTERRORBOX (0x0002) set by the parent or runtime must survive.
-    fake = FakeKernel32(initial_mode=0x0002, with_thread_mode=True)
+    # SEM_NOGPFAULTERRORBOX (0x0002) set by the parent or runtime must survive on both process and thread.
+    fake = FakeKernel32(initial_mode=0x0002, initial_thread_mode=0x0002, with_thread_mode=True)
     env = {"PATH": r"C:\Windows\System32;C:\Windows"}
     host_runtime.configure_windows_loader(
         platform="win32",
@@ -80,7 +86,18 @@ def test_windows_loader_preserves_existing_error_mode_flags() -> None:
     )
     assert fake.set_error_mode_calls == [EXPECTED_BITS, 0x0002 | EXPECTED_BITS]
     assert fake.mode == (0x0002 | EXPECTED_BITS)
-    assert fake.thread_error_mode_calls == [(EXPECTED_BITS, None)]
+    assert fake.thread_error_mode_calls == [EXPECTED_BITS, 0x0002 | EXPECTED_BITS]
+    assert fake.thread_mode == (0x0002 | EXPECTED_BITS)
+
+    clean_thread = FakeKernel32(initial_mode=0, initial_thread_mode=0, with_thread_mode=True)
+    host_runtime.configure_windows_loader(
+        platform="win32",
+        kernel32=clean_thread,
+        env=env,
+        long_paths_enabled=False,
+    )
+    assert clean_thread.thread_error_mode_calls == [EXPECTED_BITS]
+    assert clean_thread.thread_mode == EXPECTED_BITS
 
     without_thread_api = FakeKernel32(initial_mode=0, with_thread_mode=False)
     host_runtime.configure_windows_loader(

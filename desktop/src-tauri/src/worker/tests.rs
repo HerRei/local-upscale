@@ -10532,6 +10532,26 @@ fn video_live_preview_frame_strips_jpeg_base64_and_attaches_preview_url() {
     assert!(live.data.get("jpeg_base64").is_none());
     assert_eq!(live.data["preview_url"], json!(cached_url));
 
+    // If a subsequent video frame fails to cache (e.g. corrupt base64), the host retains the
+    // previous picture in runtime state without falsely attaching it as the failed frame's URL.
+    let mut bad_live = envelope(
+        "live_preview_frame",
+        json!({
+            "job_id": "vid-1",
+            "preview_kind": "video",
+            "frame_index": 4,
+            "jpeg_base64": "%%%not-valid-base64%%%",
+        }),
+    );
+    apply_worker_envelope(&state, &bad_live).unwrap();
+    assert_eq!(
+        lock(&state.runtime).unwrap().result_preview_data_url,
+        cached_url
+    );
+    attach_preview_url_to_envelope(&state, &mut bad_live);
+    assert!(bad_live.data.get("jpeg_base64").is_none());
+    assert!(bad_live.data.get("preview_url").is_none());
+
     // Even when no cached URL is present (for example after the job ended), raw base64 is dropped.
     lock(&state.runtime)
         .unwrap()
@@ -10747,6 +10767,8 @@ fn engine_switch_reopens_video_preview_while_app_shutdown_keeps_it_closed() {
         err.to_string().contains("invalid playback request"),
         "{err}"
     );
+    // Even a racing worker-restart reopen() cannot undo final application shutdown.
+    state.video_preview.reopen();
     assert!(!clear_switch_shutdown(&state));
     assert!(state.video_preview.begin("still-closed").is_err());
 }

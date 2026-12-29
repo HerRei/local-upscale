@@ -17,10 +17,8 @@ class LatentSpace:
     channels: int
     mean: tuple[float, ...]
     std: tuple[float, ...]
-    temporal_compression: int | None
     patch_size: int = 1
     video: bool = False
-    compatible_models: str = ""
     spatial_compression: int = 8
 
     @property
@@ -79,9 +77,7 @@ AYVAE = LatentSpace(
     channels=48,
     mean=(),
     std=(),
-    temporal_compression=1,
     video=False,
-    compatible_models="AyVAE-2D",
 )
 
 FLUX_2 = LatentSpace(
@@ -90,10 +86,8 @@ FLUX_2 = LatentSpace(
     channels=128,
     mean=(),
     std=(),
-    temporal_compression=1,
     patch_size=2,
     video=False,
-    compatible_models="FLUX.2",
 )
 
 LATENT_SPACES: dict[str, LatentSpace] = {space.name: space for space in (AYVAE, FLUX_2)}

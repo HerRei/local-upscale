@@ -1254,6 +1254,7 @@ def _preview_steppe_model(
 
     resolved_backend = steppe_sr.backend_for(device)
     host_need = steppe_sr.host_need_bytes(kind, output_shape)
+    resident_host_need = steppe_sr.resident_host_need_bytes(kind, output_shape)
     try:
         plan = steppe_sr.choose_plan(
             device,
@@ -1297,19 +1298,26 @@ def _preview_steppe_model(
                 available_bytes=budget,
                 host_available_bytes=host_free,
             )
+        fitting_gpu = [item for item in ladder if item.need_bytes <= budget]
+        needed_ram = (
+            min(host_need if item.offload else resident_host_need for item in fitting_gpu)
+            if fitting_gpu
+            else host_need
+        )
         return _preview_entry(
             model.model_id,
             admitted=False,
             execution_unit=kind,
             reason_code="host_shortage",
             pool="host",
-            required_bytes=host_need,
+            required_bytes=needed_ram,
             available_bytes=host_free,
-            host_required_bytes=host_need,
+            host_required_bytes=needed_ram,
             host_available_bytes=host_free,
         )
     oversized = max(int(output_shape[0]), int(output_shape[1])) > 4096
-    uses_host_ram = bool(kind == "cuda" and plan.offload)
+    plan_host_need = host_need if plan.offload else resident_host_need
+    uses_host_ram = bool(kind == "cuda" and plan_host_need > 0)
     runs_in_parts = bool(plan.offload or oversized)
     may_change_seams = bool(oversized)
     return _preview_entry(
@@ -1322,7 +1330,7 @@ def _preview_steppe_model(
         may_change_seams=may_change_seams,
         required_bytes=plan.need_bytes,
         available_bytes=min(budget, host_free) if kind == "mps" else budget,
-        host_required_bytes=host_need if plan.offload else 0,
+        host_required_bytes=plan_host_need,
         host_available_bytes=host_free,
     )
 

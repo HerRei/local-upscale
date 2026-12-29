@@ -101,8 +101,6 @@ class SteppePipeline(nn.Module):
             raise ValueError(
                 f"Steppe AyVAE tile_size must be an explicit pixel size >= 8, got {vae_tile}"
             )
-        self.vae_encoder = vae.components["encoder"]
-        self.vae_teacher = vae.components["teacher"]
         self.vae = vae
         self.vae.memory_budget = float(vae_budget_bytes)
         self.transformer = upscaler.model
@@ -321,9 +319,10 @@ class SteppePipeline(nn.Module):
                 on_step("Encoding the photo", 0, enc_tiles)
             self.vae.tile_callback = lambda: check_cancel(cancel_event)
             try:
-                codes = self.vae.encode(rgb, alpha_padded, tile_size=self.vae_tile)
+                codes = self.vae.encode(
+                    rgb, alpha_padded, tile_size=self.vae_tile, output_device="cpu"
+                )
                 self._prewarm_opaque_canvases(lh, lw, passes, max_target_cells)
-                codes = codes.cpu()
             finally:
                 self.vae.tile_callback = None
         del rgb, alpha_padded

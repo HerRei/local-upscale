@@ -914,7 +914,14 @@ class PatchRunner:
             result_scale = scale
         elif is_primary:
             result, result_scale = self._primary(
-                chip, pipeline, working, scale, job, position=position
+                chip,
+                pipeline,
+                working,
+                scale,
+                job,
+                geometry=geometry,
+                source=source,
+                position=position,
             )
         else:
             input_image = _to_image(working)
@@ -1189,6 +1196,8 @@ class PatchRunner:
         scale: int,
         job: Mapping[str, Any],
         *,
+        geometry: _Geometry | None = None,
+        source: tuple[tuple, int, str] | None = None,
         position: tuple[str, int, int] | None = None,
     ) -> tuple[np.ndarray, int]:
         progress: _NullProgress = (
@@ -1196,10 +1205,17 @@ class PatchRunner:
             if position is not None
             else _NullProgress("")
         )
+        primary_image = _to_image(working)
+        if geometry is not None and source is not None:
+            photo = self.source if self.source is not None else self._load(source[2], source[1])
+            if photo.alpha is not None:
+                alpha_crop = photo.alpha.crop(geometry.box)
+                h, w = int(working.shape[1]), int(working.shape[2])
+                if alpha_crop.size != (w, h):
+                    alpha_crop = alpha_crop.resize((w, h), Image.Resampling.BILINEAR)
+                primary_image["alpha_image"] = alpha_crop
         with ExitStack() as resources:
-            writer, info = self.runner._primary(
-                _to_image(working), pipeline, job, progress, resources
-            )
+            writer, info = self.runner._primary(primary_image, pipeline, job, progress, resources)
             pixels = np.array(writer.get_array(), copy=True)
         final = int(job.get("output_scale") or info.scale)
         from localsr.worker.image_job import final_scale_pixels

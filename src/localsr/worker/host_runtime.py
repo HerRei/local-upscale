@@ -197,9 +197,16 @@ def configure_windows_loader(
     set_thread_error_mode = getattr(kernel32, "SetThreadErrorMode", None)
     if set_thread_error_mode is not None:
         if isinstance(kernel32, ctypes.CDLL):
-            set_thread_error_mode.argtypes = (ctypes.c_uint, ctypes.c_void_p)
+            set_thread_error_mode.argtypes = (
+                ctypes.c_uint,
+                ctypes.POINTER(ctypes.c_uint),
+            )
             set_thread_error_mode.restype = ctypes.c_int
-        set_thread_error_mode(_WINDOWS_ERROR_MODE, None)
+        previous_thread = ctypes.c_uint(0)
+        if set_thread_error_mode(_WINDOWS_ERROR_MODE, ctypes.byref(previous_thread)):
+            combined_thread = int(previous_thread.value) | _WINDOWS_ERROR_MODE
+            if combined_thread != _WINDOWS_ERROR_MODE:
+                set_thread_error_mode(combined_thread, None)
 
     target_env = os.environ if env is None else env
     path_key = (

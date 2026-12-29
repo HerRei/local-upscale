@@ -228,6 +228,14 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+!macro FailAdminUninstallDirWritable
+  ${If} $UpdateMode = 1
+    !insertmacro FailWith "$(adminUpdateDirWritable)"
+  ${Else}
+    !insertmacro FailWith "$(adminUninstallDirWritable)"
+  ${EndIf}
+!macroend
+
 ; Normalize a directory path (resolve relative segments, 8.3 short aliases, and trailing
 ; backslashes except drive roots) so registry and /D= comparisons match reliably.
 !macro DEFINE_NORMALIZE_PATH UN
@@ -1149,8 +1157,10 @@ FunctionEnd
 ; Verify that the current (non-elevated) user can write to a fresh or existing install
 ; destination: walks up to the deepest existing ancestor (requiring missing children to
 ; fail strictly with ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND), rejects reparse-point
-; ancestors, and probes write access on that directory via CreateFileW with
-; FILE_FLAG_DELETE_ON_CLOSE so no probe file is left behind.
+; ancestors, and probes either file creation inside an existing destination or temporary
+; subdirectory + child-file creation inside the deepest existing ancestor when the
+; destination does not exist yet (Windows NTFS distinguishes FILE_ADD_SUBDIRECTORY on a
+; parent volume/folder from FILE_ADD_FILE directly in that parent).
 ; Stack: (top) path -> pushes "1"|"0".
 Function CanCurrentUserWriteInstallRoot
   Exch $0
@@ -1185,13 +1195,29 @@ Function CanCurrentUserWriteInstallRoot
             ${Else}
               StrCpy $7 "$1\.localsr-write-check-$5-$6"
             ${EndIf}
-            ; GENERIC_WRITE=0x40000000, share=0, CREATE_NEW=1,
-            ; FILE_ATTRIBUTE_TEMPORARY|FILE_FLAG_DELETE_ON_CLOSE|FILE_FLAG_OPEN_REPARSE_POINT=0x04200100
-            System::Call 'kernel32::CreateFileW(w r7, i 0x40000000, i 0, p 0, i 1, i 0x04200100, p 0) p .r2'
-            ${If} $2 != -1
-            ${AndIf} $2 != 0
-              System::Call 'kernel32::CloseHandle(p r2)'
-              StrCpy $4 "1"
+            ${If} $1 == $0
+              ; Existing destination: probe direct file creation inside $1.
+              ; GENERIC_WRITE=0x40000000, share=0, CREATE_NEW=1,
+              ; FILE_ATTRIBUTE_TEMPORARY|FILE_FLAG_DELETE_ON_CLOSE|FILE_FLAG_OPEN_REPARSE_POINT=0x04200100
+              System::Call 'kernel32::CreateFileW(w r7, i 0x40000000, i 0, p 0, i 1, i 0x04200100, p 0) p .r2'
+              ${If} $2 != -1
+              ${AndIf} $2 != 0
+                System::Call 'kernel32::CloseHandle(p r2)'
+                StrCpy $4 "1"
+              ${EndIf}
+            ${Else}
+              ; Nonexistent destination: probe directory creation under $1 and file creation inside it.
+              System::Call 'kernel32::CreateDirectoryW(w r7, p 0) i .r2'
+              ${If} $2 <> 0
+                StrCpy $3 "$7\probe"
+                System::Call 'kernel32::CreateFileW(w r3, i 0x40000000, i 0, p 0, i 1, i 0x04200100, p 0) p .r2'
+                ${If} $2 != -1
+                ${AndIf} $2 != 0
+                  System::Call 'kernel32::CloseHandle(p r2)'
+                  StrCpy $4 "1"
+                ${EndIf}
+                System::Call 'kernel32::RemoveDirectoryW(w r7) i .r2'
+              ${EndIf}
             ${EndIf}
           ${EndIf}
         ${EndIf}
@@ -2641,10 +2667,14 @@ Function RunMainBinary
     nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
     Pop $0
     ${If} $0 != "0"
-      MessageBox MB_OK|MB_ICONINFORMATION "$(relaunchFailed)" /SD IDOK
+      ${If} $UpdateMode = 1
+        MessageBox MB_OK|MB_ICONINFORMATION "$(relaunchFailed)" /SD IDOK
+      ${Else}
+        MessageBox MB_OK|MB_ICONINFORMATION "$(launchFailed)" /SD IDOK
+      ${EndIf}
     ${EndIf}
   ${Else}
-    MessageBox MB_OK|MB_ICONEXCLAMATION "$(relaunchFailed)" /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(mainBinaryMissingAfterCopy)" /SD IDOK
   ${EndIf}
 FunctionEnd
 
@@ -3787,7 +3817,7 @@ Section Uninstall
     Call un.IsAdminControlledDir
     Pop $R0
     ${If} $R0 != "1"
-      !insertmacro FailAdminDirWritable
+      !insertmacro FailAdminUninstallDirWritable
     ${EndIf}
   ${EndIf}
 
@@ -3832,7 +3862,7 @@ Section Uninstall
     System::Call 'kernel32::CreateFileW(w r1, i 0x00100081, i 3, p 0, i 3, i 0x02200000, p 0) p .r0'
     ${If} $0 = -1
     ${OrIf} $0 = 0
-      !insertmacro FailAdminDirWritable
+      !insertmacro FailAdminUninstallDirWritable
     ${EndIf}
     System::Call '*(i 0, i 0) p .r1'
     System::Call 'kernel32::GetFileInformationByHandleEx(p r0, i 9, p r1, i 8) i .r2'
@@ -3845,7 +3875,7 @@ Section Uninstall
     ${If} $2 = 0
     ${OrIf} $3 <> 0x0010
       System::Call 'kernel32::CloseHandle(p r0)'
-      !insertmacro FailAdminDirWritable
+      !insertmacro FailAdminUninstallDirWritable
     ${EndIf}
     StrCpy $UninstallRootHandle $0
 

@@ -116,10 +116,6 @@ class SteppeUpscaler:
         self.latent_space: LatentSpace = get_latent_space(info.latent_space)
 
     @property
-    def is_single_step(self) -> bool:
-        return self.info.kind == KIND_SINGLE_STEP
-
-    @property
     def supports_temporal(self) -> bool:
         return self.model.supports_temporal
 

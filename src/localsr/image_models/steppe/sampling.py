@@ -34,7 +34,6 @@ class UpscaleSettings:
     noise_scale: float | None = None
     seed: int = 200
     temporal_window: int = 0
-    temporal_context: int = 2
 
 
 def shift_sigmas(sigmas: torch.Tensor, shift: float) -> torch.Tensor:

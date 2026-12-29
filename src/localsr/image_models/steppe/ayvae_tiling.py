@@ -180,17 +180,20 @@ def decode_tiles(
 
 
 class FeatureStore:
-    """Stem features of the image as separate tile cores on device or pinned CPU memory."""
+    """Stem features of the image as separate tile cores on device or CPU memory."""
 
     def __init__(self, device: torch.device, offload: bool) -> None:
         self.device = device
-        self.offload = offload and device.type == "cuda"
+        self.offload = bool(offload) and device.type != "cpu"
         self.tiles: list[tuple[Span, Span, torch.Tensor]] = []
 
     def put(self, rows: Span, columns: Span, core: torch.Tensor) -> None:
         if self.offload:
-            stored = torch.empty(core.shape, dtype=core.dtype, pin_memory=True)
-            stored.copy_(core, non_blocking=True)
+            if self.device.type == "cuda":
+                stored = torch.empty(core.shape, dtype=core.dtype, pin_memory=True)
+                stored.copy_(core, non_blocking=True)
+            else:
+                stored = core.detach().cpu().contiguous()
         else:
             stored = core.contiguous()
         self.tiles.append((rows, columns, stored))
@@ -234,10 +237,12 @@ def encode_tiles(
     outer: int,
     inner: int,
     result: torch.Tensor,
+    compute_device: torch.device | None = None,
+    normalize: Callable[[torch.Tensor, int, int, int, int], torch.Tensor] | None = None,
     offload: bool = False,
     on_tile: Callable[[], None] | None = None,
 ) -> torch.Tensor:
-    store = FeatureStore(result.device, offload)
+    store = FeatureStore(compute_device if compute_device is not None else result.device, offload)
     for row in inner_spans(axis_cores(0, height, inner), stem_halo, height):
         for column in inner_spans(axis_cores(0, width, inner), stem_halo, width):
             if on_tile is not None:
@@ -257,13 +262,22 @@ def encode_tiles(
     for rows in outer_spans(outer, tail_halo, height):
         for columns in outer_spans(outer, tail_halo, width):
             latents = tail(store.region(rows.start, rows.end, columns.start, columns.end))
-            result[..., rows.core_start : rows.core_end, columns.core_start : columns.core_end] = (
-                crop(
-                    latents,
-                    rows.core_start - rows.start,
-                    rows.core_end - rows.start,
-                    columns.core_start - columns.start,
-                    columns.core_end - columns.start,
+            core = crop(
+                latents,
+                rows.core_start - rows.start,
+                rows.core_end - rows.start,
+                columns.core_start - columns.start,
+                columns.core_end - columns.start,
+            )
+            if normalize is not None:
+                core = normalize(
+                    core,
+                    rows.core_start,
+                    rows.core_end,
+                    columns.core_start,
+                    columns.core_end,
                 )
+            result[..., rows.core_start : rows.core_end, columns.core_start : columns.core_end] = (
+                core.to(device=result.device, dtype=result.dtype)
             )
     return result

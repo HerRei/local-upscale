@@ -77,7 +77,7 @@ from localsr.protocol.messages import (
     LogMessage,
     WorkerMessage,
 )
-from localsr.worker.image_job import emit_save_status, save_output
+from localsr.worker.image_job import emit_save_status, save_output, stage_backend_of
 from localsr.worker.job_progress import ImageJobProgress
 
 # Fixed input side per architecture, including tile core and overlap.
@@ -461,7 +461,7 @@ class _Photo:
             clock=batch.clock,
             rate=batch.rate,
             # The backend the batch's model settled on, for the batch speed it reports.
-            backend=lambda stage: batch.engine.backend_of(stage.model_path),
+            backend=lambda stage: stage_backend_of(batch.engine, stage),
         )
         target_pixels = (
             (int(data["target_pixels"][0]), int(data["target_pixels"][1]))
