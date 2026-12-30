@@ -148,7 +148,8 @@ If you like the app and want to help me with them, you can
 
 - It guesses. Faces, text and fine patterns can come out sharp and still be wrong, most
   of all at 4×.
-- Video is slow, a few minutes of it can take hours. Fine detail can also flicker.
+- Video is slow. Depending on your hardware, a few minutes of it can take hours. Fine
+  detail can also flicker.
 - Phone videos need an FFmpeg you install yourself on Linux, and sometimes on Windows.
 
 [All known limitations](KNOWN_LIMITATIONS.md)
