@@ -166,15 +166,45 @@ def _find_makensis() -> str:
     raise FileNotFoundError("makensis executable not found on PATH")
 
 
-def _run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+def _run(
+    cmd: list[str],
+    cwd: Path,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    env = None
+    if extra_env:
+        env = os.environ.copy()
+        env.update(extra_env)
     return subprocess.run(
         cmd,
         cwd=cwd,
+        env=env,
         check=True,
         capture_output=True,
         text=True,
         timeout=120,
     )
+
+
+def _set_exact_dacl_and_owner(path: Path, dacl_sddl: str, owner_sid: str, cwd: Path) -> None:
+    """Replace the entire DACL via SDDL (eliminating inherited or TokenDefaultDacl ACEs such
+    as Authenticated Users Modify on Windows 11 clients) and set the exact owner SID."""
+    _run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$ErrorActionPreference = 'Stop'; "
+            "$acl = Get-Acl -LiteralPath $env:LSR_ACL_PATH; "
+            "$acl.SetSecurityDescriptorSddlForm($env:LSR_ACL_SDDL, "
+            "[System.Security.AccessControl.AccessControlSections]::Access); "
+            "Set-Acl -LiteralPath $env:LSR_ACL_PATH -AclObject $acl",
+        ],
+        cwd=cwd,
+        extra_env={"LSR_ACL_PATH": str(path), "LSR_ACL_SDDL": dacl_sddl},
+    )
+    _run(["icacls.exe", str(path), "/setowner", f"*{owner_sid}"], cwd=cwd)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -226,60 +256,25 @@ def main(argv: list[str] | None = None) -> int:
         if not probe_exe.is_file() or probe_exe.stat().st_size == 0:
             raise RuntimeError(f"makensis produced no probe.exe:\n{compile_res.stdout}")
 
+        protected_admin_dacl = "D:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)"
+        writable_users_dacl = "D:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;BU)"
+        admins_only_dacl = "D:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)"
+
         # Lock `work` itself as an administrator-controlled parent directory under C:\.
-        _run(["icacls.exe", str(work), "/inheritance:r"], cwd=work)
-        _run(
-            [
-                "icacls.exe",
-                str(work),
-                "/grant:r",
-                "*S-1-5-32-544:(OI)(CI)F",
-                "*S-1-5-18:(OI)(CI)F",
-                "*S-1-5-32-545:(RX)",
-            ],
-            cwd=work,
-        )
-        _run(["icacls.exe", str(work), "/setowner", "*S-1-5-32-544"], cwd=work)
+        _set_exact_dacl_and_owner(work, protected_admin_dacl, "S-1-5-32-544", cwd=work)
 
         safe_dir = work / "safe_protected"
         safe_dir.mkdir()
-        _run(["icacls.exe", str(safe_dir), "/inheritance:r"], cwd=work)
-        _run(
-            [
-                "icacls.exe",
-                str(safe_dir),
-                "/grant:r",
-                "*S-1-5-32-544:(OI)(CI)F",
-                "*S-1-5-18:(OI)(CI)F",
-                "*S-1-5-32-545:(OI)(CI)RX",
-            ],
-            cwd=work,
-        )
-        _run(["icacls.exe", str(safe_dir), "/setowner", "*S-1-5-32-544"], cwd=work)
+        _set_exact_dacl_and_owner(safe_dir, protected_admin_dacl, "S-1-5-32-544", cwd=work)
 
         unsafe_writable = work / "unsafe_writable"
         unsafe_writable.mkdir()
-        _run(["icacls.exe", str(unsafe_writable), "/setowner", "*S-1-5-32-544"], cwd=work)
-        _run(
-            ["icacls.exe", str(unsafe_writable), "/grant", "*S-1-5-32-545:(OI)(CI)M"],
-            cwd=work,
-        )
+        _set_exact_dacl_and_owner(unsafe_writable, writable_users_dacl, "S-1-5-32-544", cwd=work)
 
         unsafe_owner = work / "unsafe_owner"
         unsafe_owner.mkdir()
-        _run(["icacls.exe", str(unsafe_owner), "/inheritance:r"], cwd=work)
-        _run(
-            [
-                "icacls.exe",
-                str(unsafe_owner),
-                "/grant:r",
-                "*S-1-5-32-544:(OI)(CI)F",
-                "*S-1-5-18:(OI)(CI)F",
-            ],
-            cwd=work,
-        )
-        # Set owner to BUILTIN\Users (*S-1-5-32-545), which is not a trusted admin SID.
-        _run(["icacls.exe", str(unsafe_owner), "/setowner", "*S-1-5-32-545"], cwd=work)
+        # Set owner to BUILTIN\Users (S-1-5-32-545), which is not a trusted admin SID.
+        _set_exact_dacl_and_owner(unsafe_owner, admins_only_dacl, "S-1-5-32-545", cwd=work)
 
         junction_target = work / "junction_target"
         junction_target.mkdir()
