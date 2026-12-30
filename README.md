@@ -146,16 +146,12 @@ If you like the app and want to help me with them, you can
 
 ## Limits
 
-- Upscaling reconstructs detail. Faces, text and fine patterns can look sharp and
-  still differ from the real scene, especially at 4×. Results are saved as new
-  files, so your originals stay untouched.
-- Video is upscaled one frame at a time, so fine detail can flicker.
-- Large images and long videos can take hours. Try a small one first.
-- On Windows and Linux, phone videos (H.264, HEVC, AAC) need an FFmpeg you install
-  yourself. On the Mac they open through the system.
-- The Windows installer is not code-signed, so SmartScreen warns before it runs.
+- It guesses. Faces, text and fine patterns can come out sharp and still be wrong, most
+  of all at 4×.
+- Video is slow, a few minutes of it can take hours. Fine detail can also flicker.
+- Phone videos need an FFmpeg you install yourself on Linux, and sometimes on Windows.
 
-[Known limitations](KNOWN_LIMITATIONS.md) lists the rest on one page, Labs features included.
+[All known limitations](KNOWN_LIMITATIONS.md)
 
 ## What leaves your computer
 
