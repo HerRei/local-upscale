@@ -132,14 +132,18 @@ More on the [phone app page](https://localsr.com/phone/). The source is in
 LocalSR is free and stays free, whether anyone donates or not. Nothing in the app is
 locked behind a donation. These are the costs I carry for it:
 
-| What for | Cost |
-| :-- | --: |
-| Apple Developer membership, to sign the Mac app | $99 a year |
-| The localsr.com domain | about $16 a year |
-| Certificate to sign all the Windows builds (not bought yet) | €49 |
+<a href="https://github.com/sponsors/HerRei">
+  <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/assets/support-costs-phone-dark.webp">
+    <source media="(max-width: 600px)" srcset="docs/assets/support-costs-phone-light.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/support-costs-dark.webp">
+    <img src="docs/assets/support-costs-light.webp" width="100%" alt="My photo of sea cliffs, split into three parts by cost. Two parts are sharp: the Apple Developer membership to sign the Mac app, $99 a year, and the localsr.com domain, about $16 a year. The third part is still pixelated: the certificate to sign all the Windows builds, €49, not bought yet">
+  </picture>
+</a>
 
-If you like the app and want to help with them, you can
-[sponsor me on GitHub](https://github.com/sponsors/HerRei).
+The sharp part is paid. The pixelated part is the certificate I still need, so that
+Windows stops showing LocalSR as an unknown publisher. If you like the app and want to
+help, you can [sponsor me on GitHub](https://github.com/sponsors/HerRei).
 
 ## Limits
 

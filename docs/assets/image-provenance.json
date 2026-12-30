@@ -179,6 +179,35 @@
         "localsr-window-light.webp": "ce4352da8b2df2cedbd5c9c517bf5de7b79028565099e9f3d27e1094b31b42f5",
         "localsr-window-dark.webp": "d80f436560f4f0c02815f20c2741aa78d4156e792268ee14012abb20c27d8d76"
       }
+    },
+    {
+      "files": [
+        "support-costs-light.webp",
+        "support-costs-dark.webp",
+        "support-costs-phone-light.webp",
+        "support-costs-phone-dark.webp"
+      ],
+      "photographer": "Hermes Reisner (own photo)",
+      "subject": "Sea cliffs with cost labels",
+      "source_file": "localsr-window-dark.webp",
+      "source_crop_xyxy": [
+        466,
+        508,
+        1451,
+        768
+      ],
+      "pipeline": "python -m localsr process --model localsr_quick_x4_v1 --device cpu --format png --no-metadata --accept-model-terms --output <out_dir> <input.png>",
+      "localsr_version": "0.8.0-beta",
+      "localsr_commit": "d4b7280e59adfddbecea19602e5e2c57e65759e9",
+      "model_id": "localsr_quick_x4_v1",
+      "composition": "Result cropped and reduced with ImageMagick Lanczos; right part averaged to 14 x 10 blocks (12 x 15 on the phone versions); lines and labels rendered with headless Chrome in IBM Plex Sans.",
+      "output_encoding": "WebP with alpha, quality 88 (86 on the phone versions)",
+      "assets": {
+        "support-costs-light.webp": "18440705340325912e138094da46c6cde8223af8fe39beee5f051b570f04e009",
+        "support-costs-dark.webp": "201fd26e1de129641c9b1f65d0be7e85adbac3c5b4f36e796c23c9eda98cad5b",
+        "support-costs-phone-light.webp": "9a3cd63f3fad4b635f87a48f7ca54f7771a12f6a601910102752fa454e8d2d86",
+        "support-costs-phone-dark.webp": "ab6f81c380e6ed9976048264397397175190f98378077f4b31fa90513a09cb7c"
+      }
     }
   ]
 }
