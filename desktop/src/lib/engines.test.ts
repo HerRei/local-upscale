@@ -86,9 +86,8 @@ describe('engine helpers', () => {
     const snapshot = demoSnapshot();
     const offer = recommendedEngineOffer(snapshot.engines, snapshot.settings);
     expect(offer?.backend).toBe('cuda');
-    expect(offer?.message).toBe(
-      'Your NVIDIA GeForce RTX 4070 can run LocalSR much faster with the NVIDIA engine (4.6 GB).',
-    );
+    expect(offer?.currentEngine).toBe('CPU');
+    expect(offer?.message).toBe('NVIDIA engine for NVIDIA GeForce RTX 4070 · 4.6 GB download');
 
     expect(
       recommendedEngineOffer(snapshot.engines, {
@@ -131,6 +130,26 @@ describe('engine helpers', () => {
         },
         snapshot.settings,
       ),
+    ).toBeNull();
+  });
+
+  it('does not invent a download size or promise an unusable engine', () => {
+    const snapshot = demoSnapshot();
+    const engines = snapshot.engines!;
+    const noSize = { ...engines, catalog: [] };
+    const offer = recommendedEngineOffer(noSize, snapshot.settings);
+    expect(offer?.message).toBe('NVIDIA engine for NVIDIA GeForce RTX 4070');
+    expect(offer?.currentEngine).toBe('CPU');
+    for (const installed of [
+      [],
+      [{ ...engines.installed[0], needs_reinstall: true }],
+      [{ ...engines.installed[0], awaiting_file_list: true }],
+    ]) {
+      const offer = recommendedEngineOffer({ ...engines, installed }, snapshot.settings);
+      expect(offer?.currentEngine).toBeUndefined();
+    }
+    expect(
+      recommendedEngineOffer({ ...engines, active_backend: 'qnn' }, snapshot.settings),
     ).toBeNull();
   });
 

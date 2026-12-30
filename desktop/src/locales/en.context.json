@@ -1104,6 +1104,7 @@
   "engine.meta.verified": "Engine row metadata badge shown after a manual verification succeeds.",
   "engine.offer.afterMove": "Banner message after moving a portable data folder from an older version (size unknown); {{engine}} is the engine short name.",
   "engine.offer.afterMoveWithSize": "Banner message after moving a portable data folder from an older version; {{engine}} is the engine short name and {{size}} is formatted download size.",
+  "engine.offer.current": "Second line of the optional GPU download banner. {{engine}} is the currently active engine, e.g. CPU. Settings and Performance are UI labels.",
   "engine.offer.defaultAdapter": "Generic fallback noun used in engine offer sentences when the GPU adapter name is unknown.",
   "engine.offer.faster": "Banner message recommending a GPU engine (size unknown); {{adapter}} is the GPU name and {{engine}} is the engine short name.",
   "engine.offer.fasterWithSize": "Banner message recommending a GPU engine; {{adapter}} is the GPU name, {{engine}} is the engine short name, and {{size}} is formatted download size.",

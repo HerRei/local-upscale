@@ -131,7 +131,12 @@
         <OpenerFeedback error={linkError} kind="link" />
       {/if}
     {:else}
-      <span>{offer.message}</span>
+      <span class="engine-offer">{offer.message}</span>
+      {#if offer.currentEngine && !displayError}
+        <span class="engine-current">
+          {$t('engine.offer.current', { engine: offer.currentEngine })}
+        </span>
+      {/if}
       {#if displayError}
         <span class="engine-card-error" role="alert">{displayError}</span>
       {/if}
@@ -227,6 +232,11 @@
     color: var(--text);
     font-size: var(--text-md);
   }
+  .engine-offer {
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+  .text .engine-current,
   .text .engine-progress-detail {
     color: var(--secondary);
     font-variant-numeric: tabular-nums;

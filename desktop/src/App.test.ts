@@ -13132,7 +13132,7 @@ describe('Engine manager UI and recommendation card', () => {
 
     const user = await mountWith(snapshot);
     expect(screen.getByRole('dialog', { name: 'Welcome to LocalSR' })).toBeTruthy();
-    expect(screen.queryByText(/can run LocalSR much faster/)).toBeNull();
+    expect(screen.queryByText(/NVIDIA engine for NVIDIA GeForce/)).toBeNull();
 
     await user.click(screen.getByRole('button', { name: 'Continue' }));
     await user.click(screen.getByRole('button', { name: 'Done' }));
@@ -13140,15 +13140,18 @@ describe('Engine manager UI and recommendation card', () => {
       expect(screen.queryByRole('dialog', { name: 'Welcome to LocalSR' })).toBeNull(),
     );
 
-    const cardText =
-      'Your NVIDIA GeForce RTX 4070 can run LocalSR much faster with the NVIDIA engine (4.6 GB).';
+    const cardText = 'NVIDIA engine for NVIDIA GeForce RTX 4070 · 4.6 GB download';
     const card = (await screen.findByText(cardText)).closest(
       '.engine-recommendation-card',
     ) as HTMLElement;
+    expect(
+      within(card).getByText('Using CPU now. Switch later in Settings › Performance.'),
+    ).toBeTruthy();
     expect(within(card).getByRole('button', { name: 'Download' })).toBeTruthy();
     await user.click(within(card).getByRole('button', { name: 'Not now' }));
 
     await waitFor(() => expect(api.dismissGpuDownloadNotice).toHaveBeenCalledTimes(1));
+    expect(api.installEngine).not.toHaveBeenCalled();
     expect(screen.queryByText(cardText)).toBeNull();
 
     // Still reachable via Settings -> Performance -> Engine -> Change…
@@ -13211,8 +13214,7 @@ describe('Engine manager UI and recommendation card', () => {
   it('hides the engine recommendation card while the update notice is visible', async () => {
     const snapshot = windowsCpuSnapshot();
     const user = await mountWith(snapshot);
-    const cardText =
-      'Your NVIDIA GeForce RTX 4070 can run LocalSR much faster with the NVIDIA engine (4.6 GB).';
+    const cardText = 'NVIDIA engine for NVIDIA GeForce RTX 4070 · 4.6 GB download';
     expect(screen.getByText(cardText)).toBeTruthy();
 
     updateState.set({
@@ -13294,9 +13296,7 @@ describe('Engine manager UI and recommendation card', () => {
 
     const user = await mountWith(snapshot);
     const card = screen
-      .getByText(
-        'Your NVIDIA GeForce RTX 4070 can run LocalSR much faster with the NVIDIA engine (4.6 GB).',
-      )
+      .getByText('NVIDIA engine for NVIDIA GeForce RTX 4070 · 4.6 GB download')
       .closest('.engine-recommendation-card') as HTMLElement;
     await user.click(within(card).getByRole('button', { name: 'Download' }));
     expect(api.installEngine).toHaveBeenCalledWith('cuda');

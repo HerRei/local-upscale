@@ -773,6 +773,26 @@
     }
   }
 
+  /** After a refused start, return focus to the pressed start button unless focus moved elsewhere. */
+  function focusStartOf(batch: boolean, rest = false): void {
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (active && active !== document.body && !active.closest('.status-actions')) return;
+    const selectors = [
+      ...(rest ? ['.status-actions .button.start-rest:not(:disabled)'] : []),
+      ...(batch || rest
+        ? ['.status-actions .button.start:not(.scope-one):not(.start-rest):not(:disabled)']
+        : ['.status-actions .button.start.scope-one:not(:disabled)']),
+      '.status-actions .button.start:not(:disabled)',
+    ];
+    for (const sel of selectors) {
+      const button = document.querySelector<HTMLElement>(sel);
+      if (button) {
+        button.focus();
+        return;
+      }
+    }
+  }
+
   function focusPrimaryStart(): void {
     const start =
       document.querySelector<HTMLButtonElement>(
@@ -10509,7 +10529,13 @@
       if (attempt) failAttemptSubmission(attempt);
       if (attempt?.cancelled) return false;
       if (adding) noteAdd(plainError(error).message);
-      else reportError($t('app.error.startEdit'), error);
+      else {
+        startingJob = false;
+        finishStartAttempt(attempt);
+        await tick();
+        focusStartOf(ids.length > 1, rest);
+        reportError($t('app.error.startEdit'), error);
+      }
       return false;
     } finally {
       startingJob = false;
