@@ -197,6 +197,17 @@ with your app version, model, device and the steps that led to the problem.
 
 To build LocalSR from source or send a change, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Supporting LocalSR
+
+LocalSR is free and stays free, whether anyone donates or not. Nothing in the app is
+locked behind a donation.
+
+It does cost me something to run: the Apple Developer membership for signing the Mac
+app ($99 a year) and the localsr.com domain (about $16 a year). Next I'd like to sign
+all the Windows builds, which needs a certificate for €49 that I don't have yet. If you
+like the app and want to help with these costs, you can
+[sponsor me on GitHub](https://github.com/sponsors/HerRei).
+
 ## Licence
 
 Copyright © 2026 Hermes Reisner and LocalSR contributors.
