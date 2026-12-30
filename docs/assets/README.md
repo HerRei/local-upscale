@@ -27,9 +27,10 @@ checksum, settings and file hashes.
 ## Costs
 
 `support-costs-light.svg` and `support-costs-dark.svg`, with narrower versions for phones
-(`support-costs-phone-*.svg`), show what LocalSR costs to sign and host, with the LocalSR
-mark and in the colours of the app. Each bar is as long as its cost, with €49 counted as about $57. They are drawn for this README, with the
-labels set in IBM Plex Sans (SIL Open Font License 1.1) and converted to outlines.
+(`support-costs-phone-*.svg`), show what LocalSR costs to sign and host, with the LocalSR mark and
+in the colours of the app. Each bar is as long as its cost, with €49 counted as about $57. They are
+drawn for this README, with the labels set in IBM Plex Sans (SIL Open Font License 1.1) and
+converted to outlines.
 
 ## Other images
 
