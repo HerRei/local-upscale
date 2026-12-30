@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import os
 import shutil
 import subprocess
@@ -166,44 +167,87 @@ def _find_makensis() -> str:
     raise FileNotFoundError("makensis executable not found on PATH")
 
 
-def _run(
-    cmd: list[str],
-    cwd: Path,
-    extra_env: dict[str, str] | None = None,
-) -> subprocess.CompletedProcess[str]:
-    env = None
-    if extra_env:
-        env = os.environ.copy()
-        env.update(extra_env)
-    return subprocess.run(
+def _run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.run(
         cmd,
         cwd=cwd,
-        env=env,
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
         timeout=120,
     )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Command {cmd!r} failed with exit code {proc.returncode}:\n"
+            f"stdout: {proc.stdout}\nstderr: {proc.stderr}"
+        )
+    return proc
 
 
 def _set_exact_dacl_and_owner(path: Path, dacl_sddl: str, owner_sid: str, cwd: Path) -> None:
-    """Replace the entire DACL via SDDL (eliminating inherited or TokenDefaultDacl ACEs such
-    as Authenticated Users Modify on Windows 11 clients) and set the exact owner SID."""
-    _run(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "$ErrorActionPreference = 'Stop'; "
-            "$acl = Get-Acl -LiteralPath $env:LSR_ACL_PATH; "
-            "$acl.SetSecurityDescriptorSddlForm($env:LSR_ACL_SDDL, "
-            "[System.Security.AccessControl.AccessControlSections]::Access); "
-            "Set-Acl -LiteralPath $env:LSR_ACL_PATH -AclObject $acl",
-        ],
-        cwd=cwd,
-        extra_env={"LSR_ACL_PATH": str(path), "LSR_ACL_SDDL": dacl_sddl},
-    )
+    """Atomically replace `path`'s DACL with a protected SDDL DACL via Win32 SetNamedSecurityInfoW
+    (removing any inherited or TokenDefaultDacl ACEs such as Authenticated Users Modify on
+    Windows 11 clients) and set the exact owner SID."""
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    convert_sddl = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert_sddl.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+    ]
+    convert_sddl.restype = ctypes.c_int
+
+    get_dacl = advapi32.GetSecurityDescriptorDacl
+    get_dacl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_int),
+    ]
+    get_dacl.restype = ctypes.c_int
+
+    set_sec = advapi32.SetNamedSecurityInfoW
+    set_sec.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_int,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    set_sec.restype = ctypes.c_uint32
+
+    local_free = kernel32.LocalFree
+    local_free.argtypes = [ctypes.c_void_p]
+    local_free.restype = ctypes.c_void_p
+
+    sd_ptr = ctypes.c_void_p()
+    if not convert_sddl(dacl_sddl, 1, ctypes.byref(sd_ptr), None):
+        err = ctypes.get_last_error()
+        raise RuntimeError(f"ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {err}")
+    try:
+        present = ctypes.c_int()
+        defaulted = ctypes.c_int()
+        dacl_ptr = ctypes.c_void_p()
+        if not get_dacl(
+            sd_ptr, ctypes.byref(present), ctypes.byref(dacl_ptr), ctypes.byref(defaulted)
+        ):
+            err = ctypes.get_last_error()
+            raise RuntimeError(f"GetSecurityDescriptorDacl failed: {err}")
+        if not present.value or not dacl_ptr.value:
+            raise RuntimeError(f"SDDL {dacl_sddl!r} did not produce a non-null DACL")
+        # SE_FILE_OBJECT = 1; DACL_SECURITY_INFORMATION (0x4) | PROTECTED_DACL_SECURITY_INFORMATION (0x80000000)
+        rc = set_sec(str(path), 1, 0x80000004, None, None, dacl_ptr, None)
+        if rc != 0:
+            raise RuntimeError(f"SetNamedSecurityInfoW({path}) failed with Win32 error {rc}")
+    finally:
+        if sd_ptr.value:
+            local_free(sd_ptr)
+
     _run(["icacls.exe", str(path), "/setowner", f"*{owner_sid}"], cwd=cwd)
 
 
