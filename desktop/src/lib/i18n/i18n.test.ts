@@ -490,10 +490,19 @@ describe('native chrome strings bundle', () => {
     expect(enMap['native.menu.maximize']).toBe('Maximize');
     expect(enMap['native.menu.closeWindow']).toBe('Close Window');
     expect(enMap['native.tray.waiting_one']).toBe('{{count}} file waiting');
+    expect(enMap['native.tray.waiting_21']).toBe('{{count}} files waiting');
+    expect(enMap['native.tray.waiting_few']).toBe('{{count}} files waiting');
+    expect(enMap['native.tray.waiting_many']).toBe('{{count}} files waiting');
     expect(enMap['native.tray.waiting_other']).toBe('{{count}} files waiting');
     expect(enMap['native.notification.fileReady']).toBe('{{name}} is ready.');
     expect(enMap['native.dialog.quitTitle']).toBe('Quit before the run is finished?');
     expect(enMap['statusBar.action.cancel']).toBe('Cancel');
+
+    const ruMap = buildNativeStrings('ru');
+    expect(ruMap['native.tray.waiting_one']).toBe('{{count}} файл ожидает');
+    expect(ruMap['native.tray.waiting_21']).toBe('{{count}} файл ожидает');
+    expect(ruMap['native.tray.waiting_few']).toBe('{{count}} файла ожидают');
+    expect(ruMap['native.tray.waiting_many']).toBe('{{count}} файлов ожидают');
 
     const deMap = buildNativeStrings('de');
     expect(deMap['native.menu.edit']).toBe('Bearbeiten');

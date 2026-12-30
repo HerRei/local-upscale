@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""Compile and execute the production NSIS AllUsers Program Files ACL validator."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+INSTALLER_NSI = ROOT / "packaging/windows/installer.nsi"
+
+
+def _extract_section(source: str, first_macro: str, end_marker: str) -> str:
+    start = source.index(f"!macro DEFINE_{first_macro}")
+    end = source.index(end_marker, start)
+    return source[start:end]
+
+
+def build_probe_nsi(source: str, out_file: str) -> str:
+    normalize_and_reparse = _extract_section(
+        source,
+        "NORMALIZE_PATH",
+        '!insertmacro DEFINE_HAS_REPARSE_ANCESTOR "un."',
+    )
+    elevation_and_acl = _extract_section(
+        source,
+        "QUERY_TOKEN_ELEVATION",
+        '!insertmacro DEFINE_ADMIN_CONTROL_CHECKS "un."',
+    )
+    return (
+        f"""Unicode true
+!include LogicLib.nsh
+RequestExecutionLevel user
+SilentInstall silent
+OutFile "{out_file}"
+
+!if ${{NSIS_PTR_SIZE}} != 4
+  !error "Expected 32-bit x86 NSIS"
+!endif
+
+Var AdminCheckDetail
+
+"""
+        + normalize_and_reparse
+        + "\n"
+        + elevation_and_acl
+        + r"""
+!macro expect_fn fn expected code
+  SetErrorLevel ${code}
+  Call ${fn}
+  Pop $0
+  StrCmp $0 "${expected}" 0 fail_probe
+!macroend
+
+Section
+  Push "stack-sentinel-ok"
+
+  ; 1. Runner process must be elevated with active Administrators or LocalSystem membership.
+  !insertmacro expect_fn QueryTokenElevation 1 10
+  Call SetElevatedTokenOwnerToAdmins
+
+  ; 2. Native 64-bit Program Files path resolution.
+  SetErrorLevel 11
+  ReadEnvStr $7 "ProgramW6432"
+  StrCmp $7 "" fail_probe
+  StrCmp $7 "$PROGRAMFILES64" 0 fail_probe
+
+  StrCpy $8 "$7\LocalSR-NSIS-Probe-Missing"
+  StrCpy $9 $7 3
+
+  ; 3. Require a genuinely missing leaf under Program Files.
+  SetErrorLevel 12
+  System::Call 'kernel32::GetFileAttributesW(w r8) i .r0 ?e'
+  Pop $1
+  IntCmp $0 -1 0 fail_probe fail_probe
+  IntCmp $1 2 0 fail_probe fail_probe
+
+  ; 4. Program Files must have no reparse-point ancestors.
+  Push $7
+  !insertmacro expect_fn HasReparseAncestor 0 13
+
+  ; 5. Program Files itself must pass strict target/creation checks.
+  StrCpy $AdminCheckDetail ""
+  Push $7
+  Push 0x500D0156
+  Push "1"
+  !insertmacro expect_fn CheckObjectAdminOnly 1 14
+
+  ; 6. Real fixed drive root + protected Program Files DACL check.
+  Push $7
+  !insertmacro expect_fn IsProtectedDacl 1 15
+  Push $9
+  !insertmacro expect_fn IsRealFixedDriveRoot 1 16
+  StrCpy $AdminCheckDetail ""
+  Push $9
+  Push 0x100C0040
+  Push "2"
+  !insertmacro expect_fn CheckObjectAdminOnly 1 17
+
+  ; 7. Full existing-directory and fresh-install root predicates on C:\Program Files\LocalSR.
+  Push $7
+  !insertmacro expect_fn IsAdminControlledDir 1 18
+  Push $8
+  !insertmacro expect_fn IsAdminControlledInstallRoot 1 19
+
+  ; 8. Positive fixture: protected admin-controlled directory under $EXEDIR\safe_protected.
+  Push "$EXEDIR\safe_protected\LocalSR"
+  !insertmacro expect_fn IsAdminControlledInstallRoot 1 20
+
+  ; 9. Negative fixture: Users-modifiable directory must be rejected with ACE_EFFECTIVE_WRITE.
+  Push "$EXEDIR\unsafe_writable"
+  Push 0x500D0156
+  Push "1"
+  !insertmacro expect_fn CheckObjectAdminOnly 0 21
+  Push "$EXEDIR\unsafe_writable\LocalSR"
+  !insertmacro expect_fn IsAdminControlledInstallRoot 0 22
+  SetErrorLevel 23
+  StrCmp $AdminCheckDetail "" fail_probe
+
+  ; 10. Negative fixture: non-admin owner on target directory must be rejected even with admin-only DACL.
+  Push "$EXEDIR\unsafe_owner\LocalSR"
+  !insertmacro expect_fn IsAdminControlledInstallRoot 0 24
+  SetErrorLevel 25
+  StrCpy $0 $AdminCheckDetail 15
+  StrCmp $0 "OWNER_UNTRUSTED" 0 fail_probe
+
+  ; 11. Negative fixture: directory junction must be rejected.
+  Push "$EXEDIR\unsafe_junction\LocalSR"
+  !insertmacro expect_fn IsAdminControlledInstallRoot 0 26
+
+  ; 12. Verify stack integrity.
+  SetErrorLevel 27
+  Pop $0
+  StrCmp $0 "stack-sentinel-ok" 0 fail_probe
+
+  SetErrorLevel 0
+  Goto probe_done
+
+fail_probe:
+  ${If} $AdminCheckDetail != ""
+    FileOpen $2 "$EXEDIR\probe-detail.txt" w
+    ${If} $2 != ""
+      FileWrite $2 "$AdminCheckDetail"
+      FileClose $2
+    ${EndIf}
+  ${EndIf}
+
+probe_done:
+SectionEnd
+"""
+    )
+
+
+def _find_makensis() -> str:
+    found = shutil.which("makensis") or shutil.which("makensis.exe")
+    if found:
+        return found
+    win_default = Path(r"C:\Program Files (x86)\NSIS\makensis.exe")
+    if win_default.is_file():
+        return str(win_default)
+    raise FileNotFoundError("makensis executable not found on PATH")
+
+
+def _run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd,
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--compile-only",
+        action="store_true",
+        help="Compile probe.exe with makensis without executing it (for macOS/Linux CI).",
+    )
+    args = parser.parse_args(argv)
+
+    makensis = _find_makensis()
+    source = INSTALLER_NSI.read_text(encoding="utf-8")
+
+    with tempfile.TemporaryDirectory(prefix="lsr-nsis-probe-") as tmp:
+        work = Path(tmp)
+        probe_exe = work / "probe.exe"
+        probe_nsi = work / "probe.nsi"
+        probe_nsi.write_text(
+            build_probe_nsi(source, str(probe_exe)),
+            encoding="utf-8-sig",
+        )
+        compile_res = _run([makensis, str(probe_nsi)], cwd=work)
+        if not probe_exe.is_file() or probe_exe.stat().st_size == 0:
+            raise RuntimeError(f"makensis produced no probe.exe:\n{compile_res.stdout}")
+
+        if args.compile_only or os.name != "nt":
+            print(
+                f"NSIS administrator-root probe compiled cleanly ({probe_exe.stat().st_size} bytes)."
+            )
+            return 0
+
+        # Prepare disposable positive and negative ACL/owner/junction fixtures inside `work`.
+        # First lock `work` itself so strict ancestor traversal above `safe_protected` passes.
+        _run(["icacls.exe", str(work), "/inheritance:r"], cwd=work)
+        _run(
+            [
+                "icacls.exe",
+                str(work),
+                "/grant:r",
+                "*S-1-5-32-544:(OI)(CI)F",
+                "*S-1-5-18:(OI)(CI)F",
+                "*S-1-5-32-545:(RX)",
+            ],
+            cwd=work,
+        )
+        _run(["icacls.exe", str(work), "/setowner", "*S-1-5-32-544"], cwd=work)
+
+        safe_dir = work / "safe_protected"
+        safe_dir.mkdir()
+        _run(["icacls.exe", str(safe_dir), "/inheritance:r"], cwd=work)
+        _run(
+            [
+                "icacls.exe",
+                str(safe_dir),
+                "/grant:r",
+                "*S-1-5-32-544:(OI)(CI)F",
+                "*S-1-5-18:(OI)(CI)F",
+                "*S-1-5-32-545:(OI)(CI)RX",
+            ],
+            cwd=work,
+        )
+        _run(["icacls.exe", str(safe_dir), "/setowner", "*S-1-5-32-544"], cwd=work)
+
+        unsafe_writable = work / "unsafe_writable"
+        unsafe_writable.mkdir()
+        _run(["icacls.exe", str(unsafe_writable), "/setowner", "*S-1-5-32-544"], cwd=work)
+        _run(
+            ["icacls.exe", str(unsafe_writable), "/grant", "*S-1-5-32-545:(OI)(CI)M"],
+            cwd=work,
+        )
+
+        unsafe_owner = work / "unsafe_owner"
+        unsafe_owner.mkdir()
+        _run(["icacls.exe", str(unsafe_owner), "/inheritance:r"], cwd=work)
+        _run(
+            [
+                "icacls.exe",
+                str(unsafe_owner),
+                "/grant:r",
+                "*S-1-5-32-544:(OI)(CI)F",
+                "*S-1-5-18:(OI)(CI)F",
+            ],
+            cwd=work,
+        )
+        # Set owner to BUILTIN\Users (*S-1-5-32-545), which is not a trusted admin SID.
+        _run(["icacls.exe", str(unsafe_owner), "/setowner", "*S-1-5-32-545"], cwd=work)
+
+        junction_target = work / "junction_target"
+        junction_target.mkdir()
+        unsafe_junction = work / "unsafe_junction"
+        _run(
+            ["cmd.exe", "/c", "mklink", "/J", str(unsafe_junction), str(junction_target)],
+            cwd=work,
+        )
+
+        proc = subprocess.run([str(probe_exe)], cwd=work, timeout=60)
+        if proc.returncode != 0:
+            detail_file = work / "probe-detail.txt"
+            detail = (
+                detail_file.read_text(encoding="utf-8", errors="replace").strip()
+                if detail_file.is_file()
+                else "<no detail recorded>"
+            )
+            print(
+                f"ERROR: NSIS administrator-root verification failed with exit code "
+                f"{proc.returncode}: {detail}",
+                file=sys.stderr,
+            )
+            return proc.returncode
+
+    print("NSIS administrator-root verification passed.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -523,3 +523,53 @@ jobs:
             desktop/playwright-report
             desktop/test-results
           retention-days: 7
+
+  verify-windows-nsis:
+    name: Verify Windows NSIS Program Files ACL (${{ matrix.label }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Server 2022
+            runner: windows-2022
+          - label: Server 2025 Build 26100
+            runner: windows-2025
+          - label: Windows 11 Client ARM64
+            runner: windows-11-arm
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Classify pull request scope
+        id: scope
+        run: python scripts/ci_docs_only.py
+      - name: Compile and run NSIS Program Files authorization probe
+        if: steps.scope.outputs.docs_only != 'true'
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue)) {
+            if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+              $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+            } else {
+              choco install -y nsis --no-progress
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              if (Test-Path "C:\Program Files (x86)\NSIS") {
+                $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
+              }
+            }
+          }
+          makensis.exe /VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber
+          foreach ($p in @("C:\", $env:ProgramW6432)) {
+            $acl = Get-Acl -LiteralPath $p
+            Write-Host "ACL summary for ${p}: Owner=$($acl.Owner) Protected=$($acl.AreAccessRulesProtected)"
+          }
+          python scripts/verify_windows_nsis_admin_root.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
