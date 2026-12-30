@@ -21,17 +21,14 @@ Mac, in light and dark appearance. They are rendered from the app's own interfac
 the same features as the real 0.7.2 Mac engine, and the Mac frame and shadow are drawn afterwards. The
 photo is the same one as above, resized to 1600 × 1200 and ready for a 4× upscale with Best.
 
-## Costs
-
-`support-costs-light.webp` and `support-costs-dark.webp`, with narrower versions for phones
-(`support-costs-phone-*.webp`), show what LocalSR costs me. The photo is the one from the window above,
-cropped and enlarged 4× with LocalSR Photo S from LocalSR 0.8.0-beta on the CPU, then reduced to size.
-The right part is averaged into large blocks to stand for the certificate that is not bought yet; it is
-not a LocalSR input or result. The parts are as wide as their share of the costs, with €49 counted as
-about $57. The labels are set in IBM Plex Sans.
-
 [`image-provenance.json`](image-provenance.json) has the exact sources, crops, commands, model
 checksum, settings and file hashes.
+
+## Costs
+
+`support-costs-light.svg` and `support-costs-dark.svg`, with narrower versions for phones
+(`support-costs-phone-*.svg`), show what LocalSR costs to sign and host. They are drawn for this README,
+with the labels set in IBM Plex Sans (SIL Open Font License 1.1) and converted to outlines.
 
 ## Other images
 
