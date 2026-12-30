@@ -137,7 +137,7 @@ money though, and I carry those costs for the people who use it:
     <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/assets/support-costs-phone-dark.svg">
     <source media="(max-width: 600px)" srcset="docs/assets/support-costs-phone-light.svg">
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/support-costs-dark.svg">
-    <img src="docs/assets/support-costs-light.svg" width="100%" alt="Three diagonal bars, as long as each cost: signing the Mac app, $99 a year. Signing the Windows builds, €49. The localsr.com domain, $16 a year.">
+    <img src="docs/assets/support-costs-light.svg" width="100%" alt="What LocalSR costs, as a bar chart: signing the Mac app, $99 a year. Signing the Windows builds, €49. The localsr.com domain, $16 a year.">
   </picture>
 </a>
 
