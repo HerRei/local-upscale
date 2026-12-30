@@ -588,11 +588,7 @@ jobs:
             $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
           }
           makensis.exe /VERSION
-          ./scripts/ensure_windows_vc_runtime.ps1
-          if ("${{ matrix.id }}" -eq "windows-x86_64-cpu") {
-            Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber
-            python scripts/verify_windows_nsis_admin_root.py
-          } -Arch arm64
+          ./scripts/ensure_windows_vc_runtime.ps1 -Arch arm64
 
       - name: Create the build environment
         run: |

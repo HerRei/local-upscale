@@ -189,8 +189,33 @@ def main(argv: list[str] | None = None) -> int:
     makensis = _find_makensis()
     source = INSTALLER_NSI.read_text(encoding="utf-8")
 
-    with tempfile.TemporaryDirectory(prefix="lsr-nsis-probe-") as tmp:
-        work = Path(tmp)
+    if args.compile_only or os.name != "nt":
+        with tempfile.TemporaryDirectory(prefix="lsr-nsis-probe-") as tmp:
+            work = Path(tmp)
+            probe_exe = work / "probe.exe"
+            probe_nsi = work / "probe.nsi"
+            probe_nsi.write_text(
+                build_probe_nsi(source, str(probe_exe)),
+                encoding="utf-8-sig",
+            )
+            compile_res = _run([makensis, str(probe_nsi)], cwd=work)
+            if not probe_exe.is_file() or probe_exe.stat().st_size == 0:
+                raise RuntimeError(f"makensis produced no probe.exe:\n{compile_res.stdout}")
+            print(
+                f"NSIS administrator-root probe compiled cleanly ({probe_exe.stat().st_size} bytes)."
+            )
+        return 0
+
+    # Place the Windows fixture workspace directly under the system drive root (for example
+    # C:\lsr-nsis-probe-<pid>) rather than %TEMP% under C:\Users\<user>\..., because
+    # IsAdminControlledDir walks every ancestor directory up to the drive root.
+    system_drive = os.environ.get("SystemDrive", "C:").rstrip("\\/") + "\\"
+    work = Path(system_drive) / f"lsr-nsis-probe-{os.getpid()}"
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir()
+    unsafe_junction = work / "unsafe_junction"
+    try:
         probe_exe = work / "probe.exe"
         probe_nsi = work / "probe.nsi"
         probe_nsi.write_text(
@@ -201,14 +226,7 @@ def main(argv: list[str] | None = None) -> int:
         if not probe_exe.is_file() or probe_exe.stat().st_size == 0:
             raise RuntimeError(f"makensis produced no probe.exe:\n{compile_res.stdout}")
 
-        if args.compile_only or os.name != "nt":
-            print(
-                f"NSIS administrator-root probe compiled cleanly ({probe_exe.stat().st_size} bytes)."
-            )
-            return 0
-
-        # Prepare disposable positive and negative ACL/owner/junction fixtures inside `work`.
-        # First lock `work` itself so strict ancestor traversal above `safe_protected` passes.
+        # Lock `work` itself as an administrator-controlled parent directory under C:\.
         _run(["icacls.exe", str(work), "/inheritance:r"], cwd=work)
         _run(
             [
@@ -265,7 +283,6 @@ def main(argv: list[str] | None = None) -> int:
 
         junction_target = work / "junction_target"
         junction_target.mkdir()
-        unsafe_junction = work / "unsafe_junction"
         _run(
             ["cmd.exe", "/c", "mklink", "/J", str(unsafe_junction), str(junction_target)],
             cwd=work,
@@ -285,6 +302,15 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return proc.returncode
+    finally:
+        if unsafe_junction.exists() or unsafe_junction.is_symlink():
+            subprocess.run(
+                ["cmd.exe", "/c", "rmdir", str(unsafe_junction)],
+                cwd=work.parent,
+                capture_output=True,
+                check=False,
+            )
+        shutil.rmtree(work, ignore_errors=True)
 
     print("NSIS administrator-root verification passed.")
     return 0
