@@ -363,7 +363,7 @@
     {@const stageDownload = stageTargets(stage)
       .map((entry) => downloadMap.get(entry.model_id))
       .find(Boolean)}
-    <!-- Line 1: role, name, arrows and Change…; line 2 the library links; line 3 the note. -->
+    <!-- Line 1: role, name, arrows and Change…; line 2 the note; line 3 the library links. -->
     <div class="plan-row" role="listitem">
       <span class="stage">
         {#if stage.fix === 'colour' || stage.model?.purposes.includes('colorize')}<span
@@ -525,25 +525,6 @@
           {/if}
         {/if}
       </div>
-      {#if tryOthers}<div class="plan-links">
-          <span class="try-others">
-            <button
-              class="link-button"
-              type="button"
-              aria-label={restoring
-                ? $t('plan.sheet.tryOthersRestoreAria')
-                : $t('plan.sheet.tryOthersUpscaleAria')}
-              disabled={settingsLocked || !canOpenTrials}
-              title={settingsLocked ? $t('shell.enhance.lockedTitle') : undefined}
-              on:click={() => openFromSheet('try', stage.fix)}
-            >
-              {$t('enhance.panel.model.tryOthers')}
-            </button><HelpTip
-              label={$t('plan.sheet.tryOthersTipLabel')}
-              text={$t('plan.sheet.tryOthersTip')}
-            />
-          </span>
-        </div>{/if}
       {#if meta || warning || stage.custom !== undefined}<p
           class="plan-note"
           title={(stage.custom !== undefined
@@ -564,6 +545,25 @@
                 {warning}
               </span>{/if}{/if}
         </p>{/if}
+      {#if tryOthers}<div class="plan-links">
+          <span class="try-others">
+            <button
+              class="link-button"
+              type="button"
+              aria-label={restoring
+                ? $t('plan.sheet.tryOthersRestoreAria')
+                : $t('plan.sheet.tryOthersUpscaleAria')}
+              disabled={settingsLocked || !canOpenTrials}
+              title={settingsLocked ? $t('shell.enhance.lockedTitle') : undefined}
+              on:click={() => openFromSheet('try', stage.fix)}
+            >
+              {$t('enhance.panel.model.tryOthers')}
+            </button><HelpTip
+              label={$t('plan.sheet.tryOthersTipLabel')}
+              text={$t('plan.sheet.tryOthersTip')}
+            />
+          </span>
+        </div>{/if}
     </div>
   {/each}
 </div>

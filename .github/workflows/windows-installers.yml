@@ -126,6 +126,10 @@ jobs:
           }
           makensis.exe /VERSION
           ./scripts/ensure_windows_vc_runtime.ps1
+          if ("${{ matrix.id }}" -eq "windows-x86_64-cpu") {
+            Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber
+            python scripts/verify_windows_nsis_admin_root.py
+          }
 
       - name: Create the build environment
         run: |
@@ -140,6 +144,11 @@ jobs:
           python scripts/check_release_version.py
           python scripts/check_desktop_architecture.py
           python scripts/export_desktop_catalog.py --check
+          if ("${{ matrix.id }}" -eq "windows-x86_64-cpu") {
+            python scripts/check_catalog_urls.py --online
+          } else {
+            python scripts/check_catalog_urls.py
+          }
 
       - name: Give the build its update identity
         run: |

@@ -6,6 +6,10 @@ ManifestDPIAware true
 ; https://github.com/tauri-apps/tauri/pull/10106
 ManifestDPIAwareness PerMonitorV2
 
+!if ${NSIS_PTR_SIZE} != 4
+  !error "LocalSR installer requires 32-bit x86 NSIS (NSIS_PTR_SIZE == 4)"
+!endif
+
 !if "{{compression}}" == "none"
   SetCompress off
 !else
@@ -92,6 +96,7 @@ Var ResolvedHklmUninstaller
 Var UninstallRootHandle
 Var UninstallSelfLocked
 Var UninstallLaunchPostExitCleanup
+Var AdminCheckDetail
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -220,20 +225,30 @@ FunctionEnd
   Quit
 !macroend
 
+!macro AppendAdminCheckDetail VAR
+  ${If} $AdminCheckDetail != ""
+    StrCpy ${VAR} "${VAR}$\n$\n[$AdminCheckDetail]"
+  ${EndIf}
+!macroend
+
 !macro FailAdminDirWritable
   ${If} $UpdateMode = 1
-    !insertmacro FailWith "$(adminUpdateDirWritable)"
+    StrCpy $R8 "$(adminUpdateDirWritable)"
   ${Else}
-    !insertmacro FailWith "$(adminInstallDirWritable)"
+    StrCpy $R8 "$(adminInstallDirWritable)"
   ${EndIf}
+  !insertmacro AppendAdminCheckDetail $R8
+  !insertmacro FailWith "$R8"
 !macroend
 
 !macro FailAdminUninstallDirWritable
   ${If} $UpdateMode = 1
-    !insertmacro FailWith "$(adminUpdateDirWritable)"
+    StrCpy $R8 "$(adminUpdateDirWritable)"
   ${Else}
-    !insertmacro FailWith "$(adminUninstallDirWritable)"
+    StrCpy $R8 "$(adminUninstallDirWritable)"
   ${EndIf}
+  !insertmacro AppendAdminCheckDetail $R8
+  !insertmacro FailWith "$R8"
 !macroend
 
 ; Normalize a directory path (resolve relative segments, 8.3 short aliases, and trailing
@@ -543,8 +558,9 @@ FunctionEnd
 !insertmacro DEFINE_LIVE_REG_READERS ""
 !insertmacro DEFINE_LIVE_REG_READERS "un."
 
-; Query Win32 TokenElevation for the current process token.
-; Pushes "1" if elevated, "0" if confirmed non-elevated, or "-1" if indeterminate.
+; Query Win32 TokenElevation and enabled administrative/system membership for the current
+; process token. Pushes "1" if elevated with active BUILTIN\Administrators or LocalSystem
+; membership, "0" if confirmed non-elevated, or "-1" if indeterminate.
 !macro DEFINE_QUERY_TOKEN_ELEVATION UN
 Function ${UN}QueryTokenElevation
   Push $0
@@ -553,6 +569,7 @@ Function ${UN}QueryTokenElevation
   Push $3
   Push $4
   Push $5
+  Push $6
   StrCpy $0 "-1"
   System::Call 'kernel32::GetCurrentProcess() p .r1'
   ; TOKEN_QUERY = 0x0008
@@ -560,20 +577,55 @@ Function ${UN}QueryTokenElevation
   ${If} $3 <> 0
   ${AndIf} $2 != 0
     System::Call '*(i 0) p .r4'
-    ; TokenElevation = 20
-    System::Call 'advapi32::GetTokenInformation(p r2, i 20, p r4, i 4, *i .r5) i .r3'
-    System::Call 'kernel32::CloseHandle(p r2)'
-    ${If} $3 <> 0
-    ${AndIf} $5 >= 4
-      System::Call '*$4(i .r1)'
-      ${If} $1 <> 0
-        StrCpy $0 "1"
-      ${Else}
-        StrCpy $0 "0"
+    ${If} $4 != 0
+      ; TokenElevation = 20
+      System::Call 'advapi32::GetTokenInformation(p r2, i 20, p r4, i 4, *i .r5) i .r3'
+      ${If} $3 <> 0
+      ${AndIf} $5 >= 4
+        System::Call '*$4(i .r1)'
+        ${If} $1 = 0
+          StrCpy $0 "0"
+        ${Else}
+          ; Confirm enabled BUILTIN\Administrators (26) or LocalSystem (22) membership so a
+          ; non-admin token under EnableLUA=0 is never treated as elevated.
+          System::Alloc 68
+          Pop $5
+          ${If} $5 != 0
+            System::Call '*(i 68) p .r6'
+            ${If} $6 != 0
+              System::Call 'advapi32::CreateWellKnownSid(i 26, p 0, p r5, p r6) i .r3'
+              ${If} $3 <> 0
+                System::Call 'advapi32::CheckTokenMembership(p 0, p r5, *i .r1) i .r3'
+                ${If} $3 <> 0
+                  ${If} $1 <> 0
+                    StrCpy $0 "1"
+                  ${Else}
+                    System::Call '*$6(i 68)'
+                    System::Call 'advapi32::CreateWellKnownSid(i 22, p 0, p r5, p r6) i .r3'
+                    ${If} $3 <> 0
+                      System::Call 'advapi32::CheckTokenMembership(p 0, p r5, *i .r1) i .r3'
+                      ${If} $3 <> 0
+                        ${If} $1 <> 0
+                          StrCpy $0 "1"
+                        ${Else}
+                          StrCpy $0 "0"
+                        ${EndIf}
+                      ${EndIf}
+                    ${EndIf}
+                  ${EndIf}
+                ${EndIf}
+              ${EndIf}
+              System::Free $6
+            ${EndIf}
+            System::Free $5
+          ${EndIf}
+        ${EndIf}
       ${EndIf}
+      System::Free $4
     ${EndIf}
-    System::Free $4
+    System::Call 'kernel32::CloseHandle(p r2)'
   ${EndIf}
+  Pop $6
   Pop $5
   Pop $4
   Pop $3
@@ -638,41 +690,100 @@ FunctionEnd
 !insertmacro DEFINE_SET_ELEVATED_TOKEN_OWNER "un."
 
 ; Return "1" if SID pointer on stack is BUILTIN\Administrators, LocalSystem,
-; built-in Administrator (RID 500), Domain/Enterprise Admins, or
-; NT SERVICE\TrustedInstaller (never the elevated user's personal SID, which
-; non-elevated processes of that account also hold).
+; NT SERVICE\TrustedInstaller, this computer's built-in Administrator (RID 500),
+; or the joined primary domain's Domain/Enterprise Admins (never an ordinary
+; admin user's personal SID, which non-elevated processes of that account also hold).
 !macro DEFINE_TRUSTED_ADMIN_SID UN
 Function ${UN}IsTrustedAdminSid
   Exch $0 ; PSID
   Push $1
   Push $2
   Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
   StrCpy $1 "0"
   ${If} $0 != 0
-    ; WinBuiltinAdministratorsSid = 26, WinLocalSystemSid = 22,
-    ; WinAccountAdministratorSid = 38, WinAccountDomainAdminsSid = 41,
-    ; WinAccountEnterpriseAdminsSid = 48
-    System::Call 'advapi32::IsWellKnownSid(p r0, i 26) i .r1'
-    ${If} $1 = 0
-      System::Call 'advapi32::IsWellKnownSid(p r0, i 22) i .r1'
-    ${EndIf}
-    ${If} $1 = 0
-      System::Call 'advapi32::IsWellKnownSid(p r0, i 38) i .r1'
-    ${EndIf}
-    ${If} $1 = 0
-      System::Call 'advapi32::IsWellKnownSid(p r0, i 41) i .r1'
-    ${EndIf}
-    ${If} $1 = 0
-      System::Call 'advapi32::IsWellKnownSid(p r0, i 48) i .r1'
-    ${EndIf}
-    ${If} $1 = 0
-      System::Call 'advapi32::ConvertSidToStringSidW(p r0, *p .r2) i .r3'
-      ${If} $3 <> 0
-      ${AndIf} $2 != 0
-        System::Call '*$2(&w256 .r3)'
-        System::Call 'kernel32::LocalFree(p r2)'
-        ${If} $3 == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
-          StrCpy $1 "1"
+    System::Call 'advapi32::IsValidSid(p r0) i .r2'
+    ${If} $2 <> 0
+      ; WinBuiltinAdministratorsSid = 26, WinLocalSystemSid = 22
+      System::Call 'advapi32::IsWellKnownSid(p r0, i 26) i .r1'
+      ${If} $1 = 0
+        System::Call 'advapi32::IsWellKnownSid(p r0, i 22) i .r1'
+      ${EndIf}
+      ${If} $1 = 0
+        StrCpy $2 0
+        System::Call 'advapi32::ConvertStringSidToSidW(w "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", *p .r2) i .r3'
+        ${If} $3 <> 0
+        ${AndIf} $2 != 0
+          System::Call 'advapi32::EqualSid(p r0, p r2) i .r1'
+          System::Call 'kernel32::LocalFree(p r2)'
+        ${EndIf}
+      ${EndIf}
+      ${If} $1 = 0
+        ; Domain-relative well-known SIDs require an explicit DomainSid in CreateWellKnownSid:
+        ; query LSA PolicyAccountDomainInformation (5) for local WinAccountAdministratorSid (38),
+        ; and PolicyPrimaryDomainInformation (3) for joined WinAccountDomainAdminsSid (41) and
+        ; WinAccountEnterpriseAdminsSid (48).
+        System::Call '*(i 24, p 0, p 0, i 0, p 0, p 0) p .r2'
+        ${If} $2 != 0
+          StrCpy $3 0
+          System::Call 'advapi32::LsaOpenPolicy(p 0, p r2, i 1, *p .r3) i .r4'
+          System::Free $2
+          ${If} $4 = 0
+          ${AndIf} $3 != 0
+            System::Alloc 68
+            Pop $5
+            ${If} $5 != 0
+              System::Call '*(i 68) p .r6'
+              ${If} $6 != 0
+                StrCpy $7 0
+                System::Call 'advapi32::LsaQueryInformationPolicy(p r3, i 5, *p .r7) i .r4'
+                ${If} $4 = 0
+                ${AndIf} $7 != 0
+                  IntPtrOp $8 $7 + 8
+                  System::Call '*$8(p .r8)'
+                  ${If} $8 != 0
+                    System::Call '*$6(i 68)'
+                    System::Call 'advapi32::CreateWellKnownSid(i 38, p r8, p r5, p r6) i .r4'
+                    ${If} $4 <> 0
+                      System::Call 'advapi32::EqualSid(p r0, p r5) i .r1'
+                    ${EndIf}
+                  ${EndIf}
+                  System::Call 'advapi32::LsaFreeMemory(p r7)'
+                ${EndIf}
+                ${If} $1 = 0
+                  StrCpy $7 0
+                  System::Call 'advapi32::LsaQueryInformationPolicy(p r3, i 3, *p .r7) i .r4'
+                  ${If} $4 = 0
+                  ${AndIf} $7 != 0
+                    IntPtrOp $8 $7 + 8
+                    System::Call '*$8(p .r8)'
+                    ${If} $8 != 0
+                      System::Call '*$6(i 68)'
+                      System::Call 'advapi32::CreateWellKnownSid(i 41, p r8, p r5, p r6) i .r4'
+                      ${If} $4 <> 0
+                        System::Call 'advapi32::EqualSid(p r0, p r5) i .r1'
+                      ${EndIf}
+                      ${If} $1 = 0
+                        System::Call '*$6(i 68)'
+                        System::Call 'advapi32::CreateWellKnownSid(i 48, p r8, p r5, p r6) i .r4'
+                        ${If} $4 <> 0
+                          System::Call 'advapi32::EqualSid(p r0, p r5) i .r1'
+                        ${EndIf}
+                      ${EndIf}
+                    ${EndIf}
+                    System::Call 'advapi32::LsaFreeMemory(p r7)'
+                  ${EndIf}
+                ${EndIf}
+                System::Free $6
+              ${EndIf}
+              System::Free $5
+            ${EndIf}
+            System::Call 'advapi32::LsaClose(p r3)'
+          ${EndIf}
         ${EndIf}
       ${EndIf}
     ${EndIf}
@@ -682,6 +793,11 @@ Function ${UN}IsTrustedAdminSid
   ${Else}
     StrCpy $0 "0"
   ${EndIf}
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
   Pop $3
   Pop $2
   Pop $1
@@ -693,14 +809,236 @@ FunctionEnd
 
 ; Check that a single filesystem object has a trusted administrator owner AND a non-null DACL
 ; with no non-admin ALLOW ACE granting any bit in `write_mask`.
-; When `check_inheritable` is "1" (target creation directories), also rejects non-admin
-; INHERIT_ONLY ACEs that propagate via OI/CI (allowing CREATOR OWNER = WinCreatorOwnerSid 3).
-; When `check_inheritable` is "0" (strict ancestors such as C:\), inspects effective ACEs only
-; so default root inherit-only ACEs blocked by Program Files' protected DACL do not false-fail.
-; Stack: (top) check_inheritable ("0"|"1"), write_mask, path -> pushes "1"|"0".
+; `check_inheritable` modes:
+;   "1" - target/creation directory: require trusted admin owner and check effective + OI/CI
+;         inheritable ACEs (allowing CREATOR OWNER = WinCreatorOwnerSid 3 on inherit-only ACEs).
+;   "0" - strict ancestor directory: require trusted admin owner and check effective ACEs only.
+;   "2" - real non-SUBST fixed volume root (X:\) above a child directory with SE_DACL_PROTECTED:
+;         check effective ACEs only, and accept a non-admin volume-root owner when X:\ carries
+;         a High/System Mandatory Integrity Label with SYSTEM_MANDATORY_LABEL_NO_WRITE_UP.
+; Stack: (top) check_inheritable ("0"|"1"|"2"), write_mask, path -> pushes "1"|"0".
 !macro DEFINE_ADMIN_CONTROL_CHECKS UN
+Function ${UN}FormatSidForDiag
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  StrCpy $1 "<invalid-sid>"
+  ${If} $0 != 0
+    System::Call 'advapi32::IsValidSid(p r0) i .r2'
+    ${If} $2 <> 0
+      StrCpy $2 0
+      System::Call 'advapi32::ConvertSidToStringSidW(p r0, *p .r2) i .r3'
+      ${If} $3 <> 0
+      ${AndIf} $2 != 0
+        System::Call '*$2(&w256 .r1)'
+        System::Call 'kernel32::LocalFree(p r2)'
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  StrCpy $0 $1
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+
+Function ${UN}IsProtectedDacl
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  StrCpy $6 "0"
+  ${If} $0 != ""
+    StrCpy $1 0
+    StrCpy $2 0
+    ; SE_FILE_OBJECT=1, DACL_SECURITY_INFORMATION=4
+    System::Call 'advapi32::GetNamedSecurityInfoW(w r0, i 1, i 4, p 0, p 0, *p .r1, p 0, *p .r2) i .r3'
+    ${If} $3 = 0
+    ${AndIf} $1 != 0
+    ${AndIf} $2 != 0
+      System::Call '*(i 0) p .r4'
+      System::Call '*(i 0) p .r5'
+      ${If} $4 != 0
+      ${AndIf} $5 != 0
+        System::Call 'advapi32::GetSecurityDescriptorControl(p r2, p r4, p r5) i .r3'
+        ${If} $3 <> 0
+          System::Call '*$4(&i2 .r3)'
+          ; SE_DACL_PROTECTED = 0x1000
+          IntOp $3 $3 & 0x1000
+          ${If} $3 <> 0
+            StrCpy $6 "1"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      ${If} $5 != 0
+        System::Free $5
+      ${EndIf}
+      ${If} $4 != 0
+        System::Free $4
+      ${EndIf}
+    ${EndIf}
+    ${If} $2 != 0
+      System::Call 'kernel32::LocalFree(p r2)'
+    ${EndIf}
+  ${EndIf}
+  StrCpy $0 $6
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+
+Function ${UN}IsRealFixedDriveRoot
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  StrCpy $4 "0"
+  StrLen $1 $0
+  ${If} $1 = 3
+    StrCpy $1 $0 2 1
+    ${If} $1 == ":\"
+      ; DRIVE_FIXED = 3
+      System::Call 'kernel32::GetDriveTypeW(w r0) i .r1'
+      ${If} $1 = 3
+        StrCpy $1 $0 2
+        System::Call 'kernel32::QueryDosDeviceW(w r1, w .r2, i ${NSIS_MAX_STRLEN}) i .r3'
+        ${If} $3 > 0
+          ; Reject SUBST drive mappings, which begin with "\??\".
+          StrCpy $1 $2 4
+          ${If} $1 != "\??\"
+            StrCpy $4 "1"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  StrCpy $0 $4
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+
+Function ${UN}HasHighMandatoryNoWriteUp
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $9
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  StrCpy $R4 "0"
+  ${If} $0 != ""
+    StrCpy $1 0
+    StrCpy $2 0
+    ; SE_FILE_OBJECT=1, LABEL_SECURITY_INFORMATION=0x10 (readable without SeSecurityPrivilege)
+    System::Call 'advapi32::GetNamedSecurityInfoW(w r0, i 1, i 0x10, p 0, p 0, p 0, *p .r1, *p .r2) i .r3'
+    ${If} $3 = 0
+    ${AndIf} $1 != 0
+    ${AndIf} $2 != 0
+      System::Call '*(i 0, i 0, i 0) p .r4'
+      ${If} $4 != 0
+        System::Call 'advapi32::GetAclInformation(p r1, p r4, i 12, i 2) i .r3'
+        ${If} $3 <> 0
+          System::Call '*$4(i .r5)'
+          StrCpy $6 0
+          ${DoWhile} $6 < $5
+            StrCpy $7 0
+            System::Call 'advapi32::GetAce(p r1, i r6, *p .r7) i .r3'
+            ${If} $3 <> 0
+            ${AndIf} $7 != 0
+              System::Call '*$7(&i1 .r8, &i1 .r9, &i2 .R0, i .R1)'
+              IntOp $R0 $R0 & 0xFFFF
+              IntOp $9 $9 & 0x08 ; INHERIT_ONLY_ACE
+              IntOp $R1 $R1 & 0x01 ; SYSTEM_MANDATORY_LABEL_NO_WRITE_UP
+              ; SYSTEM_MANDATORY_LABEL_ACE_TYPE = 17
+              ${If} $8 = 17
+              ${AndIf} $9 = 0
+              ${AndIf} $R0 >= 8
+              ${AndIf} $R1 <> 0
+                IntPtrOp $R2 $7 + 8
+                System::Call 'advapi32::IsValidSid(p R2) i .r3'
+                ${If} $3 <> 0
+                  System::Call 'advapi32::GetLengthSid(p R2) i .r3'
+                  IntOp $3 $3 + 8
+                  ${If} $3 <= $R0
+                    ; S-1-16-*: SECURITY_MANDATORY_LABEL_AUTHORITY = {0,0,0,0,0,16}
+                    System::Call 'advapi32::GetSidIdentifierAuthority(p R2) p .r3'
+                    ${If} $3 != 0
+                      System::Call '*$3(&i4 .r8, &i1 .r9, &i1 .R3)'
+                      ${If} $8 = 0
+                      ${AndIf} $9 = 0
+                      ${AndIf} $R3 = 16
+                        System::Call 'advapi32::GetSidSubAuthorityCount(p R2) p .r3'
+                        ${If} $3 != 0
+                          System::Call '*$3(&i1 .r8)'
+                          IntOp $8 $8 & 0xFF
+                          ${If} $8 >= 1
+                            System::Call 'advapi32::GetSidSubAuthority(p R2, i 0) p .r3'
+                            ${If} $3 != 0
+                              System::Call '*$3(i .r8)'
+                              ; SECURITY_MANDATORY_HIGH_RID = 0x3000 (12288)
+                              ${If} $8 >= 0x3000
+                                StrCpy $R4 "1"
+                                ${ExitDo}
+                              ${EndIf}
+                            ${EndIf}
+                          ${EndIf}
+                        ${EndIf}
+                      ${EndIf}
+                    ${EndIf}
+                  ${EndIf}
+                ${EndIf}
+              ${EndIf}
+            ${EndIf}
+            IntOp $6 $6 + 1
+          ${Loop}
+        ${EndIf}
+        System::Free $4
+      ${EndIf}
+    ${EndIf}
+    ${If} $2 != 0
+      System::Call 'kernel32::LocalFree(p r2)'
+    ${EndIf}
+  ${EndIf}
+  StrCpy $0 $R4
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $9
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+
 Function ${UN}CheckObjectAdminOnly
-  Exch $2 ; check_inheritable
+  Exch $2 ; check_inheritable ("0"|"1"|"2")
   Exch 1
   Exch $1 ; write_mask
   Exch 2
@@ -718,105 +1056,217 @@ Function ${UN}CheckObjectAdminOnly
   Push $R3
   Push $R4
   Push $R5
-  StrCpy $R5 $2 ; check_inheritable
+  Push $R6
+  Push $R7
+  Push $R8
+  StrCpy $R5 $2 ; check_inheritable mode
   StrCpy $R3 "0"
+  StrCpy $R4 0
+  StrCpy $2 0
   StrCpy $3 0
   ; SE_FILE_OBJECT=1, OWNER_SECURITY_INFORMATION(1)|DACL_SECURITY_INFORMATION(4)=5
   System::Call 'advapi32::GetNamedSecurityInfoW(w r0, i 1, i 5, *p .R4, p 0, *p .r2, p 0, *p .r3) i .r4'
-  ${If} $4 = 0
-  ${AndIf} $2 != 0
-  ${AndIf} $R4 != 0
+  ${If} $4 <> 0
+    ${If} $AdminCheckDetail == ""
+      StrCpy $AdminCheckDetail "SD_QUERY_FAILED path=$0 err=$4"
+    ${EndIf}
+  ${ElseIf} $R4 = 0
+    ${If} $AdminCheckDetail == ""
+      StrCpy $AdminCheckDetail "OWNER_MISSING path=$0"
+    ${EndIf}
+  ${ElseIf} $2 = 0
+    ${If} $AdminCheckDetail == ""
+      StrCpy $AdminCheckDetail "NULL_DACL path=$0"
+    ${EndIf}
+  ${Else}
     Push $R4
     Call ${UN}IsTrustedAdminSid
     Pop $6
-    ${If} $6 == "1"
+    ${If} $6 != "1"
+    ${AndIf} $R5 == "2"
+      ; A real fixed volume root above a child directory with SE_DACL_PROTECTED cannot have
+      ; its DACL altered by an unelevated Medium-integrity owner when Mandatory Integrity
+      ; Control enforces NO_WRITE_UP at High/System integrity.
+      Push $0
+      Call ${UN}HasHighMandatoryNoWriteUp
+      Pop $6
+    ${EndIf}
+    ${If} $6 != "1"
+      ${If} $AdminCheckDetail == ""
+        Push $R4
+        Call ${UN}FormatSidForDiag
+        Pop $R8
+        StrCpy $AdminCheckDetail "OWNER_UNTRUSTED path=$0 sid=$R8"
+      ${EndIf}
+    ${Else}
       ; ACL_SIZE_INFORMATION (12 bytes): AceCount, AclBytesInUse, AclBytesFree
-      System::Call '*(i,i,i) p .r5'
-      System::Call 'advapi32::GetAclInformation(p r2, p r5, i 12, i 2) i .r6'
-      ${If} $6 <> 0
-        System::Call '*$5(i .r7)'
-        StrCpy $R3 "1"
-        StrCpy $8 0
-        ${DoWhile} $8 < $7
-          System::Call 'advapi32::GetAce(p r2, i r8, *p .r9) i .r6'
-          ${If} $6 = 0
-            StrCpy $R3 "0"
-            ${ExitDo}
+      System::Call '*(i 0, i 0, i 0) p .r5'
+      ${If} $5 = 0
+        ${If} $AdminCheckDetail == ""
+          StrCpy $AdminCheckDetail "ACL_QUERY_FAILED path=$0"
+        ${EndIf}
+      ${Else}
+        System::Call 'advapi32::GetAclInformation(p r2, p r5, i 12, i 2) i .r6'
+        ${If} $6 = 0
+          ${If} $AdminCheckDetail == ""
+            StrCpy $AdminCheckDetail "ACL_QUERY_FAILED path=$0"
           ${EndIf}
-          ; ACE_HEADER + ACCESS_MASK: Byte AceType, Byte AceFlags, Word AceSize, DWORD Mask
-          System::Call '*$9(&i1 .R0, &i1 .R1, &i2, i .R2)'
-          ${If} $R0 = 0
-          ${OrIf} $R0 = 9
-            ; ACCESS_ALLOWED_ACE_TYPE (0) and ACCESS_ALLOWED_CALLBACK_ACE_TYPE (9) share
-            ; Mask@4 and SidStart@8; a callback condition can only restrict an allow ACE.
-            IntOp $R2 $R2 & $1
-            ${If} $R2 <> 0
-              IntPtrOp $R0 $9 + 8
+        ${Else}
+          System::Call '*$5(i .r7)'
+          StrCpy $R3 "1"
+          StrCpy $8 0
+          ${DoWhile} $8 < $7
+            StrCpy $9 0
+            System::Call 'advapi32::GetAce(p r2, i r8, *p .r9) i .r6'
+            ${If} $6 = 0
+            ${OrIf} $9 = 0
+              ${If} $AdminCheckDetail == ""
+                StrCpy $AdminCheckDetail "ACE_QUERY_FAILED path=$0 idx=$8"
+              ${EndIf}
+              StrCpy $R3 "0"
+              ${ExitDo}
+            ${EndIf}
+            ; ACE_HEADER + ACCESS_MASK: Byte AceType, Byte AceFlags, Word AceSize, DWORD Mask
+            System::Call '*$9(&i1 .R0, &i1 .R1, &i2 .R6, i .R7)'
+            IntOp $R6 $R6 & 0xFFFF
+            ${If} $R6 < 8
+              ${If} $AdminCheckDetail == ""
+                StrCpy $AdminCheckDetail "ACE_INVALID path=$0 idx=$8 size=$R6"
+              ${EndIf}
+              StrCpy $R3 "0"
+              ${ExitDo}
+            ${EndIf}
+            ${If} $R0 = 0
+            ${OrIf} $R0 = 9
+              ; ACCESS_ALLOWED_ACE_TYPE (0) and ACCESS_ALLOWED_CALLBACK_ACE_TYPE (9) share
+              ; Mask@4 and SidStart@8. Check ACE applicability first, then write_mask, then SID.
               ; INHERIT_ONLY_ACE(0x08) | CONTAINER_INHERIT_ACE(0x02) | OBJECT_INHERIT_ACE(0x01) = 0x0B.
-              IntOp $R1 $R1 & 0x0B
-              IntOp $R2 $R1 & 0x08
-              ${If} $R2 = 0
-                ; Effective ACE on this object: require a trusted admin SID.
-                Push $R0
-                Call ${UN}IsTrustedAdminSid
-                Pop $6
-                ${If} $6 != "1"
-                  StrCpy $R3 "0"
-                  ${ExitDo}
-                ${EndIf}
-              ${ElseIf} $R5 == "1"
-              ${AndIf} $R1 <> 0x08
-                ; Inherit-only ACE propagating via OI/CI on a creation directory: allow
-                ; trusted admin SIDs or CREATOR OWNER (WinCreatorOwnerSid=3).
-                Push $R0
-                Call ${UN}IsTrustedAdminSid
-                Pop $6
-                ${If} $6 != "1"
-                  System::Call 'advapi32::IsWellKnownSid(p R0, i 3) i .r6'
-                  ${If} $6 <> 0
-                    StrCpy $6 "1"
+              IntOp $R8 $R1 & 0x0B
+              IntOp $6 $R8 & 0x08
+              ${If} $6 = 0
+              ${OrIf} $R5 == "1"
+                ${If} $6 = 0
+                ${OrIf} $R8 <> 0x08
+                  IntOp $R2 $R7 & $1
+                  ${If} $R2 <> 0
+                    IntPtrOp $R2 $9 + 8
+                    System::Call 'advapi32::IsValidSid(p R2) i .r6'
+                    ${If} $6 = 0
+                      ${If} $AdminCheckDetail == ""
+                        StrCpy $AdminCheckDetail "ACE_INVALID path=$0 idx=$8 type=$R0"
+                      ${EndIf}
+                      StrCpy $R3 "0"
+                      ${ExitDo}
+                    ${EndIf}
+                    System::Call 'advapi32::GetLengthSid(p R2) i .r6'
+                    IntOp $6 $6 + 8
+                    ${If} $6 > $R6
+                      ${If} $AdminCheckDetail == ""
+                        StrCpy $AdminCheckDetail "ACE_INVALID path=$0 idx=$8 size=$R6"
+                      ${EndIf}
+                      StrCpy $R3 "0"
+                      ${ExitDo}
+                    ${EndIf}
+                    IntOp $6 $R8 & 0x08
+                    ${If} $6 = 0
+                      ; Effective ACE on this object: require a trusted admin SID.
+                      Push $R2
+                      Call ${UN}IsTrustedAdminSid
+                      Pop $6
+                      ${If} $6 != "1"
+                        ${If} $AdminCheckDetail == ""
+                          Push $R2
+                          Call ${UN}FormatSidForDiag
+                          Pop $R8
+                          StrCpy $AdminCheckDetail "ACE_EFFECTIVE_WRITE path=$0 idx=$8 type=$R0 flags=$R1 mask=$R7 sid=$R8"
+                        ${EndIf}
+                        StrCpy $R3 "0"
+                        ${ExitDo}
+                      ${EndIf}
+                    ${Else}
+                      ; Inherit-only ACE propagating via OI/CI on a creation directory: allow
+                      ; trusted admin SIDs or CREATOR OWNER (WinCreatorOwnerSid=3).
+                      Push $R2
+                      Call ${UN}IsTrustedAdminSid
+                      Pop $6
+                      ${If} $6 != "1"
+                        System::Call 'advapi32::IsWellKnownSid(p R2, i 3) i .r6'
+                        ${If} $6 <> 0
+                          StrCpy $6 "1"
+                        ${EndIf}
+                        ${If} $6 != "1"
+                          ${If} $AdminCheckDetail == ""
+                            Push $R2
+                            Call ${UN}FormatSidForDiag
+                            Pop $R8
+                            StrCpy $AdminCheckDetail "ACE_INHERITABLE_WRITE path=$0 idx=$8 type=$R0 flags=$R1 mask=$R7 sid=$R8"
+                          ${EndIf}
+                          StrCpy $R3 "0"
+                          ${ExitDo}
+                        ${EndIf}
+                      ${EndIf}
+                    ${EndIf}
                   ${EndIf}
-                  ${If} $6 != "1"
+                ${EndIf}
+              ${EndIf}
+            ${ElseIf} $R0 = 5
+            ${OrIf} $R0 = 11
+              ; ACCESS_ALLOWED_OBJECT_ACE_TYPE (5) and ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE (11)
+              ; carry Mask@4: check applicability first so inherit-only object ACEs on strict
+              ; ancestors do not false-fail, skip read-only entries, else fail closed.
+              IntOp $R8 $R1 & 0x0B
+              IntOp $6 $R8 & 0x08
+              ${If} $6 = 0
+              ${OrIf} $R5 == "1"
+                ${If} $6 = 0
+                ${OrIf} $R8 <> 0x08
+                  IntOp $R2 $R7 & $1
+                  ${If} $R2 <> 0
+                    ${If} $AdminCheckDetail == ""
+                      StrCpy $AdminCheckDetail "ACE_OBJECT_WRITE path=$0 idx=$8 type=$R0 flags=$R1 mask=$R7"
+                    ${EndIf}
                     StrCpy $R3 "0"
                     ${ExitDo}
                   ${EndIf}
                 ${EndIf}
               ${EndIf}
-            ${EndIf}
-          ${ElseIf} $R0 = 5
-          ${OrIf} $R0 = 11
-            ; ACCESS_ALLOWED_OBJECT_ACE_TYPE (5) and ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE (11)
-            ; carry Mask@4: skip when none of write_mask is granted, else fail closed.
-            IntOp $R2 $R2 & $1
-            ${If} $R2 <> 0
+            ${ElseIf} $R0 = 1
+            ${OrIf} $R0 = 6
+            ${OrIf} $R0 = 10
+            ${OrIf} $R0 = 12
+            ${OrIf} $R0 = 2
+            ${OrIf} $R0 = 7
+            ${OrIf} $R0 = 13
+            ${OrIf} $R0 = 15
+            ${OrIf} $R0 = 17
+            ${OrIf} $R0 = 18
+            ${OrIf} $R0 = 19
+            ${OrIf} $R0 = 20
+            ${OrIf} $R0 = 21
+              ; ACCESS_DENIED* (1,6,10,12), audit/mandatory-label ACEs (2,7,13,15,17), and
+              ; policy/attribute/filter ACEs (18,19,20,21) never grant discretionary access.
+            ${Else}
+              ; Fail closed on unknown ACE types.
+              ${If} $AdminCheckDetail == ""
+                StrCpy $AdminCheckDetail "ACE_UNSUPPORTED path=$0 idx=$8 type=$R0"
+              ${EndIf}
               StrCpy $R3 "0"
               ${ExitDo}
             ${EndIf}
-          ${ElseIf} $R0 = 1
-          ${OrIf} $R0 = 6
-          ${OrIf} $R0 = 10
-          ${OrIf} $R0 = 12
-          ${OrIf} $R0 = 2
-          ${OrIf} $R0 = 7
-          ${OrIf} $R0 = 13
-          ${OrIf} $R0 = 15
-          ${OrIf} $R0 = 17
-            ; ACCESS_DENIED* (1,6,10,12) and audit/mandatory-label ACEs (2,7,13,15,17) never grant access.
-          ${Else}
-            ; Fail closed on unknown ACE types.
-            StrCpy $R3 "0"
-            ${ExitDo}
-          ${EndIf}
-          IntOp $8 $8 + 1
-        ${Loop}
+            IntOp $8 $8 + 1
+          ${Loop}
+        ${EndIf}
+        System::Free $5
       ${EndIf}
-      System::Free $5
     ${EndIf}
   ${EndIf}
   ${If} $3 != 0
     System::Call 'kernel32::LocalFree(p r3)'
   ${EndIf}
   StrCpy $0 $R3
+  Pop $R8
+  Pop $R7
+  Pop $R6
   Pop $R5
   Pop $R4
   Pop $R3
@@ -836,22 +1286,26 @@ Function ${UN}CheckObjectAdminOnly
   Pop $2
 FunctionEnd
 
-; Verify that an elevated AllUsers directory (or, when `allow_missing` is "1", its deepest
-; existing ancestor where new directories will be created) has no reparse-point ancestors,
-; trusted admin ownership, admin-only effective + inheritable DACL at the target/creation
-; directory, and admin-only effective DACLs on all strict ancestors up to the drive root.
+; Verify that an elevated AllUsers directory has no reparse-point ancestors, trusted admin
+; ownership, admin-only effective + inheritable DACL at the target/creation directory, and
+; admin-only effective DACLs on all strict ancestors up to the drive root.
 Function ${UN}IsAdminControlledDir
   Exch $0
   Push $1
   Push $2
   Push $3
   Push $4
+  Push $5
+  Push $6
+  StrCpy $AdminCheckDetail ""
   StrCpy $4 "0"
   ${If} $0 != ""
     Push $0
     Call ${UN}HasReparseAncestor
     Pop $1
-    ${If} $1 == "0"
+    ${If} $1 != "0"
+      StrCpy $AdminCheckDetail "REPARSE_OR_ATTR path=$0"
+    ${Else}
       Push $0
       Call ${UN}NormalizePath
       Pop $0
@@ -866,6 +1320,11 @@ Function ${UN}IsAdminControlledDir
         ${If} $2 <= 3
           ${ExitDo}
         ${EndIf}
+        ; Remember whether the immediate child blocks inheritance via SE_DACL_PROTECTED
+        ; before walking up to its parent directory.
+        Push $0
+        Call ${UN}IsProtectedDacl
+        Pop $5
         StrCpy $3 $2
         ${Do}
           IntOp $3 $3 - 1
@@ -879,18 +1338,39 @@ Function ${UN}IsAdminControlledDir
             ${ExitDo}
           ${EndIf}
         ${Loop}
-        ; On strict ancestors (up to C:\), check effective delete/ACL/generic-write ACEs only
-        ; so Windows' default C:\ inherit-only Authenticated Users Modify ACE does not reject
-        ; Program Files installs whose own DACL blocks that inheritance.
-        Push $0
-        Push 0x500D0040
-        Push "0"
-        Call ${UN}CheckObjectAdminOnly
-        Pop $4
+        StrLen $2 $0
+        StrCpy $6 "0"
+        ${If} $2 <= 3
+        ${AndIf} $5 == "1"
+          Push $0
+          Call ${UN}IsRealFixedDriveRoot
+          Pop $6
+        ${EndIf}
+        ${If} $6 == "1"
+          ; A real non-SUBST fixed volume root cannot itself be renamed or deleted via DELETE
+          ; or GENERIC_WRITE without FILE_DELETE_CHILD, and SE_DACL_PROTECTED on the child
+          ; blocks DACL inheritance from X:\. Check root child-delete / DACL / owner rights
+          ; (0x100C0040) and accept High/System Mandatory Integrity NO_WRITE_UP root owners.
+          Push $0
+          Push 0x100C0040
+          Push "2"
+          Call ${UN}CheckObjectAdminOnly
+          Pop $4
+        ${Else}
+          ; On strict non-root ancestors (and unprotected roots), check effective
+          ; delete/ACL/generic-write ACEs (0x500D0040) and require trusted admin ownership.
+          Push $0
+          Push 0x500D0040
+          Push "0"
+          Call ${UN}CheckObjectAdminOnly
+          Pop $4
+        ${EndIf}
       ${Loop}
     ${EndIf}
   ${EndIf}
   StrCpy $0 $4
+  Pop $6
+  Pop $5
   Pop $4
   Pop $3
   Pop $2
@@ -908,6 +1388,7 @@ Function ${UN}IsAdminControlledInstallRoot
   Push $2
   Push $3
   Push $4
+  StrCpy $AdminCheckDetail ""
   StrCpy $4 "0"
   ${If} $0 != ""
     Push $0
@@ -923,15 +1404,19 @@ Function ${UN}IsAdminControlledInstallRoot
           Push $1
           Call ${UN}IsAdminControlledDir
           Pop $4
+        ${Else}
+          StrCpy $AdminCheckDetail "NOT_PLAIN_DIR path=$1 attr=$2"
         ${EndIf}
         ${ExitDo}
       ${EndIf}
       ${If} $3 <> 2 ; ERROR_FILE_NOT_FOUND
       ${AndIf} $3 <> 3 ; ERROR_PATH_NOT_FOUND
+        StrCpy $AdminCheckDetail "ATTR_QUERY_FAILED path=$1 err=$3"
         ${ExitDo}
       ${EndIf}
       StrLen $2 $1
       ${If} $2 <= 3
+        StrCpy $AdminCheckDetail "ROOT_MISSING path=$1"
         ${ExitDo}
       ${EndIf}
       StrCpy $3 $2
@@ -2166,12 +2651,9 @@ Function UpdateInstallModeShield
   GetDlgItem $R0 $HWNDPARENT 1
   SendMessage $InstallModeRadioAllUsers ${BM_GETCHECK} 0 0 $R1
   ${If} $R1 = ${BST_CHECKED}
-    UserInfo::GetAccountType
-    Pop $R2
-    ${If} $R2 != "Admin"
-      SendMessage $R0 ${BCM_SETSHIELD} 0 1
-      Return
-    ${EndIf}
+  ${AndIf} $InstallerElevated <> 1
+    SendMessage $R0 ${BCM_SETSHIELD} 0 1
+    Return
   ${EndIf}
   SendMessage $R0 ${BCM_SETSHIELD} 0 0
 FunctionEnd
@@ -2224,9 +2706,7 @@ Function PageLeaveInstallMode
 
   SendMessage $InstallModeRadioAllUsers ${BM_GETCHECK} 0 0 $0
   ${If} $0 = ${BST_CHECKED}
-    UserInfo::GetAccountType
-    Pop $R1
-    ${If} $R1 != "Admin"
+    ${If} $InstallerElevated = 0
       Call BuildAllUsersRelaunchArgs
       Pop $R2
       HideWindow
@@ -2237,6 +2717,9 @@ Function PageLeaveInstallMode
       BringToFront
       Call UpdateInstallModeShield
       Abort
+    ${EndIf}
+    ${If} $InstallerElevated <> 1
+      !insertmacro FailWith "$(allUsersNeedsAdmin)"
     ${EndIf}
     Call ApplyAllUsersMode
   ${Else}
@@ -2569,11 +3052,17 @@ Function PageLeaveDirectory
 
   ${If} $InstallMode == "AllUsers"
   ${OrIf} $InstallerElevated <> 0
+    ${If} $InstallerElevated <> 1
+      MessageBox MB_OK|MB_ICONSTOP "$(allUsersNeedsAdmin)"
+      Abort
+    ${EndIf}
     Push $INSTDIR
     Call IsAdminControlledInstallRoot
     Pop $0
     ${If} $0 != "1"
-      MessageBox MB_OK|MB_ICONEXCLAMATION "$(dirAllUsersNeedsAdminFolder)"
+      StrCpy $R8 "$(dirAllUsersNeedsAdminFolder)"
+      !insertmacro AppendAdminCheckDetail $R8
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$R8"
       Abort
     ${EndIf}
   ${Else}
@@ -2749,18 +3238,9 @@ Function .onInit
   ${EndIf}
 
   Call QueryTokenElevation
-  Pop $R0
-  UserInfo::GetAccountType
-  Pop $R1
-  ${If} $R0 == "1"
-  ${OrIf} $R1 == "Admin"
-    StrCpy $InstallerElevated 1
+  Pop $InstallerElevated
+  ${If} $InstallerElevated == "1"
     Call SetElevatedTokenOwnerToAdmins
-  ${ElseIf} $R0 == "0"
-    StrCpy $InstallerElevated 0
-  ${Else}
-    ; Preserve indeterminate elevation (-1) so CurrentUser paths fail closed.
-    StrCpy $InstallerElevated -1
   ${EndIf}
 
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
@@ -2976,7 +3456,9 @@ Function .onInit
         Call IsAdminControlledDir
         Pop $R0
         ${If} $R0 != "1"
-          !insertmacro FailWith "$(adminUpdateDirWritable)"
+          StrCpy $R8 "$(adminUpdateDirWritable)"
+          !insertmacro AppendAdminCheckDetail $R8
+          !insertmacro FailWith "$R8"
         ${EndIf}
       ${EndIf}
     ${Else}
@@ -3055,8 +3537,11 @@ Section WebView2
   ; admin-controlled $INSTDIR (never user-writable $TEMP), verify Microsoft's Authenticode
   ; signature + Microsoft root chain, check ExecWait launch errors immediately, and remove
   ; any newly created empty $INSTDIR if prerequisite installation fails.
-  ${If} $InstallMode != "AllUsers"
-  ${AndIf} $InstallerElevated <> 0
+  ${If} $InstallMode == "AllUsers"
+    ${If} $InstallerElevated <> 1
+      !insertmacro FailWith "$(allUsersNeedsAdmin)"
+    ${EndIf}
+  ${ElseIf} $InstallerElevated <> 0
     !insertmacro FailWith "$(unCurrentUserNoAdmin)"
   ${EndIf}
 
@@ -3317,8 +3802,11 @@ SectionEnd
 
 Section Install
   ; Defense in depth: require confirmed non-elevation for any CurrentUser install/update.
-  ${If} $InstallMode != "AllUsers"
-  ${AndIf} $InstallerElevated <> 0
+  ${If} $InstallMode == "AllUsers"
+    ${If} $InstallerElevated <> 1
+      !insertmacro FailWith "$(allUsersNeedsAdmin)"
+    ${EndIf}
+  ${ElseIf} $InstallerElevated <> 0
     !insertmacro FailWith "$(unCurrentUserNoAdmin)"
   ${EndIf}
 
@@ -3412,6 +3900,15 @@ Section Install
   SetOutPath $INSTDIR
   ${If} ${Errors}
     !insertmacro FailWith "$(installWriteFailed)"
+  ${EndIf}
+  ${If} $InstallMode == "AllUsers"
+  ${OrIf} $InstallerElevated <> 0
+    Push $INSTDIR
+    Call IsAdminControlledDir
+    Pop $R0
+    ${If} $R0 != "1"
+      !insertmacro FailAdminDirWritable
+    ${EndIf}
   ${EndIf}
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
@@ -3586,17 +4083,10 @@ Function un.onInit
   ; Query Win32 TokenElevation directly and combine with AccountType; fail closed on
   ; indeterminate tokens ("-1") so CurrentUser uninstall never runs with elevated or
   ; unknown privileges.
-  StrCpy $UninstallerElevated 0
   Call un.QueryTokenElevation
-  Pop $R0
-  UserInfo::GetAccountType
-  Pop $R1
-  ${If} $R0 == "1"
-  ${OrIf} $R1 == "Admin"
-    StrCpy $UninstallerElevated 1
+  Pop $UninstallerElevated
+  ${If} $UninstallerElevated == "1"
     Call un.SetElevatedTokenOwnerToAdmins
-  ${ElseIf} $R0 != "0"
-    StrCpy $UninstallerElevated -1
   ${EndIf}
 
   ${GetOptions} $CMDLINE "/P" $PassiveMode

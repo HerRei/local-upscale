@@ -9,6 +9,7 @@ const LOCALE_LABELS = {
   'zh-CN': 'Simplified Chinese (简体中文, zh-CN)',
   de: 'German (Deutsch, de)',
   ja: 'Japanese (日本語, ja)',
+  ru: 'Russian (Русский, ru)',
 };
 
 /**

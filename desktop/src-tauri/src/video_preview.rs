@@ -144,9 +144,13 @@ impl VideoPreviewControl {
             }
         }
         // The owned process observes cancellation before its next 100 ms poll.
-        if let Ok(_guard) = self.gate.lock() {
-            if let Ok(mut cache) = self.cache.lock() {
-                *cache = None;
+        // Drop the temporary playback folder only on permanent exit so an already-converted
+        // source preview clip stays playable across an in-app engine switch (#322).
+        if permanent {
+            if let Ok(_guard) = self.gate.lock() {
+                if let Ok(mut cache) = self.cache.lock() {
+                    *cache = None;
+                }
             }
         }
     }
@@ -1538,6 +1542,8 @@ mod tests {
         assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
         assert_eq!(fs::read_to_string(&source).unwrap(), "source unchanged");
         control.shutdown();
+        assert!(cache.exists());
+        control.shutdown_permanently();
         assert!(!cache.exists());
     }
 

@@ -689,11 +689,23 @@ pub(crate) fn snapshot_for(
     }
     show_file_list_errors(state, &mut installed);
     let bundled_backend = effective_bundled_backend(config);
+    let bundled_available = host.compatible_bundle(bundled_path.clone()).is_some();
     let use_bundled = state.worker.use_bundled_fallback.load(Ordering::SeqCst)
         || matches!(worker_choice, Some((_, None)));
     if use_bundled && host.allows_backend(&bundled_backend) {
         for engine in &mut installed {
             engine.active = engine.bundled;
+            if !engine.bundled
+                && updates::bundled_supersedes_installed_engine(
+                    &state.paths,
+                    &host,
+                    bundled_available,
+                    &engine.id,
+                    env!("CARGO_PKG_VERSION"),
+                )
+            {
+                engine.selected = false;
+            }
         }
         if !installed.iter().any(|engine| engine.bundled) {
             installed.push(InstalledEngine {
@@ -1786,19 +1798,24 @@ pub(crate) fn remove_engine_in(
         return Err(invalid("Cannot remove the bundled or invalid engine"));
     }
     let cuda_blocked = engine_id_blocked_for_hardware(&state.paths.next_root, id, config);
+    let managed_by_store = crate::distribution::managed_by_store();
+    let superseded_by_bundled = bundled_supersedes_engine_id(
+        state,
+        config,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        id,
+    );
     let active_file_id = fs::read_to_string(state.paths.next_root.join("active-engine.txt"))
         .ok()
         .map(|s| s.trim().to_owned());
     if hardware_fallback_is_running(state, id)
         || (!cuda_blocked
+            && !superseded_by_bundled
             && (active_file_id.as_deref() == Some(id)
                 || (!state.worker.use_bundled_fallback.load(Ordering::SeqCst)
-                    && active_engine_id(
-                        &state.paths,
-                        crate::distribution::managed_by_store(),
-                        &config.engine_id,
-                    )
-                    .as_deref()
+                    && active_engine_id(&state.paths, managed_by_store, &config.engine_id)
+                        .as_deref()
                         == Some(id))))
     {
         return Err(invalid(
@@ -2914,6 +2931,36 @@ fn engine_id_blocked_for_hardware(next_root: &Path, id: &str, config: &UpdateCon
 /// The installed engines a start would check against the signed lists the update feed
 /// names (the active one and the one this host was built for, when an earlier version
 /// installed them), and whether this start may read the feed for them.
+fn bundled_supersedes_engine_id(
+    state: &AppState,
+    config: &UpdateConfig,
+    os: &str,
+    arch: &str,
+    id: &str,
+) -> bool {
+    let host = updates::HostEngine {
+        compiled_id: &config.engine_id,
+        backend: &config.backend,
+        os,
+        arch,
+        store: crate::distribution::managed_by_store(),
+        cuda_fallback: crate::gpu_notice::engine_recommendation().cuda_fallback(),
+    };
+    let bundled_available = state
+        .bundled_engine_path
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .is_some_and(|bundled| host.compatible_bundle(Some(bundled)).is_some());
+    updates::bundled_supersedes_installed_engine(
+        &state.paths,
+        &host,
+        bundled_available,
+        id,
+        env!("CARGO_PKG_VERSION"),
+    )
+}
+
 fn engines_to_anchor_at_start(
     state: &AppState,
     config: &UpdateConfig,
@@ -2928,6 +2975,7 @@ fn engines_to_anchor_at_start(
         .into_iter()
         .filter(|id| active.as_deref() == Some(id.as_str()) || *id == config.engine_id)
         .filter(|id| !engine_id_blocked_for_hardware(next_root, id, config))
+        .filter(|id| !bundled_supersedes_engine_id(state, config, os, arch, id))
         .collect();
     let allowed = lock(&state.settings).is_ok_and(|settings| {
         settings.privacy_choice_made

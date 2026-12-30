@@ -253,6 +253,11 @@ jobs:
           python scripts/check_release_version.py
           python scripts/check_desktop_architecture.py
           python scripts/export_desktop_catalog.py --check
+          if [[ "${{ matrix.id }}" == "linux-x86_64-cpu" ]]; then
+            python scripts/check_catalog_urls.py --online
+          else
+            python scripts/check_catalog_urls.py
+          fi
 
       - name: Give the build its update identity
         run: |

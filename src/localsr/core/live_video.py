@@ -203,7 +203,7 @@ def stream(
             decoded.close()
 
     outer = overlap_iterator(
-        upscaled(), max_items=depth, cancel_event=stage_cancel, thread_name="localsr-live-ane"
+        upscaled(), max_items=depth, cancel_event=cancel_event, thread_name="localsr-live-ane"
     )
 
     def pipeline() -> Iterator:

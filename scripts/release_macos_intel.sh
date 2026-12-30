@@ -227,6 +227,7 @@ run_x86_py scripts/check_release_version.py
 run_x86_py scripts/check_beta_readiness.py --require-beta-ready
 run_x86_py scripts/check_desktop_architecture.py
 run_x86_py scripts/export_desktop_catalog.py --check
+run_x86_py scripts/check_catalog_urls.py --online
 run_x86_py scripts/export_desktop_steps.py --check
 
 # Every package of the x86_64 venv must be the locked release: same names, same versions,

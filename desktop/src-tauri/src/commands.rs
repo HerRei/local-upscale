@@ -2741,6 +2741,7 @@ pub(crate) fn clear_results_checked(state: &AppState) -> AppResult<()> {
     if runtime.active_job_id.is_empty() {
         runtime.last_output_path.clear();
         runtime.result_preview_data_url.clear();
+        let _ = state.take_source_preview_url();
     }
     let extra = state.active_extra_preview_urls();
     crate::preview_cache::sweep_unreferenced_with_extras(
@@ -2851,6 +2852,7 @@ fn cleanup_runtime_after_hide_result(
     {
         runtime.last_output_path.clear();
         runtime.result_preview_data_url.clear();
+        let _ = state.take_source_preview_url();
     }
     let extra = state.active_extra_preview_urls();
     crate::preview_cache::sweep_unreferenced_with_extras(
@@ -3466,6 +3468,7 @@ fn clear_all_media_and_previews(state: &AppState) -> AppResult<()> {
     runtime.compare.slots.clear();
     crate::step_results::release_locked(&mut runtime, None, false);
     clear_completed_result_locked(&mut runtime);
+    let _ = state.take_source_preview_url();
     let extra = state.active_extra_preview_urls();
     crate::preview_cache::sweep_unreferenced_with_extras(
         &state.paths.preview_root,
@@ -3941,7 +3944,7 @@ pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> A
             "language" => {
                 let language = value
                     .as_str()
-                    .filter(|s| matches!(*s, "system" | "en" | "zh-CN" | "de" | "ja"))
+                    .filter(|s| matches!(*s, "system" | "en" | "zh-CN" | "de" | "ja" | "ru"))
                     .ok_or_else(|| AppError::Validation("unknown language".into()))?;
                 settings.language = language.into();
             }
@@ -12658,7 +12661,7 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
     }
     if !matches!(
         settings.language.as_str(),
-        "system" | "en" | "zh-CN" | "de" | "ja"
+        "system" | "en" | "zh-CN" | "de" | "ja" | "ru"
     ) {
         return Err(AppError::Validation("unknown language".into()));
     }

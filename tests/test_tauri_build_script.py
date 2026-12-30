@@ -1486,22 +1486,26 @@ def test_nsis_check_object_admin_only_handles_callback_and_object_aces_fail_clos
     start = template.index("Function ${UN}CheckObjectAdminOnly")
     body = template[start : template.index("FunctionEnd", start)]
 
-    # Allow ACEs (0) and callback allow ACEs (9) share Mask@4 and SidStart@8 and check Mask first.
+    # Allow ACEs (0) and callback allow ACEs (9) share Mask@4 and SidStart@8 and check applicability + Mask + SID.
     allow_branch = body.split("${If} $R0 = 0", 1)[1].split("${ElseIf} $R0 = 5", 1)[0]
     assert "${OrIf} $R0 = 9" in allow_branch
-    assert "IntOp $R2 $R2 & $1" in allow_branch
-    assert "IntPtrOp $R0 $9 + 8" in allow_branch
+    assert "IntOp $R8 $R1 & 0x0B" in allow_branch
+    assert "IntOp $R2 $R7 & $1" in allow_branch
+    assert "IntPtrOp $R2 $9 + 8" in allow_branch
+    assert "IsValidSid(p R2)" in allow_branch
+    assert "GetLengthSid(p R2)" in allow_branch
     assert "Call ${UN}IsTrustedAdminSid" in allow_branch
 
-    # Object allow ACEs (5, 11) skip read-only entries but still fail closed on write bits.
+    # Object allow ACEs (5, 11) check applicability first, skip read-only entries, and fail closed on write bits.
     obj_branch = body.split("${ElseIf} $R0 = 5", 1)[1].split("${ElseIf} $R0 = 1", 1)[0]
     assert "${OrIf} $R0 = 11" in obj_branch
-    assert "IntOp $R2 $R2 & $1" in obj_branch
+    assert "IntOp $R8 $R1 & 0x0B" in obj_branch
+    assert "IntOp $R2 $R7 & $1" in obj_branch
     assert 'StrCpy $R3 "0"' in obj_branch
 
-    # Non-granting deny/audit/mandatory ACE types are skipped; unknown types still fail closed.
+    # Non-granting deny/audit/mandatory/attribute/filter ACE types are skipped; unknown types still fail closed.
     tail = body.split("${ElseIf} $R0 = 1", 1)[1]
-    for ace_type in (6, 10, 12, 2, 7, 13, 15, 17):
+    for ace_type in (6, 10, 12, 2, 7, 13, 15, 17, 18, 19, 20, 21):
         assert f"${{OrIf}} $R0 = {ace_type}" in tail
     unknown_branch = tail.split("${Else}", 1)[1]
     assert 'StrCpy $R3 "0"' in unknown_branch
@@ -1510,19 +1514,24 @@ def test_nsis_check_object_admin_only_handles_callback_and_object_aces_fail_clos
 def test_nsis_trusted_admin_sid_and_token_owner_preserve_registers_and_stack() -> None:
     template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
 
+    assert "!if ${NSIS_PTR_SIZE} != 4" in template
+
     sid_start = template.index("Function ${UN}IsTrustedAdminSid")
     sid_text = template[sid_start : template.index("FunctionEnd", sid_start)]
+    assert "IsValidSid(p r0)" in sid_text
     assert "IsWellKnownSid(p r0, i 26)" in sid_text
     assert "IsWellKnownSid(p r0, i 22)" in sid_text
-    assert "IsWellKnownSid(p r0, i 38)" in sid_text
-    assert "IsWellKnownSid(p r0, i 41)" in sid_text
-    assert "IsWellKnownSid(p r0, i 48)" in sid_text
+    assert "LsaOpenPolicy(" in sid_text
+    assert "LsaQueryInformationPolicy(p r3, i 5," in sid_text
+    assert "LsaQueryInformationPolicy(p r3, i 3," in sid_text
+    assert "CreateWellKnownSid(i 38, p r8," in sid_text
+    assert "CreateWellKnownSid(i 41, p r8," in sid_text
+    assert "CreateWellKnownSid(i 48, p r8," in sid_text
     assert "IsWellKnownSid(p r0, i 27)" not in sid_text
     assert "IsWellKnownSid(p r0, i 29)" not in sid_text
     assert '"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"' in sid_text
     assert '"S-1-5-80-"' not in sid_text
-    assert "GetTokenInformation(p r3, i 1," not in sid_text
-    assert "EqualSid(" not in sid_text
+    assert "GetTokenInformation(" not in sid_text
 
     sid_lines = sid_text.splitlines()[1:]
     sid_prologue: list[str] = []
@@ -1531,21 +1540,21 @@ def test_nsis_trusted_admin_sid_and_token_owner_preserve_registers_and_stack() -
             break
         sid_prologue.append(line)
     sid_epilogue_start = next(
-        i for i, line in enumerate(sid_lines) if line.strip().startswith("Pop $3")
+        i for i, line in enumerate(sid_lines) if line.strip().startswith("Pop $8")
     )
     sid_epilogue = sid_lines[sid_epilogue_start:]
 
-    regs = {f"${i}": f"orig_{i}" for i in range(4)}
+    regs = {f"${i}": f"orig_{i}" for i in range(9)}
     stack = ["sentinel", "psid_ptr"]
     _simulate_nsis_stack_ops(sid_prologue, regs, stack)
     assert regs["$0"] == "psid_ptr"
     assert regs["$1"] == "0"
-    for idx in range(1, 4):
+    for idx in range(1, 9):
         regs[f"${idx}"] = f"clobbered_{idx}"
     regs["$0"] = "1"
     _simulate_nsis_stack_ops(sid_epilogue, regs, stack)
     assert stack == ["sentinel", "1"]
-    for idx in range(4):
+    for idx in range(9):
         assert regs[f"${idx}"] == f"orig_{idx}"
 
     owner_start = template.index("Function ${UN}SetElevatedTokenOwnerToAdmins")
@@ -1855,3 +1864,40 @@ def test_main_prunes_linux_deb_packages_when_building_deb(monkeypatch, tmp_path:
 
     assert build.main() == 0
     assert pruned_bundles == [cargo_target / "release" / "bundle"]
+
+
+def test_nsis_unified_elevation_and_admin_root_probe_compile() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+
+    # .onInit, un.onInit, UpdateInstallModeShield, and PageLeaveInstallMode must all rely on
+    # QueryTokenElevation ($InstallerElevated / $UninstallerElevated) without UserInfo::GetAccountType.
+    for fn_name in (
+        "Function UpdateInstallModeShield",
+        "Function PageLeaveInstallMode",
+        "Function .onInit",
+        "Function un.onInit",
+    ):
+        start = template.index(fn_name)
+        fn_body = template[start : template.index("FunctionEnd", start)]
+        assert "UserInfo::GetAccountType" not in fn_body
+
+    # Section Install must re-verify IsAdminControlledDir($INSTDIR) right after SetOutPath $INSTDIR.
+    install_start = template.index("\nSection Install\n")
+    install_body = template[install_start : template.index("\nSectionEnd\n", install_start)]
+    after_set_out = install_body[
+        install_body.index("SetOutPath $INSTDIR") : install_body.index("NSIS_HOOK_PREINSTALL")
+    ]
+    assert "Call IsAdminControlledDir" in after_set_out
+
+    if shutil.which("makensis") or shutil.which("makensis.exe"):
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts/verify_windows_nsis_admin_root.py"),
+                "--compile-only",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "compiled cleanly" in res.stdout

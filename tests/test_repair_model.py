@@ -442,7 +442,7 @@ def test_the_catalog_model_is_never_a_fix_upscaler_or_preset():
     assert model.native_scale == 1 and not model.fixes and not model.preset_eligible
     assert model.license_name == "MIT" and model.commercial_use_status == "allowed"
     assert model.size_bytes == 28_079_181
-    assert "/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/" in model.download_url
+    assert "/resolve/1538c135034b8cfe7a8472f34d09c8a5a45b17a7/" in model.download_url
     for mode in (PresetMode.QUICK_UPSCALE, PresetMode.BEST_DENOISE):
         for purpose in ("photo", "denoise", "restoration", "general"):
             assert model not in rank_models_for_preset([model], mode, purpose=purpose)

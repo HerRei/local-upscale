@@ -57,6 +57,10 @@ impl NativeStrings {
         self.generation
     }
 
+    pub fn contains(&self, key: &str) -> bool {
+        self.values.get(key).is_some_and(|value| !value.is_empty())
+    }
+
     pub fn get<'a>(&'a self, key: &str, default: &'a str) -> &'a str {
         self.values
             .get(key)

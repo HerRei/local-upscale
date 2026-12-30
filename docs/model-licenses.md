@@ -415,7 +415,7 @@ they take about ten times as long as Best. A model pinned to Best by the user is
   (MIT, copyright 2024 Picsart AI Research). The ONNX pipeline is the first author's conversion
   in [andraniksargsyan/migan](https://huggingface.co/andraniksargsyan/migan) (model card: MIT).
 - Asset: `migan_pipeline_v2.onnx` (MI-GAN-512-Places2 pipeline), revision
-  `406830d0fa60666da0071c342ad2fbc8f30c5c64`, size `28,079,181` bytes.
+  `1538c135034b8cfe7a8472f34d09c8a5a45b17a7`, size `28,079,181` bytes.
 - SHA-256: `6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b`.
 - Dust & scratches runs it on ONNX Runtime (CPU) for painted marks wider than a hairline, and
   Remove objects for its GAN fill (a window around each object reduced to 512 px); it is

@@ -1564,7 +1564,7 @@
       "description": "Fills the wider marks you paint in Dust & scratches by continuing what is around them. Thin marks are filled without it.",
       "detail": "generative",
       "display_name": "MI-GAN",
-      "download_url": "https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/migan_pipeline_v2.onnx",
+      "download_url": "https://huggingface.co/andraniksargsyan/migan/resolve/1538c135034b8cfe7a8472f34d09c8a5a45b17a7/migan_pipeline_v2.onnx",
       "engine_id": "localsr.onnx",
       "family": "",
       "filename": "migan_pipeline_v2.onnx",

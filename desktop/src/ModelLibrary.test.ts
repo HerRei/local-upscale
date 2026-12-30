@@ -4140,6 +4140,7 @@ describe('ModelLibrary WinkyUpscaler V2 Fast and Detailed integration', () => {
     expect(detail.textContent).not.toMatch(/NaN|undefined/);
 
     const downloadBtn = within(detail).getByRole('button', { name: /^Download / });
+    expect(downloadBtn.classList.contains('primary')).toBe(true);
     await user.click(downloadBtn);
     expect(download).toHaveBeenCalledWith(
       expect.objectContaining({ model_id: 'winky_v2_detailed_x4' }),
@@ -4147,6 +4148,7 @@ describe('ModelLibrary WinkyUpscaler V2 Fast and Detailed integration', () => {
     );
 
     const useBtn = within(detail).getByRole('button', { name: /Use for this job/i });
+    expect(useBtn.classList.contains('primary')).toBe(false);
     await user.click(useBtn);
     expect(useForJob).toHaveBeenCalledWith(
       expect.objectContaining({ model_id: 'winky_v2_detailed_x4' }),
@@ -4158,10 +4160,39 @@ describe('ModelLibrary WinkyUpscaler V2 Fast and Detailed integration', () => {
     const tryOnPhoto = vi.fn();
     renderLibrary(
       (snapshot) => {
+        snapshot.engine = {
+          protocol_version: 1,
+          minimum_protocol_version: 1,
+          engine_id: 'mps',
+          engine_version: '0.8.2-beta',
+          features: ['image', 'image_multi_fix', 'image_winkynet', 'image_steppe'],
+          model_formats: ['.safetensors', '.pth'],
+          video_engines: ['spandrel_image'],
+        };
+        snapshot.capabilities.devices = [
+          {
+            id: 'mps',
+            type: 'mps',
+            name: 'Apple GPU (Metal)',
+            chip: 'Apple M1 Pro',
+            total_memory: 16 * 1024 ** 3,
+            free_memory: 12 * 1024 ** 3,
+            supports_fp16: true,
+            is_integrated: true,
+            recommended_tile_sizes: [256, 512],
+            neural_engine: true,
+          },
+        ];
+        snapshot.capabilities.system_ram_total = 16 * 1024 ** 3;
+        snapshot.settings.device_id = 'mps';
         for (const id of ['winky_v2_fast_x4', 'winky_v2_detailed_x4']) {
           const entry = snapshot.catalog.models.find((m) => m.model_id === id)!;
           entry.installed = true;
         }
+        const steppe = snapshot.catalog.photo_models?.find(
+          (m) => m.model_id === 'steppe_2_1_recursive_100m',
+        );
+        if (steppe) steppe.installed = true;
       },
       { task: 'upscale', content: 'photo', quality: 'quick', slot: 'primary' },
       { tryOnPhoto, tryOnFix: 'upscale', tryOnPhotoOpen: true },
@@ -4174,13 +4205,23 @@ describe('ModelLibrary WinkyUpscaler V2 Fast and Detailed integration', () => {
 
     await user.click(fastRow);
     const detail = screen.getByLabelText('Model details');
+    const installedUseBtn = within(detail).getByRole('button', { name: /Use for this job/i });
     const tryBtn = within(detail).getByRole('button', { name: /Try on this photo/i });
+    expect(installedUseBtn.classList.contains('primary')).toBe(true);
+    expect(tryBtn.classList.contains('primary')).toBe(false);
     await user.click(tryBtn);
     expect(tryOnPhoto).toHaveBeenCalledWith(
       expect.objectContaining({ model_id: 'winky_v2_fast_x4' }),
       'upscale',
       false,
     );
+
+    const steppeRow = within(list).getByRole('button', { name: /^Steppe 2\.1 Recursive/ });
+    await user.click(steppeRow);
+    const steppeUseBtn = within(detail).getByRole('button', { name: /Use for this job/i });
+    const steppeTryBtn = within(detail).getByRole('button', { name: /Try on this photo/i });
+    expect(steppeUseBtn.classList.contains('primary')).toBe(true);
+    expect(steppeTryBtn.classList.contains('primary')).toBe(false);
   });
 
   it('hides WinkyUpscaler V2 from selectable job lists on an older 0.8.0 engine lacking image_winkynet while keeping installed files removable', async () => {

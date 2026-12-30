@@ -173,8 +173,28 @@ export function checkTranslationEntry(en, enPluralBases, locale, key, value, cat
 
   if (hasContent && enRefKey) {
     const enVal = en[enRefKey];
-    const expectedPh = extractPlaceholders(enVal);
+    let expectedPh = extractPlaceholders(enVal);
     const actualPh = extractPlaceholders(normalized);
+    const pluralMatch = PLURAL_SUFFIX_RE.exec(key);
+    let oneIncludesMultiples = false;
+    try {
+      oneIncludesMultiples = Boolean(locale) && new Intl.PluralRules(locale).select(21) === 'one';
+    } catch {
+      oneIncludesMultiples = false;
+    }
+    if (
+      expectedPh.join(',') !== actualPh.join(',') &&
+      oneIncludesMultiples &&
+      pluralMatch &&
+      pluralMatch[2] === 'one' &&
+      enPluralBases.has(pluralMatch[1]) &&
+      `${pluralMatch[1]}_other` in en
+    ) {
+      const otherPh = extractPlaceholders(en[`${pluralMatch[1]}_other`]);
+      if (otherPh.join(',') === actualPh.join(',')) {
+        expectedPh = otherPh;
+      }
+    }
     const expectedSet = new Set(expectedPh);
     const actualSet = new Set(actualPh);
 
@@ -212,7 +232,9 @@ export function checkTranslationEntry(en, enPluralBases, locale, key, value, cat
     const enLines = countNewlines(enVal);
     const valLines = countNewlines(normalized);
     if (enLines !== valLines) {
-      warnings.push(`Line break count differs from English (expected ${enLines}, got ${valLines}).`);
+      warnings.push(
+        `Line break count differs from English (expected ${enLines}, got ${valLines}).`,
+      );
     }
   } else if (normalized.length > 0 && !hasContent) {
     warnings.push('Translation contains only whitespace and will not be exported.');

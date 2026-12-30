@@ -6292,7 +6292,7 @@ select {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Line 2 holds the library links, line 3 the note; both run from the name column to the right
+/* Line 2 holds the note, line 3 the library links; both run from the name column to the right
    edge. The note takes at most two lines (the full text is its tooltip). */
 .plan-links,
 .plan-note,

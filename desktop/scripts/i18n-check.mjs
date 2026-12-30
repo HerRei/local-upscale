@@ -510,6 +510,7 @@ export function checkI18nCatalogs(desktopRoot) {
       continue;
     }
     const allowedCategories = new Set(requiredCategories);
+    const oneIncludesMultiples = new Intl.PluralRules(locale).select(21) === 'one';
     /** @type {Set<string>} */
     const seenPluralBases = new Set();
 
@@ -533,12 +534,25 @@ export function checkI18nCatalogs(desktopRoot) {
         continue;
       }
 
-      // Placeholder parity against en.json (or base_other for extra plural categories).
+      // Placeholder parity against en.json (or base_other for extra plural categories, and for
+      // _one in languages like Russian where CLDR `one` also covers 21, 31, 41, ...).
       const enReferenceKey = getEnReferenceKey(en, enPluralBases, entryKey);
       if (enReferenceKey && value !== '') {
         const expectedPh = extractPlaceholders(en[enReferenceKey]);
         const actualPh = extractPlaceholders(value);
-        if (expectedPh.join(',') !== actualPh.join(',')) {
+        let matches = expectedPh.join(',') === actualPh.join(',');
+        if (
+          !matches &&
+          oneIncludesMultiples &&
+          pluralMatch &&
+          pluralMatch[2] === 'one' &&
+          enPluralBases.has(pluralMatch[1]) &&
+          `${pluralMatch[1]}_other` in en
+        ) {
+          const otherPh = extractPlaceholders(en[`${pluralMatch[1]}_other`]);
+          matches = otherPh.join(',') === actualPh.join(',');
+        }
+        if (!matches) {
           errors.push(
             `src/locales/${filename}: placeholder mismatch on "${entryKey}" (expected [${expectedPh.join(', ')}], got [${actualPh.join(', ')}])`,
           );

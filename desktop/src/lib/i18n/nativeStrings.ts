@@ -154,6 +154,9 @@ export function buildNativeStrings(locale?: ActiveLocale): Record<string, string
     out[key] = translateTemplate(key, undefined, locale);
   }
   out['native.tray.waiting_one'] = translateTemplate('native.tray.waiting', 1, locale);
-  out['native.tray.waiting_other'] = translateTemplate('native.tray.waiting', 2, locale);
+  out['native.tray.waiting_21'] = translateTemplate('native.tray.waiting', 21, locale);
+  out['native.tray.waiting_few'] = translateTemplate('native.tray.waiting', 2, locale);
+  out['native.tray.waiting_many'] = translateTemplate('native.tray.waiting', 5, locale);
+  out['native.tray.waiting_other'] = translateTemplate('native.tray.waiting', 1.5, locale);
   return out;
 }

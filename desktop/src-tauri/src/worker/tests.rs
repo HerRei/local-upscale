@@ -10614,6 +10614,42 @@ fn video_live_preview_frame_strips_jpeg_base64_and_attaches_preview_url() {
     assert!(source_path.is_file());
     assert!(!orphan_path.exists());
 
+    // Ending the job clears source_preview_data_url and deletes its cached JPEG from disk.
+    apply_worker_envelope(
+        &state,
+        &envelope("job_cancelled", json!({ "job_id": "vid-1" })),
+    )
+    .unwrap();
+    assert!(lock(&state.worker.source_preview_data_url)
+        .unwrap()
+        .is_empty());
+    assert!(!state.worker.source_preview_fresh.load(Ordering::SeqCst));
+    assert!(!source_path.exists());
+
+    // Forced cancellation or a crashed worker also releases source_preview_data_url.
+    lock(&state.runtime).unwrap().active_job_id = "vid-crash".into();
+    let crash_live = envelope(
+        "live_preview_frame",
+        json!({
+            "job_id": "vid-crash",
+            "preview_kind": "source_video",
+            "frame_index": 1,
+            "jpeg_base64": base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8\xff\xd9"),
+        }),
+    );
+    apply_worker_envelope(&state, &crash_live).unwrap();
+    let crash_url = lock(&state.worker.source_preview_data_url).unwrap().clone();
+    let crash_path =
+        crate::preview_cache::confined_preview_path(&state.paths.preview_root, &crash_url)
+            .expect("crash preview path");
+    assert!(crash_path.is_file());
+    cleanup_stopped_worker_previews(&state, Vec::new());
+    assert!(lock(&state.worker.source_preview_data_url)
+        .unwrap()
+        .is_empty());
+    assert!(!state.worker.source_preview_fresh.load(Ordering::SeqCst));
+    assert!(!crash_path.exists());
+
     // Non-video live previews keep their payload untouched.
     let mut photo_live = envelope(
         "live_preview_frame",

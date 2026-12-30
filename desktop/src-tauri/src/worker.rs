@@ -971,7 +971,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         runtime.engine_retry = false;
         runtime.take_saving()
     };
-    let _ = cleanup_stale_previews(&state, unsaved);
+    cleanup_stopped_worker_previews(&state, unsaved);
     crate::patch_preview::engine_started(&state);
     crate::autopilot::engine_started(&state);
     emit_state_changed(&app);
@@ -1296,7 +1296,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
                 settle_stopped_jobs(&database, &active_ids, &forced, &interruption);
             }
         }
-        let _ = cleanup_stale_previews(&state, stale_steps);
+        cleanup_stopped_worker_previews(&state, stale_steps);
         crate::stay_awake::sync(&state);
         emit_state_changed(&app);
 
@@ -1851,6 +1851,7 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
         runtime.job_steps = job_steps;
         runtime.job_step_names = job_step_names;
         stale.push(std::mem::take(&mut runtime.result_preview_data_url));
+        stale.extend(state.take_source_preview_url());
         // The earlier job's step pictures end here, a new job having started.
         stale.extend(crate::step_results::release_locked(
             &mut runtime,
@@ -3912,9 +3913,11 @@ pub(crate) fn apply_job_envelope(
                 runtime.throughput = 0.0;
                 runtime.throughput_unit = "tiles/s".into();
                 runtime.active_tile_size = 0;
-                std::mem::take(&mut runtime.result_preview_data_url)
+                let mut stale = vec![std::mem::take(&mut runtime.result_preview_data_url)];
+                stale.extend(state.take_source_preview_url());
+                stale
             };
-            cleanup_stale_previews(state, vec![stale])?;
+            cleanup_stale_previews(state, stale)?;
         }
         "engine_status" => {
             // The engine's word on the hardware route. The next progress tick replaces the
@@ -4704,6 +4707,7 @@ pub(crate) fn apply_job_envelope(
                 // until then a photo shows the picture its file was written from
                 // (`end_saving`).
                 stale.push(std::mem::take(&mut runtime.result_preview_data_url));
+                stale.extend(state.take_source_preview_url());
                 runtime.progress = 100.0;
                 runtime.last_output_path = output;
                 runtime.status_title = if partial { stopped } else { "Complete".into() };
@@ -4734,7 +4738,9 @@ pub(crate) fn apply_job_envelope(
                     runtime.status_detail = "Temporary output was cleaned up.".into();
                 }
                 runtime.estimated_remaining_seconds = 0.0;
-                runtime.take_job_steps()
+                let mut stale = runtime.take_job_steps();
+                stale.extend(state.take_source_preview_url());
+                stale
             };
             crate::step_results::drop_run(state)?;
             cleanup_stale_previews(state, stale)?;
@@ -4753,7 +4759,9 @@ pub(crate) fn apply_job_envelope(
                 runtime.status_detail = error;
                 runtime.estimated_remaining_seconds = 0.0;
                 hold_until_restart(&mut runtime, data);
-                runtime.take_job_steps()
+                let mut stale = runtime.take_job_steps();
+                stale.extend(state.take_source_preview_url());
+                stale
             };
             crate::step_results::drop_run(state)?;
             cleanup_stale_previews(state, stale)?;
@@ -4845,6 +4853,11 @@ fn trace_region_answer(
             trace.note("store_failed", &format!("{slot}: {error}"))
         }
     }
+}
+
+pub(crate) fn cleanup_stopped_worker_previews(state: &AppState, mut stale: Vec<String>) {
+    stale.extend(state.take_source_preview_url());
+    let _ = cleanup_stale_previews(state, stale);
 }
 
 pub(crate) fn cleanup_stale_previews(state: &AppState, stale: Vec<String>) -> AppResult<()> {

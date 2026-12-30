@@ -5986,3 +5986,169 @@ fn a_chosen_channel_is_saved_without_a_check() {
     );
     assert_eq!(channel(&state), "beta");
 }
+
+#[test]
+fn a_newer_bundled_package_supersedes_an_older_same_backend_active_engine_but_keeps_gpu_downloads()
+{
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let bundled = root.path().join("bundle").join(worker_executable_name());
+    fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+    fs::write(&bundled, b"bundled-worker").unwrap();
+
+    let install_fixture = |id: &str, backend: &str, version: &str| {
+        let dir = paths.next_root.join("engines").join(id).join("engine");
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(worker_executable_name());
+        fs::write(&exe, b"installed-worker").unwrap();
+        write_engine_meta(
+            &paths.next_root,
+            &EngineMeta {
+                id: id.into(),
+                backend: backend.into(),
+                os: std::env::consts::OS.into(),
+                arch: std::env::consts::ARCH.into(),
+                protocol_version: PROTOCOL_VERSION,
+                handshake_passed: true,
+                verified_install: true,
+                version: version.into(),
+                files: test_engine_files(&paths.next_root, id),
+            },
+        )
+        .unwrap();
+        crate::engine_files::test_signing::write_list_for_installed(&paths.next_root, id);
+        exe
+    };
+
+    let stale_mps = "macos-arm64-mps-old080";
+    install_fixture(stale_mps, "mps", "0.8.0-beta");
+    fs::write(paths.next_root.join("active-engine.txt"), stale_mps).unwrap();
+
+    let mps_host = HostEngine {
+        compiled_id: "macos-arm64-mps-new083",
+        backend: "mps",
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        store: false,
+        cuda_fallback: None,
+    };
+    let mut failed = HashSet::new();
+    assert_eq!(
+        worker_engine_choice_for(&paths, Some(bundled.clone()), &failed, &mps_host),
+        Some((bundled.clone(), None))
+    );
+    assert_eq!(
+        verified_worker_engine_start_for(&paths, Some(bundled.clone()), &mut failed, &mps_host)
+            .choice,
+        Some((bundled.clone(), None))
+    );
+
+    // Without a bundled engine beside the app, the installed copy remains usable.
+    assert!(worker_engine_choice_for(&paths, None, &failed, &mps_host).is_some());
+
+    // A cross-backend GPU download on a CPU package stays active across manual upgrades.
+    let gpu_id = "windows-x64-directml-old080";
+    let gpu_exe = install_fixture(gpu_id, "directml", "0.8.0-beta");
+    fs::write(paths.next_root.join("active-engine.txt"), gpu_id).unwrap();
+    let cpu_host = HostEngine {
+        compiled_id: "windows-x64-cpu-new083",
+        backend: "cpu",
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        store: false,
+        cuda_fallback: None,
+    };
+    assert_eq!(
+        worker_engine_choice_for(&paths, Some(bundled.clone()), &failed, &cpu_host),
+        Some((gpu_exe, Some(gpu_id.to_owned())))
+    );
+
+    // The superseded inactive same-backend engine can be removed cleanly from Settings.
+    fs::write(paths.next_root.join("active-engine.txt"), stale_mps).unwrap();
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    *state.bundled_engine_path.lock().unwrap() = Some(bundled);
+    {
+        let mut settings = crate::state::lock(&state.settings).unwrap();
+        settings.privacy_choice_made = true;
+        settings.check_updates_at_launch = false;
+    }
+    let config = UpdateConfig {
+        public_key: "test-pub".into(),
+        feed: "https://localsr.com/updates/beta.json".into(),
+        backend: "mps".into(),
+        engine_id: "macos-arm64-mps-new083".into(),
+        kind: "native".into(),
+    };
+    // Even without a signed file list, a superseded same-backend engine triggers no waiting
+    // startup notice once bundled_engine_path is populated, and its row is unselected.
+    let stale_list = paths
+        .next_root
+        .join("engines")
+        .join(stale_mps)
+        .join(crate::engine_files::SIGNED_LIST_FILE);
+    let _ = fs::remove_file(&stale_list);
+    assert_eq!(
+        crate::engine_manager::engine_waiting_notice(
+            &state,
+            &config,
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+        None
+    );
+    let snap = crate::engine_manager::snapshot_for(
+        &state,
+        &config,
+        crate::types::EngineRecommendation::default(),
+    );
+    let stale_row = snap
+        .installed
+        .iter()
+        .find(|engine| engine.id == stale_mps)
+        .unwrap();
+    assert!(!stale_row.active && !stale_row.selected);
+
+    // By contrast, a selected cross-backend GPU engine awaiting its signed file list on a CPU
+    // package keeps `selected = true` while the bundled CPU engine runs meanwhile, triggers the
+    // waiting notice when automatic checks are off, and refuses removal while active-engine.txt
+    // selects it.
+    let gpu_list = paths
+        .next_root
+        .join("engines")
+        .join(gpu_id)
+        .join(crate::engine_files::SIGNED_LIST_FILE);
+    let _ = fs::remove_file(&gpu_list);
+    fs::write(paths.next_root.join("active-engine.txt"), gpu_id).unwrap();
+    let cpu_config = UpdateConfig {
+        public_key: "test-pub".into(),
+        feed: "https://localsr.com/updates/beta.json".into(),
+        backend: "cpu".into(),
+        engine_id: "windows-x64-cpu-new083".into(),
+        kind: "native".into(),
+    };
+    assert!(crate::engine_manager::engine_waiting_notice(
+        &state,
+        &cpu_config,
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )
+    .is_some());
+    let cpu_snap = crate::engine_manager::snapshot_for(
+        &state,
+        &cpu_config,
+        crate::types::EngineRecommendation::default(),
+    );
+    let gpu_row = cpu_snap
+        .installed
+        .iter()
+        .find(|engine| engine.id == gpu_id)
+        .unwrap();
+    assert!(!gpu_row.active);
+    assert!(gpu_row.awaiting_file_list && gpu_row.selected);
+    assert!(crate::engine_manager::remove_engine_in(&state, None, &cpu_config, gpu_id).is_err());
+
+    fs::write(paths.next_root.join("active-engine.txt"), stale_mps).unwrap();
+    crate::engine_manager::remove_engine_in(&state, None, &config, stale_mps).unwrap();
+    assert!(!paths.next_root.join("active-engine.txt").exists());
+    assert!(!paths.next_root.join("engines").join(stale_mps).exists());
+}

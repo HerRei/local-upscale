@@ -294,11 +294,17 @@ pub fn format_waiting_line_with(waiting_count: usize, strings: &NativeStrings) -
         ),
         count => {
             let count_text = count.to_string();
-            strings.format(
-                "native.tray.waiting_other",
-                "{{count}} files waiting",
-                &[("count", &count_text)],
-            )
+            let candidate = match (count % 10, count % 100) {
+                (1, rem100) if rem100 != 11 => "native.tray.waiting_21",
+                (2..=4, rem100) if !(12..=14).contains(&rem100) => "native.tray.waiting_few",
+                _ => "native.tray.waiting_many",
+            };
+            let key = if strings.contains(candidate) {
+                candidate
+            } else {
+                "native.tray.waiting_other"
+            };
+            strings.format(key, "{{count}} files waiting", &[("count", &count_text)])
         }
     }
 }
@@ -889,6 +895,40 @@ mod tests {
         );
         assert_eq!(format_waiting_line_with(1, &strings), "1 Datei wartet");
         assert_eq!(format_waiting_line_with(4, &strings), "4 Dateien warten");
+        assert_eq!(format_waiting_line_with(21, &strings), "21 Dateien warten");
+
+        let ru_strings = NativeStrings::from_pairs(&[
+            ("native.tray.waitingZero", "Нет ожидающих файлов"),
+            ("native.tray.waiting_one", "{{count}} файл ожидает"),
+            ("native.tray.waiting_21", "{{count}} файл ожидает"),
+            ("native.tray.waiting_few", "{{count}} файла ожидают"),
+            ("native.tray.waiting_many", "{{count}} файлов ожидают"),
+            ("native.tray.waiting_other", "{{count}} файла ожидает"),
+        ]);
+        assert_eq!(
+            format_waiting_line_with(0, &ru_strings),
+            "Нет ожидающих файлов"
+        );
+        assert_eq!(format_waiting_line_with(1, &ru_strings), "1 файл ожидает");
+        assert_eq!(format_waiting_line_with(2, &ru_strings), "2 файла ожидают");
+        assert_eq!(format_waiting_line_with(5, &ru_strings), "5 файлов ожидают");
+        assert_eq!(
+            format_waiting_line_with(11, &ru_strings),
+            "11 файлов ожидают"
+        );
+        assert_eq!(
+            format_waiting_line_with(14, &ru_strings),
+            "14 файлов ожидают"
+        );
+        assert_eq!(format_waiting_line_with(21, &ru_strings), "21 файл ожидает");
+        assert_eq!(
+            format_waiting_line_with(22, &ru_strings),
+            "22 файла ожидают"
+        );
+        assert_eq!(
+            format_waiting_line_with(25, &ru_strings),
+            "25 файлов ожидают"
+        );
         snap.paused = true;
         assert_eq!(
             format_current_job_line_with(&snap, &strings),
