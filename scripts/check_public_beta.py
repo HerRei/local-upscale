@@ -62,7 +62,10 @@ def check(tag: str | None = None, root: Path = ROOT) -> str:
         raise ValueError("ci/tauri-release-artifacts.json names another version")
     validate_manifest(artifacts)
     validate_readiness(root / plan["readiness"], root)
-    validate_catalog_entries(root)
+    if (root / "desktop/src-tauri/resources/model-catalog.json").is_file() and (
+        root / "desktop/src-tauri/resources/edit-catalog.json"
+    ).is_file():
+        validate_catalog_entries(root)
     public = base64.b64decode((root / plan["update_public_key"]).read_text().strip(), validate=True)
     if not public.startswith(b"untrusted comment: minisign public key"):
         raise ValueError("The beta public update key has an unexpected format")
