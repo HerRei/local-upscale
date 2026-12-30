@@ -127,6 +127,20 @@ access. Videos, Restore and the larger models stay in the desktop app.
 More on the [phone app page](https://localsr.com/phone/). The source is in
 [mobile/](mobile/README.md).
 
+## Supporting LocalSR
+
+LocalSR is free and stays free, whether anyone donates or not. Nothing in the app is
+locked behind a donation. These are the costs I carry for it:
+
+| What for | Cost |
+| :-- | --: |
+| Apple Developer membership, to sign the Mac app | $99 a year |
+| The localsr.com domain | about $16 a year |
+| Certificate to sign all the Windows builds (not bought yet) | €49 |
+
+If you like the app and want to help with them, you can
+[sponsor me on GitHub](https://github.com/sponsors/HerRei).
+
 ## Limits
 
 - Upscaling reconstructs detail. Faces, text and fine patterns can look sharp and
@@ -196,17 +210,6 @@ with your app version, model, device and the steps that led to the problem.
 [me@hermesreisner.com](mailto:me@hermesreisner.com).
 
 To build LocalSR from source or send a change, see [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Supporting LocalSR
-
-LocalSR is free and stays free, whether anyone donates or not. Nothing in the app is
-locked behind a donation.
-
-It does cost me something to run: the Apple Developer membership for signing the Mac
-app ($99 a year) and the localsr.com domain (about $16 a year). Next I'd like to sign
-all the Windows builds, which needs a certificate for €49 that I don't have yet. If you
-like the app and want to help with these costs, you can
-[sponsor me on GitHub](https://github.com/sponsors/HerRei).
 
 ## Licence
 
