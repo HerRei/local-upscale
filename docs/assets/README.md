@@ -24,6 +24,14 @@ photo is the same one as above, resized to 1600 × 1200 and ready for a 4× upsc
 [`image-provenance.json`](image-provenance.json) has the exact sources, crops, commands, model
 checksum, settings and file hashes.
 
+## Costs
+
+`support-costs-light.svg` and `support-costs-dark.svg`, with narrower versions for phones
+(`support-costs-phone-*.svg`), show what LocalSR costs to sign and host, with the LocalSR mark and
+in the colours of the app. Each bar is as long as its cost, with €49 counted as about $57. They are
+drawn for this README, with the labels set in IBM Plex Sans (SIL Open Font License 1.1) and
+converted to outlines.
+
 ## Other images
 
 `marseille-detail-input.png` and `marseille-detail-output.webp` are the phone app's benchmark image

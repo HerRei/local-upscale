@@ -127,6 +127,23 @@ access. Videos, Restore and the larger models stay in the desktop app.
 More on the [phone app page](https://localsr.com/phone/). The source is in
 [mobile/](mobile/README.md).
 
+## Supporting LocalSR
+
+LocalSR is free and stays free, whether anyone donates or not. Some things around it cost
+money though, and I carry those costs for the people who use it:
+
+<a href="https://github.com/sponsors/HerRei">
+  <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/assets/support-costs-phone-dark.svg">
+    <source media="(max-width: 600px)" srcset="docs/assets/support-costs-phone-light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/support-costs-dark.svg">
+    <img src="docs/assets/support-costs-light.svg" width="100%" alt="LocalSR is free and stays free. What it costs, as a bar chart: signing the Mac app, $99 a year. Signing the Windows builds, €49. The localsr.com domain, $16 a year.">
+  </picture>
+</a>
+
+If you like the app and want to help me with them, you can
+[sponsor me on GitHub](https://github.com/sponsors/HerRei).
+
 ## Limits
 
 - Upscaling reconstructs detail. Faces, text and fine patterns can look sharp and
