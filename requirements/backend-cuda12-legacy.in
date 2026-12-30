@@ -6,4 +6,4 @@
 torch==2.14.1
 torchvision==0.29.1
 # torch accepts any nvJitLink 12.x from 12.6.85; keep the one of its CUDA 12.6.3 toolkit.
-nvidia-nvjitlink-cu12==12.6.85
+nvidia-nvjitlink-cu12==12.9.86
