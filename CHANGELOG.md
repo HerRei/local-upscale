@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.8.3-beta] - Unreleased
+## [0.8.3-beta] - 2026-12-30
 
 ### New
 
