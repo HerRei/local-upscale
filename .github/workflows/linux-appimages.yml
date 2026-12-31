@@ -723,8 +723,10 @@ jobs:
           if [ "${{ matrix.backend }}" = "AMD-ROCm" ]; then
             # The CPU leg updates from every older release on this OS with the same update
             # code. The ROCm leg updates from the oldest and the newest of them: all 13 did not
-            # finish in the 240 minutes left after its build (run 51631112929).
-            mapfile -t ends < <(python -c "import sys; sys.path.insert(0, 'scripts'); import upgrade_check; r = upgrade_check.older_releases_for('${{ matrix.id }}'); print(r[0]); print(r[-1])")
+            # finish in the 240 minutes left after its build (run 51631112929). Between
+            # publishing a release and the next version bump the list ends with the version
+            # being built, which the check skips.
+            mapfile -t ends < <(python -c "import sys; sys.path.insert(0, 'scripts'); import upgrade_check as u; r = [t for t in u.older_releases_for('${{ matrix.id }}') if u._older(t, u.version())]; print(r[0]); print(r[-1])")
             from=(--from "${ends[0]}" --from "${ends[1]}")
           fi
           python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload /mnt/lsr/out \

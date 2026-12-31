@@ -276,9 +276,10 @@ jobs:
       # The 0.5.2 incident (docs/postmortems/2026-11-23-updates-from-0.5.0.md): the updaters
       # of older releases, built from their tags, must accept this release's engine package,
       # and this host must record and start the engine they install. CUDA has no bundled
-      # engine to fall back on, so it is the edition where that matters most; the CPU leg runs
-      # the same check for every release in upgrade_check.older_releases_for(), as the Linux CPU
-      # AppImage does; DirectML shares the CPU leg's updater code.
+      # engine to fall back on, so it is the edition where that matters most: it is checked from
+      # its oldest and newest older release. The CPU leg runs the same check for every release in
+      # upgrade_check.older_releases_for(), as the Linux CPU AppImage does; DirectML shares the
+      # CPU leg's updater code.
       # The 0.7.0 uninstall: an update writes the new engine over the old one and leaves the
       # files only the old engine had, and the per-user uninstall of an updated CPU or
       # DirectML copy stopped with exit 2. Those editions install the published installers of
@@ -323,12 +324,24 @@ jobs:
             # On D:, the runner's larger drive: C: (82 GB free) filled up in 0.7.1, and D:
             # (157 GB free) filled up in 0.7.4 after 12 tags accumulated old-host cargo targets
             # and unpacked profiles. --prune-cargo-target keeps disk usage bounded across tags.
-            # Given no tags, the check takes upgrade_check.older_releases_for(<target>): every
-            # release in OLDER_RELEASES, less the withdrawn pre-0.7 CUDA ones.
+            # Given no tags, the check takes upgrade_check.older_releases_for(<target>): on the
+            # CPU leg, every release in OLDER_RELEASES.
+            $fromArgs = @()
+            if ("${{ matrix.backend }}" -eq "CUDA") {
+              # The CPU leg updates from every older release on this OS with the same update
+              # code. The CUDA leg updates from the oldest and the newest of them, as Linux
+              # ROCm does: each one unpacks about 24 GB, and all 8 did not finish in the 265
+              # minutes (run 52703063925, #333). Between publishing a release and the next
+              # version bump the list ends with the version being built, which the check skips.
+              $ends = @(python -c "import sys; sys.path.insert(0, 'scripts'); import upgrade_check as u; r = [t for t in u.older_releases_for('${{ matrix.id }}') if u._older(t, u.version())]; print(r[0]); print(r[-1])")
+              if ($LASTEXITCODE -ne 0 -or $ends.Count -ne 2) { throw "Could not read the oldest and newest older releases" }
+              $fromArgs = @("--from", $ends[0], "--from", $ends[1])
+            }
             Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
             python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload "$env:LSR\out" `
               --work "D:\lsr-upgrade\upgrade-check" --cargo-target "D:\lsr-upgrade\cargo-old" `
-              --probe-cache "D:\lsr-upgrade\probe-cache" --fetch-delta-seed --prune-cargo-target
+              --probe-cache "D:\lsr-upgrade\probe-cache" --fetch-delta-seed --prune-cargo-target `
+              @fromArgs
             $code = $LASTEXITCODE
             Remove-Item -LiteralPath "D:\lsr-upgrade\upgrade-check", "D:\lsr-upgrade\cargo-old" -Recurse -Force -ErrorAction SilentlyContinue
             Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free

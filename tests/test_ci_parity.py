@@ -73,13 +73,43 @@ def test_the_windows_cpu_leg_runs_the_older_release_upgrade_check():
     assert "matrix.backend == 'CPU'" in save and "matrix.backend == 'CUDA'" in save
     check = _step(steps, "Update from older releases with their own update code")["run"]
     upgrade, installers = check.split('if ("${{ matrix.backend }}" -ne "CUDA")')
-    # CPU and CUDA run upgrade_check.py with the tags older_releases_for() gives (no --from).
     assert 'if ("${{ matrix.backend }}" -ne "DirectML")' in upgrade
-    assert "scripts/upgrade_check.py" in upgrade and "--from" not in upgrade
+    assert "scripts/upgrade_check.py" in upgrade
     # CPU and DirectML still install over published installers; the newest older release
     # comes from the same list, not from a tag written into the workflow.
     assert "upgrade_check.older_releases_for(" in installers
     assert "--update-from $installers[$latest]" in installers
+
+
+def test_the_windows_cpu_leg_checks_every_older_release_and_cuda_the_oldest_and_newest():
+    import re
+    import subprocess
+    import sys
+
+    steps = _workflow("windows-installers.yml")["jobs"]["installer"]["steps"]
+    run = _step(steps, "Update from older releases with their own update code")["run"]
+    # Without --from, upgrade_check.py takes every older release: only CUDA passes tags.
+    start = run.index('if ("${{ matrix.backend }}" -eq "CUDA") {')
+    assert run.index("$fromArgs = @()") < start
+    branch = run[start : run.index("Get-PSDrive", start)]
+    assert '$fromArgs = @("--from", $ends[0], "--from", $ends[1])' in branch
+    assert run.count("--from") == branch.count("--from") == 2
+    command = run[run.index("python scripts/upgrade_check.py") : run.index("$code =")]
+    assert command.rstrip().endswith("@fromArgs")
+    picker = re.search(r'python -c "([^"]+)"', branch).group(1)
+    picker = picker.replace("${{ matrix.id }}", "windows-x86_64-cuda")
+    out = subprocess.run(
+        [sys.executable, "-c", picker], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.split()
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import upgrade_check
+
+    # upgrade_check.py skips a tag that is not older than the version being built, and
+    # OLDER_RELEASES ends with that version until the next bump: it must not be picked.
+    building = upgrade_check.version()
+    every = upgrade_check.older_releases_for("windows-x86_64-cuda")
+    older = [tag for tag in every if upgrade_check._older(tag, building)]
+    assert out == [older[0], older[-1]] and len(older) > 2
 
 
 @pytest.mark.parametrize("backend", ["CPU", "AMD-ROCm"])
@@ -118,8 +148,11 @@ def test_the_cpu_leg_checks_every_older_release_and_rocm_the_oldest_and_newest()
     sys.path.insert(0, str(ROOT / "scripts"))
     import upgrade_check
 
+    # As on Windows CUDA: never the version being built, which the check would skip.
+    building = upgrade_check.version()
     every = upgrade_check.older_releases_for("linux-x86_64-rocm")
-    assert out == [every[0], every[-1]] and len(every) > 2
+    older = [tag for tag in every if upgrade_check._older(tag, building)]
+    assert out == [older[0], older[-1]] and len(older) > 2
 
 
 def test_the_rocm_upgrade_check_has_room_and_keeps_the_packages():
