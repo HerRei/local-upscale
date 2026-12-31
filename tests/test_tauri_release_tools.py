@@ -3192,6 +3192,7 @@ def test_upgrade_check_cuda_targets_skip_pre_070_withdrawn_releases() -> None:
 def test_upgrade_check_main_prints_withdrawn_skip_for_cuda_and_keeps_non_cuda(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
+    monkeypatch.delenv("LOCALSR_ALL_OLDER_RELEASES", raising=False)
     pre_07 = [
         tag for tag in upgrade_check.OLDER_RELEASES if upgrade_check._older(tag, "v0.7.0-beta")
     ]
@@ -3251,17 +3252,32 @@ def test_upgrade_check_main_prints_withdrawn_skip_for_cuda_and_keeps_non_cuda(
         code = upgrade_check.main()
         return code, capsys.readouterr().out, checked, fetched
 
-    # Windows CUDA skips pre-0.7 tags with an explicit line and tests v0.7.x tags.
+    # Windows CUDA skips pre-0.7 tags with an explicit line, checks bounded (oldest, newest)
+    # by default, and sweeps all post-0.7 tags with --all-older-releases.
     code, out, checked, fetched = run_main_for(
         "windows-x86_64-cuda", ("windows", "x86_64"), "localsr-worker.exe"
     )
     assert code == 0
-    assert checked == from_07
-    assert fetched == from_07
+    assert checked == [from_07[0], from_07[-1]]
+    assert fetched == [from_07[0], from_07[-1]]
     for tag in pre_07:
         assert any(
             tag in line and "skipped: CUDA assets withdrawn" in line for line in out.splitlines()
         ), f"missing withdrawn skip line for {tag}:\n{out}"
+    for tag in from_07[1:-1]:
+        assert any(
+            tag in line and "covered by updater epoch" in line for line in out.splitlines()
+        ), f"missing epoch skip line for {tag}:\n{out}"
+
+    code_all, _, checked_all, fetched_all = run_main_for(
+        "windows-x86_64-cuda",
+        ("windows", "x86_64"),
+        "localsr-worker.exe",
+        extra_args=["--all-older-releases"],
+    )
+    assert code_all == 0
+    assert checked_all == from_07
+    assert fetched_all == from_07
 
     # Explicit --from on Linux CUDA also skips withdrawn pre-0.7 tags cleanly.
     code, out, checked, fetched = run_main_for(
@@ -3275,16 +3291,31 @@ def test_upgrade_check_main_prints_withdrawn_skip_for_cuda_and_keeps_non_cuda(
     assert fetched == []
     assert "v0.6.4-beta" in out and "skipped: CUDA assets withdrawn" in out
 
-    # Non-CUDA target (Linux CPU) still checks every older release in OLDER_RELEASES.
+    # Non-CUDA target (Linux CPU) checks representative updater epochs + last 2 by default,
+    # and checks every older release in OLDER_RELEASES with --all-older-releases.
+    expected_cpu_bounded = list(upgrade_check.bounded_releases_for("linux-x86_64-cpu"))
     code, out, checked, fetched = run_main_for(
         "linux-x86_64-cpu", ("linux", "x86_64"), "localsr-worker"
     )
     assert code == 0
-    assert checked == list(upgrade_check.OLDER_RELEASES)
-    assert fetched == from_07
+    assert checked == expected_cpu_bounded
+    assert fetched == [
+        t for t in expected_cpu_bounded if not upgrade_check._older(t, "v0.7.0-beta")
+    ]
     assert "skipped: CUDA assets withdrawn" not in out
 
-    # Intel Mac (x86_64) skips pre-0.8 tags and checks v0.8.0-beta onward.
+    code_cpu_all, _, checked_cpu_all, fetched_cpu_all = run_main_for(
+        "linux-x86_64-cpu",
+        ("linux", "x86_64"),
+        "localsr-worker",
+        extra_args=["--all-older-releases"],
+    )
+    assert code_cpu_all == 0
+    assert checked_cpu_all == list(upgrade_check.OLDER_RELEASES)
+    assert fetched_cpu_all == from_07
+
+    # Intel Mac (x86_64) skips pre-0.8 tags, checks bounded (oldest, newest) by default,
+    # and checks all v0.8.0-beta+ tags with --all-older-releases.
     pre_08 = [
         tag for tag in upgrade_check.OLDER_RELEASES if upgrade_check._older(tag, "v0.8.0-beta")
     ]
@@ -3295,13 +3326,23 @@ def test_upgrade_check_main_prints_withdrawn_skip_for_cuda_and_keeps_non_cuda(
         "macos-x86_64-cpu", ("macos", "x86_64"), "localsr-worker"
     )
     assert code == 0
-    assert checked == from_08
-    assert fetched == from_08
+    assert checked == [from_08[0], from_08[-1]]
+    assert fetched == [from_08[0], from_08[-1]]
     for tag in pre_08:
         assert any(
             tag in line and "Intel Mac edition introduced in v0.8.0-beta" in line
             for line in out.splitlines()
         ), f"missing pre-0.8 Intel Mac skip line for {tag}:\n{out}"
+
+    code_intel_all, _, checked_intel_all, fetched_intel_all = run_main_for(
+        "macos-x86_64-cpu",
+        ("macos", "x86_64"),
+        "localsr-worker",
+        extra_args=["--all-older-releases"],
+    )
+    assert code_intel_all == 0
+    assert checked_intel_all == from_08
+    assert fetched_intel_all == from_08
 
     # Explicit --from on Intel Mac also skips pre-0.8 tags cleanly.
     code, out, checked, fetched = run_main_for(
@@ -3337,7 +3378,721 @@ def test_workflow_upgrade_probe_cache_keys_use_target_older_releases() -> None:
         ".github/workflows/intel-mac-smoke.yml",
     ):
         text = (ROOT / rel).read_text(encoding="utf-8")
-        assert "upgrade_check.older_releases_for" in text, rel
+        assert "upgrade_check.bounded_releases_for" in text, rel
+        assert "upgrade_check.selected_releases_for" in text, rel
+    for multi_target_wf in (
+        ".github/workflows/windows-installers.yml",
+        ".github/workflows/linux-appimages.yml",
+    ):
+        wf_text = (ROOT / multi_target_wf).read_text(encoding="utf-8")
+        assert "-${{ matrix.id }}-" in wf_text, multi_target_wf
+
+
+def test_upgrade_check_bounded_releases_and_cache_pruning(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("LOCALSR_ALL_OLDER_RELEASES", raising=False)
+    # Multi-GB GPU backends and Intel Mac select (oldest_eligible, newest_eligible).
+    for gpu_target, oldest in (
+        ("windows-x86_64-cuda", "v0.7.0-beta"),
+        ("linux-x86_64-rocm", "v0.4.0-beta"),
+        ("macos-x86_64-cpu", "v0.8.0-beta"),
+    ):
+        bounded = upgrade_check.bounded_releases_for(gpu_target)
+        assert bounded == (oldest, upgrade_check.OLDER_RELEASES[-1]), gpu_target
+
+    # Candidate-version filtering applies BEFORE endpoint / last-2 selection.
+    assert upgrade_check.bounded_releases_for(
+        "windows-x86_64-cuda", candidate_version="0.8.3-beta"
+    ) == ("v0.7.0-beta", "v0.8.2-beta")
+    assert upgrade_check.bounded_releases_for(
+        "linux-x86_64-rocm", candidate_version="0.8.3-beta"
+    ) == ("v0.4.0-beta", "v0.8.2-beta")
+    assert upgrade_check.bounded_releases_for(
+        "macos-x86_64-cpu", candidate_version="0.8.3-beta"
+    ) == ("v0.8.0-beta", "v0.8.2-beta")
+
+    # selected_releases_for honors LOCALSR_ALL_OLDER_RELEASES=1.
+    monkeypatch.setenv("LOCALSR_ALL_OLDER_RELEASES", "1")
+    assert upgrade_check.selected_releases_for("linux-x86_64-cpu") == upgrade_check.OLDER_RELEASES
+    monkeypatch.delenv("LOCALSR_ALL_OLDER_RELEASES", raising=False)
+    assert upgrade_check.selected_releases_for("linux-x86_64-cpu") == (
+        upgrade_check.bounded_releases_for("linux-x86_64-cpu")
+    )
+
+    # Tier A CPU/MPS/DirectML select every UPDATER_EPOCH_RELEASES boundary + last 2 tags.
+    for tier_a in ("windows-x86_64-cpu", "linux-x86_64-cpu", "macos-arm64-mps"):
+        bounded = upgrade_check.bounded_releases_for(tier_a)
+        assert bounded[0] == upgrade_check.OLDER_RELEASES[0]
+        assert bounded[-2:] == upgrade_check.OLDER_RELEASES[-2:]
+        assert set(upgrade_check.UPDATER_EPOCH_RELEASES) <= set(bounded)
+        assert len(bounded) < len(upgrade_check.OLDER_RELEASES)
+
+    # Probe cache pruning removes unselected tag binaries while preserving selected ones
+    # AND preserving unrelated non-probe files that happen to contain the host marker.
+    host_os, host_arch = upgrade_check._current_host_os_arch()
+    parts_hash = hashlib.sha256(upgrade_check.PROBE.read_bytes()).hexdigest()[:12]
+    keep_file = tmp_path / f"v0.4.0-beta-parts-{host_os}-{host_arch}-{parts_hash}"
+    stale_hash_file = tmp_path / f"v0.4.0-beta-parts-{host_os}-{host_arch}-000000000000"
+    drop_file = tmp_path / f"v0.6.3-beta-parts-{host_os}-{host_arch}-{parts_hash}"
+    other_arch = tmp_path / "v0.6.3-beta-parts-otheros-otherarch-abcdef012345"
+    unrelated_report = tmp_path / f"diagnostics-{host_os}-{host_arch}-report.json"
+    for f in (keep_file, stale_hash_file, drop_file, other_arch, unrelated_report):
+        f.write_bytes(b"probe")
+    upgrade_check._prune_unselected_probes(tmp_path, ("v0.4.0-beta", "v0.8.3-beta"))
+    assert keep_file.is_file()
+    assert not stale_hash_file.exists()
+    assert not drop_file.exists()
+    assert other_arch.is_file()
+    assert unrelated_report.is_file()
+
+    # Optional B-tier target falls back to newest published chunk-capable predecessor
+    # while bounding missing-seed probes to O(1) (1 initial + MAX_BTIER_DELTA_FALLBACK_PROBES).
+    orig_fetch_if_present = upgrade_check.fetch_release_seed_if_present
+    delta_checked: list[str] = []
+    seed_attempts: list[str] = []
+    engine = fake_engine(tmp_path / "btier-engine", "localsr-worker.exe")
+    payload_dir = tmp_path / "btier-payload"
+    payload_dir.mkdir()
+    payload = engine_payload.prepare_for_target(
+        "windows-x86_64-rocm",
+        payload_dir,
+        engine=engine,
+        release_version="0.8.4-beta",
+        commit=COMMIT,
+    )
+    monkeypatch.setattr(upgrade_check, "_current_host_os_arch", lambda: ("windows", "x86_64"))
+    monkeypatch.setattr(upgrade_check, "check_from", lambda *_a, **_kw: [])
+
+    def track_fetch(tag: str, *_a: object, **_kw: object):
+        seed_attempts.append(tag)
+        return (engine, None, None) if tag == "v0.8.2-beta" else None
+
+    monkeypatch.setattr(upgrade_check, "fetch_release_seed_if_present", track_fetch)
+    monkeypatch.setattr(
+        upgrade_check,
+        "check_delta_from",
+        lambda tag, *_a, **_kw: (delta_checked.append(tag) or [], None),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "upgrade_check.py",
+            "--target",
+            "windows-x86_64-rocm",
+            "--payload",
+            str(payload),
+            "--version",
+            "0.8.4-beta",
+            "--work",
+            str(tmp_path / "btier-work"),
+            "--fetch-delta-seed",
+        ],
+    )
+    assert upgrade_check.main() == 0
+    assert delta_checked == ["v0.8.2-beta"]
+
+    # When no predecessor ever published the B-tier target, fetch attempts stay O(1) bounded.
+    seed_attempts.clear()
+    delta_checked.clear()
+    monkeypatch.setattr(
+        upgrade_check,
+        "fetch_release_seed_if_present",
+        lambda tag, *_a, **_kw: seed_attempts.append(tag) and None,
+    )
+    assert upgrade_check.main() == 0
+    assert delta_checked == []
+    assert len(seed_attempts) <= 1 + upgrade_check.MAX_BTIER_DELTA_FALLBACK_PROBES
+
+    # Explicit `--from <upper> --btier-delta-fallback` on Intel Mac (`macos-x86_64-cpu`, whose
+    # bounded endpoints are `(v0.8.0-beta, v0.8.3-beta)`) must NOT fall back onto `v0.8.0-beta`
+    # (already tested in its own iteration), and `target_id` pruning must never touch another
+    # architecture's probes in a shared local cache.
+    intel_engine = fake_engine(tmp_path / "intel-engine", "localsr-worker")
+    intel_payload_dir = tmp_path / "intel-payload"
+    intel_payload_dir.mkdir()
+    intel_payload = engine_payload.prepare_for_target(
+        "macos-x86_64-cpu",
+        intel_payload_dir,
+        engine=intel_engine,
+        release_version="0.8.4-beta",
+        commit=COMMIT,
+    )
+    monkeypatch.setattr(upgrade_check, "_current_host_os_arch", lambda: ("macos", "x86_64"))
+    seed_attempts.clear()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "upgrade_check.py",
+            "--target",
+            "macos-x86_64-cpu",
+            "--payload",
+            str(intel_payload),
+            "--version",
+            "0.8.4-beta",
+            "--work",
+            str(tmp_path / "btier-from-work"),
+            "--fetch-delta-seed",
+            "--btier-delta-fallback",
+            "--from",
+            "v0.8.3-beta",
+        ],
+    )
+    assert upgrade_check.main() == 0
+    assert seed_attempts == ["v0.8.3-beta", "v0.8.2-beta", "v0.8.1-beta"]
+
+    shared_cache = tmp_path / "shared-mac-probe-cache"
+    shared_cache.mkdir()
+    arm_old = shared_cache / "v0.4.0-beta-parts-macos-aarch64-112233445566"
+    x86_old = shared_cache / f"v0.7.9-beta-parts-macos-x86_64-{parts_hash}"
+    x86_stale_gen = shared_cache / "v0.8.0-beta-parts-macos-x86_64-000000000000"
+    x86_keep = shared_cache / f"v0.8.0-beta-parts-macos-x86_64-{parts_hash}"
+    x86_orphan_tmp = shared_cache / f".v0.8.0-beta-parts-macos-x86_64-{parts_hash}.99999999.tmp"
+    x86_live_tmp = shared_cache / f".v0.8.0-beta-parts-macos-x86_64-{parts_hash}.{os.getpid()}.tmp"
+    arm_orphan_tmp = shared_cache / f".v0.8.0-beta-parts-macos-aarch64-{parts_hash}.99999999.tmp"
+    foreign_tmp = shared_cache / ".unrelated-marker.99999999.tmp"
+    x86_leased = shared_cache / f"v0.7.4-beta-parts-macos-x86_64-{parts_hash}"
+    x86_other_worktree_leased = shared_cache / "v0.8.0-beta-parts-macos-x86_64-ffffffffffff"
+    x86_live_lease = shared_cache / f".active-check-macos-x86_64-{os.getpid()}.lease"
+    x86_dead_lease = shared_cache / ".active-check-macos-x86_64-99999999.lease"
+    for p in (
+        arm_old,
+        x86_old,
+        x86_stale_gen,
+        x86_keep,
+        x86_leased,
+        x86_other_worktree_leased,
+        x86_orphan_tmp,
+        x86_live_tmp,
+        arm_orphan_tmp,
+        foreign_tmp,
+    ):
+        p.write_bytes(b"probe")
+    x86_live_lease.write_text(
+        f"v0.7.4-beta\n{x86_other_worktree_leased.name}\n",
+        encoding="utf-8",
+    )
+    x86_dead_lease.write_text("v0.6.3-beta\n", encoding="utf-8")
+    monkeypatch.setattr(upgrade_check, "_current_host_os_arch", lambda: ("macos", "aarch64"))
+    upgrade_check._prune_unselected_probes(
+        shared_cache, ("v0.8.0-beta",), target_id="macos-x86_64-cpu"
+    )
+    assert arm_old.is_file()
+    assert arm_orphan_tmp.is_file()
+    assert foreign_tmp.is_file()
+    assert x86_live_tmp.is_file()
+    assert x86_live_lease.is_file()
+    assert x86_leased.is_file()
+    assert x86_other_worktree_leased.is_file()
+    assert x86_keep.is_file()
+    assert not x86_dead_lease.exists()
+    assert not x86_orphan_tmp.exists()
+    assert not x86_stale_gen.exists()
+    assert not x86_old.exists()
+
+    # Upfront probe-cache pruning runs before `candidate_feed()` so early failures still
+    # leave `--probe-cache` bounded for CI `if: always()` cache saves.
+    early_cache = tmp_path / "early-fail-cache"
+    early_cache.mkdir()
+    stale_before_fail = early_cache / f"v0.6.3-beta-parts-macos-x86_64-{parts_hash}"
+    stale_before_fail.write_bytes(b"probe")
+    monkeypatch.setattr(upgrade_check, "_current_host_os_arch", lambda: ("macos", "x86_64"))
+
+    def boom_feed(*_a: object, **_kw: object):
+        raise RuntimeError("simulated early candidate_feed failure")
+
+    monkeypatch.setattr(upgrade_check, "candidate_feed", boom_feed)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "upgrade_check.py",
+            "--target",
+            "macos-x86_64-cpu",
+            "--payload",
+            str(intel_payload),
+            "--version",
+            "9.9.9-beta",
+            "--work",
+            str(tmp_path / "early-fail-work"),
+            "--probe-cache",
+            str(early_cache),
+        ],
+    )
+    with pytest.raises(RuntimeError, match="simulated early candidate_feed failure"):
+        upgrade_check.main()
+    assert not stale_before_fail.exists()
+
+    # Cross-platform delta checks (`--skip-parts-check` on macos-aarch64 host targeting
+    # linux-x86_64-cpu) and CARGO_BUILD_TARGET overrides must lease and prune the compiled
+    # probe binary's `(os, arch)` namespace rather than `(target_os, target_arch)`.
+    monkeypatch.setattr(upgrade_check, "_current_host_os_arch", lambda: ("macos", "aarch64"))
+    monkeypatch.setenv("CARGO_BUILD_TARGET", "x86_64-apple-darwin")
+    assert upgrade_check._probe_binary_os_arch() == ("macos", "x86_64")
+    monkeypatch.delenv("CARGO_BUILD_TARGET", raising=False)
+    assert upgrade_check._probe_binary_os_arch() == ("macos", "aarch64")
+
+    cross_cache = tmp_path / "cross-platform-cache"
+    cross_cache.mkdir()
+    delta_hash = hashlib.sha256(upgrade_check.DELTA_PROBE.read_bytes()).hexdigest()[:12]
+    host_stale_delta = cross_cache / f"v0.7.1-beta-delta-macos-aarch64-{delta_hash}"
+    target_foreign_delta = cross_cache / f"v0.7.1-beta-delta-linux-x86_64-{delta_hash}"
+    host_stale_delta.write_bytes(b"probe")
+    target_foreign_delta.write_bytes(b"probe")
+    observed_leases: list[tuple[str, str]] = []
+
+    def inspect_lease_on_delta(tag: str, *_a: object, **_kw: object):
+        lease_p = upgrade_check._probe_lease_path(cross_cache, "macos", "aarch64")
+        assert lease_p.is_file()
+        observed_leases.append((tag, lease_p.read_text(encoding="utf-8")))
+        return ([], None)
+
+    linux_engine = fake_engine(tmp_path / "linux-cross-engine", "localsr-worker")
+    linux_payload_dir = tmp_path / "linux-cross-payload"
+    linux_payload_dir.mkdir()
+    linux_payload = engine_payload.prepare_for_target(
+        "linux-x86_64-cpu",
+        linux_payload_dir,
+        engine=linux_engine,
+        release_version="0.8.4-beta",
+        commit=COMMIT,
+    )
+    monkeypatch.setattr(
+        upgrade_check,
+        "candidate_feed",
+        lambda *a, **kw: (tmp_path / "f", tmp_path, {"feed_key": "k"}),
+    )
+    monkeypatch.setattr(
+        upgrade_check,
+        "fetch_release_seed_if_present",
+        lambda *_a, **_kw: (linux_engine, None, None),
+    )
+    monkeypatch.setattr(upgrade_check, "check_delta_from", inspect_lease_on_delta)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "upgrade_check.py",
+            "--target",
+            "linux-x86_64-cpu",
+            "--payload",
+            str(linux_payload),
+            "--version",
+            "0.8.4-beta",
+            "--work",
+            str(tmp_path / "cross-work"),
+            "--probe-cache",
+            str(cross_cache),
+            "--skip-parts-check",
+            "--fetch-delta-seed",
+        ],
+    )
+    assert upgrade_check.main() == 0
+    assert observed_leases
+    assert f"v0.8.3-beta-delta-macos-aarch64-{delta_hash}" in observed_leases[0][1]
+    assert not host_stale_delta.exists()
+    assert target_foreign_delta.is_file()
+
+    # Concurrent `_prune_unselected_probes` vs `_leased_probe_binary` interleaving: a concurrent
+    # check entering `_leased_probe_binary` while `_prune_unselected_probes` is past its lease
+    # snapshot must block on `_probe_cache_lock` until pruning finishes rather than observing
+    # `cached.is_file() == True` right before `unlink`.
+    import threading as _threading
+
+    race_cache = tmp_path / "race-probe-cache"
+    race_cache.mkdir()
+    contested = upgrade_check._probe_cache_path(
+        race_cache, "v0.6.3-beta", "parts", upgrade_check.PROBE
+    )
+    contested.write_bytes(b"old-cached-probe")
+    rebuilt_src = tmp_path / "rebuilt-probe-bin"
+    rebuilt_src.write_bytes(b"fresh-rebuilt-probe")
+
+    snapshot_taken = _threading.Event()
+    worker_attempted = _threading.Event()
+    orig_active_leased = upgrade_check._active_leased_probe_names
+    rebuilt_calls = 0
+
+    def hooked_active_leased(*a: object, **kw: object):
+        res = orig_active_leased(*a, **kw)
+        if not snapshot_taken.is_set():
+            snapshot_taken.set()
+            worker_attempted.wait(timeout=0.15)
+        return res
+
+    monkeypatch.setattr(upgrade_check, "_active_leased_probe_names", hooked_active_leased)
+    monkeypatch.setattr(
+        upgrade_check,
+        "_checkout",
+        lambda _t, src: (src / "desktop/src-tauri").mkdir(parents=True, exist_ok=True),
+    )
+    monkeypatch.setattr(upgrade_check, "_inject_probe", lambda *_a: None)
+    monkeypatch.setattr(
+        upgrade_check,
+        "_run",
+        lambda *_a, **_kw: json.dumps(
+            {
+                "reason": "compiler-artifact",
+                "target": {"kind": ["lib"]},
+                "profile": {"test": True},
+                "executable": str(rebuilt_src),
+            }
+        ),
+    )
+
+    observed_bytes: list[bytes] = []
+    worker_errors: list[BaseException] = []
+
+    def concurrent_reader() -> None:
+        snapshot_taken.wait(timeout=2.0)
+        worker_attempted.set()
+        try:
+            with upgrade_check._leased_probe_binary(
+                "v0.6.3-beta",
+                "parts",
+                upgrade_check.PROBE,
+                tmp_path / "race-work",
+                tmp_path / "race-cargo",
+                race_cache,
+            ) as leased_bin:
+                nonlocal rebuilt_calls
+                rebuilt_calls += 1
+                observed_bytes.append(leased_bin.read_bytes())
+        except BaseException as exc:
+            worker_errors.append(exc)
+
+    reader_thread = _threading.Thread(target=concurrent_reader)
+    reader_thread.start()
+    upgrade_check._prune_unselected_probes(race_cache, ("v0.8.3-beta",))
+    reader_thread.join(timeout=5.0)
+    monkeypatch.setattr(upgrade_check, "_active_leased_probe_names", orig_active_leased)
+    assert not worker_errors, worker_errors
+    assert observed_bytes == [b"fresh-rebuilt-probe"]
+    assert contested.is_file()
+
+    # Concurrent cold-cache miss on Windows: if Process 1 already published and started running
+    # `cached` while Process 2 was compiling, Process 2 must reuse `cached` and clean up `staged`
+    # without calling `os.replace()` over the running executable (`PermissionError` on Windows),
+    # and sibling cleanup must preserve non-probe files sharing the `{tag}-{kind}-{os}-{arch}-` prefix.
+    cold_cache = tmp_path / "cold-miss-cache"
+    cold_cache.mkdir()
+    probe_os, probe_arch = upgrade_check._probe_binary_os_arch()
+    non_probe_prefixed = cold_cache / f"v0.7.0-beta-parts-{probe_os}-{probe_arch}-diagnostics.txt"
+    stale_hash_sibling = cold_cache / f"v0.7.0-beta-parts-{probe_os}-{probe_arch}-000000000000"
+    non_probe_prefixed.write_text("keep-diagnostics", encoding="utf-8")
+    stale_hash_sibling.write_bytes(b"stale-hash-probe")
+    cold_target = upgrade_check._probe_cache_path(
+        cold_cache, "v0.7.0-beta", "parts", upgrade_check.PROBE
+    )
+    orig_copyfile = shutil.copyfile
+
+    def simulate_winner_during_stage(
+        src: str | os.PathLike[str],
+        dst: str | os.PathLike[str],
+        *,
+        follow_symlinks: bool = True,
+    ) -> str | os.PathLike[str]:
+        res = orig_copyfile(src, dst, follow_symlinks=follow_symlinks)
+        if Path(dst).parent == cold_cache:
+            cold_target.write_bytes(b"already-published-and-running")
+        return res
+
+    orig_replace = os.replace
+
+    def forbid_replace_over_running_exe(
+        src: str | os.PathLike[str], dst: str | os.PathLike[str]
+    ) -> None:
+        if Path(dst) == cold_target and cold_target.is_file():
+            raise PermissionError("WinError 5: Access is denied on running executable")
+        orig_replace(src, dst)
+
+    monkeypatch.setattr(shutil, "copyfile", simulate_winner_during_stage)
+    monkeypatch.setattr(os, "replace", forbid_replace_over_running_exe)
+    reused = upgrade_check._ensure_probe_binary(
+        "v0.7.0-beta",
+        "parts",
+        upgrade_check.PROBE,
+        tmp_path / "cold-work",
+        tmp_path / "cold-cargo",
+        cold_cache,
+    )
+    monkeypatch.setattr(shutil, "copyfile", orig_copyfile)
+    monkeypatch.setattr(os, "replace", orig_replace)
+    assert reused == cold_target
+    assert reused.read_bytes() == b"already-published-and-running"
+    assert non_probe_prefixed.is_file()
+    assert not stale_hash_sibling.exists()
+    assert not list(cold_cache.glob("*.tmp"))
+
+    # If a live PID's `.lease` raises OSError when read, pruning must fail closed (skip
+    # unlinking published binaries) rather than treating the live process as holding 0 leases.
+    unreadable_cache = tmp_path / "unreadable-lease-cache"
+    unreadable_cache.mkdir()
+    protected_probe = upgrade_check._probe_cache_path(
+        unreadable_cache, "v0.6.1-beta", "parts", upgrade_check.PROBE
+    )
+    protected_probe.write_bytes(b"leased-by-unreadable-peer")
+    live_lease = unreadable_cache / f".active-check-{probe_os}-{probe_arch}-{os.getpid()}.lease"
+    live_lease.write_text(f"{protected_probe.name}\n", encoding="utf-8")
+    orig_read_text = Path.read_text
+
+    def fail_on_live_lease(
+        self: Path, encoding: str | None = None, errors: str | None = None
+    ) -> str:
+        if self == live_lease:
+            raise PermissionError("simulated sharing violation on live lease")
+        return orig_read_text(self, encoding=encoding, errors=errors)
+
+    monkeypatch.setattr(Path, "read_text", fail_on_live_lease)
+    upgrade_check._prune_unselected_probes(unreadable_cache, ("v0.8.3-beta",))
+    with pytest.raises(PermissionError, match="simulated sharing violation"):
+        with upgrade_check._leased_probe_binary(
+            "v0.8.3-beta",
+            "parts",
+            upgrade_check.PROBE,
+            tmp_path / "unreadable-work",
+            tmp_path / "unreadable-cargo",
+            unreadable_cache,
+        ):
+            pass
+    monkeypatch.setattr(Path, "read_text", orig_read_text)
+    assert protected_probe.is_file()
+    assert live_lease.read_text(encoding="utf-8") == f"{protected_probe.name}\n"
+
+    # And if reading own `.lease` fails during release (`finally:`), `_leased_probe_binary`
+    # keeps `live_lease` intact rather than unlinking other active reservations.
+    monkeypatch.setattr(
+        upgrade_check,
+        "_ensure_probe_binary",
+        lambda *_a, **_kw: protected_probe,
+    )
+    with upgrade_check._leased_probe_binary(
+        "v0.8.3-beta",
+        "parts",
+        upgrade_check.PROBE,
+        tmp_path / "unreadable-release-work",
+        tmp_path / "unreadable-release-cargo",
+        unreadable_cache,
+    ):
+        monkeypatch.setattr(Path, "read_text", fail_on_live_lease)
+    monkeypatch.setattr(Path, "read_text", orig_read_text)
+    assert live_lease.is_file()
+    assert protected_probe.name in live_lease.read_text(encoding="utf-8")
+
+    # Overlapping in-process reservations for the SAME probe (and `main()`'s top-level
+    # `_probe_lease_reservation`) are reference-counted so the first holder's exit never
+    # removes the second holder's active reservation.
+    ref_cache = tmp_path / "refcount-lease-cache"
+    ref_cache.mkdir()
+    ref_lease = upgrade_check._probe_lease_path(ref_cache, probe_os, probe_arch)
+    monkeypatch.setattr(
+        upgrade_check,
+        "_ensure_probe_binary",
+        lambda *_a, **_kw: protected_probe,
+    )
+    with upgrade_check._leased_probe_binary(
+        "v0.8.3-beta",
+        "parts",
+        upgrade_check.PROBE,
+        tmp_path / "ref1-work",
+        tmp_path / "ref1-cargo",
+        ref_cache,
+    ):
+        with upgrade_check._leased_probe_binary(
+            "v0.8.3-beta",
+            "parts",
+            upgrade_check.PROBE,
+            tmp_path / "ref2-work",
+            tmp_path / "ref2-cargo",
+            ref_cache,
+        ):
+            assert ref_lease.is_file()
+        assert ref_lease.is_file(), "outer holder reservation lost when inner holder exited"
+    assert not ref_lease.exists()
+
+    # Failed `_write_probe_lease` during acquisition must NOT leak phantom refcounts into
+    # `_LOCAL_PROBE_LEASE_COUNTS`, and external pre-existing lease lines must stay on disk
+    # without remaining cached in `_LOCAL_PROBE_LEASE_COUNTS` after in-process holders exit.
+    orig_write_lease = upgrade_check._write_probe_lease
+    monkeypatch.setattr(
+        upgrade_check,
+        "_write_probe_lease",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("simulated lease write failure")),
+    )
+    with pytest.raises(OSError, match="simulated lease write failure"):
+        with upgrade_check._probe_lease_reservation(
+            ref_cache, probe_os, probe_arch, {"unacquired-probe"}
+        ):
+            pass
+    monkeypatch.setattr(upgrade_check, "_write_probe_lease", orig_write_lease)
+    assert Path(os.path.realpath(ref_lease)) not in upgrade_check._LOCAL_PROBE_LEASE_COUNTS
+
+    ref_lease.write_text("external-preexisting-probe\n", encoding="utf-8")
+    with upgrade_check._probe_lease_reservation(
+        ref_cache, probe_os, probe_arch, {"transient-inproc-probe"}
+    ):
+        assert set(ref_lease.read_text(encoding="utf-8").splitlines()) == {
+            "external-preexisting-probe",
+            "transient-inproc-probe",
+        }
+    assert ref_lease.read_text(encoding="utf-8") == "external-preexisting-probe\n"
+    assert Path(os.path.realpath(ref_lease)) not in upgrade_check._LOCAL_PROBE_LEASE_COUNTS
+    ref_lease.unlink()
+    with upgrade_check._probe_lease_reservation(
+        ref_cache, probe_os, probe_arch, {"fresh-inproc-probe"}
+    ):
+        assert ref_lease.read_text(encoding="utf-8") == "fresh-inproc-probe\n"
+    assert not ref_lease.exists()
+
+    # Non-LIFO exit order of overlapping reservations for an inherited pre-existing external
+    # lease entry must preserve the external entry on disk after both holders exit.
+    ref_lease.write_text("inherited-nonlifo-probe\n", encoding="utf-8")
+    cm_a = upgrade_check._probe_lease_reservation(
+        ref_cache, probe_os, probe_arch, {"inherited-nonlifo-probe"}
+    )
+    cm_b = upgrade_check._probe_lease_reservation(
+        ref_cache, probe_os, probe_arch, {"inherited-nonlifo-probe"}
+    )
+    cm_a.__enter__()
+    cm_b.__enter__()
+    cm_a.__exit__(None, None, None)
+    assert ref_lease.read_text(encoding="utf-8") == "inherited-nonlifo-probe\n"
+    cm_b.__exit__(None, None, None)
+    assert ref_lease.read_text(encoding="utf-8") == "inherited-nonlifo-probe\n"
+    assert Path(os.path.realpath(ref_lease)) not in upgrade_check._LOCAL_PROBE_EXTERNAL_LEASES
+
+    # Even if `Path.is_file()` returns False on a metadata PermissionError (Python 3.14+),
+    # `_active_leased_probe_names` and `_probe_lease_reservation` fail closed via `_read_lease_lines`.
+    orig_is_file = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda _self: False)
+    monkeypatch.setattr(Path, "read_text", fail_on_live_lease)
+    assert (
+        upgrade_check._active_leased_probe_names(unreadable_cache, probe_os, probe_arch, "a", "b")
+        is None
+    )
+    monkeypatch.setattr(Path, "is_file", orig_is_file)
+    monkeypatch.setattr(Path, "read_text", orig_read_text)
+
+    # Optional B-tier `fetch_release_seed_if_present` returns None ONLY when the initial
+    # engine_manifest returns HTTP 404; once engine_manifest exists, a 404 on engine_files
+    # (or parts / app archive) must raise HTTPError instead of concealing a partial release.
+    import io as _io
+    import urllib.error as _urlerr
+    from email.message import Message as _Message
+
+    fetch_calls: list[str] = []
+
+    def fake_fetch_missing_manifest(url: str, dest: Path) -> Path:
+        fetch_calls.append(url)
+        raise _urlerr.HTTPError(url, 404, "Not Found", hdrs=_Message(), fp=_io.BytesIO())
+
+    monkeypatch.setattr(upgrade_check, "fetch_release_seed_if_present", orig_fetch_if_present)
+    monkeypatch.setattr(upgrade_check, "_fetch_file", fake_fetch_missing_manifest)
+    assert (
+        upgrade_check.fetch_release_seed_if_present(
+            "v0.8.3-beta", "macos-x86_64-cpu", tmp_path / "seed-missing-manifest"
+        )
+        is None
+    )
+    assert len(fetch_calls) == 1
+
+    def fake_fetch_partial_release(url: str, dest: Path) -> Path:
+        if url.endswith(".engine-payload.json"):
+            dest.write_text('{"parts": []}', encoding="utf-8")
+            return dest
+        raise _urlerr.HTTPError(url, 404, "Not Found", hdrs=_Message(), fp=_io.BytesIO())
+
+    monkeypatch.setattr(upgrade_check, "_fetch_file", fake_fetch_partial_release)
+    with pytest.raises(_urlerr.HTTPError) as exc_info:
+        upgrade_check.fetch_release_seed_if_present(
+            "v0.8.3-beta", "macos-x86_64-cpu", tmp_path / "seed-partial-release"
+        )
+    assert exc_info.value.code == 404
+
+
+def test_upgrade_check_updater_epochs_cover_git_history() -> None:
+    updater_keywords = (
+        "updates",
+        "engine_chunks",
+        "chunk",
+        "engine_files",
+        "engine_payload",
+        "engine_manager",
+        "update_storage",
+        "app_archive_engine",
+        "macos_bundle_installer",
+        "verified_dir",
+        "free_space",
+        "disk_room",
+        "regular_file",
+        "downloads",
+    )
+    test_only_suffixes = ("tests.rs", "test_fixture.rs", "test_signing.rs")
+
+    def epoch_signature(ls_tree_output: str) -> str:
+        return "\n".join(
+            line
+            for line in ls_tree_output.splitlines()
+            if any(k in line for k in updater_keywords)
+            and not any(line.endswith(sfx) for sfx in test_only_suffixes)
+        )
+
+    # Synthetic check (always runs even on shallow clones): changing only
+    # macos_bundle_installer.rs or verified_dir.rs must produce a distinct epoch signature,
+    # whereas changing a test-only helper must not.
+    base_tree = (
+        "100644 blob aaaa\tdesktop/src-tauri/src/macos_bundle_installer.rs\n"
+        "100644 blob bbbb\tdesktop/src-tauri/src/verified_dir.rs\n"
+        "100644 blob cccc\tdesktop/src-tauri/src/app_archive_engine/test_fixture.rs\n"
+    )
+    bundle_changed = base_tree.replace("aaaa", "1111")
+    verified_changed = base_tree.replace("bbbb", "2222")
+    fixture_only_changed = base_tree.replace("cccc", "3333")
+    assert epoch_signature(bundle_changed) != epoch_signature(base_tree)
+    assert epoch_signature(verified_changed) != epoch_signature(base_tree)
+    assert epoch_signature(fixture_only_changed) == epoch_signature(base_tree)
+
+    epoch_set = set(upgrade_check.UPDATER_EPOCH_RELEASES)
+    assert epoch_set <= set(upgrade_check.OLDER_RELEASES)
+
+    # Every release tag in OLDER_RELEASES must exist in git when release tags are present
+    # (skipping cleanly on tagless / `.git`-less trees such as `lsr-gated` syncs on `ddp`
+    # while still failing hard if only some tags exist), and every non-test updater/chunk
+    # Rust epoch must be represented in UPDATER_EPOCH_RELEASES.
+    tag_checks = [
+        subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "--verify", f"{tag}^{{tree}}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        for tag in upgrade_check.OLDER_RELEASES
+    ]
+    if all(res.returncode != 0 for res in tag_checks):
+        pytest.skip("git release tags not present in this checkout")
+
+    epochs: list[list[str]] = []
+    prev_sig: str | None = None
+    for tag in upgrade_check.OLDER_RELEASES:
+        res = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-tree", "-r", tag, "--", "desktop/src-tauri/src"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, f"missing git tag in OLDER_RELEASES: {tag}\n{res.stderr}"
+        sig = epoch_signature(res.stdout)
+        if sig != prev_sig:
+            epochs.append([tag])
+            prev_sig = sig
+        else:
+            epochs[-1].append(tag)
+
+    for group in epochs:
+        assert epoch_set & set(group), (
+            f"Updater/chunk code changed at {group[0]} (run {group}), "
+            f"but none of {group} is listed in upgrade_check.UPDATER_EPOCH_RELEASES"
+        )
 
 
 def _registry_with_btier_target(tmp_path: Path, monkeypatch) -> Path:
@@ -3959,3 +4714,268 @@ def test_verify_feed_requires_engine_chunks_binary_when_require_app_chunks_set(
     monkeypatch.setattr(verify_prepared, "_find_engine_chunks_binary", lambda: None)
     with pytest.raises(ValueError, match="verifier binary is required"):
         verify_feed(feed_path, [downloads, mac])
+
+
+def test_ensure_probe_binary_uses_isolated_source_checkouts_under_shared_work_dir(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import threading
+
+    import upgrade_check
+
+    probe_file = tmp_path / "probe.rs"
+    probe_file.write_text("// synthetic probe\n", encoding="utf-8")
+    shared_work = tmp_path / "shared-work"
+    shared_work.mkdir()
+    cargo_target = tmp_path / "cargo-target"
+    probe_cache = tmp_path / "probe-cache"
+    built_exe = tmp_path / "compiled-probe"
+    built_exe.write_bytes(b"binary")
+
+    barrier = threading.Barrier(2, timeout=5.0)
+    seen_sources: list[Path] = []
+    seen_lock = threading.Lock()
+
+    def fake_checkout(_tag: str, destination: Path) -> None:
+        destination.mkdir(parents=True, exist_ok=True)
+        (destination / "marker.txt").write_text("alive", encoding="utf-8")
+        with seen_lock:
+            seen_sources.append(destination)
+
+    def fake_inject(source: Path, _probe: Path) -> None:
+        barrier.wait()
+        assert (source / "marker.txt").read_text(encoding="utf-8") == "alive"
+
+    def fake_run(_cmd: list[str], **_kwargs: object) -> str:
+        barrier.wait()
+        return json.dumps(
+            {
+                "reason": "compiler-artifact",
+                "profile": {"test": True},
+                "target": {"kind": ["lib"]},
+                "executable": str(built_exe),
+            }
+        )
+
+    monkeypatch.setattr(upgrade_check, "_checkout", fake_checkout)
+    monkeypatch.setattr(upgrade_check, "_inject_probe", fake_inject)
+    monkeypatch.setattr(upgrade_check, "_run", fake_run)
+
+    results: list[Path] = []
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            out = upgrade_check._ensure_probe_binary(
+                "v0.7.4-beta",
+                "parts",
+                probe_file,
+                shared_work,
+                cargo_target,
+                probe_cache,
+            )
+            results.append(out)
+        except BaseException as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=worker)
+    t2 = threading.Thread(target=worker)
+    t1.start()
+    t2.start()
+    t1.join(timeout=10.0)
+    t2.join(timeout=10.0)
+
+    assert not errors, errors
+    assert len(seen_sources) == 2
+    assert seen_sources[0] != seen_sources[1]
+    assert not seen_sources[0].exists()
+    assert not seen_sources[1].exists()
+    assert len(results) == 2 and results[0] == results[1] and results[0].is_file()
+
+
+def test_upgrade_check_main_isolates_per_run_work_and_pruned_cargo_target_on_early_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import contextlib
+
+    import upgrade_check
+
+    shared_work = tmp_path / "work"
+    sibling_run = shared_work / "run-concurrent"
+    sibling_run.mkdir(parents=True)
+    (sibling_run / "keep.txt").write_text("alive", encoding="utf-8")
+
+    shared_cargo_target = tmp_path / "cargo-target"
+    shared_cargo_target.mkdir()
+    (shared_cargo_target / "release").mkdir()
+    (shared_cargo_target / "release" / "engine-chunks").write_bytes(b"chunks")
+
+    probe_cache = tmp_path / "probe-cache"
+    engine_dir = tmp_path / "engine"
+    engine_dir.mkdir()
+
+    seen_run_targets: list[Path] = []
+
+    @contextlib.contextmanager
+    def failing_lease(*_args: object, **_kwargs: object):
+        seen_run_targets.extend(shared_cargo_target.glob("run-target-*"))
+        raise PermissionError("simulated corrupt probe lease")
+        yield
+
+    monkeypatch.setattr(upgrade_check, "_probe_lease_reservation", failing_lease)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "upgrade_check.py",
+            "--target",
+            "linux-x86_64-cpu",
+            "--engine",
+            str(engine_dir),
+            "--version",
+            "0.8.4-beta",
+            "--work",
+            str(shared_work),
+            "--cargo-target",
+            str(shared_cargo_target),
+            "--probe-cache",
+            str(probe_cache),
+            "--prune-cargo-target",
+        ],
+    )
+
+    with pytest.raises(PermissionError, match="simulated corrupt probe lease"):
+        upgrade_check.main()
+
+    assert len(seen_run_targets) == 1
+    assert (sibling_run / "keep.txt").read_text(encoding="utf-8") == "alive"
+    assert list(shared_work.iterdir()) == [sibling_run]
+    assert not list(shared_cargo_target.glob("run-target-*"))
+    assert (shared_cargo_target / "release" / "engine-chunks").is_file()
+
+
+def test_upgrade_check_sweeps_dead_pid_work_and_run_target_dirs_and_honors_release_lock(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import upgrade_check
+
+    shared_work = tmp_path / "release-0.8.4-beta" / "upgrade-check"
+    dead_run = shared_work / "run-999991-0123456789ab"
+    live_run = shared_work / f"run-{os.getpid()}-abcdef012345"
+    dead_run.mkdir(parents=True)
+    live_run.mkdir(parents=True)
+    (dead_run / "stale.txt").write_text("dead", encoding="utf-8")
+    (live_run / "keep.txt").write_text("live", encoding="utf-8")
+
+    shared_cargo_target = tmp_path / "cargo-target"
+    dead_target = shared_cargo_target / "run-target-999991-fedcba987654"
+    live_target = shared_cargo_target / f"run-target-{os.getpid()}-112233445566"
+    dead_target.mkdir(parents=True)
+    live_target.mkdir(parents=True)
+    (shared_cargo_target / "release").mkdir(parents=True)
+    (shared_cargo_target / "release" / "engine-chunks").write_bytes(b"chunks")
+
+    monkeypatch.setattr(upgrade_check, "_is_pid_alive", lambda pid: pid == os.getpid())
+    upgrade_check._sweep_dead_pid_work_subdirs(shared_work, "run")
+    upgrade_check._sweep_dead_pid_work_subdirs(shared_cargo_target, "run-target")
+
+    assert not dead_run.exists()
+    assert live_run.is_dir()
+    assert not dead_target.exists()
+    assert live_target.is_dir()
+    assert (shared_cargo_target / "release" / "engine-chunks").is_file()
+
+    if os.name != "nt":
+        import fcntl
+
+        # Absent `release-*` parent directory must still be created and locked under `LOCK_SH`
+        absent_work = tmp_path / "release-0.8.5-beta" / "upgrade-check"
+        monkeypatch.delenv("LOCALSR_RELEASE_LOCK_OUT", raising=False)
+        with upgrade_check._shared_release_work_lock(absent_work.resolve()):
+            assert (absent_work.parent / ".release.lock").is_file()
+            probe_fd = os.open(str(absent_work.parent / ".release.lock"), os.O_RDWR)
+            try:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(probe_fd)
+
+        # Symlinked `build/` path in `LOCALSR_RELEASE_LOCK_OUT` must resolve and allow child runs
+        real_builds = tmp_path / "real-builds"
+        real_builds.mkdir()
+        sym_builds = tmp_path / "sym-builds"
+        sym_builds.symlink_to(real_builds, target_is_directory=True)
+        real_release = real_builds / "release-0.8.4-beta"
+        real_release.mkdir()
+        sym_release = sym_builds / "release-0.8.4-beta"
+
+        lock_file = real_release / ".release.lock"
+        fd = os.open(str(lock_file), os.O_CREAT | os.O_RDWR, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            monkeypatch.delenv("LOCALSR_RELEASE_LOCK_OUT", raising=False)
+            with (
+                pytest.raises(RuntimeError, match="Another release build currently owns"),
+                upgrade_check._shared_release_work_lock((sym_release / "upgrade-check").resolve()),
+            ):
+                pass
+            with (
+                pytest.raises(RuntimeError, match="Another release build currently owns"),
+                upgrade_check._shared_release_work_lock(
+                    (sym_release / "upgrade-check" / "manual").resolve()
+                ),
+            ):
+                pass
+            nested_inner = real_release / "upgrade-check" / "release-nested"
+            nested_inner.mkdir(parents=True)
+            (nested_inner / ".release.lock").write_bytes(b"")
+            with (
+                pytest.raises(RuntimeError, match="Another release build currently owns"),
+                upgrade_check._shared_release_work_lock(
+                    (sym_release / "upgrade-check" / "release-nested" / "upgrade-check").resolve()
+                ),
+            ):
+                pass
+            monkeypatch.setenv("LOCALSR_RELEASE_LOCK_OUT", str(sym_release))
+            with upgrade_check._shared_release_work_lock((sym_release / "upgrade-check").resolve()):
+                pass
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+        shared_ct = tmp_path / "shared-cargo-target"
+        with upgrade_check._shared_cargo_target_lock(shared_ct):
+            ct_fd = os.open(str(shared_ct / ".cargo-target.lock"), os.O_RDWR)
+            try:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(ct_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(ct_fd)
+
+        for root_name in ("upgrade-check-target", "upgrade-check-target-x86_64"):
+            nested_root = tmp_path / root_name
+            nested_standalone = nested_root / "debug" / "standalone"
+            with upgrade_check._shared_cargo_target_lock(nested_standalone, include_self=False):
+                anc_fd = os.open(str(nested_root / ".cargo-target.lock"), os.O_RDWR)
+                try:
+                    with pytest.raises(BlockingIOError):
+                        fcntl.flock(anc_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(anc_fd)
+                assert not (nested_standalone / ".cargo-target.lock").exists()
+            with upgrade_check._shared_cargo_target_lock(nested_standalone, include_self=True):
+                for locked_dir in (nested_root, nested_standalone):
+                    anc_fd = os.open(str(locked_dir / ".cargo-target.lock"), os.O_RDWR)
+                    try:
+                        with pytest.raises(BlockingIOError):
+                            fcntl.flock(anc_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    finally:
+                        os.close(anc_fd)
+
+    targeted_root = tmp_path / "targeted-cargo"
+    suffix = ".exe" if sys.platform == "win32" else ""
+    targeted_bin = targeted_root / "x86_64-apple-darwin" / "release" / f"engine-chunks{suffix}"
+    targeted_bin.parent.mkdir(parents=True)
+    targeted_bin.write_bytes(b"ok")
+    monkeypatch.setenv("CARGO_BUILD_TARGET", "x86_64-apple-darwin")
+    assert upgrade_check._find_engine_chunks_binary(targeted_root) == targeted_bin

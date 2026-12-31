@@ -138,6 +138,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+          fetch-tags: true
       - name: Classify pull request scope
         id: scope
         run: python3 scripts/ci_docs_only.py

@@ -275,7 +275,7 @@ def test_intel_mac_smoke_workflow_is_b_tier_and_never_required() -> None:
 
     assert "intel-mac-app" in jobs
     app_script = "\n".join(str(step.get("run", "")) for step in jobs["intel-mac-app"]["steps"])
-    assert "upgrade_check.older_releases_for" in app_script
+    assert "upgrade_check.bounded_releases_for" in app_script
     assert "scripts/upgrade_check.py --target" in app_script
     assert "--fetch-delta-seed --test-engine-delta" in app_script
 
@@ -305,7 +305,7 @@ def option(name):
 if rest[:1] == ["-c"]:
     if "sysconfig" in rest[1]:
         print(os.environ["FAKE_PLATLIB"])
-    elif "older_releases_for" in rest[1]:
+    elif "older_releases_for" in rest[1] or "bounded_releases_for" in rest[1]:
         print("v0.8.0-beta")
     sys.exit(0)
 if rest[:1] == ["-"]:
@@ -1092,6 +1092,10 @@ def test_release_macos_intel_honors_cargo_target_dir_and_writes_clean_checksums(
         "if rest[:1] == ['-c']:\n"
         "    if 'sysconfig' in rest[1]:\n"
         "        print(os.environ['FAKE_PLATLIB'])\n"
+        "    elif ('older_releases_for' in rest[1] or 'bounded_releases_for' in rest[1]) and '_prune_unselected_probes' not in rest[1]:\n"
+        "        print('v0.8.0-beta')\n"
+        "    elif 'INTEL_MAC_MIN_RELEASE' in rest[1]:\n"
+        "        sys.exit(1)\n"
         "    sys.exit(0)\n"
         "script = rest[0] if rest else ''\n"
         "if script.endswith('make_macos_dmg.py'):\n"
@@ -1147,3 +1151,69 @@ def test_release_macos_intel_honors_cargo_target_dir_and_writes_clean_checksums(
     parsed = verify_prepared.parse_checksums(sums_lines)
     assert f"{stem}.engine-chunks.pack-0001" in parsed
     assert f"{stem}.engine.tar.gz.part-0001" in parsed
+
+
+def test_intel_release_script_prunes_shared_probe_cache_under_x86_64_only(
+    tmp_path: Path,
+) -> None:
+    source = (SCRIPTS / "release_macos_intel.sh").read_text(encoding="utf-8")
+    step_start = source.index('step "upgrade checks from older Intel releases"')
+    step_end = source.index('step "corresponding source and notices (x86_64)"', step_start)
+    upgrade_block = source[step_start:step_end]
+    # Every non-dry-run Python invocation in the shared-cache upgrade block must run under
+    # `arch -x86_64 "$X86_PY"` and pass `target_id="macos-x86_64-cpu"` so arm64 probes cached
+    # by `release_macos_beta.sh` in `build/upgrade-probe-cache` are never deleted.
+    assert 'arch -x86_64 "$X86_PY" -c' in upgrade_block
+    assert 'target_id="macos-x86_64-cpu"' in upgrade_block
+    assert "python3 -c 'import pathlib" not in upgrade_block
+    assert "UPGRADE_DELTA_ARGS=(--fetch-delta-seed --test-engine-delta --btier-delta-fallback)" in (
+        upgrade_block
+    )
+    assert "UPGRADE_DELTA_ARGS=(--fetch-delta-seed --test-engine-delta)" in upgrade_block
+
+    if sys.platform != "win32":
+        sys.path.insert(0, str(SCRIPTS))
+        import upgrade_check
+
+        feed = tmp_path / "beta.json"
+        feed.write_text("{}", encoding="utf-8")
+        base_env = {k: v for k, v in os.environ.items() if not k.startswith("LOCALSR_")}
+        base_env["PYTHONPATH"] = str(ROOT / "src")
+        bash_bin = "/bin/bash" if Path("/bin/bash").is_file() else "bash"
+
+        # Default bounded dry-run under system bash (macOS Bash 3.2 set -u check)
+        res_default = subprocess.run(
+            [bash_bin, str(SCRIPTS / "release_macos_intel.sh"), "--dry-run", "--feed", str(feed)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            env=base_env,
+            check=False,
+        )
+        assert res_default.returncode == 0, res_default.stdout + res_default.stderr
+        assert "unbound variable" not in res_default.stderr
+        assert "--btier-delta-fallback" in res_default.stdout
+        assert "==> [dry-run] done" in res_default.stdout
+
+        # Full-sweep escape hatch (`LOCALSR_ALL_OLDER_RELEASES=1`) under system bash
+        full_env = dict(base_env, LOCALSR_ALL_OLDER_RELEASES="1")
+        res_full = subprocess.run(
+            [bash_bin, str(SCRIPTS / "release_macos_intel.sh"), "--dry-run", "--feed", str(feed)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            env=full_env,
+            check=False,
+        )
+        assert res_full.returncode == 0, res_full.stdout + res_full.stderr
+        assert "unbound variable" not in res_full.stderr
+        assert "--btier-delta-fallback" not in res_full.stdout
+        assert "==> [dry-run] done" in res_full.stdout
+        expected_full_tags = upgrade_check.selected_releases_for(
+            "macos-x86_64-cpu",
+            candidate_version=upgrade_check.version(),
+            all_older_releases=True,
+        )
+        assert expected_full_tags
+        for tag in expected_full_tags:
+            assert f"--from {tag}" in res_full.stdout

@@ -25,8 +25,37 @@ TARGET_DIR="${TARGET_DIR%/}"
 UPGRADE_CARGO_TARGET="$PWD/build/upgrade-check-target"
 UPGRADE_PROBE_CACHE="$PWD/build/upgrade-probe-cache"
 mkdir -p "$OUT"
+OWNED_RELEASE_LOCK=0
+exec 9>"$OUT/.release.lock"
+python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' || {
+  echo "ERROR: another macOS arm64 release build is already running in $OUT" >&2
+  exit 1
+}
+OWNED_RELEASE_LOCK=1
+export LOCALSR_RELEASE_LOCK_OUT="$OUT"
 cleanup() {
-  rm -rf "$OUT/upgrade-check" "$UPGRADE_CARGO_TARGET/debug"
+  if [[ "${OWNED_RELEASE_LOCK:-1}" == "1" ]]; then
+    if [[ -d "$UPGRADE_CARGO_TARGET" ]]; then
+      exec 8>"$UPGRADE_CARGO_TARGET/.cargo-target.lock"
+      if python3 -c 'import fcntl, sys
+try:
+    fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(1)'; then
+        rm -rf "$OUT/upgrade-check" "$UPGRADE_CARGO_TARGET/debug"
+        python3 -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_UN)'
+      else
+        rm -rf "$OUT/upgrade-check"
+      fi
+      exec 8>&-
+    else
+      rm -rf "$OUT/upgrade-check"
+    fi
+    if [[ "${OWNED_RELEASE_LOCK:-0}" == "1" ]]; then
+      python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_UN)'
+      exec 9>&-
+    fi
+  fi
 }
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -251,7 +280,15 @@ done
 step "updates from older releases with their own update code"
 thin_snapshots
 require_free_gb 25 "update checks"
-UPGRADE_TAGS=$(python -c 'import sys; sys.path.insert(0, "scripts"); import upgrade_check; print(" ".join(upgrade_check.OLDER_RELEASES))')
+if [[ "${LOCALSR_ALL_OLDER_RELEASES:-0}" == "1" ]]; then
+  UPGRADE_TAGS=$(python -c 'import sys; sys.path.insert(0, "scripts"); import upgrade_check; v = sys.argv[1]; print(" ".join(t for t in upgrade_check.OLDER_RELEASES if upgrade_check._older(t, v)))' "$VERSION")
+else
+  UPGRADE_TAGS=$(python -c 'import sys; sys.path.insert(0, "scripts"); import upgrade_check; print(" ".join(upgrade_check.bounded_releases_for("macos-arm64-mps", candidate_version=sys.argv[1])))' "$VERSION")
+fi
+if [[ -z "${UPGRADE_TAGS// /}" ]]; then
+  echo "ERROR: no older releases selected for macos-arm64-mps upgrade_check" >&2
+  exit 1
+fi
 for tag in $UPGRADE_TAGS; do
   thin_snapshots
   CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 \
@@ -262,7 +299,25 @@ for tag in $UPGRADE_TAGS; do
     --probe-cache "$UPGRADE_PROBE_CACHE" \
     --prune-cargo-target
 done
-rm -rf "$OUT/upgrade-check" "$UPGRADE_CARGO_TARGET/debug"
+if [[ "${LOCALSR_ALL_OLDER_RELEASES:-0}" != "1" && -d "$UPGRADE_PROBE_CACHE" ]]; then
+  python -c 'import pathlib, sys; sys.path.insert(0, "scripts"); import upgrade_check; upgrade_check._prune_unselected_probes(pathlib.Path(sys.argv[1]), tuple(sys.argv[2].split()), target_id="macos-arm64-mps")' "$UPGRADE_PROBE_CACHE" "$UPGRADE_TAGS"
+fi
+if [[ -d "$UPGRADE_CARGO_TARGET" ]]; then
+  exec 8>"$UPGRADE_CARGO_TARGET/.cargo-target.lock"
+  if python3 -c 'import fcntl, sys
+try:
+    fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(1)'; then
+    rm -rf "$OUT/upgrade-check" "$UPGRADE_CARGO_TARGET/debug"
+    python3 -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_UN)'
+  else
+    rm -rf "$OUT/upgrade-check"
+  fi
+  exec 8>&-
+else
+  rm -rf "$OUT/upgrade-check"
+fi
 
 step "corresponding source and notices"
 rm -rf "$OUT/source"

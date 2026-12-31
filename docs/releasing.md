@@ -454,14 +454,23 @@ So:
   0.3.0 accept fields they do not know (`tests/test_tauri_release_tools.py` reads them
   from the release tags), so older updaters ignore it; this release's host fetches the
   list for an engine they installed.
-- `scripts/upgrade_check.py` checks out each release in `OLDER_RELEASES`, builds its
-  update code with `scripts/upgrade_check/old_release_probe.rs` injected and runs it on
+- `scripts/upgrade_check.py` checks out representative updater-epoch boundary releases plus
+  the two newest published releases from `OLDER_RELEASES` on Tier A CPU/Apple Silicon
+  (`(oldest_eligible, newest_eligible)` on multi-GB GPU editions and Intel Mac; pass
+  `--all-older-releases` or `LOCALSR_ALL_OLDER_RELEASES=1` for a full sweep), builds each
+  tag's update code with `scripts/upgrade_check/old_release_probe.rs` injected and runs it on
   this release's engine package, signed with a disposable key: the contract check, the
   release statement and the engine installation. This release's host must then record
   that engine and start it. Run it locally with `--as-in-0.5.2` to see it fail the way
   0.5.2 did.
-- After publishing, add the new tag to `OLDER_RELEASES`. If a release changes the update
-  functions the probe calls, give that release its own probe rather than dropping it.
+- After publishing, add the new tag to `OLDER_RELEASES` (and to `UPDATER_EPOCH_RELEASES`
+  whenever the release changed non-test Rust updater, chunk, payload, manifest, storage,
+  bundle-installer, verified-dir, disk/file-safety, or download modules in
+  `desktop/src-tauri/src` matching `updates`, `engine_chunks`, `chunk`, `engine_files`,
+  `engine_payload`, `engine_manager`, `update_storage`, `app_archive_engine`,
+  `macos_bundle_installer`, `verified_dir`, `free_space`, `disk_room`, `regular_file`, or
+  `downloads`; `tests/test_tauri_release_tools.py` enforces this). If a release changes the
+  update functions the probe calls, give that release its own probe rather than dropping it.
 - An update writes the new engine over the old one and leaves the files only the old
   engine had; 0.7.0's per-user uninstall of a copy updated from 0.6.4 stopped with exit 2
   on them. `packaging/windows/previous-engine-files.txt` lists every file an earlier
