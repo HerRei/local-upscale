@@ -295,10 +295,11 @@ def test_mlx_block_sparse_attention_fp16_qreg_bk32_matches_dense_and_splits_laun
     _require_mlx()
     import mlx.core as mx
 
-    from localsr.video_models.flashvsr.mlx_flashvsr import attention, launches
+    from localsr.video_models.flashvsr.mlx_flashvsr import attention, block_sparse_nax, launches
     from localsr.video_models.flashvsr.mlx_flashvsr import block_sparse_attn as bsa
 
     assert hasattr(bsa, "_get_kernel_fp16")
+    monkeypatch.setattr(block_sparse_nax, "usable", lambda: False)
     keys = mx.random.split(mx.random.key(9), 4)
     q = (
         (mx.random.normal((1, 256, 2, 128), key=keys[0]) * 0.5)

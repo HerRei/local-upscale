@@ -21,6 +21,9 @@ FlexAttention" by flowerinheart) and 16 GB ROCm memory fixes.
   MMA fragment/tile helpers and online-softmax structure adapted from MLX's
   steel attention kernels (Copyright (c) 2024-2026 Apple Inc., MIT License,
   `LICENSES/MLX-MIT.txt`).
+- **Its counterpart for the M5's matrix units (`mlx_flashvsr/block_sparse_nax.py`)**:
+  fragment helpers and loop adapted from MLX's `nax.h` and `steel_attention_nax.h`
+  (Copyright (c) 2025 Apple Inc., MIT License, `LICENSES/MLX-MIT.txt`).
 - **Model weights (not bundled)**: downloaded from
   `https://huggingface.co/JunhaoZhuang/FlashVSR-v1.1` at revision
   `2aa7e1f3ab50e743537d1eca243fb0bff442b336` under the Apache License 2.0
