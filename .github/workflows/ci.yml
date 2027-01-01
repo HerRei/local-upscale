@@ -550,7 +550,7 @@ jobs:
       - name: Classify pull request scope
         id: scope
         run: python scripts/ci_docs_only.py
-      - name: Compile and run NSIS Program Files authorization probe
+      - name: Compile and run NSIS authorization and file-association probes
         if: steps.scope.outputs.docs_only != 'true'
         run: |
           $ErrorActionPreference = "Stop"
@@ -573,4 +573,6 @@ jobs:
             Write-Host "ACL summary for ${p}: Owner=$($acl.Owner) Protected=$($acl.AreAccessRulesProtected)"
           }
           python scripts/verify_windows_nsis_admin_root.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/verify_windows_nsis_file_associations.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

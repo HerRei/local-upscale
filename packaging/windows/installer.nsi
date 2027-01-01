@@ -97,6 +97,4875 @@ Var UninstallRootHandle
 Var UninstallSelfLocked
 Var UninstallLaunchPostExitCleanup
 Var AdminCheckDetail
+Var LegacyAssocUninstaller
+Var ReinstallRadio1Hwnd
+Var ReinstallRadio2Hwnd
+Var ReinstallSemverCmp
+
+; BEGIN LOCALSR_FILE_ASSOCIATION_MACROS
+!define /ifndef LOCALSR_CLASSES_ROOT "Software\Classes"
+!define /ifndef MANUPRODUCTKEY "Software\${PRODUCTNAME}\${PRODUCTNAME}"
+!define /ifndef LOCALSR_SHCNE_ASSOCCHANGED 0x08000000
+; SHCNF_IDLIST (0x0000) | SHCNF_FLUSHNOWAIT (0x3000, which includes SHCNF_FLUSH 0x1000)
+!define /ifndef LOCALSR_SHCNF_FLUSHNOWAIT 0x3000
+!define /ifndef LOCALSR_UN_PREFIX "un."
+
+Var AssocCleanupError
+Var AssocAnyCleanupError
+Var AssocOwnedCleanupError
+Var AssocLastExtError
+Var AssocPreUninstError
+Var AssocRegisterError
+Var AssocReadVal
+Var AssocReadState
+Var AssocReadType
+Var AssocClassForeign
+Var AssocUninstallMode
+Var AssocOpenWithPrepared
+Var AssocOpenWithFailed
+Var AssocOpenWithBakState
+Var AssocDeferOpenWithCommit
+Var AssocPreflightTreeSam
+Var AssocKeepEmptyWriteFailed
+Var AssocKeepKeyWriteFailed
+Var AssocKeepKeyPresent
+Var AssocClearEmptyPresent
+Var AssocExtTouched
+Var AssocDefOrigState
+Var AssocDefOrigVal
+Var AssocDefOrigType
+Var AssocBakOrigState
+Var AssocBakOrigVal
+Var AssocBakOrigType
+Var AssocKeOrigState
+Var AssocKeOrigVal
+Var AssocKeOrigType
+Var AssocKkOrigState
+Var AssocKkOrigVal
+Var AssocKkOrigType
+Var AssocCeOrigState
+Var AssocCeOrigVal
+Var AssocCeOrigType
+Var AssocOrigKeyExisted
+Var AssocClassBakState
+Var AssocKeepClassBakOnRestoreFail
+Var AssocDefaultRollbackReady
+Var AssocDefaultFreshUnreadyBak
+Var AssocDefaultCommitBakError
+Var AssocLongInstDir
+Var AssocShortInstDir
+Var AssocShortExeName
+Var AssocPrevInstDir
+Var AssocPrevLongInstDir
+Var AssocPrevShortInstDir
+Var AssocPrevShortExeName
+Var AssocLegacyInstDir
+Var AssocLegacyLongInstDir
+Var AssocLegacyShortInstDir
+Var AssocLegacyShortExeName
+Var AssocResolvedRawDir
+Var AssocResolvedLongDir
+Var AssocResolvedShortDir
+Var AssocResolvedShortExe
+Var AssocCommandOwned
+Var AssocRecoveryTargetCmd
+Var AssocBakCleanupAction
+Var AssocTxRecoveryError
+Var AssocMutexHandle
+Var AssocMutexDepth
+Var AssocMutexFailed
+Var AssocCurrentUserSid
+Var AssocLegacyHas013Video
+Var AssocLegacyHas016Image
+Var AssocLegacyHas070Run
+Var AssocUninstSavedLongDir
+Var AssocUninstSavedShortDir
+Var AssocUninstOwnsRegistry
+
+; Resolve at NSIS compile time whether the installed pre-0.8.4 release's APP_UNASSOCIATE
+; knew about `.${EXT}` (`"0"` = introduced in a newer release than the installed DisplayVersion;
+; `"1"` or `""` = registered by that release or unknown DisplayVersion).
+; Historical `desktop/src-tauri/tauri.conf.json` tag epochs:
+; - 0.0.10-alpha: 8 image (png, jpg, jpeg, webp, bmp, tif, tiff, dng) + 6 video (mp4, mov, m4v, avi, mkv, webm)
+; - 0.0.13-alpha: +15 video (mpg, mpeg, mpe, vob, ts, mts, m2ts, wmv, asf, flv, f4v, 3gp, 3g2, ogv, divx)
+; - 0.1.6-beta:   +14 image/RAW (gif, avif, jp2, j2k, cr2, cr3, nef, nrw, arw, raf, orf, rw2, pef, srw)
+; - 0.7.0-beta:   +1 run request (localsr-run)
+!macro LOCALSR_LEGACY_UNINSTALLER_TOUCHES_EXT EXT OUT
+  !if "${EXT}" == "localsr-run"
+    StrCpy ${OUT} $AssocLegacyHas070Run
+  !else if "${EXT}" == "gif"
+    StrCpy ${OUT} $AssocLegacyHas016Image
+  !else if "${EXT}" == "avif"
+    StrCpy ${OUT} $AssocLegacyHas016Image
+  !else if "${EXT}" == "jp2"
+    StrCpy ${OUT} $AssocLegacyHas016Image
+  !else if "${EXT}" == "j2k"
+    StrCpy ${OUT} $AssocLegacyHas016Image
+  !else if "${EXT}" == "cr2"
+    StrCpy ${OUT} $AssocLegacyHas016Image
+  !else if "${EXT}" == "cr3"
+    StrCpy ${OUT} $AssocLegacyHas016Image
+  !else if "${EXT}" == "nef"
+    StrCpy ${OUT} $AssocLegacyHas016Image
+  !else if "${EXT}" == "nrw"
+    StrCpy ${OUT} $AssocLegacyHas016Image
+  !else if "${EXT}" == "arw"
+    StrCpy ${OUT} $AssocLegacyHas016Image
+  !else if "${EXT}" == "raf"
+    StrCpy ${OUT} $AssocLegacyHas016Image
+  !else if "${EXT}" == "orf"
+    StrCpy ${OUT} $AssocLegacyHas016Image
+  !else if "${EXT}" == "rw2"
+    StrCpy ${OUT} $AssocLegacyHas016Image
+  !else if "${EXT}" == "pef"
+    StrCpy ${OUT} $AssocLegacyHas016Image
+  !else if "${EXT}" == "srw"
+    StrCpy ${OUT} $AssocLegacyHas016Image
+  !else if "${EXT}" == "mpg"
+    StrCpy ${OUT} $AssocLegacyHas013Video
+  !else if "${EXT}" == "mpeg"
+    StrCpy ${OUT} $AssocLegacyHas013Video
+  !else if "${EXT}" == "mpe"
+    StrCpy ${OUT} $AssocLegacyHas013Video
+  !else if "${EXT}" == "vob"
+    StrCpy ${OUT} $AssocLegacyHas013Video
+  !else if "${EXT}" == "ts"
+    StrCpy ${OUT} $AssocLegacyHas013Video
+  !else if "${EXT}" == "mts"
+    StrCpy ${OUT} $AssocLegacyHas013Video
+  !else if "${EXT}" == "m2ts"
+    StrCpy ${OUT} $AssocLegacyHas013Video
+  !else if "${EXT}" == "wmv"
+    StrCpy ${OUT} $AssocLegacyHas013Video
+  !else if "${EXT}" == "asf"
+    StrCpy ${OUT} $AssocLegacyHas013Video
+  !else if "${EXT}" == "flv"
+    StrCpy ${OUT} $AssocLegacyHas013Video
+  !else if "${EXT}" == "f4v"
+    StrCpy ${OUT} $AssocLegacyHas013Video
+  !else if "${EXT}" == "3gp"
+    StrCpy ${OUT} $AssocLegacyHas013Video
+  !else if "${EXT}" == "3g2"
+    StrCpy ${OUT} $AssocLegacyHas013Video
+  !else if "${EXT}" == "ogv"
+    StrCpy ${OUT} $AssocLegacyHas013Video
+  !else if "${EXT}" == "divx"
+    StrCpy ${OUT} $AssocLegacyHas013Video
+  !else
+    StrCpy ${OUT} "1"
+  !endif
+!macroend
+
+!macro LOCALSR_ACTIVE_ROOT_HKEY OUT
+  !ifdef LOCALSR_FORCE_HKCU_ROOT
+    StrCpy ${OUT} 0x80000001
+  !else
+    !if "${INSTALLMODE}" == "perMachine"
+      StrCpy ${OUT} 0x80000002
+    !else
+      ${If} $InstallMode == "AllUsers"
+        StrCpy ${OUT} 0x80000002
+      ${Else}
+        StrCpy ${OUT} 0x80000001
+      ${EndIf}
+    !endif
+  !endif
+!macroend
+
+!macro LOCALSR_IS_ALLUSERS_SCOPE OUT
+  !if "${INSTALLMODE}" == "perMachine"
+    StrCpy ${OUT} "1"
+  !else
+    ${If} $InstallMode == "AllUsers"
+      StrCpy ${OUT} "1"
+    ${Else}
+      StrCpy ${OUT} "0"
+    ${EndIf}
+  !endif
+!macroend
+
+; Set `$AssocPreUninstError = "1"` unless we are in AllUsers scope, `KEY_SET_VALUE` (0x0002)
+; on `.${EXT}` returns `ERROR_ACCESS_DENIED` (5), AND (when `MAYBE_OWNED_CLASS` is non-empty,
+; meaning `KEY_READ` on `.${EXT}` also failed so ownership could not be ruled out directly)
+; `Software\Classes\${MAYBE_OWNED_CLASS}` is absent (`ERROR_FILE_NOT_FOUND` = 2) so legacy
+; `APP_UNASSOCIATE` cannot delete a still-referenced LocalSR ProgID.
+!macro LOCALSR_FLAG_PRE_UNINST_ERROR_UNLESS_ALLUSERS_READONLY EXT MAYBE_OWNED_CLASS
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+  StrCpy $R7 "${LOCALSR_CLASSES_ROOT}\.${EXT}"
+  System::Call 'advapi32::RegOpenKeyExW(p R5, w R7, i 0, i 0x0002, *p .R6) i .R7'
+  ${If} $R7 = 0
+    System::Call 'advapi32::RegCloseKey(p R6)'
+    StrCpy $AssocPreUninstError "1"
+  ${Else}
+    !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R4
+    ${If} $R7 <> 5
+    ${OrIf} $R4 != "1"
+      StrCpy $AssocPreUninstError "1"
+    ${Else}
+      StrCpy $R7 "${MAYBE_OWNED_CLASS}"
+      ${If} $R7 != ""
+        StrCpy $R7 "${LOCALSR_CLASSES_ROOT}\$R7"
+        System::Call 'advapi32::RegOpenKeyExW(p R5, w R7, i 0, i 0x20019, *p .R6) i .R7'
+        ${If} $R7 = 0
+          System::Call 'advapi32::RegCloseKey(p R6)'
+          StrCpy $AssocPreUninstError "1"
+        ${ElseIf} $R7 <> 2
+          StrCpy $AssocPreUninstError "1"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+!macroend
+
+; Read a string registry value into `$AssocReadVal` and `$AssocReadState`, distinguishing:
+; - "0": key or value absent (ERROR_FILE_NOT_FOUND = 2)
+; - "1": present, REG_SZ/REG_EXPAND_SZ, fits in NSIS_MAX_STRLEN without truncation
+; - "2": genuine read error, wrong value type, or oversized data
+; Returning via dedicated Vars (`$AssocReadVal`, `$AssocReadState`) rather than register
+; parameters makes caller-register aliasing structurally impossible.
+!macro DEFINE_LOCALSR_READ_REG_SZ_FN UN
+Function ${UN}LocalSRReadRegSz
+  Exch $R9 ; SUBKEY
+  Exch
+  Exch $R8 ; VALNAME
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  StrCpy $AssocReadVal ""
+  StrCpy $AssocReadState "0"
+  StrCpy $AssocReadType "0"
+  !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R4
+  System::Call 'advapi32::RegOpenKeyExW(p R4, w R9, i 0, i 0x20019, *p .R5) i .R6'
+  ${If} $R6 = 2
+    StrCpy $AssocReadState "0"
+  ${ElseIf} $R6 <> 0
+    StrCpy $AssocReadState "2"
+  ${Else}
+    StrCpy $R6 0
+    StrCpy $R7 0
+    System::Call 'advapi32::RegQueryValueExW(p R5, w R8, p 0, *i R7R7, p 0, *i R6R6) i .R4'
+    System::Call 'advapi32::RegCloseKey(p R5)'
+    ${If} $R4 = 2
+      StrCpy $AssocReadState "0"
+    ${ElseIf} $R4 <> 0
+      StrCpy $AssocReadState "2"
+    ${ElseIf} $R7 <> 1
+    ${AndIf} $R7 <> 2
+      StrCpy $AssocReadState "2"
+    ${ElseIf} $R6 > 2046
+      StrCpy $AssocReadState "2"
+    ${Else}
+      ClearErrors
+      ReadRegStr $AssocReadVal SHCTX "$R9" "$R8"
+      ${If} ${Errors}
+        StrCpy $AssocReadVal ""
+        StrCpy $AssocReadState "2"
+      ${Else}
+        StrCpy $AssocReadState "1"
+        StrCpy $AssocReadType $R7
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R8
+  Pop $R9
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_READ_REG_SZ_FN ""
+!ifndef LOCALSR_NO_UNINSTALL_SECTION
+  !insertmacro DEFINE_LOCALSR_READ_REG_SZ_FN "un."
+!endif
+
+!macro LOCALSR_READ_REG_SZ UN SUBKEY VALNAME
+  Push "${VALNAME}"
+  Push "${SUBKEY}"
+  Call ${UN}LocalSRReadRegSz
+!macroend
+
+!macro LOCALSR_WRITE_REG_TYPED SUBKEY VALNAME VAL TYPE
+  ${If} ${TYPE} == "2"
+    WriteRegExpandStr SHCTX "${SUBKEY}" "${VALNAME}" "${VAL}"
+  ${Else}
+    WriteRegStr SHCTX "${SUBKEY}" "${VALNAME}" "${VAL}"
+  ${EndIf}
+!macroend
+
+; Check whether a `shell\open\command` string points to this installation's (or, during install,
+; `LegacyAssocInstDir`'s) main executable across raw, long, and 8.3 short directory and executable
+; leaf (`LOCALS~1.EXE`) aliases, accepting both quoted (`"C:\...\localsr-next.exe" "%1"`, v0.4.0+)
+; and unquoted (`C:\...\localsr-next.exe "%1"`, v0.1.3–v0.3.0 Tauri 2.11.4) command forms.
+!macro LOCALSR_CHECK_CMD_PAIR DIR_VAR EXE_VAR
+  ${If} $AssocCommandOwned == "0"
+  ${AndIf} "${DIR_VAR}" != ""
+  ${AndIf} "${EXE_VAR}" != ""
+    ${If} $R9 == "$\"${DIR_VAR}\${EXE_VAR}$\" $\"%1$\""
+    ${OrIf} $R9 == "${DIR_VAR}\${EXE_VAR} $\"%1$\""
+      StrCpy $AssocCommandOwned "1"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro DEFINE_LOCALSR_CHECK_COMMAND_OWNED_FN UN
+Function ${UN}LocalSRCheckCommandOwned
+  Exch $R9 ; CMD_STR
+  StrCpy $AssocCommandOwned "0"
+  ${If} $AssocRecoveryTargetCmd != ""
+  ${AndIf} $R9 == "$AssocRecoveryTargetCmd"
+    StrCpy $AssocCommandOwned "1"
+  ${EndIf}
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$INSTDIR" "${MAINBINARYNAME}.exe"
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$AssocLongInstDir" "${MAINBINARYNAME}.exe"
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$AssocShortInstDir" "${MAINBINARYNAME}.exe"
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$INSTDIR" "$AssocShortExeName"
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$AssocLongInstDir" "$AssocShortExeName"
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$AssocShortInstDir" "$AssocShortExeName"
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$AssocPrevInstDir" "${MAINBINARYNAME}.exe"
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$AssocPrevLongInstDir" "${MAINBINARYNAME}.exe"
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$AssocPrevShortInstDir" "${MAINBINARYNAME}.exe"
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$AssocPrevInstDir" "$AssocPrevShortExeName"
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$AssocPrevLongInstDir" "$AssocPrevShortExeName"
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$AssocPrevShortInstDir" "$AssocPrevShortExeName"
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$AssocLegacyInstDir" "${MAINBINARYNAME}.exe"
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$AssocLegacyLongInstDir" "${MAINBINARYNAME}.exe"
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$AssocLegacyShortInstDir" "${MAINBINARYNAME}.exe"
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$AssocLegacyInstDir" "$AssocLegacyShortExeName"
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$AssocLegacyLongInstDir" "$AssocLegacyShortExeName"
+  !insertmacro LOCALSR_CHECK_CMD_PAIR "$AssocLegacyShortInstDir" "$AssocLegacyShortExeName"
+  Pop $R9
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_CHECK_COMMAND_OWNED_FN ""
+!ifndef LOCALSR_NO_UNINSTALL_SECTION
+  !insertmacro DEFINE_LOCALSR_CHECK_COMMAND_OWNED_FN "un."
+!endif
+
+; Classify a class or `Applications\<exe>` subtree relative to `${LOCALSR_CLASSES_ROOT}`:
+; - "0": absent, LocalSR-owned command, or command-less partial stub without foreign shell handlers
+; - "1": foreign `shell\open\command`, `NoOpenWith`, foreign `shell\<verb>\command`, or COM verb
+; - "2": read error, unexpected value type, or oversized path/value
+!macro DEFINE_LOCALSR_IS_CLASS_FOREIGN_FN UN
+Function ${UN}LocalSRIsClassForeign
+  Exch $R9 ; FILECLASS
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  Push $R8
+  StrCpy $AssocClassForeign "0"
+  !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9" "__localsr_restore_in_flight"
+  ${If} $AssocReadState == "2"
+    StrCpy $AssocClassForeign "2"
+  ${ElseIf} $AssocReadState == "1"
+  ${AndIf} $AssocReadVal == "1"
+    StrCpy $AssocClassForeign "0"
+  ${Else}
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9\shell\open\command" ""
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocClassForeign "2"
+    ${ElseIf} $AssocReadState == "1"
+    ${AndIf} $AssocReadVal != ""
+      StrCpy $R7 $AssocReadVal
+      Push "$R7"
+      Call ${UN}LocalSRCheckCommandOwned
+      ${If} $AssocCommandOwned == "0"
+        StrCpy $AssocClassForeign "1"
+      ${EndIf}
+    ${EndIf}
+    ${If} $AssocClassForeign == "0"
+      !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+      System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\$R9", i 0, i 0x20019, *p .R6) i .R7'
+      ${If} $R7 = 0
+        StrCpy $R8 "NoOpenWith"
+        StrCpy $R3 0
+        StrCpy $R7 0
+        System::Call 'advapi32::RegQueryValueExW(p R6, w R8, p 0, *i R7R7, p 0, *i R3R3) i .R4'
+        System::Call 'advapi32::RegCloseKey(p R6)'
+        ${If} $R4 = 0
+        ${OrIf} $R4 = 234
+          StrCpy $AssocClassForeign "1"
+        ${ElseIf} $R4 <> 2
+          StrCpy $AssocClassForeign "2"
+        ${EndIf}
+        ${If} $AssocClassForeign == "0"
+          System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\$R9\shell", i 0, i 0x20019, *p .R6) i .R7'
+          ${If} $R7 = 0
+            StrCpy $R4 0
+            ${DoWhile} $AssocClassForeign == "0"
+              System::Call 'advapi32::RegEnumKeyW(p R6, i R4, w .R8, i ${NSIS_MAX_STRLEN}) i .R7'
+              ${If} $R7 = 259
+                ${ExitDo}
+              ${EndIf}
+              ${If} $R7 <> 0
+              ${OrIf} $R8 == ""
+                StrCpy $AssocClassForeign "2"
+                ${ExitDo}
+              ${EndIf}
+              StrLen $R3 "${LOCALSR_CLASSES_ROOT}\"
+              StrLen $R7 "$R9"
+              IntOp $R3 $R3 + $R7
+              StrLen $R7 "$R8"
+              IntOp $R3 $R3 + $R7
+              IntOp $R3 $R3 + 18
+              ${If} $R3 >= ${NSIS_MAX_STRLEN}
+                StrCpy $AssocClassForeign "2"
+                ${ExitDo}
+              ${EndIf}
+              !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9\shell\$R8\command" ""
+              ${If} $AssocReadState == "2"
+                StrCpy $AssocClassForeign "2"
+                ${ExitDo}
+              ${ElseIf} $AssocReadState == "1"
+              ${AndIf} $AssocReadVal != ""
+                StrCpy $R7 $AssocReadVal
+                Push "$R7"
+                Call ${UN}LocalSRCheckCommandOwned
+                ${If} $AssocCommandOwned == "0"
+                  StrCpy $AssocClassForeign "1"
+                  ${ExitDo}
+                ${EndIf}
+              ${EndIf}
+              ${If} $AssocClassForeign == "0"
+                !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9\shell\$R8\command" "DelegateExecute"
+                ${If} $AssocReadState == "2"
+                  StrCpy $AssocClassForeign "2"
+                  ${ExitDo}
+                ${ElseIf} $AssocReadState == "1"
+                ${AndIf} $AssocReadVal != ""
+                  StrCpy $AssocClassForeign "1"
+                  ${ExitDo}
+                ${EndIf}
+              ${EndIf}
+              ${If} $AssocClassForeign == "0"
+                !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9\shell\$R8\DropTarget" "CLSID"
+                ${If} $AssocReadState == "2"
+                  StrCpy $AssocClassForeign "2"
+                  ${ExitDo}
+                ${ElseIf} $AssocReadState == "1"
+                ${AndIf} $AssocReadVal != ""
+                  StrCpy $AssocClassForeign "1"
+                  ${ExitDo}
+                ${EndIf}
+              ${EndIf}
+              IntOp $R4 $R4 + 1
+            ${Loop}
+            System::Call 'advapi32::RegCloseKey(p R6)'
+          ${ElseIf} $R7 <> 2
+            StrCpy $AssocClassForeign "2"
+          ${EndIf}
+        ${EndIf}
+      ${ElseIf} $R7 <> 2
+        StrCpy $AssocClassForeign "2"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R8
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R9
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_IS_CLASS_FOREIGN_FN ""
+!ifndef LOCALSR_NO_UNINSTALL_SECTION
+  !insertmacro DEFINE_LOCALSR_IS_CLASS_FOREIGN_FN "un."
+!endif
+
+; Serialize file-association preflight, recovery, registration, and cleanup across concurrent
+; LocalSR installer/uninstaller processes operating on the same registry hive across all Windows
+; sessions (Global\ HKLM lock for AllUsers; Global\ SID-scoped lock for CurrentUser HKCU, with no
+; session-local fallback that could split ownership).
+!macro DEFINE_LOCALSR_ASSOC_MUTEX_FNS UN
+Function ${UN}LocalSRAcquireAssocMutex
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  Push $R8
+  Push $R9
+  StrCpy $AssocMutexFailed "0"
+  ${If} $AssocMutexHandle != ""
+  ${AndIf} $AssocMutexHandle != "0"
+    IntOp $AssocMutexDepth $AssocMutexDepth + 1
+  ${Else}
+    StrCpy $AssocMutexHandle "0"
+    StrCpy $AssocMutexDepth 0
+    StrCpy $R5 0
+    !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R4
+    ${If} $R4 == "1"
+      ; Explicit SDDL granting GENERIC_ALL to NT AUTHORITY\SYSTEM and BUILTIN\Administrators plus
+      ; `CreateMutexExW(..., SYNCHRONIZE = 0x00100000)` prevents ERROR_ACCESS_DENIED when SYSTEM
+      ; and interactive elevated Administrator accounts (or distinct admins) serialize on HKLM.
+      StrCpy $R7 0
+      System::Call 'advapi32::ConvertStringSecurityDescriptorToSecurityDescriptorW(w "D:(A;;GA;;;SY)(A;;GA;;;BA)", i 1, *p .R7, p 0) i .R8'
+      ${If} $R8 <> 0
+      ${AndIf} $R7 != 0
+        System::Call '*(i 12, p R7, i 0) p .R9'
+        ${If} $R9 != 0
+          System::Call 'kernel32::CreateMutexExW(p R9, w "Global\LocalSR_FileAssoc_HKLM", i 0, i 0x00100000) p .R5'
+          System::Free $R9
+        ${EndIf}
+        System::Call 'kernel32::LocalFree(p R7)'
+      ${EndIf}
+    ${Else}
+      ${If} $AssocCurrentUserSid == ""
+        System::Call 'kernel32::GetCurrentProcess() p .R6'
+        System::Call 'advapi32::OpenProcessToken(p R6, i 0x0008, *p .R7) i .R8'
+        ${If} $R8 <> 0
+        ${AndIf} $R7 != 0
+          System::Alloc 84
+          Pop $R9
+          ${If} $R9 != 0
+            System::Call 'advapi32::GetTokenInformation(p R7, i 1, p R9, i 84, *i .R8) i .R6'
+            ${If} $R6 <> 0
+            ${AndIf} $R8 >= 8
+              System::Call '*$R9(p .R6)'
+              ${If} $R6 != 0
+                StrCpy $R8 0
+                System::Call 'advapi32::ConvertSidToStringSidW(p R6, *p .R8) i .R6'
+                ${If} $R6 <> 0
+                ${AndIf} $R8 != 0
+                  StrCpy $R6 ""
+                  System::Call 'kernel32::lstrcpynW(w .R6, p R8, i ${NSIS_MAX_STRLEN}) p .R5'
+                  System::Call 'kernel32::LocalFree(p R8)'
+                  ${If} $R5 != 0
+                  ${AndIf} $R6 != ""
+                    StrCpy $AssocCurrentUserSid "$R6"
+                  ${EndIf}
+                  StrCpy $R5 0
+                ${EndIf}
+              ${EndIf}
+            ${EndIf}
+            System::Free $R9
+          ${EndIf}
+          System::Call 'kernel32::CloseHandle(p R7) i .R6'
+        ${EndIf}
+      ${EndIf}
+      ${If} $AssocCurrentUserSid != ""
+        System::Call 'kernel32::CreateMutexExW(p 0, w "Global\LocalSR_FileAssoc_HKCU_$AssocCurrentUserSid", i 0, i 0x00100000) p .R5'
+      ${EndIf}
+    ${EndIf}
+    ${If} $R5 = 0
+      StrCpy $AssocMutexFailed "1"
+    ${Else}
+      System::Call 'kernel32::WaitForSingleObject(p R5, i 120000) i .R6'
+      ${If} $R6 = 0
+      ${OrIf} $R6 = 128
+        StrCpy $AssocMutexHandle $R5
+        StrCpy $AssocMutexDepth 1
+      ${Else}
+        System::Call 'kernel32::CloseHandle(p R5) i .R6'
+        StrCpy $AssocMutexFailed "1"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R9
+  Pop $R8
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+FunctionEnd
+
+Function ${UN}LocalSRReleaseAssocMutex
+  Push $R5
+  Push $R6
+  ${If} $AssocMutexHandle != ""
+  ${AndIf} $AssocMutexHandle != "0"
+    IntOp $AssocMutexDepth $AssocMutexDepth - 1
+    ${If} $AssocMutexDepth <= 0
+      StrCpy $R5 $AssocMutexHandle
+      StrCpy $AssocMutexHandle "0"
+      StrCpy $AssocMutexDepth 0
+      System::Call 'kernel32::ReleaseMutex(p R5) i .R6'
+      System::Call 'kernel32::CloseHandle(p R5) i .R6'
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R6
+  Pop $R5
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_ASSOC_MUTEX_FNS ""
+!ifndef LOCALSR_NO_UNINSTALL_SECTION
+  !insertmacro DEFINE_LOCALSR_ASSOC_MUTEX_FNS "un."
+!endif
+
+; Check whether an existing `.__localsr_bak` key without LocalSR transaction markers belongs to a
+; foreign owner (`$AssocClassForeign = "1"` = foreign non-owned command, `"2"` = read error,
+; `"0"` = absent, LocalSR transaction/disposing backup, or LocalSR-owned/empty command).
+!macro DEFINE_LOCALSR_IS_NON_IN_FLIGHT_BAK_FOREIGN_FN UN
+Function ${UN}LocalSRIsNonInFlightBakForeign
+  Exch $R9 ; BAK_CLASS_SUBKEY (relative to LOCALSR_CLASSES_ROOT)
+  StrCpy $AssocClassForeign "0"
+  !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9" "__localsr_bak_in_flight"
+  ${If} $AssocReadState == "2"
+    StrCpy $AssocClassForeign "2"
+  ${ElseIf} $AssocReadState == "1"
+  ${AndIf} $AssocReadVal == "1"
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9" "__localsr_bak_complete"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocClassForeign "2"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9" "__localsr_bak_target_cmd"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocClassForeign "2"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9" "__localsr_bak_live_cleared"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocClassForeign "2"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9" "__localsr_bak_deleting_live"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocClassForeign "2"
+    ${EndIf}
+  ${Else}
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9" "__localsr_tx_committed"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocClassForeign "2"
+    ${ElseIf} $AssocReadState == "1"
+    ${AndIf} $AssocReadVal == "1"
+    ${Else}
+      Push "$R9"
+      Call ${UN}LocalSRIsClassForeign
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R9
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_IS_NON_IN_FLIGHT_BAK_FOREIGN_FN ""
+!ifndef LOCALSR_NO_UNINSTALL_SECTION
+  !insertmacro DEFINE_LOCALSR_IS_NON_IN_FLIGHT_BAK_FOREIGN_FN "un."
+!endif
+
+!macro DEFINE_LOCALSR_IS_BAK_OWNED_FOR_CLEANUP_FN UN
+Function ${UN}LocalSRIsBakOwnedForCleanup
+  Exch $R9 ; BAK_CLASS_SUBKEY (relative to LOCALSR_CLASSES_ROOT)
+  Exch
+  Exch $R8 ; LIVE_IS_FOREIGN ("0" = live owned/absent, "1" = live foreign, "2" = live error)
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  StrCpy $AssocBakCleanupAction "0"
+  !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+  System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\$R9", i 0, i 0x20019, *p .R6) i .R7'
+  ${If} $R7 = 2
+    StrCpy $AssocBakCleanupAction "0"
+  ${ElseIf} $R7 <> 0
+    StrCpy $AssocBakCleanupAction "2"
+  ${Else}
+    System::Call 'advapi32::RegCloseKey(p R6)'
+    StrCpy $R4 "0"
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9" "__localsr_bak_in_flight"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocBakCleanupAction "2"
+    ${ElseIf} $AssocReadState == "1"
+    ${AndIf} $AssocReadVal == "1"
+      StrCpy $R4 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9" "__localsr_bak_complete"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocBakCleanupAction "2"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9" "__localsr_tx_committed"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocBakCleanupAction "2"
+    ${ElseIf} $AssocReadState == "1"
+    ${AndIf} $AssocReadVal == "1"
+      StrCpy $R4 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9" "__localsr_bak_live_cleared"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocBakCleanupAction "2"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9" "__localsr_bak_deleting_live"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocBakCleanupAction "2"
+    ${EndIf}
+    ${If} $AssocBakCleanupAction == "0"
+      !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9" "__localsr_bak_target_cmd"
+      ${If} $AssocReadState == "2"
+        StrCpy $AssocBakCleanupAction "2"
+      ${ElseIf} $AssocReadState == "1"
+      ${AndIf} $AssocReadVal != ""
+        StrCpy $R7 $AssocReadVal
+        Push "$R7"
+        Call ${UN}LocalSRCheckCommandOwned
+        ${If} $AssocCommandOwned == "1"
+          StrCpy $AssocBakCleanupAction "1"
+        ${EndIf}
+      ${Else}
+        ${If} $R4 == "1"
+        ${AndIf} $R8 == "0"
+          StrCpy $AssocBakCleanupAction "1"
+        ${Else}
+          Push "$R9"
+          Call ${UN}LocalSRIsClassForeign
+          ${If} $AssocClassForeign == "2"
+            StrCpy $AssocBakCleanupAction "2"
+          ${ElseIf} $AssocClassForeign == "0"
+            !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9\shell\open\command" ""
+            ${If} $AssocReadState == "2"
+              StrCpy $AssocBakCleanupAction "2"
+            ${ElseIf} $AssocReadState == "1"
+            ${AndIf} $AssocReadVal != ""
+              StrCpy $AssocBakCleanupAction "1"
+            ${ElseIf} $R8 == "0"
+              StrCpy $AssocBakCleanupAction "1"
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R8
+  Pop $R9
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_IS_BAK_OWNED_FOR_CLEANUP_FN ""
+!ifndef LOCALSR_NO_UNINSTALL_SECTION
+  !insertmacro DEFINE_LOCALSR_IS_BAK_OWNED_FOR_CLEANUP_FN "un."
+!endif
+
+; Preserve a replaced foreign/custom live registration (`Applications\${MAINBINARYNAME}.exe` or
+; `LocalSR run request`) under WOW64-shared `${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\<subkey>`
+; after `__localsr_tx_committed` is written and before disposing `.__localsr_bak` so uninstall
+; restores the foreign registration (including custom shell verbs).
+!macro DEFINE_LOCALSR_PRESERVE_FOREIGN_BAK_FN UN
+Function ${UN}LocalSRPreserveForeignBak
+  Exch $R6 ; ALLOW_SKIP_UNOWNED ("0" = strict install commit, "1" = uninstall skip other install's backup)
+  Exch
+  Exch $R7 ; EXT_NAME ("" for Open-With, EXT for Default/Owner)
+  Exch 2
+  Exch $R9 ; EXT_PROGID ("" for Open-With, FILECLASS for Default/Owner)
+  Exch 3
+  Exch $R8 ; SUBKEY (relative to LOCALSR_CLASSES_ROOT and LocalSR.__preserved)
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  StrCpy $R2 "0"
+  StrCpy $R0 ""
+  StrCpy $R3 "1"
+  !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_complete"
+  ${If} $AssocReadState == "2"
+    StrCpy $R2 "1"
+  ${ElseIf} $AssocReadState == "1"
+  ${AndIf} $AssocReadVal == "1"
+    Push "$R8.__localsr_bak"
+    Call ${UN}LocalSRIsNonInFlightBakForeign
+    ${If} $AssocClassForeign != "0"
+      StrCpy $R2 "1"
+      StrCpy $R3 "0"
+    ${EndIf}
+    ${If} $R2 == "0"
+      !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_target_cmd"
+      ${If} $AssocReadState == "2"
+        StrCpy $R2 "1"
+        StrCpy $R3 "0"
+      ${ElseIf} $AssocReadState == "1"
+      ${AndIf} $AssocReadVal != ""
+        StrCpy $R0 $AssocReadVal
+        ${If} "$R8" != "Applications\${MAINBINARYNAME}.exe"
+          !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_tx_committed"
+          ${If} $AssocReadState == "2"
+            StrCpy $R2 "1"
+            StrCpy $R3 "0"
+          ${ElseIf} $AssocReadState == "1"
+          ${AndIf} $AssocReadVal == "1"
+            !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_target_cmd"
+            ${If} $AssocReadState == "2"
+              StrCpy $R2 "1"
+              StrCpy $R3 "0"
+            ${ElseIf} $AssocReadState == "1"
+            ${AndIf} $AssocReadVal != ""
+            ${AndIf} $AssocReadVal != "$R0"
+              ${If} $R6 == "0"
+                StrCpy $R2 "1"
+              ${EndIf}
+              StrCpy $R3 "0"
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+        ${If} $R6 == "1"
+        ${AndIf} $R3 == "1"
+          Push "$R0"
+          Call ${UN}LocalSRCheckCommandOwned
+          ${If} $AssocCommandOwned == "0"
+            StrCpy $R3 "0"
+          ${EndIf}
+        ${EndIf}
+      ${Else}
+        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_target_cmd"
+        ${If} $AssocReadState == "2"
+          StrCpy $R2 "1"
+          StrCpy $R3 "0"
+        ${ElseIf} $AssocReadState == "1"
+        ${AndIf} $AssocReadVal != ""
+          StrCpy $R0 $AssocReadVal
+          ${If} $R6 == "1"
+            Push "$R0"
+            Call ${UN}LocalSRCheckCommandOwned
+            ${If} $AssocCommandOwned == "0"
+              StrCpy $R3 "0"
+            ${EndIf}
+          ${EndIf}
+        ${Else}
+          ${If} $AssocLongInstDir != ""
+            StrCpy $R0 "$\"$AssocLongInstDir\${MAINBINARYNAME}.exe$\" $\"%1$\""
+          ${Else}
+            StrCpy $R0 "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ${If} $R2 == "0"
+    ${AndIf} $R3 == "1"
+      Push "$R8.__localsr_bak"
+      Call ${UN}LocalSRIsClassForeign
+      ${If} $AssocClassForeign == "2"
+        StrCpy $R2 "1"
+      ${ElseIf} $AssocClassForeign == "0"
+        ; When upgrading or relocating an owned LocalSR registration while `LocalSR.__preserved\$R8`
+        ; already holds a ready foreign backup, transfer `__localsr_preserved_owner_cmd` to the
+        ; committed install directory so uninstalling the superseded folder does not discard it.
+        !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+        System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8", i 0, i 0x20019, *p .R6) i .R4'
+        ${If} $R4 = 0
+          System::Call 'advapi32::RegCloseKey(p R6)'
+          !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_ready"
+          ${If} $AssocReadState == "2"
+            StrCpy $R2 "1"
+          ${ElseIf} $AssocReadState == "1"
+          ${AndIf} $AssocReadVal == "1"
+            !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_owner_cmd"
+            ${If} $AssocReadState == "2"
+              StrCpy $R2 "1"
+            ${ElseIf} $AssocReadState == "1"
+            ${AndIf} $AssocReadVal != ""
+              ClearErrors
+              WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_owner_cmd" "$R0"
+              ${If} ${Errors}
+                StrCpy $R2 "1"
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${ElseIf} $R4 <> 2
+          StrCpy $R2 "1"
+        ${EndIf}
+      ${ElseIf} $AssocClassForeign == "1"
+        StrCpy $R4 ""
+        StrCpy $R1 "1"
+        ${If} $R9 != ""
+        ${AndIf} $R7 != ""
+          !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "def_val"
+          ${If} $AssocReadState == "2"
+            StrCpy $R2 "1"
+          ${ElseIf} $AssocReadState == "1"
+          ${AndIf} $AssocReadVal == "$R9"
+            StrCpy $R1 $AssocReadType
+            !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "bak_val"
+            ${If} $AssocReadState == "2"
+              StrCpy $R2 "1"
+            ${ElseIf} $AssocReadState == "0"
+            ${OrIf} $AssocReadVal == ""
+            ${OrIf} $AssocReadVal == "$R9"
+              StrCpy $R4 "$R7"
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+        ${If} $R2 == "0"
+          !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+          System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak", i 0, i 0x20019, *p .R6) i .R7'
+          ${If} $R7 <> 0
+            StrCpy $R2 "1"
+          ${Else}
+            ClearErrors
+            DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8"
+            System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8", i 0, i 0x20019, *p .R3) i .R7'
+            ${If} $R7 = 0
+              System::Call 'advapi32::RegCloseKey(p R3)'
+              System::Call 'advapi32::RegCloseKey(p R6)'
+              StrCpy $R2 "1"
+            ${ElseIf} $R7 <> 2
+              System::Call 'advapi32::RegCloseKey(p R6)'
+              StrCpy $R2 "1"
+            ${Else}
+              System::Call 'advapi32::RegCreateKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8", i 0, p 0, i 0, i 0x2001f, p 0, *p .R3, p 0) i .R7'
+              ${If} $R7 <> 0
+                System::Call 'advapi32::RegCloseKey(p R6)'
+                StrCpy $R2 "1"
+              ${Else}
+                ClearErrors
+                WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_owner_cmd" "$R0"
+                ${If} ${Errors}
+                  System::Call 'advapi32::RegCloseKey(p R3)'
+                  System::Call 'advapi32::RegCloseKey(p R6)'
+                  ClearErrors
+                  DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8"
+                  ClearErrors
+                  StrCpy $R2 "1"
+                ${Else}
+                  System::Call 'advapi32::RegCopyTreeW(p R6, p 0, p R3) i .R7'
+                  System::Call 'advapi32::RegCloseKey(p R3)'
+                  System::Call 'advapi32::RegCloseKey(p R6)'
+                  ${If} $R7 <> 0
+                    ClearErrors
+                    DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8"
+                    ClearErrors
+                    StrCpy $R2 "1"
+                  ${Else}
+                    ClearErrors
+                    DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8\__ext_wal"
+                    ClearErrors
+                    DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_tx_committed"
+                    ClearErrors
+                    DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_bak_target_cmd"
+                    ClearErrors
+                    DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_bak_in_flight"
+                    ClearErrors
+                    DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_bak_complete"
+                    ClearErrors
+                    DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_bak_live_cleared"
+                    ClearErrors
+                    DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_bak_deleting_live"
+                    ClearErrors
+                    DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_restore_in_flight"
+                    ClearErrors
+                    DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_ready"
+                    ClearErrors
+                    DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_ext"
+                    ClearErrors
+                    DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_ext_type"
+                    ClearErrors
+                    WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_owner_cmd" "$R0"
+                    ${If} $R4 != ""
+                      WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_ext" "$R4"
+                      WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_ext_type" "$R1"
+                    ${EndIf}
+                    WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_ready" "1"
+                    ${If} ${Errors}
+                      ClearErrors
+                      DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_ready"
+                      ClearErrors
+                      DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8"
+                      ClearErrors
+                      StrCpy $R2 "1"
+                    ${EndIf}
+                  ${EndIf}
+                ${EndIf}
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $R2 != "0"
+    StrCpy $AssocRegisterError "1"
+  ${EndIf}
+  ClearErrors
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $R8
+  Pop $R6
+  Pop $R7
+  Pop $R9
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_PRESERVE_FOREIGN_BAK_FN ""
+!ifndef LOCALSR_NO_UNINSTALL_SECTION
+  !insertmacro DEFINE_LOCALSR_PRESERVE_FOREIGN_BAK_FN "un."
+!endif
+
+!macro LOCALSR_PRESERVE_FOREIGN_BAK SUBKEY EXT_PROGID EXT_NAME
+  Push "${SUBKEY}"
+  Push "${EXT_PROGID}"
+  Push "${EXT_NAME}"
+  Push "0"
+  Call LocalSRPreserveForeignBak
+!macroend
+
+!macro LOCALSR_UN_PRESERVE_FOREIGN_BAK SUBKEY EXT_PROGID EXT_NAME
+  Push "${SUBKEY}"
+  Push "${EXT_PROGID}"
+  Push "${EXT_NAME}"
+  Push "1"
+  Call ${LOCALSR_UN_PREFIX}LocalSRPreserveForeignBak
+!macroend
+
+!macro DEFINE_LOCALSR_RESTORE_PRESERVED_FOREIGN_CLASS_FN UN
+Function ${UN}LocalSRRestorePreservedForeignClass
+  Exch $R9 ; LIVE_WAS_OWNED ("1" = restore to Software\Classes, "0" = live already foreign, discard if owned)
+  Exch
+  Exch $R8 ; SUBKEY (relative to LOCALSR_CLASSES_ROOT and LocalSR.__preserved)
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+  System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8", i 0, i 0x20019, *p .R6) i .R7'
+  ${If} $R7 = 0
+    StrCpy $R1 "0"
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_owner_cmd"
+    ${If} $AssocReadState == "2"
+      System::Call 'advapi32::RegCloseKey(p R6)'
+      StrCpy $AssocAnyCleanupError "1"
+    ${ElseIf} $AssocReadState != "1"
+    ${OrIf} $AssocReadVal == ""
+      System::Call 'advapi32::RegCloseKey(p R6)'
+      ${If} $R9 == "1"
+        StrCpy $AssocAnyCleanupError "1"
+      ${EndIf}
+    ${Else}
+      Push "$AssocReadVal"
+      Call ${UN}LocalSRCheckCommandOwned
+      ${If} $AssocCommandOwned == "0"
+        System::Call 'advapi32::RegCloseKey(p R6)'
+      ${Else}
+        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_ready"
+        ${If} $AssocReadState != "1"
+        ${OrIf} $AssocReadVal != "1"
+          System::Call 'advapi32::RegCloseKey(p R6)'
+          StrCpy $AssocAnyCleanupError "1"
+        ${Else}
+          StrCpy $R1 "1"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ${If} $R1 == "1"
+      ${If} $R9 == "0"
+        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8\shell\open\command" ""
+        ${If} $AssocReadState == "2"
+          System::Call 'advapi32::RegCloseKey(p R6)'
+          StrCpy $AssocAnyCleanupError "1"
+          StrCpy $R1 "0"
+        ${ElseIf} $AssocReadState == "1"
+        ${AndIf} $AssocReadVal != ""
+          Push "$AssocReadVal"
+          Call ${UN}LocalSRCheckCommandOwned
+          ${If} $AssocCommandOwned == "1"
+            ClearErrors
+            WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\$R8" "__localsr_restore_in_flight" "1"
+            ${If} ${Errors}
+              System::Call 'advapi32::RegCloseKey(p R6)'
+              StrCpy $AssocAnyCleanupError "1"
+              StrCpy $R1 "0"
+            ${Else}
+              ClearErrors
+              DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\$R8\shell\open"
+              DeleteRegKey /ifempty SHCTX "${LOCALSR_CLASSES_ROOT}\$R8\shell"
+              DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\$R8\SupportedTypes"
+              DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\$R8\DefaultIcon"
+              DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\$R8" "FriendlyAppName"
+              DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\$R8" ""
+              ClearErrors
+              System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\$R8\shell\open\command", i 0, i 0x20019, *p .R3) i .R7'
+              ${If} $R7 = 0
+                System::Call 'advapi32::RegCloseKey(p R3)'
+                System::Call 'advapi32::RegCloseKey(p R6)'
+                StrCpy $AssocAnyCleanupError "1"
+                StrCpy $R1 "0"
+              ${ElseIf} $R7 <> 2
+                System::Call 'advapi32::RegCloseKey(p R6)'
+                StrCpy $AssocAnyCleanupError "1"
+                StrCpy $R1 "0"
+              ${Else}
+                StrCpy $R9 "1"
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ${If} $R1 == "1"
+      ${If} $R9 == "1"
+        StrCpy $R2 "1"
+        StrCpy $R4 ""
+        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_ext"
+        ${If} $AssocReadState == "2"
+          StrCpy $R1 "0"
+        ${ElseIf} $AssocReadState == "1"
+          StrCpy $R4 $AssocReadVal
+        ${EndIf}
+        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_ext_type"
+        ${If} $AssocReadState == "2"
+          StrCpy $R1 "0"
+        ${ElseIf} $AssocReadState == "1"
+        ${AndIf} $AssocReadVal == "2"
+          StrCpy $R2 "2"
+        ${EndIf}
+        ${If} $R1 != "1"
+          System::Call 'advapi32::RegCloseKey(p R6)'
+          StrCpy $AssocAnyCleanupError "1"
+        ${Else}
+          System::Call 'advapi32::RegCreateKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\$R8", i 0, p 0, i 0, i 0x2001f, p 0, *p .R3, p 0) i .R7'
+          ${If} $R7 <> 0
+            System::Call 'advapi32::RegCloseKey(p R6)'
+            StrCpy $AssocAnyCleanupError "1"
+          ${Else}
+            ClearErrors
+            WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\$R8" "__localsr_restore_in_flight" "1"
+            ${If} ${Errors}
+              System::Call 'advapi32::RegCloseKey(p R3)'
+              System::Call 'advapi32::RegCloseKey(p R6)'
+              StrCpy $AssocAnyCleanupError "1"
+            ${Else}
+              System::Call 'advapi32::RegCopyTreeW(p R6, p 0, p R3) i .R7'
+              System::Call 'advapi32::RegCloseKey(p R3)'
+              System::Call 'advapi32::RegCloseKey(p R6)'
+              ${If} $R7 <> 0
+                StrCpy $AssocAnyCleanupError "1"
+              ${Else}
+                ClearErrors
+                DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\$R8" "__localsr_preserved_ext"
+                ClearErrors
+                DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\$R8" "__localsr_preserved_ext_type"
+                ClearErrors
+                DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\$R8" "__localsr_preserved_owner_cmd"
+                ClearErrors
+                DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\$R8" "__localsr_preserved_ready"
+                ClearErrors
+                DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\$R8" "__localsr_bak_live_cleared"
+                ClearErrors
+                DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\$R8" "__localsr_bak_deleting_live"
+                ClearErrors
+                ${If} $R4 != ""
+                  !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R4" ""
+                  ${If} $AssocReadState == "2"
+                    StrCpy $R1 "0"
+                    StrCpy $AssocAnyCleanupError "1"
+                  ${ElseIf} $AssocReadState == "0"
+                  ${OrIf} $AssocReadVal == ""
+                    ClearErrors
+                    !insertmacro LOCALSR_WRITE_REG_TYPED "${LOCALSR_CLASSES_ROOT}\.$R4" "" "$R8" $R2
+                    ${If} ${Errors}
+                      StrCpy $R1 "0"
+                      StrCpy $AssocAnyCleanupError "1"
+                    ${EndIf}
+                  ${EndIf}
+                ${EndIf}
+                ${If} $R1 == "1"
+                  ClearErrors
+                  DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\$R8" "__localsr_restore_in_flight"
+                  ClearErrors
+                  !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8" "__localsr_restore_in_flight"
+                  ${If} $AssocReadState != "0"
+                    StrCpy $AssocAnyCleanupError "1"
+                  ${Else}
+                    ClearErrors
+                    DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8"
+                    System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8", i 0, i 0x20019, *p .R3) i .R7'
+                    ${If} $R7 = 0
+                      System::Call 'advapi32::RegCloseKey(p R3)'
+                      StrCpy $AssocAnyCleanupError "1"
+                    ${ElseIf} $R7 <> 2
+                      StrCpy $AssocAnyCleanupError "1"
+                    ${EndIf}
+                    ClearErrors
+                    DeleteRegKey /ifempty SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\Applications"
+                    DeleteRegKey /ifempty SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved"
+                    ClearErrors
+                  ${EndIf}
+                ${EndIf}
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${Else}
+        System::Call 'advapi32::RegCloseKey(p R6)'
+        ClearErrors
+        DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8"
+        System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8", i 0, i 0x20019, *p .R3) i .R7'
+        ${If} $R7 = 0
+          System::Call 'advapi32::RegCloseKey(p R3)'
+          StrCpy $AssocAnyCleanupError "1"
+        ${ElseIf} $R7 <> 2
+          StrCpy $AssocAnyCleanupError "1"
+        ${EndIf}
+        ClearErrors
+        DeleteRegKey /ifempty SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\Applications"
+        DeleteRegKey /ifempty SHCTX "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved"
+        ClearErrors
+      ${EndIf}
+    ${EndIf}
+  ${ElseIf} $R7 <> 2
+    StrCpy $AssocAnyCleanupError "1"
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R8
+  Pop $R9
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_RESTORE_PRESERVED_FOREIGN_CLASS_FN "${LOCALSR_UN_PREFIX}"
+
+!macro LOCALSR_STRIP_TRAILING_BACKSLASH VAR LEN_REG TMP_REG
+  ${Do}
+    StrLen ${LEN_REG} ${VAR}
+    ${If} ${LEN_REG} <= 3
+      ${ExitDo}
+    ${EndIf}
+    StrCpy ${TMP_REG} ${VAR} 1 -1
+    ${If} ${TMP_REG} != "\"
+      ${ExitDo}
+    ${EndIf}
+    IntOp ${LEN_REG} ${LEN_REG} - 1
+    StrCpy ${VAR} ${VAR} ${LEN_REG}
+  ${Loop}
+!macroend
+
+!macro LOCALSR_RESOLVE_SHORT_EXE_LEAF DIR_PATH OUT_VAR
+  StrCpy ${OUT_VAR} "LOCALS~1.EXE"
+  System::Call 'kernel32::GetShortPathNameW(w "${DIR_PATH}\${MAINBINARYNAME}.exe", w .R8, i ${NSIS_MAX_STRLEN}) i .R9'
+  ${If} $R9 > 0
+  ${AndIf} $R9 < ${NSIS_MAX_STRLEN}
+    ${Do}
+      IntOp $R9 $R9 - 1
+      ${If} $R9 < 0
+        ${ExitDo}
+      ${EndIf}
+      StrCpy $R6 $R8 1 $R9
+      ${If} $R6 == "\"
+        IntOp $R9 $R9 + 1
+        StrCpy $R6 $R8 "" $R9
+        ${If} $R6 != ""
+        ${AndIf} $R6 != "${MAINBINARYNAME}.exe"
+          StrCpy ${OUT_VAR} $R6
+        ${EndIf}
+        ${ExitDo}
+      ${EndIf}
+    ${Loop}
+  ${EndIf}
+!macroend
+
+!macro LOCALSR_LOAD_PREV_INSTDIR
+  Push $R9
+  ${If} $AssocLegacyInstDir == ""
+    ClearErrors
+    ReadRegStr $AssocLegacyInstDir SHCTX "${MANUPRODUCTKEY}" "LegacyAssocInstDir"
+  ${EndIf}
+  ${If} $AssocPrevInstDir == ""
+    ClearErrors
+    ReadRegStr $R9 SHCTX "${MANUPRODUCTKEY}" ""
+    ${If} $R9 != ""
+    ${AndIf} $R9 != "$INSTDIR"
+      StrCpy $AssocPrevInstDir $R9
+    ${Else}
+      ClearErrors
+      ReadRegStr $AssocPrevInstDir SHCTX "${MANUPRODUCTKEY}" "PrevAssocInstDir"
+    ${EndIf}
+    ${If} $AssocPrevInstDir == ""
+    ${AndIf} $AssocLegacyInstDir != ""
+      StrCpy $AssocPrevInstDir $AssocLegacyInstDir
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R9
+!macroend
+
+!macro LOCALSR_UN_LOAD_PREV_INSTDIR
+  ${If} $AssocLegacyInstDir == ""
+    ClearErrors
+    ReadRegStr $AssocLegacyInstDir SHCTX "${MANUPRODUCTKEY}" "LegacyAssocInstDir"
+  ${EndIf}
+  ${If} $AssocPrevInstDir == ""
+    ClearErrors
+    ReadRegStr $AssocPrevInstDir SHCTX "${MANUPRODUCTKEY}" "PrevAssocInstDir"
+    ${If} $AssocPrevInstDir == ""
+    ${AndIf} $AssocLegacyInstDir != ""
+      StrCpy $AssocPrevInstDir $AssocLegacyInstDir
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+!macroend
+
+!macro DEFINE_LOCALSR_RESOLVE_DIR_ALIASES_FN UN
+Function ${UN}LocalSRResolveDirAliases
+  Exch $R7 ; RAW_DIR
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R8
+  Push $R9
+  StrCpy $AssocResolvedRawDir ""
+  StrCpy $AssocResolvedLongDir ""
+  StrCpy $AssocResolvedShortDir ""
+  StrCpy $AssocResolvedShortExe "LOCALS~1.EXE"
+  ${If} $R7 != ""
+    System::Call 'kernel32::GetFullPathNameW(w R7, i ${NSIS_MAX_STRLEN}, w .R8, p 0) i .R9'
+    ${If} $R9 > 0
+    ${AndIf} $R9 < ${NSIS_MAX_STRLEN}
+      StrCpy $R7 $R8
+    ${EndIf}
+    !insertmacro LOCALSR_STRIP_TRAILING_BACKSLASH $R7 $R9 $R6
+    StrCpy $AssocResolvedRawDir $R7
+    StrCpy $AssocResolvedLongDir $R7
+    StrCpy $AssocResolvedShortDir $R7
+    System::Call 'kernel32::GetLongPathNameW(w R7, w .R8, i ${NSIS_MAX_STRLEN}) i .R9'
+    ${If} $R9 > 0
+    ${AndIf} $R9 < ${NSIS_MAX_STRLEN}
+      StrCpy $AssocResolvedLongDir $R8
+      !insertmacro LOCALSR_STRIP_TRAILING_BACKSLASH $AssocResolvedLongDir $R9 $R6
+    ${Else}
+      StrLen $R4 $R7
+      ${Do}
+        IntOp $R4 $R4 - 1
+        ${If} $R4 <= 2
+          ${ExitDo}
+        ${EndIf}
+        StrCpy $R6 $R7 1 $R4
+        ${If} $R6 == "\"
+          StrCpy $R3 $R7 $R4
+          StrCpy $R2 $R7 "" $R4
+          System::Call 'kernel32::GetLongPathNameW(w R3, w .R8, i ${NSIS_MAX_STRLEN}) i .R9'
+          ${If} $R9 > 0
+          ${AndIf} $R9 < ${NSIS_MAX_STRLEN}
+            !insertmacro LOCALSR_STRIP_TRAILING_BACKSLASH $R8 $R5 $R6
+            StrLen $R5 "$R8"
+            StrLen $R6 "$R2"
+            IntOp $R5 $R5 + $R6
+            ${If} $R5 < ${NSIS_MAX_STRLEN}
+              StrCpy $AssocResolvedLongDir "$R8$R2"
+            ${EndIf}
+            ${ExitDo}
+          ${EndIf}
+        ${EndIf}
+      ${Loop}
+    ${EndIf}
+    System::Call 'kernel32::GetShortPathNameW(w R7, w .R8, i ${NSIS_MAX_STRLEN}) i .R9'
+    ${If} $R9 > 0
+    ${AndIf} $R9 < ${NSIS_MAX_STRLEN}
+      StrCpy $AssocResolvedShortDir $R8
+      !insertmacro LOCALSR_STRIP_TRAILING_BACKSLASH $AssocResolvedShortDir $R9 $R6
+    ${Else}
+      StrLen $R4 $R7
+      ${Do}
+        IntOp $R4 $R4 - 1
+        ${If} $R4 <= 2
+          ${ExitDo}
+        ${EndIf}
+        StrCpy $R6 $R7 1 $R4
+        ${If} $R6 == "\"
+          StrCpy $R3 $R7 $R4
+          StrCpy $R2 $R7 "" $R4
+          System::Call 'kernel32::GetShortPathNameW(w R3, w .R8, i ${NSIS_MAX_STRLEN}) i .R9'
+          ${If} $R9 > 0
+          ${AndIf} $R9 < ${NSIS_MAX_STRLEN}
+            !insertmacro LOCALSR_STRIP_TRAILING_BACKSLASH $R8 $R5 $R6
+            StrLen $R5 "$R8"
+            StrLen $R6 "$R2"
+            IntOp $R5 $R5 + $R6
+            ${If} $R5 < ${NSIS_MAX_STRLEN}
+              StrCpy $AssocResolvedShortDir "$R8$R2"
+            ${EndIf}
+            ${ExitDo}
+          ${EndIf}
+        ${EndIf}
+      ${Loop}
+    ${EndIf}
+    !insertmacro LOCALSR_RESOLVE_SHORT_EXE_LEAF "$R7" $AssocResolvedShortExe
+  ${EndIf}
+  ClearErrors
+  Pop $R9
+  Pop $R8
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R7
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_RESOLVE_DIR_ALIASES_FN ""
+!ifndef LOCALSR_NO_UNINSTALL_SECTION
+  !insertmacro DEFINE_LOCALSR_RESOLVE_DIR_ALIASES_FN "un."
+!endif
+
+!macro LOCALSR_CAPTURE_INSTDIR_ALIASES_IMPL UN
+  Push "$INSTDIR"
+  Call ${UN}LocalSRResolveDirAliases
+  StrCpy $AssocLongInstDir $AssocResolvedLongDir
+  StrCpy $AssocShortInstDir $AssocResolvedShortDir
+  StrCpy $AssocShortExeName $AssocResolvedShortExe
+  Push "$AssocPrevInstDir"
+  Call ${UN}LocalSRResolveDirAliases
+  StrCpy $AssocPrevInstDir $AssocResolvedRawDir
+  StrCpy $AssocPrevLongInstDir $AssocResolvedLongDir
+  StrCpy $AssocPrevShortInstDir $AssocResolvedShortDir
+  StrCpy $AssocPrevShortExeName $AssocResolvedShortExe
+  Push "$AssocLegacyInstDir"
+  Call ${UN}LocalSRResolveDirAliases
+  StrCpy $AssocLegacyInstDir $AssocResolvedRawDir
+  StrCpy $AssocLegacyLongInstDir $AssocResolvedLongDir
+  StrCpy $AssocLegacyShortInstDir $AssocResolvedShortDir
+  StrCpy $AssocLegacyShortExeName $AssocResolvedShortExe
+!macroend
+
+!macro LOCALSR_CAPTURE_INSTDIR_ALIASES
+  !insertmacro LOCALSR_CAPTURE_INSTDIR_ALIASES_IMPL ""
+!macroend
+
+!macro LOCALSR_UN_CAPTURE_INSTDIR_ALIASES
+  !insertmacro LOCALSR_CAPTURE_INSTDIR_ALIASES_IMPL "${LOCALSR_UN_PREFIX}"
+!macroend
+
+; Restore or clear one legacy Software\Classes\.<ext> takeover written by APP_ASSOCIATE,
+; including an explicit empty "" default left behind if an earlier LocalSR uninstaller ran
+; before this install, without overwriting a ProgID that another application now owns or
+; discarding recovery information if reading or restoring the key fails.
+; Implemented as a shared Function (rather than inlining 44 macro expansions per loop) to
+; keep `makensis` compilation O(N) (~1.5s) and installer/uninstaller bytecode compact.
+!macro DEFINE_LOCALSR_CLEAN_LEGACY_EXT_FN UN
+Function ${UN}LocalSRCleanLegacyExt
+  Exch $R9 ; EXT
+  Exch
+  Exch $R8 ; FILECLASS
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  StrCpy $R2 "0"
+  StrCpy $AssocLastExtError "0"
+  StrCpy $AssocExtTouched "0"
+  Push "$R8"
+  Call ${UN}LocalSRIsClassForeign
+  ${If} $AssocClassForeign == "1"
+    StrCpy $AssocCleanupError "1"
+  ${ElseIf} $AssocClassForeign == "2"
+    StrCpy $AssocLastExtError "1"
+    StrCpy $AssocCleanupError "1"
+    StrCpy $AssocAnyCleanupError "1"
+    StrCpy $AssocPreUninstError "1"
+  ${Else}
+  !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup"
+  StrCpy $R1 $AssocReadVal
+  StrCpy $R3 $AssocReadState
+  StrCpy $R6 $AssocReadType
+  !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" ""
+  StrCpy $R0 $AssocReadVal
+  StrCpy $R4 $AssocReadState
+  StrCpy $R7 $AssocReadType
+  ${If} $R3 == "2"
+    StrCpy $R2 "1"
+    StrCpy $AssocLastExtError "1"
+    StrCpy $AssocAnyCleanupError "1"
+    ${If} $R4 == "1"
+    ${AndIf} $R0 == $R8
+      StrCpy $AssocCleanupError "1"
+      StrCpy $AssocPreUninstError "1"
+    ${ElseIf} $R4 == "2"
+      StrCpy $AssocCleanupError "1"
+      !insertmacro LOCALSR_FLAG_PRE_UNINST_ERROR_UNLESS_ALLUSERS_READONLY "$R9" "$R8"
+    ${Else}
+      !insertmacro LOCALSR_FLAG_PRE_UNINST_ERROR_UNLESS_ALLUSERS_READONLY "$R9" ""
+    ${EndIf}
+  ${ElseIf} $R4 == "2"
+    StrCpy $R2 "1"
+    StrCpy $AssocLastExtError "1"
+    !insertmacro LOCALSR_FLAG_PRE_UNINST_ERROR_UNLESS_ALLUSERS_READONLY "$R9" ""
+    ${If} $R3 == "1"
+      ; A LocalSR backup exists alongside a non-string/oversized default; fail closed.
+      StrCpy $AssocCleanupError "1"
+      StrCpy $AssocAnyCleanupError "1"
+    ${EndIf}
+  ${Else}
+    ${If} $R4 == "1"
+      ${If} $R0 == $R8
+        StrCpy $AssocExtTouched "1"
+        ${If} $R3 == "1"
+        ${AndIf} $R1 != ""
+        ${AndIf} $R1 != $R8
+          ClearErrors
+          !insertmacro LOCALSR_WRITE_REG_TYPED "${LOCALSR_CLASSES_ROOT}\.$R9" "" "$R1" $R6
+          ${If} ${Errors}
+            StrCpy $R2 "1"
+            StrCpy $AssocLastExtError "1"
+            StrCpy $AssocCleanupError "1"
+            StrCpy $AssocAnyCleanupError "1"
+            StrCpy $AssocPreUninstError "1"
+          ${EndIf}
+        ${Else}
+          !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R5
+          !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_empty"
+          ${If} $R5 == "1"
+          ${AndIf} $AssocReadState == "2"
+            StrCpy $R2 "1"
+            StrCpy $AssocLastExtError "1"
+            StrCpy $AssocCleanupError "1"
+            StrCpy $AssocAnyCleanupError "1"
+            StrCpy $AssocPreUninstError "1"
+          ${Else}
+            ClearErrors
+            ${If} $R5 == "1"
+            ${AndIf} $AssocReadState == "1"
+              !insertmacro LOCALSR_WRITE_REG_TYPED "${LOCALSR_CLASSES_ROOT}\.$R9" "" "" $AssocReadVal
+            ${Else}
+              DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" ""
+            ${EndIf}
+            ${If} ${Errors}
+              StrCpy $R2 "1"
+              StrCpy $AssocLastExtError "1"
+              StrCpy $AssocCleanupError "1"
+              StrCpy $AssocAnyCleanupError "1"
+              StrCpy $AssocPreUninstError "1"
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${ElseIf} $R0 == ""
+        ; An explicit zero-length REG_SZ "" in HKCU shadows HKLM\Software\Classes\.<ext>;
+        ; in AllUsers (HKLM), delete "" only when `${FILECLASS}_backup`, `${FILECLASS}_keep_key`,
+        ; or `${FILECLASS}_clear_empty` is present (proving "" was pre-0.8.4 / interrupted
+        ; APP_UNASSOCIATE residue) so unrelated machine-wide keys with empty defaults stay untouched.
+        !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R5
+        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty"
+        StrCpy $AssocClearEmptyPresent $AssocReadState
+        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_key"
+        ${If} $AssocReadState == "2"
+        ${OrIf} $AssocClearEmptyPresent == "2"
+          StrCpy $R2 "1"
+          StrCpy $AssocLastExtError "1"
+          StrCpy $AssocAnyCleanupError "1"
+          StrCpy $AssocPreUninstError "1"
+        ${ElseIf} $R5 != "1"
+        ${OrIf} $R3 == "1"
+        ${OrIf} $AssocReadState == "1"
+        ${OrIf} $AssocClearEmptyPresent == "1"
+          ClearErrors
+          DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" ""
+          ${IfNot} ${Errors}
+            StrCpy $AssocExtTouched "1"
+          ${Else}
+            !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+            StrCpy $R7 "${LOCALSR_CLASSES_ROOT}\.$R9"
+            System::Call 'advapi32::RegOpenKeyExW(p R5, w R7, i 0, i 0x0002, *p .R6) i .R7'
+            ${If} $R7 = 0
+              System::Call 'advapi32::RegCloseKey(p R6)'
+              StrCpy $R2 "1"
+              StrCpy $AssocLastExtError "1"
+              StrCpy $AssocAnyCleanupError "1"
+              StrCpy $AssocPreUninstError "1"
+            ${Else}
+              !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R5
+              ${If} $R7 = 5
+              ${AndIf} $R5 == "1"
+                ; Unowned read-only AllUsers HKLM key (e.g. WRP TrustedInstaller): skip backup deletion too.
+                StrCpy $R2 "1"
+              ${Else}
+                StrCpy $R2 "1"
+                StrCpy $AssocLastExtError "1"
+                StrCpy $AssocAnyCleanupError "1"
+                StrCpy $AssocPreUninstError "1"
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${Else}
+          !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_empty"
+          ${If} $AssocReadState == "2"
+            StrCpy $R2 "1"
+            StrCpy $AssocLastExtError "1"
+            StrCpy $AssocAnyCleanupError "1"
+            StrCpy $AssocPreUninstError "1"
+          ${ElseIf} $AssocReadState == "1"
+          ${AndIf} $AssocReadVal == "2"
+          ${AndIf} $R7 != "2"
+            StrCpy $AssocExtTouched "1"
+            ClearErrors
+            WriteRegExpandStr SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "" ""
+            ${If} ${Errors}
+              StrCpy $R2 "1"
+              !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+              StrCpy $R7 "${LOCALSR_CLASSES_ROOT}\.$R9"
+              System::Call 'advapi32::RegOpenKeyExW(p R5, w R7, i 0, i 0x0002, *p .R6) i .R7'
+              ${If} $R7 = 0
+                System::Call 'advapi32::RegCloseKey(p R6)'
+                StrCpy $AssocLastExtError "1"
+                StrCpy $AssocAnyCleanupError "1"
+                StrCpy $AssocPreUninstError "1"
+              ${Else}
+                !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R5
+                ${If} $R7 <> 5
+                ${OrIf} $R5 != "1"
+                  StrCpy $AssocLastExtError "1"
+                  StrCpy $AssocAnyCleanupError "1"
+                  StrCpy $AssocPreUninstError "1"
+                ${EndIf}
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${ElseIf} $R3 == "1"
+      ${AndIf} $R6 == "2"
+      ${AndIf} $R0 == $R1
+      ${AndIf} $R7 != "2"
+        ; Legacy APP_UNASSOCIATE flattened a REG_EXPAND_SZ backup to REG_SZ and an earlier
+        ; post-uninstall type repair failed; restore REG_EXPAND_SZ before deleting _backup.
+        StrCpy $AssocExtTouched "1"
+        ClearErrors
+        WriteRegExpandStr SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "" "$R1"
+        ${If} ${Errors}
+          StrCpy $R2 "1"
+          !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+          StrCpy $R7 "${LOCALSR_CLASSES_ROOT}\.$R9"
+          System::Call 'advapi32::RegOpenKeyExW(p R5, w R7, i 0, i 0x0002, *p .R6) i .R7'
+          ${If} $R7 = 0
+            System::Call 'advapi32::RegCloseKey(p R6)'
+            StrCpy $AssocLastExtError "1"
+            StrCpy $AssocAnyCleanupError "1"
+            StrCpy $AssocPreUninstError "1"
+          ${Else}
+            !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R5
+            ${If} $R7 <> 5
+            ${OrIf} $R5 != "1"
+              StrCpy $AssocLastExtError "1"
+              StrCpy $AssocAnyCleanupError "1"
+              StrCpy $AssocPreUninstError "1"
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ${If} $R2 == "0"
+      ${If} $R3 == "1"
+        StrCpy $AssocExtTouched "1"
+        ClearErrors
+        DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup"
+        ${If} ${Errors}
+          !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+          StrCpy $R7 "${LOCALSR_CLASSES_ROOT}\.$R9"
+          System::Call 'advapi32::RegOpenKeyExW(p R5, w R7, i 0, i 0x0002, *p .R6) i .R7'
+          ${If} $R7 = 0
+            System::Call 'advapi32::RegCloseKey(p R6)'
+            StrCpy $AssocLastExtError "1"
+            StrCpy $AssocAnyCleanupError "1"
+            StrCpy $AssocPreUninstError "1"
+          ${Else}
+            !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R5
+            ${If} $R7 <> 5
+            ${OrIf} $R5 != "1"
+              StrCpy $AssocLastExtError "1"
+              StrCpy $AssocAnyCleanupError "1"
+              StrCpy $AssocPreUninstError "1"
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      ClearErrors
+      DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_empty"
+      ${IfNot} ${Errors}
+        StrCpy $AssocExtTouched "1"
+      ${EndIf}
+      ClearErrors
+      DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty"
+      ${IfNot} ${Errors}
+        StrCpy $AssocExtTouched "1"
+      ${EndIf}
+      ClearErrors
+      DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_key"
+      ${IfNot} ${Errors}
+        StrCpy $AssocExtTouched "0"
+      ${EndIf}
+      ClearErrors
+      ${If} $AssocExtTouched == "1"
+        DeleteRegKey /ifempty SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $R8
+  Pop $R9
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_CLEAN_LEGACY_EXT_FN ""
+!ifndef LOCALSR_NO_UNINSTALL_SECTION
+  !insertmacro DEFINE_LOCALSR_CLEAN_LEGACY_EXT_FN "un."
+!endif
+
+!macro LOCALSR_CLEAN_LEGACY_EXT EXT FILECLASS
+  StrCpy $AssocUninstallMode "0"
+  Push "${FILECLASS}"
+  Push "${EXT}"
+  Call LocalSRCleanLegacyExt
+!macroend
+
+!macro LOCALSR_UN_CLEAN_LEGACY_EXT EXT FILECLASS
+  StrCpy $AssocUninstallMode "1"
+  Push "${FILECLASS}"
+  Push "${EXT}"
+  Call ${LOCALSR_UN_PREFIX}LocalSRCleanLegacyExt
+!macroend
+
+!macro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT ROOT_REG SUBKEY ERR_VAR
+  ${If} ${ERR_VAR} == "0"
+    System::Call 'advapi32::RegOpenKeyExW(p ${ROOT_REG}, w "${SUBKEY}", i 0, i 0x0006, *p .R6) i .R7'
+    ${If} $R7 = 0
+      System::Call 'advapi32::RegCloseKey(p R6)'
+    ${ElseIf} $R7 <> 2
+      StrCpy ${ERR_VAR} "1"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; Verify that a registry key subtree under LOCALSR_ACTIVE_ROOT_HKEY is either absent
+; (ERROR_FILE_NOT_FOUND = 2) or can be recursively opened with `$AssocPreflightTreeSam`
+; (default `0x00010009 = DELETE | KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE` matching NSIS
+; myRegDeleteKeyEx; `0x00030019 = DELETE | KEY_READ` during install preflight to match
+; RegCopyTreeW + DeleteRegKey) on the root key and every descendant subkey.
+!macro DEFINE_LOCALSR_PREFLIGHT_DELETE_TREE_FN UN
+Function ${UN}LocalSRPreflightDeleteTree
+  Exch $R9 ; SUBKEY
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  Push $R8
+  !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+  StrCpy $R8 $AssocPreflightTreeSam
+  ${If} $R8 == ""
+    StrCpy $R8 0x00010009
+  ${EndIf}
+  System::Call 'advapi32::RegOpenKeyExW(p R5, w R9, i 0, i R8, *p .R6) i .R7'
+  ${If} $R7 = 0
+    StrCpy $R4 0
+    ${DoWhile} $AssocOwnedCleanupError == "0"
+      System::Call 'advapi32::RegEnumKeyW(p R6, i R4, w .R3, i ${NSIS_MAX_STRLEN}) i .R7'
+      ${If} $R7 = 259
+        ${ExitDo}
+      ${EndIf}
+      ${If} $R7 <> 0
+      ${OrIf} $R3 == ""
+        StrCpy $AssocOwnedCleanupError "1"
+        ${ExitDo}
+      ${EndIf}
+      StrLen $R2 "$R9"
+      StrLen $R7 "$R3"
+      IntOp $R2 $R2 + $R7
+      IntOp $R2 $R2 + 1
+      ${If} $R2 >= ${NSIS_MAX_STRLEN}
+        StrCpy $AssocOwnedCleanupError "1"
+        ${ExitDo}
+      ${EndIf}
+      Push "$R9\$R3"
+      Call ${UN}LocalSRPreflightDeleteTree
+      IntOp $R4 $R4 + 1
+    ${Loop}
+    System::Call 'advapi32::RegCloseKey(p R6)'
+  ${ElseIf} $R7 <> 2
+    StrCpy $AssocOwnedCleanupError "1"
+  ${EndIf}
+  ClearErrors
+  Pop $R8
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R9
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_PREFLIGHT_DELETE_TREE_FN ""
+!ifndef LOCALSR_NO_UNINSTALL_SECTION
+  !insertmacro DEFINE_LOCALSR_PREFLIGHT_DELETE_TREE_FN "un."
+!endif
+
+; Preflight one extension before uninstall deletes binaries or UNINSTKEY:
+; fail closed (`$AssocOwnedCleanupError = "1"`) ONLY when `.${EXT}` currently points to
+; `${FILECLASS}` (or is unreadable while `Software\Classes\${FILECLASS}` exists in this hive)
+; and either `.${EXT}` or `Software\Classes\${FILECLASS}` cannot be restored/deleted, so
+; uninstall never removes the executable and Add/Remove Programs entry while leaving an active
+; LocalSR ProgID behind. Unowned, foreign, and WRP read-only media extensions never block.
+!macro DEFINE_LOCALSR_PREFLIGHT_OWNED_EXT_FN UN
+Function ${UN}LocalSRPreflightOwnedExt
+  Exch $R9 ; EXT
+  Exch
+  Exch $R8 ; FILECLASS
+  Push $R0
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  Push "$R8"
+  Call ${UN}LocalSRIsClassForeign
+  ${If} $AssocClassForeign == "2"
+    StrCpy $AssocOwnedCleanupError "1"
+  ${ElseIf} $AssocClassForeign == "0"
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup"
+    StrCpy $R3 $AssocReadState
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" ""
+    StrCpy $R0 $AssocReadVal
+    StrCpy $R4 $AssocReadState
+    ${If} $R4 == "1"
+    ${AndIf} $R0 == $R8
+      !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R5
+      !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_empty"
+      ${If} $R3 == "2"
+        StrCpy $AssocOwnedCleanupError "1"
+      ${ElseIf} $R5 == "1"
+      ${AndIf} $AssocReadState == "2"
+        StrCpy $AssocOwnedCleanupError "1"
+      ${Else}
+        !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+        StrCpy $R7 "${LOCALSR_CLASSES_ROOT}\.$R9"
+        System::Call 'advapi32::RegOpenKeyExW(p R5, w R7, i 0, i 0x0002, *p .R6) i .R7'
+        ${If} $R7 = 0
+          System::Call 'advapi32::RegCloseKey(p R6)'
+          Push "${LOCALSR_CLASSES_ROOT}\$R8"
+          Call ${UN}LocalSRPreflightDeleteTree
+        ${Else}
+          StrCpy $AssocOwnedCleanupError "1"
+        ${EndIf}
+      ${EndIf}
+    ${ElseIf} $R4 == "2"
+    ${AndIf} $R3 != "0"
+      !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+      StrCpy $R7 "${LOCALSR_CLASSES_ROOT}\$R8"
+      System::Call 'advapi32::RegOpenKeyExW(p R5, w R7, i 0, i 0x20019, *p .R6) i .R7'
+      ${If} $R7 = 0
+        System::Call 'advapi32::RegCloseKey(p R6)'
+        StrCpy $AssocOwnedCleanupError "1"
+      ${ElseIf} $R7 <> 2
+        StrCpy $AssocOwnedCleanupError "1"
+      ${EndIf}
+    ${Else}
+      Push "${LOCALSR_CLASSES_ROOT}\$R8"
+      Call ${UN}LocalSRPreflightDeleteTree
+    ${EndIf}
+  ${EndIf}
+  ; Independently preflight any leftover `${FILECLASS}.__localsr_bak` belonging to this install
+  ; (or an incomplete/empty-command backup ONLY when live `${FILECLASS}` is not foreign).
+  StrCpy $R0 $AssocClassForeign
+  Push "$R0"
+  Push "$R8.__localsr_bak"
+  Call ${UN}LocalSRIsBakOwnedForCleanup
+  ${If} $AssocBakCleanupAction == "2"
+    StrCpy $AssocOwnedCleanupError "1"
+  ${ElseIf} $AssocBakCleanupAction == "1"
+    StrCpy $AssocPreflightTreeSam 0x00030019
+    Push "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak"
+    Call ${UN}LocalSRPreflightDeleteTree
+    StrCpy $AssocPreflightTreeSam 0x00010009
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "ready"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocOwnedCleanupError "1"
+    ${ElseIf} $AssocReadState == "1"
+    ${AndIf} $AssocReadVal == "1"
+      !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "key_existed"
+      ${If} $AssocReadState != "1"
+        StrCpy $AssocOwnedCleanupError "1"
+      ${ElseIf} $AssocReadVal != "0"
+      ${AndIf} $AssocReadVal != "1"
+        StrCpy $AssocOwnedCleanupError "1"
+      ${EndIf}
+      !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" ""
+      ${If} $AssocReadState == "2"
+        StrCpy $AssocOwnedCleanupError "1"
+      ${EndIf}
+      !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+      !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}" $AssocOwnedCleanupError
+      !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}\.$R9" $AssocOwnedCleanupError
+      StrCpy $R4 "0"
+      ${If} $R0 == "0"
+        StrCpy $R4 "1"
+      ${Else}
+        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_deleting_live"
+        ${If} $AssocReadState == "2"
+          StrCpy $AssocOwnedCleanupError "1"
+        ${ElseIf} $AssocReadState == "1"
+        ${AndIf} $AssocReadVal == "1"
+          !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_live_cleared"
+          ${If} $AssocReadState == "2"
+            StrCpy $AssocOwnedCleanupError "1"
+          ${ElseIf} $AssocReadState != "1"
+          ${OrIf} $AssocReadVal != "1"
+            StrCpy $R4 "1"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      ${If} $R4 == "1"
+        StrCpy $AssocPreflightTreeSam 0x00030019
+        Push "${LOCALSR_CLASSES_ROOT}\$R8"
+        Call ${UN}LocalSRPreflightDeleteTree
+        StrCpy $AssocPreflightTreeSam 0x00010009
+      ${EndIf}
+    ${Else}
+      !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "key_existed"
+      ${If} $AssocReadState == "2"
+        StrCpy $AssocOwnedCleanupError "1"
+      ${EndIf}
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "def_val"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocOwnedCleanupError "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "bak_val"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocOwnedCleanupError "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "ke_val"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocOwnedCleanupError "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "kk_val"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocOwnedCleanupError "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "ce_val"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocOwnedCleanupError "1"
+    ${EndIf}
+  ${EndIf}
+  !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_tx_committed"
+  ${If} $AssocReadState == "2"
+    StrCpy $AssocOwnedCleanupError "1"
+  ${ElseIf} $AssocReadState == "1"
+  ${AndIf} $AssocReadVal == "1"
+    ${If} "$R8" != "LocalSR image input"
+    ${AndIf} "$R8" != "LocalSR video input"
+      StrCpy $R4 "1"
+      !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_target_cmd"
+      ${If} $AssocReadState == "2"
+        StrCpy $AssocOwnedCleanupError "1"
+        StrCpy $R4 "0"
+      ${ElseIf} $AssocReadState == "1"
+      ${AndIf} $AssocReadVal != ""
+        Push "$AssocReadVal"
+        Call ${UN}LocalSRCheckCommandOwned
+        ${If} $AssocCommandOwned == "0"
+          StrCpy $R4 "0"
+        ${EndIf}
+      ${EndIf}
+      ${If} $R4 == "1"
+        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_target_cmd"
+        ${If} $AssocReadState == "2"
+          StrCpy $AssocOwnedCleanupError "1"
+          StrCpy $R4 "0"
+        ${ElseIf} $AssocReadState == "1"
+        ${AndIf} $AssocReadVal != ""
+          Push "$AssocReadVal"
+          Call ${UN}LocalSRCheckCommandOwned
+          ${If} $AssocCommandOwned == "0"
+            StrCpy $R4 "0"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      ${If} $R4 == "1"
+        Push "$R8.__localsr_bak"
+        Call ${UN}LocalSRIsNonInFlightBakForeign
+        ${If} $AssocClassForeign != "0"
+          StrCpy $AssocOwnedCleanupError "1"
+        ${Else}
+          !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_complete"
+          ${If} $AssocReadState == "2"
+            StrCpy $AssocOwnedCleanupError "1"
+          ${ElseIf} $AssocReadState == "1"
+          ${AndIf} $AssocReadVal == "1"
+            Push "$R8.__localsr_bak"
+            Call ${UN}LocalSRIsClassForeign
+            ${If} $AssocClassForeign == "2"
+              StrCpy $AssocOwnedCleanupError "1"
+            ${ElseIf} $AssocClassForeign == "1"
+              !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+              !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}" $AssocOwnedCleanupError
+              !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved" $AssocOwnedCleanupError
+              StrCpy $AssocPreflightTreeSam 0x0003001f
+              Push "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8"
+              Call ${UN}LocalSRPreflightDeleteTree
+              StrCpy $AssocPreflightTreeSam 0x00010009
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $R0 != "2"
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_owner_cmd"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocOwnedCleanupError "1"
+    ${ElseIf} $AssocReadState == "1"
+    ${AndIf} $AssocReadVal != ""
+      Push "$AssocReadVal"
+      Call ${UN}LocalSRCheckCommandOwned
+      ${If} $AssocCommandOwned == "1"
+        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_ready"
+        ${If} $AssocReadState == "2"
+          StrCpy $AssocOwnedCleanupError "1"
+        ${EndIf}
+        StrCpy $AssocPreflightTreeSam 0x00030019
+        Push "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8"
+        Call ${UN}LocalSRPreflightDeleteTree
+        StrCpy $AssocPreflightTreeSam 0x00010009
+        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_ext_type"
+        ${If} $AssocReadState == "2"
+          StrCpy $AssocOwnedCleanupError "1"
+        ${EndIf}
+        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_ext"
+        ${If} $AssocReadState == "2"
+          StrCpy $AssocOwnedCleanupError "1"
+        ${ElseIf} $R0 == "0"
+          !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+          System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8", i 0, i 0x20019, *p .R6) i .R7'
+          ${If} $R7 = 0
+            System::Call 'advapi32::RegCloseKey(p R6)'
+            !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}" $AssocOwnedCleanupError
+            ${If} $AssocReadState == "1"
+            ${AndIf} $AssocReadVal != ""
+              StrCpy $R4 $AssocReadVal
+              !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}\.$R4" $AssocOwnedCleanupError
+              !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R4" ""
+              ${If} $AssocReadState == "2"
+                StrCpy $AssocOwnedCleanupError "1"
+              ${EndIf}
+            ${EndIf}
+          ${ElseIf} $R7 <> 2
+            StrCpy $AssocOwnedCleanupError "1"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R0
+  Pop $R8
+  Pop $R9
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_PREFLIGHT_OWNED_EXT_FN "${LOCALSR_UN_PREFIX}"
+
+!macro LOCALSR_UN_PREFLIGHT_OWNED_EXT EXT FILECLASS
+  Push "${FILECLASS}"
+  Push "${EXT}"
+  Call ${LOCALSR_UN_PREFIX}LocalSRPreflightOwnedExt
+!macroend
+
+; Preflight the Open-With registration (`Applications\${MAINBINARYNAME}.exe`) before uninstall
+; deletes `$INSTDIR\${MAINBINARYNAME}.exe`: fail closed when `shell\open\command` is unreadable
+; or points to this installation and any subkey under `Applications\${MAINBINARYNAME}.exe`
+; cannot be deleted, while leaving registrations owned by another installation untouched.
+!macro DEFINE_LOCALSR_PREFLIGHT_OWNED_OPENWITH_FN UN
+Function ${UN}LocalSRPreflightOwnedOpenWith
+  Push $R0
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  Push "Applications\${MAINBINARYNAME}.exe"
+  Call ${UN}LocalSRIsClassForeign
+  StrCpy $R0 $AssocClassForeign
+  ${If} $R0 == "2"
+    StrCpy $AssocOwnedCleanupError "1"
+  ${ElseIf} $R0 == "0"
+    Push "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe"
+    Call ${UN}LocalSRPreflightDeleteTree
+  ${EndIf}
+  !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_tx_committed"
+  ${If} $AssocReadState == "2"
+    StrCpy $AssocOwnedCleanupError "1"
+  ${ElseIf} $AssocReadState == "1"
+  ${AndIf} $AssocReadVal == "1"
+    StrCpy $R4 "1"
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_target_cmd"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocOwnedCleanupError "1"
+      StrCpy $R4 "0"
+    ${ElseIf} $AssocReadState == "1"
+    ${AndIf} $AssocReadVal != ""
+      Push "$AssocReadVal"
+      Call ${UN}LocalSRCheckCommandOwned
+      ${If} $AssocCommandOwned == "0"
+        StrCpy $R4 "0"
+      ${EndIf}
+    ${ElseIf} $R0 != "0"
+      StrCpy $R4 "0"
+    ${EndIf}
+    ${If} $R4 == "1"
+      Push "Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+      Call ${UN}LocalSRIsNonInFlightBakForeign
+      ${If} $AssocClassForeign != "0"
+        StrCpy $AssocOwnedCleanupError "1"
+      ${Else}
+        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_complete"
+        ${If} $AssocReadState == "2"
+          StrCpy $AssocOwnedCleanupError "1"
+        ${ElseIf} $AssocReadState == "1"
+        ${AndIf} $AssocReadVal == "1"
+          Push "Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+          Call ${UN}LocalSRIsClassForeign
+          ${If} $AssocClassForeign == "2"
+            StrCpy $AssocOwnedCleanupError "1"
+          ${ElseIf} $AssocClassForeign == "1"
+            !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+            !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}" $AssocOwnedCleanupError
+            !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved" $AssocOwnedCleanupError
+            !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\Applications" $AssocOwnedCleanupError
+            StrCpy $AssocPreflightTreeSam 0x0003001f
+            Push "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\Applications\${MAINBINARYNAME}.exe"
+            Call ${UN}LocalSRPreflightDeleteTree
+            StrCpy $AssocPreflightTreeSam 0x00010009
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Push "$R0"
+  Push "Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+  Call ${UN}LocalSRIsBakOwnedForCleanup
+  ${If} $AssocBakCleanupAction == "2"
+    StrCpy $AssocOwnedCleanupError "1"
+  ${ElseIf} $AssocBakCleanupAction == "1"
+    StrCpy $AssocPreflightTreeSam 0x00030019
+    Push "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+    Call ${UN}LocalSRPreflightDeleteTree
+    StrCpy $AssocPreflightTreeSam 0x00010009
+    !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+    !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}" $AssocOwnedCleanupError
+    !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}\Applications" $AssocOwnedCleanupError
+    StrCpy $R4 "0"
+    ${If} $R0 == "0"
+      StrCpy $R4 "1"
+    ${Else}
+      !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_deleting_live"
+      ${If} $AssocReadState == "2"
+        StrCpy $AssocOwnedCleanupError "1"
+      ${ElseIf} $AssocReadState == "1"
+      ${AndIf} $AssocReadVal == "1"
+        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_live_cleared"
+        ${If} $AssocReadState == "2"
+          StrCpy $AssocOwnedCleanupError "1"
+        ${ElseIf} $AssocReadState != "1"
+        ${OrIf} $AssocReadVal != "1"
+          StrCpy $R4 "1"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ${If} $R4 == "1"
+      StrCpy $AssocPreflightTreeSam 0x00030019
+      Push "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe"
+      Call ${UN}LocalSRPreflightDeleteTree
+      StrCpy $AssocPreflightTreeSam 0x00010009
+    ${EndIf}
+  ${EndIf}
+  ${If} $R0 != "2"
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\Applications\${MAINBINARYNAME}.exe" "__localsr_preserved_owner_cmd"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocOwnedCleanupError "1"
+    ${ElseIf} $AssocReadState == "1"
+    ${AndIf} $AssocReadVal != ""
+      Push "$AssocReadVal"
+      Call ${UN}LocalSRCheckCommandOwned
+      ${If} $AssocCommandOwned == "1"
+        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\Applications\${MAINBINARYNAME}.exe" "__localsr_preserved_ready"
+        ${If} $AssocReadState == "2"
+          StrCpy $AssocOwnedCleanupError "1"
+        ${EndIf}
+        StrCpy $AssocPreflightTreeSam 0x00030019
+        Push "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\Applications\${MAINBINARYNAME}.exe"
+        Call ${UN}LocalSRPreflightDeleteTree
+        StrCpy $AssocPreflightTreeSam 0x00010009
+        ${If} $R0 == "0"
+          !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+          System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\Applications\${MAINBINARYNAME}.exe", i 0, i 0x20019, *p .R6) i .R7'
+          ${If} $R7 = 0
+            System::Call 'advapi32::RegCloseKey(p R6)'
+            !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}" $AssocOwnedCleanupError
+            !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}\Applications" $AssocOwnedCleanupError
+          ${ElseIf} $R7 <> 2
+            StrCpy $AssocOwnedCleanupError "1"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R0
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_PREFLIGHT_OWNED_OPENWITH_FN "${LOCALSR_UN_PREFIX}"
+
+!macro LOCALSR_UN_PREFLIGHT_OWNED_OPENWITH
+  Call ${LOCALSR_UN_PREFIX}LocalSRPreflightOwnedOpenWith
+!macroend
+
+; Delete a legacy ProgID class only after every extension referencing it was cleaned up,
+; and verify via RegOpenKeyExW that the class key is actually gone (ERROR_FILE_NOT_FOUND = 2)
+; because NSIS DeleteRegKey does not reliably set the error flag when subkey deletion is denied.
+!macro LOCALSR_DELETE_SINGLE_CLASS_KEY SUBKEY
+  Push $R0
+  Push $R1
+  Push $R2
+  ClearErrors
+  DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\${SUBKEY}"
+  !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R0
+  System::Call 'advapi32::RegOpenKeyExW(p R0, w "${LOCALSR_CLASSES_ROOT}\${SUBKEY}", i 0, i 0x20019, *p .R1) i .R2'
+  ${If} $R2 = 0
+    System::Call 'advapi32::RegCloseKey(p R1)'
+    StrCpy $AssocCleanupError "1"
+    StrCpy $AssocAnyCleanupError "1"
+  ${ElseIf} $R2 <> 2
+    StrCpy $AssocCleanupError "1"
+    StrCpy $AssocAnyCleanupError "1"
+  ${EndIf}
+  ClearErrors
+  Pop $R2
+  Pop $R1
+  Pop $R0
+!macroend
+
+!macro LOCALSR_DELETE_LEGACY_CLASS FILECLASS
+  Push $R5
+  Push $R6
+  Push "${FILECLASS}"
+  Call LocalSRIsClassForeign
+  StrCpy $R6 $AssocClassForeign
+  ${If} $R6 == "2"
+    StrCpy $AssocCleanupError "1"
+    StrCpy $AssocAnyCleanupError "1"
+  ${ElseIf} $R6 == "0"
+  ${AndIf} $AssocCleanupError == "0"
+    !insertmacro LOCALSR_DELETE_SINGLE_CLASS_KEY "${FILECLASS}"
+  ${EndIf}
+  Push "$R6"
+  Push "${FILECLASS}.__localsr_bak"
+  Call LocalSRIsBakOwnedForCleanup
+  ${If} $AssocBakCleanupAction == "2"
+    StrCpy $AssocCleanupError "1"
+    StrCpy $AssocAnyCleanupError "1"
+  ${ElseIf} $AssocBakCleanupAction == "1"
+    !insertmacro LOCALSR_DELETE_SINGLE_CLASS_KEY "${FILECLASS}.__localsr_bak"
+  ${EndIf}
+  Pop $R6
+  Pop $R5
+!macroend
+
+!macro LOCALSR_UN_DELETE_LEGACY_CLASS FILECLASS
+  Push $R5
+  Push $R6
+  StrCpy $R5 "0"
+  Push "${FILECLASS}"
+  Call ${LOCALSR_UN_PREFIX}LocalSRIsClassForeign
+  StrCpy $R6 $AssocClassForeign
+  ${If} $R6 == "2"
+    StrCpy $AssocCleanupError "1"
+    StrCpy $AssocAnyCleanupError "1"
+  ${ElseIf} $R6 == "0"
+  ${AndIf} $AssocCleanupError == "0"
+    !insertmacro LOCALSR_DELETE_SINGLE_CLASS_KEY "${FILECLASS}"
+    ${If} $AssocCleanupError == "0"
+      StrCpy $R5 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R6 == "0"
+  ${AndIf} $R5 == "1"
+    Push "${FILECLASS}"
+    Push "1"
+    Call ${LOCALSR_UN_PREFIX}LocalSRRestorePreservedForeignClass
+  ${ElseIf} $R6 == "1"
+    Push "${FILECLASS}"
+    Push "0"
+    Call ${LOCALSR_UN_PREFIX}LocalSRRestorePreservedForeignClass
+  ${EndIf}
+  Push "$R6"
+  Push "${FILECLASS}.__localsr_bak"
+  Call ${LOCALSR_UN_PREFIX}LocalSRIsBakOwnedForCleanup
+  ${If} $AssocBakCleanupAction == "2"
+    StrCpy $AssocCleanupError "1"
+    StrCpy $AssocAnyCleanupError "1"
+  ${ElseIf} $AssocBakCleanupAction == "1"
+    !insertmacro LOCALSR_DELETE_SINGLE_CLASS_KEY "${FILECLASS}.__localsr_bak"
+  ${EndIf}
+  Pop $R6
+  Pop $R5
+!macroend
+
+; Before invoking a pre-0.8.4 NSIS uninstaller whose legacy APP_UNASSOCIATE unconditionally
+; overwrites Software\Classes\.<ext> "" with `${FILECLASS}_backup` for every extension that
+; release registered, restore or mirror any preserved non-empty, non-LocalSR ProgID without
+; deleting an existing backup before its replacement is written.
+; - Extensions introduced after the installed pre-0.8.4 DisplayVersion are skipped completely.
+; - Unowned read-only AllUsers HKLM keys (KEY_SET_VALUE returning ERROR_ACCESS_DENIED = 5) are
+;   left intact without failing because the child uninstaller inherits the same token and cannot
+;   modify `.${EXT}` either.
+; - Keys still owned by `${FILECLASS}` (`$R0 == $R8`) that cannot be restored/cleared
+;   intentionally fail closed (`$AssocPreUninstError = "1"`) even in AllUsers scope: invoking the
+;   pre-0.8.4 uninstaller would execute `DeleteRegKey SHCTX "Software\Classes\${FILECLASS}"`,
+;   leaving `.${EXT}` pointing at a deleted dangling ProgID (returning to PageReinstall lets the
+;   user select "Do not uninstall", where Section Install succeeds and preserves `${FILECLASS}`).
+Function LocalSRPreLegacyUninstallExt
+  Exch $R9 ; EXT
+  Exch
+  Exch $R8 ; FILECLASS
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  StrCpy $AssocLastExtError "0"
+  !insertmacro LOCALSR_CAPTURE_INSTDIR_ALIASES
+  Push "$R8"
+  Call LocalSRIsClassForeign
+  ${If} $AssocClassForeign != "0"
+    StrCpy $AssocLastExtError "1"
+    StrCpy $AssocCleanupError "1"
+    StrCpy $AssocPreUninstError "1"
+    ${If} $AssocClassForeign == "2"
+      StrCpy $AssocAnyCleanupError "1"
+    ${EndIf}
+  ${Else}
+  !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" ""
+  StrCpy $R0 $AssocReadVal
+  StrCpy $R3 $AssocReadState
+  StrCpy $R5 $AssocReadType
+  !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup"
+  StrCpy $R1 $AssocReadVal
+  StrCpy $R4 $AssocReadState
+  StrCpy $R6 $AssocReadType
+  ${If} $R4 == "2"
+    StrCpy $AssocLastExtError "1"
+    StrCpy $AssocAnyCleanupError "1"
+    ${If} $R3 == "1"
+    ${AndIf} $R0 == $R8
+      StrCpy $AssocCleanupError "1"
+      StrCpy $AssocPreUninstError "1"
+    ${ElseIf} $R3 == "2"
+      StrCpy $AssocCleanupError "1"
+      !insertmacro LOCALSR_FLAG_PRE_UNINST_ERROR_UNLESS_ALLUSERS_READONLY "$R9" "$R8"
+    ${Else}
+      !insertmacro LOCALSR_FLAG_PRE_UNINST_ERROR_UNLESS_ALLUSERS_READONLY "$R9" ""
+    ${EndIf}
+  ${ElseIf} $R3 == "2"
+    StrCpy $AssocLastExtError "1"
+    !insertmacro LOCALSR_FLAG_PRE_UNINST_ERROR_UNLESS_ALLUSERS_READONLY "$R9" ""
+    ${If} $R4 == "1"
+      StrCpy $AssocCleanupError "1"
+      StrCpy $AssocAnyCleanupError "1"
+    ${EndIf}
+  ${ElseIf} $R3 == "1"
+  ${AndIf} $R0 != ""
+  ${AndIf} $R0 != $R8
+    ; Third-party handler owns .$R9: overwrite `$R8_backup` directly in one write
+    ; (preserving REG_SZ vs REG_EXPAND_SZ, including when an earlier failed repair retained
+    ; a REG_EXPAND_SZ `_backup` alongside a flattened REG_SZ default) so a failure never
+    ; discards a prior backup.
+    ${If} $R4 == "1"
+    ${AndIf} $R1 == $R0
+    ${AndIf} $R6 == "2"
+      StrCpy $R5 "2"
+    ${EndIf}
+    ClearErrors
+    !insertmacro LOCALSR_WRITE_REG_TYPED "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup" "$R0" $R5
+    ${If} ${Errors}
+      !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R2
+      StrCpy $R7 "${LOCALSR_CLASSES_ROOT}\.$R9"
+      System::Call 'advapi32::RegOpenKeyExW(p R2, w R7, i 0, i 0x0002, *p .R5) i .R6'
+      ${If} $R6 = 0
+        System::Call 'advapi32::RegCloseKey(p R5)'
+        StrCpy $AssocLastExtError "1"
+        StrCpy $AssocPreUninstError "1"
+      ${Else}
+        !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R2
+        ${If} $R6 <> 5
+        ${OrIf} $R2 != "1"
+          StrCpy $AssocLastExtError "1"
+          StrCpy $AssocPreUninstError "1"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${ElseIf} $R3 == "1"
+  ${AndIf} $R0 == $R8
+  ${AndIf} $R4 == "1"
+  ${AndIf} $R1 != ""
+  ${AndIf} $R1 != $R8
+    ; Legacy LocalSR takeover with a valid non-empty backup: restore default to `$R1` while
+    ; keeping `$R8_backup` in place for legacy APP_UNASSOCIATE (and any rollback).
+    ClearErrors
+    !insertmacro LOCALSR_WRITE_REG_TYPED "${LOCALSR_CLASSES_ROOT}\.$R9" "" "$R1" $R6
+    ${If} ${Errors}
+      StrCpy $AssocLastExtError "1"
+      StrCpy $AssocCleanupError "1"
+      StrCpy $AssocAnyCleanupError "1"
+      StrCpy $AssocPreUninstError "1"
+    ${EndIf}
+  ${Else}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty"
+    StrCpy $AssocClearEmptyPresent $AssocReadState
+    StrCpy $R2 "0"
+    ${If} $R3 == "1"
+    ${AndIf} $R0 == $R8
+      StrCpy $R2 "1"
+    ${ElseIf} $R4 == "1"
+    ${OrIf} $AssocClearEmptyPresent == "1"
+      StrCpy $R2 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_CLEAN_LEGACY_EXT "$R9" "$R8"
+    ${If} $AssocLastExtError != "0"
+      StrCpy $AssocPreUninstError "1"
+    ${Else}
+      !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" ""
+      StrCpy $R0 $AssocReadVal
+      StrCpy $R3 $AssocReadState
+      StrCpy $R5 $AssocReadType
+      ${If} $R3 == "2"
+        StrCpy $AssocLastExtError "1"
+        StrCpy $AssocPreUninstError "1"
+      ${ElseIf} $R3 == "1"
+      ${AndIf} $R0 == ""
+      ${AndIf} $R2 == "0"
+        ; Record pre-existing backup-less empty HKLM defaults so post-uninstall cleanup does not
+        ; strip unrelated machine-wide empty defaults while still cleaning empty keys created by
+        ; the legacy uninstaller's APP_UNASSOCIATE.
+        !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R6
+        ${If} $R6 == "1"
+          ClearErrors
+          WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_empty" "$R5"
+          ${If} ${Errors}
+            !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R6
+            StrCpy $R7 "${LOCALSR_CLASSES_ROOT}\.$R9"
+            System::Call 'advapi32::RegOpenKeyExW(p R6, w R7, i 0, i 0x0002, *p .R5) i .R4'
+            ${If} $R4 = 0
+              System::Call 'advapi32::RegCloseKey(p R5)'
+              StrCpy $AssocKeepEmptyWriteFailed "1"
+              StrCpy $AssocLastExtError "1"
+              StrCpy $AssocPreUninstError "1"
+            ${ElseIf} $R4 <> 5
+              StrCpy $AssocKeepEmptyWriteFailed "1"
+              StrCpy $AssocLastExtError "1"
+              StrCpy $AssocPreUninstError "1"
+            ${EndIf}
+          ${EndIf}
+          ClearErrors
+        ${EndIf}
+      ${ElseIf} $R3 == "0"
+        ; Record pre-existing empty/unowned extension keys (`_keep_key`) before legacy
+        ; APP_UNASSOCIATE writes `"" = ""` into them, or in AllUsers scope record `_clear_empty`
+        ; on absent / LocalSR-owned keys so an interrupted migration cleans synthetic `"" = ""`.
+        !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R6
+        StrCpy $R7 "${LOCALSR_CLASSES_ROOT}\.$R9"
+        System::Call 'advapi32::RegOpenKeyExW(p R6, w R7, i 0, i 0x20019, *p .R5) i .R4'
+        ${If} $R4 = 0
+          System::Call 'advapi32::RegCloseKey(p R5)'
+          ${If} $R2 == "0"
+            ClearErrors
+            WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_key" "1"
+            ${If} ${Errors}
+              System::Call 'advapi32::RegOpenKeyExW(p R6, w R7, i 0, i 0x0002, *p .R5) i .R4'
+              ${If} $R4 = 0
+                System::Call 'advapi32::RegCloseKey(p R5)'
+                StrCpy $AssocKeepKeyWriteFailed "1"
+                StrCpy $AssocLastExtError "1"
+                StrCpy $AssocPreUninstError "1"
+              ${Else}
+                !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R6
+                ${If} $R4 <> 5
+                ${OrIf} $R6 != "1"
+                  StrCpy $AssocKeepKeyWriteFailed "1"
+                  StrCpy $AssocLastExtError "1"
+                  StrCpy $AssocPreUninstError "1"
+                ${EndIf}
+              ${EndIf}
+            ${EndIf}
+            ClearErrors
+          ${Else}
+            !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R5
+            ${If} $R5 == "1"
+              ClearErrors
+              WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty" "1"
+              ${If} ${Errors}
+                System::Call 'advapi32::RegOpenKeyExW(p R6, w R7, i 0, i 0x0002, *p .R5) i .R4'
+                ${If} $R4 = 0
+                  System::Call 'advapi32::RegCloseKey(p R5)'
+                  StrCpy $AssocLastExtError "1"
+                  StrCpy $AssocPreUninstError "1"
+                ${ElseIf} $R4 <> 5
+                  StrCpy $AssocLastExtError "1"
+                  StrCpy $AssocPreUninstError "1"
+                ${EndIf}
+              ${EndIf}
+              ClearErrors
+            ${EndIf}
+          ${EndIf}
+        ${ElseIf} $R4 = 2
+          !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R5
+          ${If} $R5 == "1"
+            ClearErrors
+            WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty" "1"
+            ${If} ${Errors}
+              StrCpy $AssocLastExtError "1"
+              StrCpy $AssocPreUninstError "1"
+            ${EndIf}
+            ClearErrors
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $R8
+  Pop $R9
+FunctionEnd
+
+!macro LOCALSR_PRE_LEGACY_UNINSTALL_EXT EXT FILECLASS
+  Push $R0
+  !insertmacro LOCALSR_LEGACY_UNINSTALLER_TOUCHES_EXT "${EXT}" $R0
+  ${If} $R0 != "0"
+    Pop $R0
+    Push "${FILECLASS}"
+    Push "${EXT}"
+    Call LocalSRPreLegacyUninstallExt
+  ${Else}
+    Pop $R0
+  ${EndIf}
+!macroend
+
+; When the legacy uninstaller was cancelled, failed to launch, or aborted before running,
+; the pre-0.8.4 uninstaller remains installed on disk. Clear any explicit empty "" default
+; without deleting non-empty `${FILECLASS}_backup` mirrors so a later standalone uninstall
+; of the pre-0.8.4 release still restores the preserved handler instead of writing "".
+Function LocalSRCancelledLegacyUninstallExt
+  Exch $R9 ; EXT
+  Exch
+  Exch $R8 ; FILECLASS
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  StrCpy $AssocExtTouched "0"
+  !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty"
+  StrCpy $AssocClearEmptyPresent $AssocReadState
+  !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_key"
+  StrCpy $AssocKeepKeyPresent $AssocReadState
+  !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_empty"
+  StrCpy $R4 $AssocReadVal
+  StrCpy $R5 $AssocReadState
+  !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup"
+  StrCpy $R1 $AssocReadVal
+  StrCpy $R2 $AssocReadState
+  StrCpy $R6 $AssocReadType
+  !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" ""
+  StrCpy $R0 $AssocReadVal
+  StrCpy $R3 $AssocReadState
+  ${If} $R2 != "2"
+  ${AndIf} $R3 != "2"
+  ${AndIf} $R5 != "2"
+  ${AndIf} $AssocKeepKeyPresent != "2"
+  ${AndIf} $AssocClearEmptyPresent != "2"
+    StrCpy $AssocLastExtError "0"
+    ${If} $R2 == "1"
+      StrCpy $AssocExtTouched "1"
+    ${EndIf}
+    ${If} $R3 == "1"
+      ${If} $R0 == ""
+        ${If} $R5 != "1"
+          !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R7
+          ${If} $R7 != "1"
+          ${OrIf} $R2 == "1"
+          ${OrIf} $AssocKeepKeyPresent == "1"
+          ${OrIf} $AssocClearEmptyPresent == "1"
+            ClearErrors
+            DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" ""
+            ${If} ${Errors}
+              StrCpy $AssocLastExtError "1"
+            ${Else}
+              StrCpy $AssocExtTouched "1"
+              ${If} $R2 == "1"
+              ${AndIf} $R1 == ""
+                DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup"
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${ElseIf} $R4 == "2"
+        ${AndIf} $AssocReadType != "2"
+          ClearErrors
+          WriteRegExpandStr SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "" ""
+          ${If} ${Errors}
+            StrCpy $AssocLastExtError "1"
+          ${EndIf}
+        ${EndIf}
+      ${ElseIf} $R0 != $R8
+      ${AndIf} $R2 == "1"
+      ${AndIf} $R6 == "2"
+      ${AndIf} $R0 == $R1
+      ${AndIf} $AssocReadType != "2"
+        ; Restore REG_EXPAND_SZ type flattened by a failed mid-way legacy APP_UNASSOCIATE.
+        ClearErrors
+        WriteRegExpandStr SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "" "$R0"
+        ${If} ${Errors}
+          StrCpy $AssocLastExtError "1"
+        ${EndIf}
+      ${EndIf}
+    ${ElseIf} $R3 == "0"
+    ${AndIf} $R2 == "1"
+    ${AndIf} $R1 == ""
+      DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup"
+    ${EndIf}
+    ${If} $AssocLastExtError == "0"
+      ${If} $R3 != "1"
+      ${OrIf} $R0 != $R8
+        ${If} $AssocKeepKeyPresent == "1"
+          ClearErrors
+          DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_key"
+          ClearErrors
+        ${EndIf}
+        ${If} $R5 == "1"
+          StrCpy $AssocExtTouched "1"
+          ClearErrors
+          DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_empty"
+          ClearErrors
+        ${EndIf}
+      ${EndIf}
+      ${If} $AssocClearEmptyPresent == "1"
+        StrCpy $AssocExtTouched "1"
+        ClearErrors
+        DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty"
+        ClearErrors
+      ${EndIf}
+      ClearErrors
+      ${If} $AssocExtTouched == "1"
+      ${AndIf} $AssocKeepKeyPresent != "1"
+      ${AndIf} $AssocKeepKeyWriteFailed != "1"
+        DeleteRegKey /ifempty SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $R8
+  Pop $R9
+FunctionEnd
+
+!macro LOCALSR_CANCELLED_LEGACY_UNINSTALL_EXT EXT FILECLASS
+  Push $R0
+  !insertmacro LOCALSR_LEGACY_UNINSTALLER_TOUCHES_EXT "${EXT}" $R0
+  ${If} $R0 != "0"
+    Pop $R0
+    Push "${FILECLASS}"
+    Push "${EXT}"
+    Call LocalSRCancelledLegacyUninstallExt
+  ${Else}
+    Pop $R0
+  ${EndIf}
+!macroend
+
+; After the legacy NSIS uninstaller succeeded, remove temporary `${FILECLASS}_backup` values
+; and any explicit empty "" default that legacy APP_UNASSOCIATE wrote, while never discarding
+; recovery data if reading failed, the extension still references `${FILECLASS}`, or clearing
+; the empty default failed.
+Function LocalSRPostLegacyUninstallExt
+  Exch $R9 ; EXT
+  Exch
+  Exch $R8 ; FILECLASS
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  StrCpy $R1 "0"
+  StrCpy $AssocExtTouched "0"
+  !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty"
+  StrCpy $AssocClearEmptyPresent $AssocReadState
+  !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_key"
+  StrCpy $AssocKeepKeyPresent $AssocReadState
+  !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_empty"
+  StrCpy $R7 $AssocReadVal
+  StrCpy $R5 $AssocReadState
+  !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup"
+  StrCpy $R2 $AssocReadState
+  StrCpy $R4 $AssocReadVal
+  StrCpy $R6 $AssocReadType
+  !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" ""
+  StrCpy $R0 $AssocReadVal
+  StrCpy $R3 $AssocReadState
+  ${If} $R2 == "2"
+  ${OrIf} $R3 == "2"
+  ${OrIf} $R5 == "2"
+  ${OrIf} $AssocKeepKeyPresent == "2"
+  ${OrIf} $AssocClearEmptyPresent == "2"
+    StrCpy $R1 "1"
+  ${ElseIf} $R3 == "1"
+    ${If} $R0 == $R8
+      StrCpy $R1 "1"
+    ${ElseIf} $R0 == ""
+      ${If} $R5 != "1"
+        !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R0
+        ${If} $R0 != "1"
+        ${OrIf} $R2 == "1"
+        ${OrIf} $AssocKeepKeyPresent == "1"
+        ${OrIf} $AssocClearEmptyPresent == "1"
+          ClearErrors
+          DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" ""
+          ${If} ${Errors}
+            StrCpy $R1 "1"
+          ${Else}
+            StrCpy $AssocExtTouched "1"
+          ${EndIf}
+        ${EndIf}
+      ${ElseIf} $R7 == "2"
+      ${AndIf} $AssocReadType != "2"
+        ClearErrors
+        WriteRegExpandStr SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "" ""
+        ${If} ${Errors}
+          StrCpy $R1 "1"
+        ${EndIf}
+      ${EndIf}
+    ${ElseIf} $R0 != ""
+    ${AndIf} $R2 == "1"
+    ${AndIf} $R6 == "2"
+    ${AndIf} $R0 == $R4
+    ${AndIf} $AssocReadType != "2"
+      ; Legacy APP_UNASSOCIATE used WriteRegStr; restore original REG_EXPAND_SZ value type.
+      ClearErrors
+      WriteRegExpandStr SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "" "$R0"
+      ${If} ${Errors}
+        StrCpy $R1 "1"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $R1 == "0"
+    ${If} $AssocKeepKeyPresent == "1"
+      ClearErrors
+      DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_key"
+    ${EndIf}
+    ${If} $R5 == "1"
+      StrCpy $AssocExtTouched "1"
+      ClearErrors
+      DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_empty"
+    ${EndIf}
+    ${If} $AssocClearEmptyPresent == "1"
+      StrCpy $AssocExtTouched "1"
+      ClearErrors
+      DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty"
+    ${EndIf}
+    ${If} $R2 == "1"
+      StrCpy $AssocExtTouched "1"
+      ClearErrors
+      DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup"
+    ${EndIf}
+    ClearErrors
+    ${If} $AssocExtTouched == "1"
+    ${AndIf} $AssocKeepKeyPresent != "1"
+    ${AndIf} $AssocKeepKeyWriteFailed != "1"
+      DeleteRegKey /ifempty SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9"
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $R8
+  Pop $R9
+FunctionEnd
+
+!macro LOCALSR_POST_LEGACY_UNINSTALL_EXT EXT FILECLASS
+  Push $R0
+  !insertmacro LOCALSR_LEGACY_UNINSTALLER_TOUCHES_EXT "${EXT}" $R0
+  ${If} $R0 != "0"
+    Pop $R0
+    Push "${FILECLASS}"
+    Push "${EXT}"
+    Call LocalSRPostLegacyUninstallExt
+  ${Else}
+    Pop $R0
+  ${EndIf}
+!macroend
+
+; Before invoking a pre-0.8.4 NSIS uninstaller on a Default/Owner extension (e.g. .localsr-run),
+; run the full Default install preflight (failing closed if `.${EXT}` or `${FILECLASS}` cannot be
+; cleanly replaced, with zero WRP waiver on LocalSR's own extension), keep the existing LocalSR
+; association intact so cancelling the uninstaller does not break the plugin, and mirror any newer
+; third-party ProgID into `${FILECLASS}_backup` so legacy APP_UNASSOCIATE restores that handler.
+Function LocalSRPreLegacyUninstallDefault
+  Exch $R9 ; EXT
+  Exch
+  Exch $R8 ; FILECLASS
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  StrCpy $R4 $AssocRegisterError
+  StrCpy $AssocRegisterError "0"
+  !insertmacro LOCALSR_CAPTURE_INSTDIR_ALIASES
+  Push $R8
+  Push $R9
+  Call LocalSRPreflightInstallDefault
+  ${If} $AssocRegisterError != "0"
+    StrCpy $AssocPreUninstError "1"
+  ${EndIf}
+  StrCpy $AssocRegisterError $R4
+  Push "$R8"
+  Call LocalSRIsClassForeign
+  ${If} $AssocClassForeign != "0"
+    StrCpy $AssocPreUninstError "1"
+  ${Else}
+  ; Always inspect `.${EXT}` and record `${FILECLASS}_keep_empty` on pre-existing backup-less
+  ; empty HKLM defaults even when an earlier extension already set `$AssocPreUninstError = "1"`,
+  ; so `LOCALSR_ROLLBACK_LEGACY_UNINSTALL_ASSOC` never deletes an unrelated empty HKLM default.
+  !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" ""
+  StrCpy $R0 $AssocReadVal
+  StrCpy $R1 $AssocReadState
+  StrCpy $R6 $AssocReadType
+  !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup"
+  StrCpy $R2 $AssocReadVal
+  StrCpy $R3 $AssocReadState
+  StrCpy $R7 $AssocReadType
+  ${If} $R1 == "2"
+  ${OrIf} $R3 == "2"
+    StrCpy $AssocPreUninstError "1"
+  ${ElseIf} $R1 == "0"
+    ${If} $R3 == "1"
+      ; Current default is unset; clear any stale backup before legacy APP_UNASSOCIATE runs so
+      ; it does not resurrect an outdated or self-referencing ProgID.
+      ClearErrors
+      DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup"
+      ${If} ${Errors}
+        StrCpy $AssocPreUninstError "1"
+      ${Else}
+        ClearErrors
+        DeleteRegKey /ifempty SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9"
+        ClearErrors
+        !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R4
+        ${If} $R4 == "1"
+          ClearErrors
+          WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty" "1"
+          ${If} ${Errors}
+            StrCpy $AssocPreUninstError "1"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${Else}
+      !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty"
+      ${If} $AssocReadState == "2"
+        StrCpy $AssocPreUninstError "1"
+      ${ElseIf} $AssocReadState != "1"
+        !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R4
+        StrCpy $R7 "${LOCALSR_CLASSES_ROOT}\.$R9"
+        System::Call 'advapi32::RegOpenKeyExW(p R4, w R7, i 0, i 0x20019, *p .R5) i .R7'
+        ${If} $R7 = 0
+          System::Call 'advapi32::RegCloseKey(p R5)'
+          ClearErrors
+          WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_key" "1"
+          ${If} ${Errors}
+            StrCpy $AssocKeepKeyWriteFailed "1"
+            StrCpy $AssocPreUninstError "1"
+          ${EndIf}
+        ${ElseIf} $R7 = 2
+          !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R4
+          ${If} $R4 == "1"
+            ClearErrors
+            WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty" "1"
+            ${If} ${Errors}
+              StrCpy $AssocPreUninstError "1"
+            ${EndIf}
+          ${EndIf}
+        ${Else}
+          StrCpy $AssocPreUninstError "1"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${ElseIf} $R1 == "1"
+    ${If} $R0 != ""
+    ${AndIf} $R0 != $R8
+      ${If} $R3 == "1"
+      ${AndIf} $R2 == $R0
+      ${AndIf} $R7 == "2"
+        StrCpy $R6 "2"
+      ${EndIf}
+      ClearErrors
+      !insertmacro LOCALSR_WRITE_REG_TYPED "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup" "$R0" $R6
+      ${If} ${Errors}
+        StrCpy $AssocPreUninstError "1"
+      ${Else}
+        ClearErrors
+        DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty"
+        ClearErrors
+      ${EndIf}
+    ${ElseIf} $R0 == ""
+      ${If} $R3 == "1"
+        ; Current default was explicitly cleared; remove any stale backup so legacy
+        ; APP_UNASSOCIATE does not resurrect an outdated handler.
+        ClearErrors
+        DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup"
+        ${If} ${Errors}
+          StrCpy $AssocPreUninstError "1"
+        ${Else}
+          !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R4
+          ${If} $R4 == "1"
+            ClearErrors
+            WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty" "1"
+            ${If} ${Errors}
+              StrCpy $AssocPreUninstError "1"
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${Else}
+        !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty"
+        StrCpy $AssocClearEmptyPresent $AssocReadState
+        !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_key"
+        ${If} $AssocReadState == "2"
+        ${OrIf} $AssocClearEmptyPresent == "2"
+          StrCpy $AssocPreUninstError "1"
+        ${ElseIf} $AssocReadState == "1"
+        ${OrIf} $AssocClearEmptyPresent == "1"
+          ; `_keep_key` / `_clear_empty` already records that `"" = ""` came from an interrupted
+          ; APP_UNASSOCIATE; keep that marker instead of converting to `_keep_empty`.
+          ClearErrors
+          DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_empty"
+          ClearErrors
+        ${Else}
+          !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R4
+          ${If} $R4 == "1"
+            !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_empty"
+            ${If} $AssocReadState == "2"
+              StrCpy $AssocPreUninstError "1"
+            ${Else}
+              ${If} $AssocReadState == "1"
+              ${AndIf} $AssocReadVal == "2"
+                StrCpy $R6 "2"
+              ${EndIf}
+              ClearErrors
+              WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_empty" "$R6"
+              ${If} ${Errors}
+                StrCpy $AssocKeepEmptyWriteFailed "1"
+                StrCpy $AssocPreUninstError "1"
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${ElseIf} $R0 == $R8
+      ${If} $R3 == "1"
+      ${AndIf} $R2 != ""
+      ${AndIf} $R2 != $R8
+        ClearErrors
+        DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty"
+        ClearErrors
+      ${Else}
+        ${If} $R3 == "1"
+        ${AndIf} $R2 == $R8
+          ClearErrors
+          DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup"
+          ${If} ${Errors}
+            StrCpy $AssocPreUninstError "1"
+          ${EndIf}
+        ${EndIf}
+        !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R4
+        ${If} $R4 == "1"
+          !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_key"
+          StrCpy $AssocKeepKeyPresent $AssocReadState
+          !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_empty"
+          ${If} $AssocKeepKeyPresent == "2"
+          ${OrIf} $AssocReadState == "2"
+            StrCpy $AssocPreUninstError "1"
+          ${ElseIf} $AssocKeepKeyPresent != "1"
+          ${AndIf} $AssocReadState != "1"
+            ClearErrors
+            WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty" "1"
+            ${If} ${Errors}
+              StrCpy $AssocPreUninstError "1"
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $R8
+  Pop $R9
+FunctionEnd
+
+!macro LOCALSR_PRE_LEGACY_UNINSTALL_DEFAULT EXT FILECLASS
+  Push $R0
+  !insertmacro LOCALSR_LEGACY_UNINSTALLER_TOUCHES_EXT "${EXT}" $R0
+  ${If} $R0 != "0"
+    Pop $R0
+    Push "${FILECLASS}"
+    Push "${EXT}"
+    Call LocalSRPreLegacyUninstallDefault
+  ${Else}
+    Pop $R0
+  ${EndIf}
+!macroend
+
+; Back up an existing registry subtree (`SRC_SUBKEY` -> `BAK_SUBKEY`) before replacing it so any
+; mid-write failure restores the previous registration cleanly.
+; Stack in: Push SRC_SUBKEY, Push BAK_SUBKEY; Stack out: "0" = absent, "1" = copied, "2" = error.
+Function LocalSRBackupRegTree
+  Exch $R9 ; BAK_SUBKEY
+  Exch
+  Exch $R8 ; SRC_SUBKEY
+  Push $R2
+  Push $R3
+  Push $R5
+  Push $R6
+  Push $R7
+  StrCpy $R2 "0"
+  StrCpy $R3 "0"
+  !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+  ; Reuse an existing `.__localsr_bak` ONLY when both `__localsr_bak_in_flight == "1"` and
+  ; `__localsr_bak_complete` ("0" = absent before transaction, "1" = copied before transaction)
+  ; prove an earlier install or `LocalSRRestoreRegTree` has not yet committed or finished
+  ; restoring; otherwise discard stale/partial `.__localsr_bak` and snapshot live `SRC_SUBKEY`.
+  System::Call 'advapi32::RegOpenKeyExW(p R5, w R9, i 0, i 0x20019, *p .R6) i .R7'
+  ${If} $R7 = 0
+    System::Call 'advapi32::RegCloseKey(p R6)'
+    !insertmacro LOCALSR_READ_REG_SZ "" "$R9" "__localsr_bak_in_flight"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "2"
+      StrCpy $R3 "1"
+    ${ElseIf} $AssocReadState == "1"
+    ${AndIf} $AssocReadVal == "1"
+      !insertmacro LOCALSR_READ_REG_SZ "" "$R9" "__localsr_bak_complete"
+      ${If} $AssocReadState == "2"
+        StrCpy $R2 "2"
+        StrCpy $R3 "1"
+      ${ElseIf} $AssocReadState == "1"
+      ${AndIf} $AssocReadVal == "1"
+        StrCpy $R2 "1"
+        StrCpy $R3 "1"
+      ${ElseIf} $AssocReadState == "1"
+      ${AndIf} $AssocReadVal == "0"
+        StrCpy $R2 "0"
+        StrCpy $R3 "1"
+      ${Else}
+        ; `__localsr_bak_in_flight == "1"` without a valid `"0"`/`"1"` completion marker is an
+        ; incomplete or partially-disposed LocalSR staging tree; delete it and re-snapshot `$R8`.
+        ClearErrors
+        DeleteRegKey SHCTX "$R9"
+        System::Call 'advapi32::RegOpenKeyExW(p R5, w R9, i 0, i 0x20019, *p .R6) i .R7'
+        ${If} $R7 = 0
+          System::Call 'advapi32::RegCloseKey(p R6)'
+          StrCpy $R2 "2"
+          StrCpy $R3 "1"
+        ${ElseIf} $R7 <> 2
+          StrCpy $R2 "2"
+          StrCpy $R3 "1"
+        ${EndIf}
+      ${EndIf}
+    ${Else}
+      !insertmacro LOCALSR_READ_REG_SZ "" "$R9" "__localsr_tx_committed"
+      ${If} $AssocReadState == "2"
+        StrCpy $R2 "2"
+        StrCpy $R3 "1"
+      ${ElseIf} $AssocReadState == "1"
+      ${AndIf} $AssocReadVal == "1"
+      ${Else}
+        StrLen $R7 "${LOCALSR_CLASSES_ROOT}\"
+        StrCpy $R6 "$R9" "" $R7
+        Push "$R6"
+        Call LocalSRIsNonInFlightBakForeign
+        ${If} $AssocClassForeign != "0"
+          StrCpy $R2 "2"
+          StrCpy $R3 "1"
+        ${EndIf}
+      ${EndIf}
+      ${If} $R3 == "0"
+        ClearErrors
+        DeleteRegKey SHCTX "$R9"
+        System::Call 'advapi32::RegOpenKeyExW(p R5, w R9, i 0, i 0x20019, *p .R6) i .R7'
+        ${If} $R7 = 0
+          System::Call 'advapi32::RegCloseKey(p R6)'
+          StrCpy $R2 "2"
+          StrCpy $R3 "1"
+        ${ElseIf} $R7 <> 2
+          StrCpy $R2 "2"
+          StrCpy $R3 "1"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${ElseIf} $R7 <> 2
+    StrCpy $R2 "2"
+    StrCpy $R3 "1"
+  ${EndIf}
+  ${If} $R3 == "0"
+    System::Call 'advapi32::RegOpenKeyExW(p R5, w R8, i 0, i 0x20019, *p .R6) i .R7'
+    ${If} $R7 = 2
+      System::Call 'advapi32::RegCreateKeyExW(p R5, w R9, i 0, p 0, i 0, i 0x2001f, p 0, *p .R3, p 0) i .R7'
+      ${If} $R7 <> 0
+        StrCpy $R2 "2"
+      ${Else}
+        System::Call 'advapi32::RegCloseKey(p R3)'
+        ${If} $AssocLongInstDir != ""
+          StrCpy $R6 "$\"$AssocLongInstDir\${MAINBINARYNAME}.exe$\" $\"%1$\""
+        ${Else}
+          StrCpy $R6 "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+        ${EndIf}
+        ClearErrors
+        WriteRegStr SHCTX "$R9" "__localsr_bak_in_flight" "1"
+        WriteRegStr SHCTX "$R9" "__localsr_bak_target_cmd" "$R6"
+        WriteRegStr SHCTX "$R9" "__localsr_bak_complete" "0"
+        ${If} ${Errors}
+          ClearErrors
+          DeleteRegValue SHCTX "$R9" "__localsr_bak_complete"
+          ClearErrors
+          DeleteRegKey SHCTX "$R9"
+          ClearErrors
+          StrCpy $R2 "2"
+        ${Else}
+          StrCpy $R2 "0"
+        ${EndIf}
+      ${EndIf}
+    ${ElseIf} $R7 <> 0
+      StrCpy $R2 "2"
+    ${Else}
+      System::Call 'advapi32::RegCreateKeyExW(p R5, w R9, i 0, p 0, i 0, i 0x2001f, p 0, *p .R3, p 0) i .R7'
+      ${If} $R7 <> 0
+        System::Call 'advapi32::RegCloseKey(p R6)'
+        StrCpy $R2 "2"
+      ${Else}
+        ${If} $AssocLongInstDir != ""
+          StrCpy $R2 "$\"$AssocLongInstDir\${MAINBINARYNAME}.exe$\" $\"%1$\""
+        ${Else}
+          StrCpy $R2 "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+        ${EndIf}
+        ; Publish `__localsr_bak_in_flight = "1"` and `__localsr_bak_target_cmd` BEFORE
+        ; `RegCopyTreeW` copies any foreign tree into `$R9`.
+        ClearErrors
+        WriteRegStr SHCTX "$R9" "__localsr_bak_in_flight" "1"
+        WriteRegStr SHCTX "$R9" "__localsr_bak_target_cmd" "$R2"
+        ${If} ${Errors}
+          System::Call 'advapi32::RegCloseKey(p R3)'
+          System::Call 'advapi32::RegCloseKey(p R6)'
+          ClearErrors
+          DeleteRegKey SHCTX "$R9"
+          ClearErrors
+          StrCpy $R2 "2"
+        ${Else}
+          System::Call 'advapi32::RegCopyTreeW(p R6, p 0, p R3) i .R7'
+          System::Call 'advapi32::RegCloseKey(p R3)'
+          System::Call 'advapi32::RegCloseKey(p R6)'
+          ${If} $R7 <> 0
+            ClearErrors
+            DeleteRegValue SHCTX "$R9" "__localsr_bak_complete"
+            ClearErrors
+            DeleteRegKey SHCTX "$R9"
+            ClearErrors
+            StrCpy $R2 "2"
+          ${Else}
+            ClearErrors
+            DeleteRegValue SHCTX "$R9" "__localsr_bak_live_cleared"
+            ClearErrors
+            DeleteRegValue SHCTX "$R9" "__localsr_bak_deleting_live"
+            ClearErrors
+            WriteRegStr SHCTX "$R9" "__localsr_bak_in_flight" "1"
+            WriteRegStr SHCTX "$R9" "__localsr_bak_target_cmd" "$R2"
+            WriteRegStr SHCTX "$R9" "__localsr_bak_complete" "1"
+            ${If} ${Errors}
+              ClearErrors
+              DeleteRegValue SHCTX "$R9" "__localsr_bak_complete"
+              ClearErrors
+              DeleteRegKey SHCTX "$R9"
+              ClearErrors
+              StrCpy $R2 "2"
+            ${Else}
+              StrCpy $R2 "1"
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  StrCpy $R9 $R2
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R3
+  Pop $R2
+  Pop $R8
+  Exch $R9
+FunctionEnd
+
+; Roll back `DEST_SUBKEY` from `BAK_SUBKEY` when `HAD_PREV` == "1", or delete any partial
+; newly created `DEST_SUBKEY` when `HAD_PREV` == "0". Retains `BAK_SUBKEY` if opening, recreating,
+; or copying back `BAK_SUBKEY` fails so the recovery backup is never destroyed on a failed restore.
+; Stack in: Push DEST_SUBKEY, Push BAK_SUBKEY, Push HAD_PREV.
+!macro DEFINE_LOCALSR_RESTORE_REG_TREE_FN UN
+Function ${UN}LocalSRRestoreRegTree
+  Exch $R7 ; HAD_PREV
+  Exch
+  Exch $R9 ; BAK_SUBKEY
+  Exch 2
+  Exch $R8 ; DEST_SUBKEY
+  Push $R2
+  Push $R3
+  Push $R5
+  Push $R6
+  StrCpy $R2 $R7
+  !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+  ${If} $R2 == "1"
+    System::Call 'advapi32::RegOpenKeyExW(p R5, w R9, i 0, i 0x20019, *p .R6) i .R7'
+    ${If} $R7 = 0
+      ClearErrors
+      WriteRegStr SHCTX "$R9" "__localsr_bak_deleting_live" "1"
+      DeleteRegValue SHCTX "$R9" "__localsr_bak_live_cleared"
+      ClearErrors
+      DeleteRegKey SHCTX "$R8"
+      System::Call 'advapi32::RegOpenKeyExW(p R5, w R8, i 0, i 0x20019, *p .R3) i .R7'
+      ${If} $R7 = 0
+        System::Call 'advapi32::RegCloseKey(p R3)'
+        StrCpy $R7 5
+      ${ElseIf} $R7 = 2
+        System::Call 'advapi32::RegCreateKeyExW(p R5, w R8, i 0, p 0, i 0, i 0x2001f, p 0, *p .R3, p 0) i .R7'
+        ${If} $R7 = 0
+          ClearErrors
+          WriteRegStr SHCTX "$R8" "__localsr_restore_in_flight" "1"
+          ${If} ${Errors}
+            StrCpy $R7 5
+          ${Else}
+            System::Call 'advapi32::RegCopyTreeW(p R6, p 0, p R3) i .R7'
+          ${EndIf}
+          System::Call 'advapi32::RegCloseKey(p R3)'
+        ${EndIf}
+      ${EndIf}
+      System::Call 'advapi32::RegCloseKey(p R6)'
+      ${If} $R7 = 0
+        ClearErrors
+        DeleteRegKey SHCTX "$R8\__ext_wal"
+        ClearErrors
+        DeleteRegValue SHCTX "$R8" "__localsr_tx_committed"
+        ClearErrors
+        DeleteRegValue SHCTX "$R8" "__localsr_bak_target_cmd"
+        ClearErrors
+        DeleteRegValue SHCTX "$R8" "__localsr_bak_live_cleared"
+        ClearErrors
+        DeleteRegValue SHCTX "$R8" "__localsr_bak_deleting_live"
+        ClearErrors
+        DeleteRegValue SHCTX "$R8" "__localsr_bak_in_flight"
+        ${IfNot} ${Errors}
+          ClearErrors
+          DeleteRegValue SHCTX "$R8" "__localsr_bak_complete"
+          ${IfNot} ${Errors}
+            ClearErrors
+            DeleteRegValue SHCTX "$R8" "__localsr_restore_in_flight"
+            ClearErrors
+            !insertmacro LOCALSR_READ_REG_SZ "${UN}" "$R8" "__localsr_restore_in_flight"
+            ${If} $AssocReadState == "0"
+            ${AndIf} $AssocKeepClassBakOnRestoreFail != "1"
+              ClearErrors
+              DeleteRegKey SHCTX "$R9\__ext_wal"
+              ClearErrors
+              DeleteRegValue SHCTX "$R9" "__localsr_bak_complete"
+              ClearErrors
+              DeleteRegKey SHCTX "$R9"
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${Else}
+    ClearErrors
+    DeleteRegKey SHCTX "$R8"
+    System::Call 'advapi32::RegOpenKeyExW(p R5, w R8, i 0, i 0x20019, *p .R3) i .R7'
+    ${If} $R7 = 0
+      System::Call 'advapi32::RegCloseKey(p R3)'
+    ${ElseIf} $R7 = 2
+    ${AndIf} $AssocKeepClassBakOnRestoreFail != "1"
+      ClearErrors
+      DeleteRegKey SHCTX "$R9\__ext_wal"
+      ClearErrors
+      DeleteRegValue SHCTX "$R9" "__localsr_bak_complete"
+      ClearErrors
+      DeleteRegKey SHCTX "$R9"
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R6
+  Pop $R5
+  Pop $R3
+  Pop $R2
+  Pop $R8
+  Pop $R7
+  Pop $R9
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_RESTORE_REG_TREE_FN ""
+!ifndef LOCALSR_NO_UNINSTALL_SECTION
+  !insertmacro DEFINE_LOCALSR_RESTORE_REG_TREE_FN "un."
+!endif
+
+!macro LOCALSR_RESTORE_SAVED_VALUE_UN UN SUBKEY VALNAME ORIG_STATE ORIG_VAL ORIG_TYPE
+  ClearErrors
+  ${If} ${ORIG_STATE} == "1"
+    !insertmacro LOCALSR_WRITE_REG_TYPED "${SUBKEY}" "${VALNAME}" "${ORIG_VAL}" ${ORIG_TYPE}
+  ${ElseIf} ${ORIG_STATE} == "0"
+    DeleteRegValue SHCTX "${SUBKEY}" "${VALNAME}"
+  ${EndIf}
+  ClearErrors
+  !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${SUBKEY}" "${VALNAME}"
+  ${If} ${ORIG_STATE} == "0"
+    ${If} $AssocReadState != "0"
+      StrCpy $AssocKeepClassBakOnRestoreFail "1"
+    ${EndIf}
+  ${ElseIf} ${ORIG_STATE} == "1"
+    ${If} $AssocReadState != "1"
+    ${OrIf} $AssocReadVal != "${ORIG_VAL}"
+    ${OrIf} $AssocReadType != "${ORIG_TYPE}"
+      StrCpy $AssocKeepClassBakOnRestoreFail "1"
+    ${EndIf}
+  ${Else}
+    StrCpy $AssocKeepClassBakOnRestoreFail "1"
+  ${EndIf}
+  ClearErrors
+!macroend
+
+!macro LOCALSR_RESTORE_SAVED_VALUE SUBKEY VALNAME ORIG_STATE ORIG_VAL ORIG_TYPE
+  !insertmacro LOCALSR_RESTORE_SAVED_VALUE_UN "" "${SUBKEY}" "${VALNAME}" ${ORIG_STATE} "${ORIG_VAL}" ${ORIG_TYPE}
+!macroend
+
+; Preflight Open-With installation without mutating or deleting any existing key:
+; requires `KEY_SET_VALUE | KEY_CREATE_SUB_KEY` (0x0006) on `Software\Classes`, `Applications`,
+; and `Software\Classes\LocalSR.__preserved` (when present), full recursive `0x00030019`
+; (`DELETE | KEY_READ`) across the live `Applications\${MAINBINARYNAME}.exe` subtree (backing up
+; any foreign live subtree into WOW64-shared `Software\Classes\LocalSR.__preserved` for restore on
+; uninstall), and `0x0003001f` (`DELETE | KEY_READ | KEY_SET_VALUE | KEY_CREATE_SUB_KEY`) across
+; `.__localsr_bak` and `LocalSR.__preserved` staging subtrees.
+Function LocalSRPreflightInstallOpenWith
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  StrCpy $R3 "0"
+  !insertmacro LOCALSR_CAPTURE_INSTDIR_ALIASES
+  !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+  !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}" $R3
+  !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}\Applications" $R3
+  !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved" $R3
+  !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\Applications" $R3
+  StrCpy $R4 $AssocOwnedCleanupError
+  StrCpy $AssocOwnedCleanupError "0"
+  StrCpy $AssocPreflightTreeSam 0x00030019
+  Push "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe"
+  Call LocalSRPreflightDeleteTree
+  StrCpy $AssocPreflightTreeSam 0x0003001f
+  Push "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+  Call LocalSRPreflightDeleteTree
+  Push "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\Applications\${MAINBINARYNAME}.exe"
+  Call LocalSRPreflightDeleteTree
+  StrCpy $AssocPreflightTreeSam 0x00010009
+  ${If} $AssocOwnedCleanupError != "0"
+    StrCpy $R3 "1"
+  ${EndIf}
+  StrCpy $AssocOwnedCleanupError $R4
+  ${If} $R3 == "0"
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_in_flight"
+    ${If} $AssocReadState == "2"
+      StrCpy $R3 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_complete"
+    ${If} $AssocReadState == "2"
+      StrCpy $R3 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_tx_committed"
+    ${If} $AssocReadState == "2"
+      StrCpy $R3 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_target_cmd"
+    ${If} $AssocReadState == "2"
+      StrCpy $R3 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_live_cleared"
+    ${If} $AssocReadState == "2"
+      StrCpy $R3 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_deleting_live"
+    ${If} $AssocReadState == "2"
+      StrCpy $R3 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\Applications\${MAINBINARYNAME}.exe" "__localsr_preserved_owner_cmd"
+    ${If} $AssocReadState == "2"
+      StrCpy $R3 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\Applications\${MAINBINARYNAME}.exe" "__localsr_preserved_ready"
+    ${If} $AssocReadState == "2"
+      StrCpy $R3 "1"
+    ${EndIf}
+    Push "Applications\${MAINBINARYNAME}.exe"
+    Call LocalSRIsClassForeign
+    ${If} $AssocClassForeign == "2"
+      StrCpy $R3 "1"
+    ${EndIf}
+    Push "Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+    Call LocalSRIsNonInFlightBakForeign
+    ${If} $AssocClassForeign != "0"
+      StrCpy $R3 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R3 != "0"
+    StrCpy $AssocOpenWithFailed "1"
+    StrCpy $AssocRegisterError "1"
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+FunctionEnd
+
+; Register LocalSR as an "Open with" candidate without modifying any extension's default ProgID,
+; Explorer Type description, or icon. Backs up any prior `Applications\${MAINBINARYNAME}.exe`
+; subtree before replacement so mid-write or later Phase-2 failures roll back cleanly without
+; relying on `shell\open\command` ownership checks.
+Function LocalSRRegisterOpenWithApp
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  StrCpy $AssocOpenWithFailed "0"
+  StrCpy $AssocOpenWithBakState ""
+  Call LocalSRPreflightInstallOpenWith
+  ${If} $AssocOpenWithFailed == "0"
+    StrCpy $R3 "0"
+    Push "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe"
+    Push "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+    Call LocalSRBackupRegTree
+    Pop $R4
+    ${If} $R4 == "2"
+      StrCpy $R3 "1"
+    ${Else}
+      StrCpy $AssocOpenWithBakState $R4
+      ClearErrors
+      WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_target_cmd" "$\"$AssocLongInstDir\${MAINBINARYNAME}.exe$\" $\"%1$\""
+      WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_deleting_live" "1"
+      ${If} ${Errors}
+        StrCpy $R3 "1"
+      ${Else}
+        !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+        ClearErrors
+        DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe"
+        System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe", i 0, i 0x20019, *p .R6) i .R7'
+        ${If} $R7 = 0
+          System::Call 'advapi32::RegCloseKey(p R6)'
+          StrCpy $R3 "1"
+        ${ElseIf} $R7 <> 2
+          StrCpy $R3 "1"
+        ${Else}
+          ClearErrors
+          WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_live_cleared" "1"
+          WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe\shell\open\command" "" "$\"$AssocLongInstDir\${MAINBINARYNAME}.exe$\" $\"%1$\""
+          WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe\shell\open" "" "Open with ${PRODUCTNAME}"
+          WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe\DefaultIcon" "" "$\"$AssocLongInstDir\${MAINBINARYNAME}.exe$\",0"
+          WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe" "FriendlyAppName" "${PRODUCTNAME}"
+          ${If} ${Errors}
+            StrCpy $R3 "1"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ${If} $R3 != "0"
+      StrCpy $AssocOpenWithFailed "1"
+      StrCpy $AssocRegisterError "1"
+      ${If} $AssocDeferOpenWithCommit != "1"
+      ${AndIf} $AssocOpenWithBakState != ""
+        StrCpy $AssocKeepClassBakOnRestoreFail "0"
+        Push "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe"
+        Push "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+        Push $AssocOpenWithBakState
+        Call LocalSRRestoreRegTree
+        StrCpy $AssocOpenWithBakState ""
+      ${EndIf}
+    ${ElseIf} $AssocDeferOpenWithCommit != "1"
+      !insertmacro LOCALSR_PRESERVE_FOREIGN_BAK "Applications\${MAINBINARYNAME}.exe" "" ""
+      ${If} $AssocRegisterError != "0"
+        StrCpy $AssocOpenWithFailed "1"
+        ${If} $AssocOpenWithBakState != ""
+          StrCpy $AssocKeepClassBakOnRestoreFail "0"
+          Push "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe"
+          Push "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+          Push $AssocOpenWithBakState
+          Call LocalSRRestoreRegTree
+          StrCpy $AssocOpenWithBakState ""
+        ${EndIf}
+      ${Else}
+        ClearErrors
+        DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_complete"
+        ClearErrors
+        DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+        !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+        System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak", i 0, i 0x20019, *p .R6) i .R7'
+        ${If} $R7 = 0
+          System::Call 'advapi32::RegCloseKey(p R6)'
+          StrCpy $AssocOpenWithFailed "1"
+          StrCpy $AssocRegisterError "1"
+        ${ElseIf} $R7 <> 2
+          StrCpy $AssocOpenWithFailed "1"
+          StrCpy $AssocRegisterError "1"
+        ${EndIf}
+        ClearErrors
+        StrCpy $AssocOpenWithBakState ""
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+FunctionEnd
+
+!macro LOCALSR_REGISTER_OPENWITH_APP
+  Call LocalSRRegisterOpenWithApp
+!macroend
+
+!macro DEFINE_LOCALSR_DISPOSE_COMMITTED_OPENWITH_BAK_FN UN
+Function ${UN}LocalSRDisposeCommittedOpenWithBak
+  Push $R5
+  Push $R6
+  Push $R7
+  ClearErrors
+  DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_complete"
+  ClearErrors
+  DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+  !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+  System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak", i 0, i 0x20019, *p .R6) i .R7'
+  ${If} $R7 = 0
+    System::Call 'advapi32::RegCloseKey(p R6)'
+    StrCpy $AssocOpenWithFailed "1"
+    StrCpy $AssocRegisterError "1"
+  ${ElseIf} $R7 <> 2
+    StrCpy $AssocOpenWithFailed "1"
+    StrCpy $AssocRegisterError "1"
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_DISPOSE_COMMITTED_OPENWITH_BAK_FN ""
+!ifndef LOCALSR_NO_UNINSTALL_SECTION
+  !insertmacro DEFINE_LOCALSR_DISPOSE_COMMITTED_OPENWITH_BAK_FN "un."
+!endif
+
+!macro DEFINE_LOCALSR_RECOVER_UNCOMMITTED_OPENWITH_FN UN
+Function ${UN}LocalSRRecoverUncommittedOpenWith
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  Push $R8
+  !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+  System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak", i 0, i 0x20019, *p .R6) i .R7'
+  ${If} $R7 = 0
+    System::Call 'advapi32::RegCloseKey(p R6)'
+    StrCpy $R2 "0"
+    StrCpy $R4 ""
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_in_flight"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${ElseIf} $AssocReadState == "1"
+    ${AndIf} $AssocReadVal == "1"
+      !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_complete"
+      ${If} $AssocReadState == "2"
+        StrCpy $R2 "1"
+      ${ElseIf} $AssocReadState == "1"
+      ${AndIf} $AssocReadVal == "0"
+        StrCpy $R4 "0"
+      ${ElseIf} $AssocReadState == "1"
+      ${AndIf} $AssocReadVal == "1"
+        StrCpy $R4 "1"
+      ${EndIf}
+    ${EndIf}
+    ${If} $R2 == "0"
+      ${If} $R4 != ""
+        StrCpy $R3 "0"
+        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_target_cmd"
+        ${If} $AssocReadState == "2"
+          StrCpy $R2 "1"
+        ${Else}
+          StrCpy $R8 $AssocReadVal
+          StrCpy $AssocRecoveryTargetCmd "$R8"
+          Push "Applications\${MAINBINARYNAME}.exe"
+          Call ${UN}LocalSRIsClassForeign
+          StrCpy $AssocRecoveryTargetCmd ""
+          ${If} $AssocClassForeign == "2"
+            StrCpy $R2 "1"
+          ${ElseIf} $AssocClassForeign == "1"
+            ${If} $R4 == "0"
+              StrCpy $R3 "1"
+            ${Else}
+              !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_live_cleared"
+              ${If} $AssocReadState == "2"
+                StrCpy $R2 "1"
+              ${ElseIf} $AssocReadState == "1"
+              ${AndIf} $AssocReadVal == "1"
+                StrCpy $R3 "1"
+              ${Else}
+                !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_deleting_live"
+                ${If} $AssocReadState == "2"
+                  StrCpy $R2 "1"
+                ${ElseIf} $AssocReadState != "1"
+                ${OrIf} $AssocReadVal != "1"
+                  StrCpy $R3 "1"
+                ${Else}
+                  Push "Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+                  Call ${UN}LocalSRIsClassForeign
+                  ${If} $AssocClassForeign == "2"
+                    StrCpy $R2 "1"
+                  ${ElseIf} $AssocClassForeign == "0"
+                    StrCpy $R3 "1"
+                  ${Else}
+                    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe\shell\open\command" ""
+                    ${If} $AssocReadState == "2"
+                      StrCpy $R2 "1"
+                    ${ElseIf} $AssocReadState == "1"
+                    ${AndIf} $AssocReadVal != ""
+                      StrCpy $R6 $AssocReadVal
+                      !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak\shell\open\command" ""
+                      ${If} $AssocReadState == "2"
+                        StrCpy $R2 "1"
+                      ${ElseIf} $AssocReadVal != "$R6"
+                        StrCpy $R3 "1"
+                      ${EndIf}
+                    ${EndIf}
+                  ${EndIf}
+                ${EndIf}
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+        ${If} $R2 == "0"
+          ${If} $R3 == "1"
+            ; Another application registered `Applications\localsr-next.exe` after the interrupted
+            ; install; preserve the newer foreign registration and dispose the stale backup.
+            ClearErrors
+            DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_complete"
+            ClearErrors
+            DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+          ${Else}
+            StrCpy $AssocKeepClassBakOnRestoreFail "0"
+            Push "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe"
+            Push "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+            Push $R4
+            Call ${UN}LocalSRRestoreRegTree
+          ${EndIf}
+        ${EndIf}
+      ${Else}
+        Push "Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+        Call ${UN}LocalSRIsNonInFlightBakForeign
+        ${If} $AssocClassForeign != "0"
+          StrCpy $R2 "1"
+        ${Else}
+          ClearErrors
+          DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_complete"
+          ClearErrors
+          DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+    System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak", i 0, i 0x20019, *p .R6) i .R7'
+    ${If} $R7 = 0
+      System::Call 'advapi32::RegCloseKey(p R6)'
+      StrCpy $R2 "1"
+    ${ElseIf} $R7 <> 2
+      StrCpy $R2 "1"
+    ${EndIf}
+    ${If} $R2 != "0"
+      StrCpy $AssocOpenWithFailed "1"
+      StrCpy $AssocRegisterError "1"
+    ${EndIf}
+  ${ElseIf} $R7 <> 2
+    StrCpy $AssocOpenWithFailed "1"
+    StrCpy $AssocRegisterError "1"
+  ${EndIf}
+  ClearErrors
+  Pop $R8
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_RECOVER_UNCOMMITTED_OPENWITH_FN ""
+!ifndef LOCALSR_NO_UNINSTALL_SECTION
+  !insertmacro DEFINE_LOCALSR_RECOVER_UNCOMMITTED_OPENWITH_FN "un."
+!endif
+
+Function LocalSRFinalizeOpenWithApp
+  ${If} $AssocOpenWithBakState != ""
+    ${If} $AssocRegisterError != "0"
+    ${OrIf} $AssocOpenWithFailed != "0"
+      StrCpy $AssocKeepClassBakOnRestoreFail "0"
+      Push "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe"
+      Push "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+      Push $AssocOpenWithBakState
+      Call LocalSRRestoreRegTree
+    ${ElseIf} $AssocDefaultCommitBakError != "0"
+      StrCpy $AssocOpenWithFailed "1"
+      StrCpy $AssocRegisterError "1"
+    ${Else}
+      Call LocalSRDisposeCommittedOpenWithBak
+    ${EndIf}
+    StrCpy $AssocOpenWithBakState ""
+  ${ElseIf} $AssocDefaultCommitBakError != "0"
+    StrCpy $AssocRegisterError "1"
+  ${EndIf}
+  StrCpy $AssocDeferOpenWithCommit "0"
+FunctionEnd
+
+!macro LOCALSR_FINALIZE_OPENWITH_APP
+  Call LocalSRFinalizeOpenWithApp
+!macroend
+
+!macro LOCALSR_REGISTER_OPENWITH_EXT EXT
+  ${If} $AssocOpenWithFailed == "0"
+    ClearErrors
+    WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe\SupportedTypes" ".${EXT}" ""
+    ${If} ${Errors}
+      StrCpy $AssocOpenWithFailed "1"
+      StrCpy $AssocRegisterError "1"
+    ${EndIf}
+    ClearErrors
+  ${EndIf}
+!macroend
+
+!macro LOCALSR_UNREGISTER_OPENWITH_APP_IMPL UN
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  StrCpy $R3 "0"
+  Push "Applications\${MAINBINARYNAME}.exe"
+  Call ${UN}LocalSRIsClassForeign
+  StrCpy $R4 $AssocClassForeign
+  ${If} $R4 == "2"
+    StrCpy $AssocAnyCleanupError "1"
+  ${ElseIf} $R4 == "0"
+    ClearErrors
+    DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe"
+    !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+    System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe", i 0, i 0x20019, *p .R6) i .R7'
+    ${If} $R7 = 0
+      System::Call 'advapi32::RegCloseKey(p R6)'
+      StrCpy $AssocAnyCleanupError "1"
+    ${ElseIf} $R7 <> 2
+      StrCpy $AssocAnyCleanupError "1"
+    ${Else}
+      StrCpy $R3 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R4 == "0"
+  ${AndIf} $R3 == "1"
+    Push "Applications\${MAINBINARYNAME}.exe"
+    Push "1"
+    Call ${UN}LocalSRRestorePreservedForeignClass
+  ${ElseIf} $R4 == "1"
+    Push "Applications\${MAINBINARYNAME}.exe"
+    Push "0"
+    Call ${UN}LocalSRRestorePreservedForeignClass
+  ${EndIf}
+  Push "$R4"
+  Push "Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+  Call ${UN}LocalSRIsBakOwnedForCleanup
+  ${If} $AssocBakCleanupAction == "2"
+    StrCpy $AssocAnyCleanupError "1"
+  ${ElseIf} $AssocBakCleanupAction == "1"
+    ClearErrors
+    DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak"
+    !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+    System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak", i 0, i 0x20019, *p .R6) i .R7'
+    ${If} $R7 = 0
+      System::Call 'advapi32::RegCloseKey(p R6)'
+      StrCpy $AssocAnyCleanupError "1"
+    ${ElseIf} $R7 <> 2
+      StrCpy $AssocAnyCleanupError "1"
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+!macroend
+
+!macro LOCALSR_UNREGISTER_OPENWITH_APP
+  !insertmacro LOCALSR_UNREGISTER_OPENWITH_APP_IMPL ""
+!macroend
+
+!macro LOCALSR_UN_UNREGISTER_OPENWITH_APP
+  !insertmacro LOCALSR_UNREGISTER_OPENWITH_APP_IMPL "${LOCALSR_UN_PREFIX}"
+!macroend
+
+; Read-only preflight for a Default/Owner association (`.${EXT}` -> `${FILECLASS}`):
+; verifies `0x0006` writability on `Software\Classes` and `.${EXT}`, valid string types on any
+; existing `""`, `_backup`, and `_keep_empty` values, and full recursive `0x00010009` deletability
+; across `Software\Classes\${FILECLASS}` BEFORE any association in Section Install is mutated.
+Function LocalSRPreflightInstallDefault
+  Exch $R9 ; EXT
+  Exch
+  Exch $R8 ; FILECLASS
+  Push $R2
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  StrCpy $R2 "0"
+  !insertmacro LOCALSR_CAPTURE_INSTDIR_ALIASES
+  !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+  !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}" $R2
+  !insertmacro LOCALSR_CHECK_KEY_WRITABLE_OR_ABSENT R5 "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved" $R2
+  ${If} $R2 == "0"
+    System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\.$R9", i 0, i 0x0006, *p .R6) i .R7'
+    ${If} $R7 = 0
+      System::Call 'advapi32::RegCloseKey(p R6)'
+    ${ElseIf} $R7 <> 2
+      StrCpy $R2 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R2 == "0"
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" ""
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R2 == "0"
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R2 == "0"
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_empty"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R2 == "0"
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_key"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R2 == "0"
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R2 == "0"
+    StrCpy $R4 $AssocOwnedCleanupError
+    StrCpy $AssocOwnedCleanupError "0"
+    StrCpy $AssocPreflightTreeSam 0x00030019
+    Push "${LOCALSR_CLASSES_ROOT}\$R8"
+    Call LocalSRPreflightDeleteTree
+    StrCpy $AssocPreflightTreeSam 0x0003001f
+    Push "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak"
+    Call LocalSRPreflightDeleteTree
+    Push "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8"
+    Call LocalSRPreflightDeleteTree
+    StrCpy $AssocPreflightTreeSam 0x00010009
+    ${If} $AssocOwnedCleanupError != "0"
+      StrCpy $R2 "1"
+    ${EndIf}
+    StrCpy $AssocOwnedCleanupError $R4
+  ${EndIf}
+  ${If} $R2 == "0"
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_in_flight"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_complete"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "ready"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${ElseIf} $AssocReadState == "1"
+    ${AndIf} $AssocReadVal == "1"
+      !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "key_existed"
+      ${If} $AssocReadState != "1"
+        StrCpy $R2 "1"
+      ${ElseIf} $AssocReadVal != "0"
+      ${AndIf} $AssocReadVal != "1"
+        StrCpy $R2 "1"
+      ${EndIf}
+    ${Else}
+      !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "key_existed"
+      ${If} $AssocReadState == "2"
+        StrCpy $R2 "1"
+      ${EndIf}
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "def_val"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "bak_val"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "ke_val"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "kk_val"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "ce_val"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_target_cmd"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_live_cleared"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_deleting_live"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_owner_cmd"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_ext"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_ext_type"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\LocalSR.__preserved\$R8" "__localsr_preserved_ready"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+    Push "$R8"
+    Call LocalSRIsClassForeign
+    ${If} $AssocClassForeign == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+    Push "$R8.__localsr_bak"
+    Call LocalSRIsNonInFlightBakForeign
+    ${If} $AssocClassForeign != "0"
+      StrCpy $R2 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R2 != "0"
+    StrCpy $AssocRegisterError "1"
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R2
+  Pop $R8
+  Pop $R9
+FunctionEnd
+
+!macro LOCALSR_PREFLIGHT_INSTALL_DEFAULT EXT FILECLASS
+  Push "${FILECLASS}"
+  Push "${EXT}"
+  Call LocalSRPreflightInstallDefault
+!macroend
+
+; Associate an extension owned by LocalSR (e.g. .localsr-run), backing up any existing
+; `${FILECLASS}` subtree and `.${EXT}` values before replacement so any mid-write failure
+; restores the prior association intact instead of leaving `.${EXT}` pointing to a broken ProgID.
+!macro LOCALSR_ASSOCIATE_DEFAULT EXT FILECLASS DESCRIPTION ICON COMMANDTEXT COMMAND
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R5
+  Push $R6
+  Push $R7
+  StrCpy $AssocClassBakState ""
+  StrCpy $AssocDefaultRollbackReady "0"
+  StrCpy $AssocDefaultFreshUnreadyBak "0"
+  StrCpy $R2 $AssocRegisterError
+  StrCpy $AssocRegisterError "0"
+  !insertmacro LOCALSR_PREFLIGHT_INSTALL_DEFAULT "${EXT}" "${FILECLASS}"
+  StrCpy $R0 $AssocRegisterError
+  StrCpy $AssocRegisterError $R2
+  StrCpy $R2 $R0
+  ${If} $R2 == "0"
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.${EXT}" ""
+    StrCpy $AssocDefOrigVal $AssocReadVal
+    StrCpy $AssocDefOrigState $AssocReadState
+    StrCpy $AssocDefOrigType $AssocReadType
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_backup"
+    StrCpy $AssocBakOrigVal $AssocReadVal
+    StrCpy $AssocBakOrigState $AssocReadState
+    StrCpy $AssocBakOrigType $AssocReadType
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_keep_empty"
+    StrCpy $AssocKeOrigVal $AssocReadVal
+    StrCpy $AssocKeOrigState $AssocReadState
+    StrCpy $AssocKeOrigType $AssocReadType
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_keep_key"
+    StrCpy $AssocKkOrigVal $AssocReadVal
+    StrCpy $AssocKkOrigState $AssocReadState
+    StrCpy $AssocKkOrigType $AssocReadType
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_clear_empty"
+    StrCpy $AssocCeOrigVal $AssocReadVal
+    StrCpy $AssocCeOrigState $AssocReadState
+    StrCpy $AssocCeOrigType $AssocReadType
+    ${If} $AssocDefOrigState == "2"
+    ${OrIf} $AssocBakOrigState == "2"
+    ${OrIf} $AssocKeOrigState == "2"
+    ${OrIf} $AssocKkOrigState == "2"
+    ${OrIf} $AssocCeOrigState == "2"
+      StrCpy $R2 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R2 == "0"
+    StrCpy $AssocOrigKeyExisted "0"
+    !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+    System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\.${EXT}", i 0, i 0x20019, *p .R6) i .R7'
+    ${If} $R7 = 0
+      System::Call 'advapi32::RegCloseKey(p R6)'
+      StrCpy $AssocOrigKeyExisted "1"
+    ${ElseIf} $R7 <> 2
+      StrCpy $R2 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R2 == "0"
+    Push "${LOCALSR_CLASSES_ROOT}\${FILECLASS}"
+    Push "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak"
+    Call LocalSRBackupRegTree
+    Pop $AssocClassBakState
+    ${If} $AssocClassBakState == "2"
+      StrCpy $AssocClassBakState ""
+      StrCpy $R2 "1"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R2 == "0"
+    ; Couple `.${EXT}` pre-transaction state with `${FILECLASS}.__localsr_bak` (`__ext_wal`) so an
+    ; interrupted retry whose ProgID write fails restores `.${EXT}` to its true pre-transaction
+    ; state instead of leaving `.${EXT}` pointing to a deleted ProgID.
+    StrCpy $R0 $AssocDefOrigState
+    StrCpy $R1 $AssocDefOrigVal
+    StrCpy $R5 $AssocDefOrigType
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "ready"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${ElseIf} $AssocReadState == "1"
+    ${AndIf} $AssocReadVal == "1"
+      !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "key_existed"
+      ${If} $AssocReadState != "1"
+        StrCpy $R2 "1"
+      ${ElseIf} $AssocReadVal != "0"
+      ${AndIf} $AssocReadVal != "1"
+        StrCpy $R2 "1"
+      ${Else}
+        StrCpy $AssocOrigKeyExisted $AssocReadVal
+      ${EndIf}
+      !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "def_val"
+      StrCpy $AssocDefOrigState $AssocReadState
+      StrCpy $AssocDefOrigVal $AssocReadVal
+      StrCpy $AssocDefOrigType $AssocReadType
+      !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "bak_val"
+      StrCpy $AssocBakOrigState $AssocReadState
+      StrCpy $AssocBakOrigVal $AssocReadVal
+      StrCpy $AssocBakOrigType $AssocReadType
+      !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "ke_val"
+      StrCpy $AssocKeOrigState $AssocReadState
+      StrCpy $AssocKeOrigVal $AssocReadVal
+      StrCpy $AssocKeOrigType $AssocReadType
+      !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "kk_val"
+      StrCpy $AssocKkOrigState $AssocReadState
+      StrCpy $AssocKkOrigVal $AssocReadVal
+      StrCpy $AssocKkOrigType $AssocReadType
+      !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "ce_val"
+      StrCpy $AssocCeOrigState $AssocReadState
+      StrCpy $AssocCeOrigVal $AssocReadVal
+      StrCpy $AssocCeOrigType $AssocReadType
+      ${If} $AssocDefOrigState == "2"
+      ${OrIf} $AssocBakOrigState == "2"
+      ${OrIf} $AssocKeOrigState == "2"
+      ${OrIf} $AssocKkOrigState == "2"
+      ${OrIf} $AssocCeOrigState == "2"
+        StrCpy $R2 "1"
+      ${EndIf}
+      ${If} $R2 == "0"
+        ${If} $R0 == "1"
+        ${AndIf} $R1 != ""
+        ${AndIf} $R1 != "${FILECLASS}"
+        ${AndIf} $R1 != $AssocDefOrigVal
+          ; Another application reassigned `.${EXT}` after the interrupted install; preserve the
+          ; newer third-party default in both memory and `__ext_wal`.
+          StrCpy $AssocOrigKeyExisted "1"
+          StrCpy $AssocDefOrigState "1"
+          StrCpy $AssocDefOrigVal $R1
+          StrCpy $AssocDefOrigType $R5
+          StrCpy $AssocKeOrigState "0"
+          StrCpy $AssocKeOrigVal ""
+          StrCpy $AssocKkOrigState "0"
+          StrCpy $AssocKkOrigVal ""
+          StrCpy $AssocCeOrigState "0"
+          StrCpy $AssocCeOrigVal ""
+          ClearErrors
+          !insertmacro LOCALSR_WRITE_REG_TYPED "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "def_val" "$AssocDefOrigVal" $AssocDefOrigType
+          WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "key_existed" "1"
+          ${If} ${Errors}
+            StrCpy $R2 "1"
+          ${Else}
+            ClearErrors
+            DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "ke_val"
+            DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "kk_val"
+            DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "ce_val"
+            ClearErrors
+            StrCpy $AssocDefaultRollbackReady "1"
+          ${EndIf}
+        ${Else}
+          StrCpy $AssocDefaultRollbackReady "1"
+        ${EndIf}
+      ${EndIf}
+    ${Else}
+      StrCpy $AssocDefaultFreshUnreadyBak "1"
+      !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+      ClearErrors
+      DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal"
+      System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal", i 0, i 0x20019, *p .R6) i .R7'
+      ${If} $R7 = 0
+        System::Call 'advapi32::RegCloseKey(p R6)'
+        StrCpy $R2 "1"
+      ${ElseIf} $R7 <> 2
+        StrCpy $R2 "1"
+      ${Else}
+        ClearErrors
+        WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "key_existed" "$AssocOrigKeyExisted"
+        ${If} $AssocDefOrigState == "1"
+          !insertmacro LOCALSR_WRITE_REG_TYPED "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "def_val" "$AssocDefOrigVal" $AssocDefOrigType
+        ${EndIf}
+        ${If} $AssocBakOrigState == "1"
+          !insertmacro LOCALSR_WRITE_REG_TYPED "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "bak_val" "$AssocBakOrigVal" $AssocBakOrigType
+        ${EndIf}
+        ${If} $AssocKeOrigState == "1"
+          !insertmacro LOCALSR_WRITE_REG_TYPED "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "ke_val" "$AssocKeOrigVal" $AssocKeOrigType
+        ${EndIf}
+        ${If} $AssocKkOrigState == "1"
+          !insertmacro LOCALSR_WRITE_REG_TYPED "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "kk_val" "$AssocKkOrigVal" $AssocKkOrigType
+        ${EndIf}
+        ${If} $AssocCeOrigState == "1"
+          !insertmacro LOCALSR_WRITE_REG_TYPED "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "ce_val" "$AssocCeOrigVal" $AssocCeOrigType
+        ${EndIf}
+        ${If} ${Errors}
+          StrCpy $R2 "1"
+        ${Else}
+          WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak" "__localsr_bak_target_cmd" `${COMMAND}`
+          WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak\__ext_wal" "ready" "1"
+          ${If} ${Errors}
+            StrCpy $R2 "1"
+          ${Else}
+            StrCpy $AssocDefaultFreshUnreadyBak "0"
+            StrCpy $AssocDefaultRollbackReady "1"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $R2 == "0"
+    !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+    ClearErrors
+    WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak" "__localsr_bak_deleting_live" "1"
+    ${If} ${Errors}
+      StrCpy $R2 "1"
+    ${Else}
+      ClearErrors
+      DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\${FILECLASS}"
+      System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\${FILECLASS}", i 0, i 0x20019, *p .R6) i .R7'
+      ${If} $R7 = 0
+        System::Call 'advapi32::RegCloseKey(p R6)'
+        StrCpy $R2 "1"
+      ${ElseIf} $R7 <> 2
+        StrCpy $R2 "1"
+      ${Else}
+        ClearErrors
+        WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak" "__localsr_bak_live_cleared" "1"
+        WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\${FILECLASS}\shell\open\command" "" `${COMMAND}`
+        WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\${FILECLASS}\shell\open" "" `${COMMANDTEXT}`
+        WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\${FILECLASS}\shell" "" "open"
+        WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\${FILECLASS}\DefaultIcon" "" `${ICON}`
+        WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\${FILECLASS}" "" `${DESCRIPTION}`
+        ${If} ${Errors}
+          StrCpy $R2 "1"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $R2 == "0"
+    ${If} $AssocDefOrigState == "1"
+    ${AndIf} $AssocDefOrigVal != ""
+    ${AndIf} $AssocDefOrigVal != "${FILECLASS}"
+      StrCpy $R1 $AssocDefOrigType
+      ${If} $AssocBakOrigState == "1"
+      ${AndIf} $AssocBakOrigVal == $AssocDefOrigVal
+      ${AndIf} $AssocBakOrigType == "2"
+        StrCpy $R1 "2"
+      ${EndIf}
+      ClearErrors
+      !insertmacro LOCALSR_WRITE_REG_TYPED "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_backup" "$AssocDefOrigVal" $R1
+      ${If} ${Errors}
+        StrCpy $R2 "1"
+      ${Else}
+        ClearErrors
+        DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_keep_empty"
+        DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_keep_key"
+        DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_clear_empty"
+        ClearErrors
+      ${EndIf}
+    ${Else}
+      ${If} $AssocBakOrigState == "1"
+        ${If} $AssocDefOrigVal != "${FILECLASS}"
+        ${OrIf} $AssocBakOrigVal == "${FILECLASS}"
+        ${OrIf} $AssocBakOrigVal == ""
+          ClearErrors
+          DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_backup"
+          ClearErrors
+          !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_backup"
+          ${If} $AssocReadState != "0"
+            StrCpy $R2 "1"
+          ${EndIf}
+        ${Else}
+          ClearErrors
+          DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_keep_empty"
+          DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_keep_key"
+          DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_clear_empty"
+          ClearErrors
+        ${EndIf}
+      ${EndIf}
+      ${If} $R2 == "0"
+        ${If} $AssocDefOrigState == "0"
+          ClearErrors
+          DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_keep_empty"
+          DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_clear_empty"
+          ClearErrors
+          ${If} $AssocOrigKeyExisted == "1"
+          ${AndIf} $AssocBakOrigState == "0"
+          ${AndIf} $AssocCeOrigState == "0"
+            ClearErrors
+            WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_keep_key" "1"
+            ${If} ${Errors}
+              StrCpy $R2 "1"
+            ${EndIf}
+          ${Else}
+            ClearErrors
+            DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_keep_key"
+            ClearErrors
+          ${EndIf}
+        ${ElseIf} $AssocDefOrigState == "1"
+        ${AndIf} $AssocDefOrigVal == ""
+          ; Preserve pre-existing HKLM empty "" defaults ONLY when none of `${FILECLASS}_backup`,
+          ; `${FILECLASS}_keep_key`, or `${FILECLASS}_clear_empty` existed; empty defaults
+          ; accompanied by `_keep_key` or `_clear_empty` came from an interrupted APP_UNASSOCIATE.
+          ClearErrors
+          DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_clear_empty"
+          ClearErrors
+          ${If} $AssocKkOrigState == "1"
+          ${AndIf} $AssocBakOrigState == "0"
+            ClearErrors
+            DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_keep_empty"
+            ClearErrors
+          ${ElseIf} $AssocCeOrigState == "1"
+          ${AndIf} $AssocBakOrigState == "0"
+            ClearErrors
+            DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_keep_key"
+            DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_keep_empty"
+            ClearErrors
+          ${Else}
+            ClearErrors
+            DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_keep_key"
+            ClearErrors
+            !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R1
+            ${If} $R1 == "1"
+            ${AndIf} $AssocBakOrigState == "0"
+              StrCpy $R0 $AssocDefOrigType
+              ${If} $AssocKeOrigState == "1"
+              ${AndIf} $AssocKeOrigVal == "2"
+                StrCpy $R0 "2"
+              ${EndIf}
+              ClearErrors
+              WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_keep_empty" "$R0"
+              ${If} ${Errors}
+                StrCpy $R2 "1"
+              ${EndIf}
+            ${Else}
+              ClearErrors
+              DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_keep_empty"
+              ClearErrors
+            ${EndIf}
+          ${EndIf}
+        ${Else}
+          ClearErrors
+          DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_clear_empty"
+          ClearErrors
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ${If} $R2 == "0"
+      ClearErrors
+      WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}" "" "${FILECLASS}"
+      ${If} ${Errors}
+        StrCpy $R2 "1"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $R2 != "0"
+    ${If} $AssocDefaultRollbackReady == "1"
+      !insertmacro LOCALSR_ROLLBACK_DEFAULT "${EXT}" "${FILECLASS}"
+    ${ElseIf} $AssocDefaultFreshUnreadyBak == "1"
+      StrCpy $AssocDefaultCommitBakError "0"
+      !insertmacro LOCALSR_COMMIT_DEFAULT_BAK "${FILECLASS}"
+    ${Else}
+      StrCpy $AssocClassBakState ""
+    ${EndIf}
+    StrCpy $AssocDefaultRollbackReady "0"
+    StrCpy $AssocDefaultFreshUnreadyBak "0"
+    StrCpy $AssocRegisterError "1"
+  ${ElseIf} $AssocDeferOpenWithCommit != "1"
+    !insertmacro LOCALSR_PRESERVE_FOREIGN_BAK "${FILECLASS}" "${FILECLASS}" "${EXT}"
+    ${If} $AssocRegisterError != "0"
+      !insertmacro LOCALSR_ROLLBACK_DEFAULT "${EXT}" "${FILECLASS}"
+    ${Else}
+      StrCpy $AssocDefaultCommitBakError "0"
+      !insertmacro LOCALSR_COMMIT_DEFAULT_BAK "${FILECLASS}"
+      ${If} $AssocDefaultCommitBakError != "0"
+        StrCpy $AssocRegisterError "1"
+      ${EndIf}
+    ${EndIf}
+    StrCpy $AssocDefaultRollbackReady "0"
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R2
+  Pop $R1
+  Pop $R0
+!macroend
+
+!macro LOCALSR_ROLLBACK_DEFAULT EXT FILECLASS
+  ${If} $AssocClassBakState != ""
+    StrCpy $AssocKeepClassBakOnRestoreFail "0"
+    !insertmacro LOCALSR_RESTORE_SAVED_VALUE "${LOCALSR_CLASSES_ROOT}\.${EXT}" "" $AssocDefOrigState "$AssocDefOrigVal" $AssocDefOrigType
+    !insertmacro LOCALSR_RESTORE_SAVED_VALUE "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_backup" $AssocBakOrigState "$AssocBakOrigVal" $AssocBakOrigType
+    !insertmacro LOCALSR_RESTORE_SAVED_VALUE "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_keep_empty" $AssocKeOrigState "$AssocKeOrigVal" $AssocKeOrigType
+    !insertmacro LOCALSR_RESTORE_SAVED_VALUE "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_keep_key" $AssocKkOrigState "$AssocKkOrigVal" $AssocKkOrigType
+    !insertmacro LOCALSR_RESTORE_SAVED_VALUE "${LOCALSR_CLASSES_ROOT}\.${EXT}" "${FILECLASS}_clear_empty" $AssocCeOrigState "$AssocCeOrigVal" $AssocCeOrigType
+    ${If} $AssocOrigKeyExisted == "0"
+      ClearErrors
+      DeleteRegKey /ifempty SHCTX "${LOCALSR_CLASSES_ROOT}\.${EXT}"
+      ClearErrors
+    ${EndIf}
+    Push "${LOCALSR_CLASSES_ROOT}\${FILECLASS}"
+    Push "${LOCALSR_CLASSES_ROOT}\${FILECLASS}.__localsr_bak"
+    Push $AssocClassBakState
+    Call LocalSRRestoreRegTree
+    StrCpy $AssocKeepClassBakOnRestoreFail "0"
+    StrCpy $AssocClassBakState ""
+  ${EndIf}
+!macroend
+
+!macro DEFINE_LOCALSR_COMMIT_DEFAULT_BAK_FN UN
+Function ${UN}LocalSRCommitDefaultBak
+  Exch $R8 ; ALLOW_SKIP_UNOWNED ("0" = strict install commit, "1" = uninstall skip other install's backup)
+  Exch
+  Exch $R9 ; FILECLASS
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+  System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\$R9.__localsr_bak", i 0, i 0x20019, *p .R6) i .R7'
+  ${If} $R7 = 2
+    ; Already disposed.
+  ${ElseIf} $R7 <> 0
+    StrCpy $AssocDefaultCommitBakError "1"
+  ${Else}
+    System::Call 'advapi32::RegCloseKey(p R6)'
+    Push "$R9.__localsr_bak"
+    Call ${UN}LocalSRIsNonInFlightBakForeign
+    ${If} $AssocClassForeign != "0"
+      StrCpy $AssocDefaultCommitBakError "1"
+    ${Else}
+      StrCpy $R3 "1"
+      !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R9.__localsr_bak" "__localsr_bak_target_cmd"
+      ${If} $AssocReadState == "2"
+        StrCpy $AssocDefaultCommitBakError "1"
+        StrCpy $R3 "0"
+      ${ElseIf} $AssocReadState == "1"
+      ${AndIf} $AssocReadVal != ""
+        StrCpy $R4 $AssocReadVal
+        ${If} $R8 == "1"
+          Push "$R4"
+          Call ${UN}LocalSRCheckCommandOwned
+          ${If} $AssocCommandOwned == "0"
+            StrCpy $R3 "0"
+          ${EndIf}
+        ${Else}
+          !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_tx_committed"
+          ${If} $AssocReadState == "2"
+            StrCpy $AssocDefaultCommitBakError "1"
+            StrCpy $R3 "0"
+          ${ElseIf} $AssocReadState == "1"
+          ${AndIf} $AssocReadVal == "1"
+            !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_target_cmd"
+            ${If} $AssocReadState == "2"
+              StrCpy $AssocDefaultCommitBakError "1"
+              StrCpy $R3 "0"
+            ${ElseIf} $AssocReadState == "1"
+            ${AndIf} $AssocReadVal != ""
+              ${If} $AssocReadVal != "$R4"
+                StrCpy $AssocDefaultCommitBakError "1"
+                StrCpy $R3 "0"
+              ${EndIf}
+            ${Else}
+              Push "$R4"
+              Call ${UN}LocalSRCheckCommandOwned
+              ${If} $AssocCommandOwned == "0"
+                StrCpy $AssocDefaultCommitBakError "1"
+                StrCpy $R3 "0"
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      ${If} $R3 == "1"
+        ClearErrors
+        DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\$R9.__localsr_bak\__ext_wal"
+        ClearErrors
+        DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\$R9.__localsr_bak" "__localsr_bak_complete"
+        ClearErrors
+        DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\$R9.__localsr_bak"
+        System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\$R9.__localsr_bak", i 0, i 0x20019, *p .R6) i .R7'
+        ${If} $R7 = 0
+          System::Call 'advapi32::RegCloseKey(p R6)'
+          StrCpy $AssocDefaultCommitBakError "1"
+        ${ElseIf} $R7 <> 2
+          StrCpy $AssocDefaultCommitBakError "1"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  StrCpy $AssocClassBakState ""
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R9
+  Pop $R8
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_COMMIT_DEFAULT_BAK_FN ""
+!ifndef LOCALSR_NO_UNINSTALL_SECTION
+  !insertmacro DEFINE_LOCALSR_COMMIT_DEFAULT_BAK_FN "un."
+!endif
+
+!macro LOCALSR_COMMIT_DEFAULT_BAK FILECLASS
+  Push "${FILECLASS}"
+  Push "0"
+  Call LocalSRCommitDefaultBak
+!macroend
+
+!macro LOCALSR_UN_COMMIT_DEFAULT_BAK FILECLASS
+  Push "${FILECLASS}"
+  Push "1"
+  Call ${LOCALSR_UN_PREFIX}LocalSRCommitDefaultBak
+!macroend
+
+!macro DEFINE_LOCALSR_RECOVER_UNCOMMITTED_DEFAULT_FN UN
+Function ${UN}LocalSRRecoverUncommittedDefault
+  Exch $R9 ; EXT
+  Exch
+  Exch $R8 ; FILECLASS
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+  System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak", i 0, i 0x20019, *p .R6) i .R7'
+  ${If} $R7 = 0
+    System::Call 'advapi32::RegCloseKey(p R6)'
+    StrCpy $R2 "0"
+    StrCpy $AssocClassBakState ""
+    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_in_flight"
+    ${If} $AssocReadState == "2"
+      StrCpy $R2 "1"
+    ${ElseIf} $AssocReadState == "1"
+    ${AndIf} $AssocReadVal == "1"
+      !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_complete"
+      ${If} $AssocReadState == "2"
+        StrCpy $R2 "1"
+      ${ElseIf} $AssocReadState == "1"
+      ${AndIf} $AssocReadVal == "0"
+        StrCpy $AssocClassBakState "0"
+      ${ElseIf} $AssocReadState == "1"
+      ${AndIf} $AssocReadVal == "1"
+        StrCpy $AssocClassBakState "1"
+      ${EndIf}
+    ${EndIf}
+    ${If} $R2 == "0"
+      ${If} $AssocClassBakState != ""
+        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "ready"
+        ${If} $AssocReadState == "2"
+          StrCpy $R2 "1"
+        ${ElseIf} $AssocReadState == "1"
+        ${AndIf} $AssocReadVal == "1"
+          !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "key_existed"
+          ${If} $AssocReadState != "1"
+            StrCpy $R2 "1"
+          ${ElseIf} $AssocReadVal != "0"
+          ${AndIf} $AssocReadVal != "1"
+            StrCpy $R2 "1"
+          ${Else}
+            StrCpy $AssocOrigKeyExisted $AssocReadVal
+          ${EndIf}
+          !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "def_val"
+          StrCpy $AssocDefOrigState $AssocReadState
+          StrCpy $AssocDefOrigVal $AssocReadVal
+          StrCpy $AssocDefOrigType $AssocReadType
+          !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "bak_val"
+          StrCpy $AssocBakOrigState $AssocReadState
+          StrCpy $AssocBakOrigVal $AssocReadVal
+          StrCpy $AssocBakOrigType $AssocReadType
+          !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "ke_val"
+          StrCpy $AssocKeOrigState $AssocReadState
+          StrCpy $AssocKeOrigVal $AssocReadVal
+          StrCpy $AssocKeOrigType $AssocReadType
+          !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "kk_val"
+          StrCpy $AssocKkOrigState $AssocReadState
+          StrCpy $AssocKkOrigVal $AssocReadVal
+          StrCpy $AssocKkOrigType $AssocReadType
+          !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal" "ce_val"
+          StrCpy $AssocCeOrigState $AssocReadState
+          StrCpy $AssocCeOrigVal $AssocReadVal
+          StrCpy $AssocCeOrigType $AssocReadType
+          ${If} $AssocDefOrigState == "2"
+          ${OrIf} $AssocBakOrigState == "2"
+          ${OrIf} $AssocKeOrigState == "2"
+          ${OrIf} $AssocKkOrigState == "2"
+          ${OrIf} $AssocCeOrigState == "2"
+            StrCpy $R2 "1"
+          ${EndIf}
+          ${If} $R2 == "0"
+            StrCpy $R3 "0"
+            !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_target_cmd"
+            ${If} $AssocReadState == "2"
+              StrCpy $R2 "1"
+            ${Else}
+              StrCpy $R4 $AssocReadVal
+              StrCpy $AssocRecoveryTargetCmd "$R4"
+              Push "$R8"
+              Call ${UN}LocalSRIsClassForeign
+              StrCpy $AssocRecoveryTargetCmd ""
+              ${If} $AssocClassForeign == "2"
+                StrCpy $R2 "1"
+              ${ElseIf} $AssocClassForeign == "1"
+                ${If} $AssocClassBakState == "0"
+                  StrCpy $R3 "1"
+                ${Else}
+                  !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_live_cleared"
+                  ${If} $AssocReadState == "2"
+                    StrCpy $R2 "1"
+                  ${ElseIf} $AssocReadState == "1"
+                  ${AndIf} $AssocReadVal == "1"
+                    StrCpy $R3 "1"
+                  ${Else}
+                    !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_deleting_live"
+                    ${If} $AssocReadState == "2"
+                      StrCpy $R2 "1"
+                    ${ElseIf} $AssocReadState != "1"
+                    ${OrIf} $AssocReadVal != "1"
+                      StrCpy $R3 "1"
+                    ${Else}
+                      Push "$R8.__localsr_bak"
+                      Call ${UN}LocalSRIsClassForeign
+                      ${If} $AssocClassForeign == "2"
+                        StrCpy $R2 "1"
+                      ${ElseIf} $AssocClassForeign == "0"
+                        StrCpy $R3 "1"
+                      ${Else}
+                        !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8\shell\open\command" ""
+                        ${If} $AssocReadState == "2"
+                          StrCpy $R2 "1"
+                        ${ElseIf} $AssocReadState == "1"
+                        ${AndIf} $AssocReadVal != ""
+                          StrCpy $R6 $AssocReadVal
+                          !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\shell\open\command" ""
+                          ${If} $AssocReadState == "2"
+                            StrCpy $R2 "1"
+                          ${ElseIf} $AssocReadVal != "$R6"
+                            StrCpy $R3 "1"
+                          ${EndIf}
+                        ${EndIf}
+                      ${EndIf}
+                    ${EndIf}
+                  ${EndIf}
+                ${EndIf}
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+          ${If} $R2 == "0"
+            !insertmacro LOCALSR_READ_REG_SZ "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" ""
+            ${If} $AssocReadState == "2"
+              StrCpy $R2 "1"
+            ${ElseIf} $AssocReadState == "1"
+            ${AndIf} $AssocReadVal != ""
+            ${AndIf} $AssocReadVal != "$R8"
+            ${AndIf} $AssocReadVal != $AssocDefOrigVal
+              ; Another application reassigned `.$R9` after the interrupted install; preserve the
+              ; newer third-party default instead of overwriting it with stale `def_val`.
+              StrCpy $AssocKeepClassBakOnRestoreFail "0"
+              !insertmacro LOCALSR_RESTORE_SAVED_VALUE_UN "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup" $AssocBakOrigState "$AssocBakOrigVal" $AssocBakOrigType
+              !insertmacro LOCALSR_RESTORE_SAVED_VALUE_UN "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_empty" "0" "" "0"
+              !insertmacro LOCALSR_RESTORE_SAVED_VALUE_UN "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_key" "0" "" "0"
+              !insertmacro LOCALSR_RESTORE_SAVED_VALUE_UN "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty" "0" "" "0"
+            ${ElseIf} $R3 == "1"
+            ${AndIf} $AssocReadState == "1"
+            ${AndIf} $AssocReadVal == "$R8"
+              ; Another application took over `$R8` itself after the interrupted install and owns
+              ; `.$R9` -> `$R8`; keep `.$R9` `""` pointing to `$R8` and restore only markers.
+              StrCpy $AssocKeepClassBakOnRestoreFail "0"
+              !insertmacro LOCALSR_RESTORE_SAVED_VALUE_UN "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup" $AssocBakOrigState "$AssocBakOrigVal" $AssocBakOrigType
+              !insertmacro LOCALSR_RESTORE_SAVED_VALUE_UN "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_empty" "0" "" "0"
+              !insertmacro LOCALSR_RESTORE_SAVED_VALUE_UN "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_key" "0" "" "0"
+              !insertmacro LOCALSR_RESTORE_SAVED_VALUE_UN "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty" "0" "" "0"
+            ${Else}
+              StrCpy $AssocKeepClassBakOnRestoreFail "0"
+              !insertmacro LOCALSR_RESTORE_SAVED_VALUE_UN "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "" $AssocDefOrigState "$AssocDefOrigVal" $AssocDefOrigType
+              !insertmacro LOCALSR_RESTORE_SAVED_VALUE_UN "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_backup" $AssocBakOrigState "$AssocBakOrigVal" $AssocBakOrigType
+              !insertmacro LOCALSR_RESTORE_SAVED_VALUE_UN "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_empty" $AssocKeOrigState "$AssocKeOrigVal" $AssocKeOrigType
+              !insertmacro LOCALSR_RESTORE_SAVED_VALUE_UN "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_keep_key" $AssocKkOrigState "$AssocKkOrigVal" $AssocKkOrigType
+              !insertmacro LOCALSR_RESTORE_SAVED_VALUE_UN "${UN}" "${LOCALSR_CLASSES_ROOT}\.$R9" "$R8_clear_empty" $AssocCeOrigState "$AssocCeOrigVal" $AssocCeOrigType
+              ${If} $AssocOrigKeyExisted == "0"
+                ClearErrors
+                DeleteRegKey /ifempty SHCTX "${LOCALSR_CLASSES_ROOT}\.$R9"
+                ClearErrors
+              ${EndIf}
+            ${EndIf}
+            ${If} $R3 == "1"
+              ${If} $AssocKeepClassBakOnRestoreFail != "1"
+                ClearErrors
+                DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal"
+                ClearErrors
+                DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_complete"
+                ClearErrors
+                DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak"
+              ${EndIf}
+            ${Else}
+              Push "${LOCALSR_CLASSES_ROOT}\$R8"
+              Push "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak"
+              Push $AssocClassBakState
+              Call ${UN}LocalSRRestoreRegTree
+            ${EndIf}
+            StrCpy $AssocKeepClassBakOnRestoreFail "0"
+          ${EndIf}
+        ${Else}
+          ClearErrors
+          DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal"
+          ClearErrors
+          DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_complete"
+          ClearErrors
+          DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak"
+        ${EndIf}
+      ${Else}
+        Push "$R8.__localsr_bak"
+        Call ${UN}LocalSRIsNonInFlightBakForeign
+        ${If} $AssocClassForeign != "0"
+          StrCpy $R2 "1"
+        ${Else}
+          ClearErrors
+          DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak\__ext_wal"
+          ClearErrors
+          DeleteRegValue SHCTX "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak" "__localsr_bak_complete"
+          ClearErrors
+          DeleteRegKey SHCTX "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    StrCpy $AssocClassBakState ""
+    !insertmacro LOCALSR_ACTIVE_ROOT_HKEY $R5
+    System::Call 'advapi32::RegOpenKeyExW(p R5, w "${LOCALSR_CLASSES_ROOT}\$R8.__localsr_bak", i 0, i 0x20019, *p .R6) i .R7'
+    ${If} $R7 = 0
+      System::Call 'advapi32::RegCloseKey(p R6)'
+      StrCpy $R2 "1"
+    ${ElseIf} $R7 <> 2
+      StrCpy $R2 "1"
+    ${EndIf}
+    ${If} $R2 != "0"
+      StrCpy $AssocRegisterError "1"
+    ${EndIf}
+  ${ElseIf} $R7 <> 2
+    StrCpy $AssocRegisterError "1"
+  ${EndIf}
+  ClearErrors
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R8
+  Pop $R9
+FunctionEnd
+!macroend
+
+!insertmacro DEFINE_LOCALSR_RECOVER_UNCOMMITTED_DEFAULT_FN ""
+!ifndef LOCALSR_NO_UNINSTALL_SECTION
+  !insertmacro DEFINE_LOCALSR_RECOVER_UNCOMMITTED_DEFAULT_FN "un."
+!endif
+
+!macro LOCALSR_RECOVER_UNCOMMITTED_DEFAULT EXT FILECLASS
+  Push "${FILECLASS}"
+  Push "${EXT}"
+  Call LocalSRRecoverUncommittedDefault
+!macroend
+
+!macro LOCALSR_UN_RECOVER_UNCOMMITTED_DEFAULT EXT FILECLASS
+  Push "${FILECLASS}"
+  Push "${EXT}"
+  Call ${LOCALSR_UN_PREFIX}LocalSRRecoverUncommittedDefault
+!macroend
+
+!macro LOCALSR_NOTIFY_ASSOC_CHANGED
+  System::Call "shell32::SHChangeNotify(i ${LOCALSR_SHCNE_ASSOCCHANGED}, i ${LOCALSR_SHCNF_FLUSHNOWAIT}, p 0, p 0)"
+!macroend
+; END LOCALSR_FILE_ASSOCIATION_MACROS
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -2701,6 +7570,7 @@ Function PageInstallMode
 FunctionEnd
 
 Function PageLeaveInstallMode
+  StrCpy $AssocPrevInstDir ""
   GetDlgItem $R0 $HWNDPARENT 1
   SendMessage $R0 ${BCM_SETSHIELD} 0 0
 
@@ -2761,6 +7631,9 @@ Function PageReinstall
 
   nsis_tauri_utils::SemverCompare "${VERSION}" $R0
   Pop $R0
+  StrCpy $ReinstallSemverCmp $R0
+  StrCpy $ReinstallRadio1Hwnd 0
+  StrCpy $ReinstallRadio2Hwnd 0
 
   StrCpy $R5 "$(chooseHowToInstall)"
   ${IfThen} $R5 == "" ${|} StrCpy $R5 "$(choowHowToInstall)" ${|}
@@ -2802,29 +7675,29 @@ Function PageReinstall
     Pop $R1
 
     ${NSD_CreateRadioButton} 30u 50u -30u 8u $R2
-    Pop $R2
-    ${NSD_OnClick} $R2 PageReinstallUpdateSelection
+    Pop $ReinstallRadio1Hwnd
+    ${NSD_OnClick} $ReinstallRadio1Hwnd PageReinstallUpdateSelection
 
     ${NSD_CreateRadioButton} 30u 70u -30u 8u $R3
-    Pop $R3
+    Pop $ReinstallRadio2Hwnd
     ; Disable this radio button if downgrading and downgrades are disabled
     !if "${ALLOWDOWNGRADES}" == "false"
-      ${IfThen} $R0 = -1 ${|} EnableWindow $R3 0 ${|}
+      ${IfThen} $ReinstallSemverCmp = -1 ${|} EnableWindow $ReinstallRadio2Hwnd 0 ${|}
     !endif
-    ${NSD_OnClick} $R3 PageReinstallUpdateSelection
+    ${NSD_OnClick} $ReinstallRadio2Hwnd PageReinstallUpdateSelection
 
     ${If} $ReinstallPageCheck <> 2
-      SendMessage $R2 ${BM_SETCHECK} ${BST_CHECKED} 0
+      SendMessage $ReinstallRadio1Hwnd ${BM_SETCHECK} ${BST_CHECKED} 0
     ${Else}
-      SendMessage $R3 ${BM_SETCHECK} ${BST_CHECKED} 0
+      SendMessage $ReinstallRadio2Hwnd ${BM_SETCHECK} ${BST_CHECKED} 0
     ${EndIf}
 
-    ${NSD_SetFocus} $R2
+    ${NSD_SetFocus} $ReinstallRadio1Hwnd
     nsDialogs::Show
   ${EndIf}
 FunctionEnd
 Function PageReinstallUpdateSelection
-  ${NSD_GetState} $R2 $R1
+  ${NSD_GetState} $ReinstallRadio1Hwnd $R1
   ${If} $R1 == ${BST_CHECKED}
     StrCpy $ReinstallPageCheck 1
   ${Else}
@@ -2832,7 +7705,7 @@ Function PageReinstallUpdateSelection
   ${EndIf}
 FunctionEnd
 Function PageLeaveReinstall
-  ${NSD_GetState} $R2 $R1
+  ${NSD_GetState} $ReinstallRadio1Hwnd $R1
 
   ; If migrating from Wix, always uninstall
   ${If} $WixMode = 1
@@ -2844,23 +7717,23 @@ Function PageLeaveReinstall
     Goto reinst_done
   ${EndIf}
 
-  ; $R0 holds whether same(0)/upgrading(1)/downgrading(-1) version
+  ; $ReinstallSemverCmp holds whether same(0)/upgrading(1)/downgrading(-1) version
   ; $R1 holds the radio buttons state:
   ;   1 => first choice was selected
   ;   0 => second choice was selected
-  ${If} $R0 = 0 ; Same version, proceed
+  ${If} $ReinstallSemverCmp = 0 ; Same version, proceed
     ${If} $R1 = 1              ; User chose to add/reinstall
       Goto reinst_done
     ${Else}                    ; User chose to uninstall
       Goto reinst_uninstall
     ${EndIf}
-  ${ElseIf} $R0 = 1 ; Upgrading
+  ${ElseIf} $ReinstallSemverCmp = 1 ; Upgrading
     ${If} $R1 = 1              ; User chose to uninstall
       Goto reinst_uninstall
     ${Else}
       Goto reinst_done         ; User chose NOT to uninstall
     ${EndIf}
-  ${ElseIf} $R0 = -1 ; Downgrading
+  ${ElseIf} $ReinstallSemverCmp = -1 ; Downgrading
     ${If} $R1 = 1              ; User chose to uninstall
       Goto reinst_uninstall
     ${Else}
@@ -2869,6 +7742,52 @@ Function PageLeaveReinstall
   ${EndIf}
 
   reinst_uninstall:
+    ; Verify that Section Install's required Open-With and Default/Owner file associations are
+    ; writable/backup-readable/deletable BEFORE hiding the window, running WiX migration, or
+    ; touching legacy NSIS backups/ExecWait so a working install is never removed before abort.
+    ; BEGIN LOCALSR_REINSTALL_PREFLIGHT_FILE_ASSOC
+    StrCpy $AssocRegisterError "0"
+    StrCpy $AssocOpenWithPrepared "0"
+    StrCpy $AssocOpenWithFailed "0"
+    Call LocalSRAcquireAssocMutex
+    ${If} $AssocMutexFailed != "0"
+      StrCpy $AssocRegisterError "1"
+    ${Else}
+      StrCpy $AssocPrevInstDir ""
+      !insertmacro LOCALSR_LOAD_PREV_INSTDIR
+      ClearErrors
+      {{#each file_associations as |association| ~}}
+        !if "{{association.rank}}" == "Alternate"
+          ${If} $AssocOpenWithPrepared == "0"
+            Call LocalSRPreflightInstallOpenWith
+            StrCpy $AssocOpenWithPrepared "1"
+          ${EndIf}
+        !else if "{{association.rank}}" == "None"
+        !else if "{{association.rank}}" == "Default"
+          {{#each association.ext as |ext| ~}}
+            !insertmacro LOCALSR_PREFLIGHT_INSTALL_DEFAULT "{{ext}}" "{{or association.name ext}}"
+          {{/each}}
+        !else if "{{association.rank}}" == "Owner"
+          {{#each association.ext as |ext| ~}}
+            !insertmacro LOCALSR_PREFLIGHT_INSTALL_DEFAULT "{{ext}}" "{{or association.name ext}}"
+          {{/each}}
+        !else
+          !error "Unhandled file association rank: {{association.rank}}"
+        !endif
+      {{/each}}
+      StrCpy $AssocPrevInstDir ""
+      Call LocalSRReleaseAssocMutex
+    ${EndIf}
+    ; END LOCALSR_REINSTALL_PREFLIGHT_FILE_ASSOC
+    ${If} $AssocRegisterError != "0"
+      ${If} ${Silent}
+      ${OrIf} $PassiveMode = 1
+        !insertmacro FailWith "$(installWriteFailed)"
+      ${EndIf}
+      MessageBox MB_ICONEXCLAMATION "$(installWriteFailed)"
+      Abort
+    ${EndIf}
+
     HideWindow
     ClearErrors
 
@@ -2906,8 +7825,28 @@ Function PageLeaveReinstall
           !insertmacro FailAdminDirWritable
         ${EndIf}
         StrCpy $R1 '$\"$ResolvedHklmUninstaller$\"'
+        StrCpy $R0 "$ResolvedHklmUninstaller"
       ${Else}
         ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
+        StrCpy $R0 "$R1"
+        ${If} $R0 != ""
+          StrCpy $R7 $R0 1
+          ${If} $R7 == '"'
+            StrCpy $R0 $R0 "" 1
+            StrLen $R8 $R0
+            IntOp $R8 $R8 - 1
+            ${If} $R8 > 0
+              StrCpy $R7 $R0 1 $R8
+              ${If} $R7 == '"'
+                StrCpy $R0 $R0 $R8
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+        ${If} $R0 == ""
+        ${OrIfNot} ${FileExists} "$R0"
+          StrCpy $R0 "$4\uninstall.exe"
+        ${EndIf}
       ${EndIf}
       ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE
       ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
@@ -2915,12 +7854,202 @@ Function PageLeaveReinstall
         StrCpy $R1 "$R1 /$InstallMode"
       !endif
       StrCpy $R1 "$R1 _?=$4" ; append uninstall directory
+      ; Shield only the extensions that the installed pre-0.8.4 release's APP_UNASSOCIATE
+      ; actually registered (`0.0.10-alpha`, `0.0.13-alpha`, `0.1.6-beta`, `0.7.0-beta`), while
+      ; keeping active Default/Owner associations (e.g. .localsr-run) intact before ExecWait so
+      ; cancelling the uninstaller never breaks the existing plugin association or deletes
+      ; legacy ProgID classes prematurely.
+      StrCpy $LegacyAssocUninstaller "0"
+      StrCpy $AssocPreUninstError "0"
+      StrCpy $AssocLegacyHas013Video "1"
+      StrCpy $AssocLegacyHas016Image "1"
+      StrCpy $AssocLegacyHas070Run "1"
+      ReadRegStr $R7 SHCTX "${UNINSTKEY}" "DisplayVersion"
+      ${If} $R7 == ""
+        StrCpy $LegacyAssocUninstaller "1"
+      ${Else}
+        nsis_tauri_utils::SemverCompare "0.8.4-beta" $R7
+        Pop $R8
+        ${If} $R8 = 1
+          StrCpy $LegacyAssocUninstaller "1"
+          ; Only narrow historical extension epochs when $R7 is a valid SemVer string:
+          ; nsis-semvercompare maps `(Ok, Err) => 1` and `(Err, Err) => 0`, so comparing
+          ; against `"invalid"` returns `1` iff `$R7` parses as SemVer (corrupt non-SemVer
+          ; strings return `0` and keep all 44 extensions shielded).
+          nsis_tauri_utils::SemverCompare $R7 "invalid"
+          Pop $R8
+          ${If} $R8 = 1
+            nsis_tauri_utils::SemverCompare "0.7.0-beta" $R7
+            Pop $R8
+            ${If} $R8 = 1
+              StrCpy $AssocLegacyHas070Run "0"
+            ${EndIf}
+            nsis_tauri_utils::SemverCompare "0.1.6-beta" $R7
+            Pop $R8
+            ${If} $R8 = 1
+              StrCpy $AssocLegacyHas016Image "0"
+            ${EndIf}
+            nsis_tauri_utils::SemverCompare "0.0.13-alpha" $R7
+            Pop $R8
+            ${If} $R8 = 1
+              StrCpy $AssocLegacyHas013Video "0"
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      ${If} $R0 != ""
+      ${AndIf} ${FileExists} "$R0"
+        ; Authoritatively classify the uninstaller binary on disk by its PE file version in BOTH
+        ; directions so stale/missing DisplayVersion neither holds the mutex across a 0.8.4+
+        ; uninstaller nor skips legacy APP_UNASSOCIATE shielding on a pre-0.8.4 uninstaller.
+        ClearErrors
+        GetDLLVersion "$R0" $R8 $R9
+        ${IfNot} ${Errors}
+          IntCmpU $R8 8 +1 legacy_uninst_pe_ver modern_uninst_pe_ver
+          IntCmpU $R9 0x00040000 modern_uninst_pe_ver legacy_uninst_pe_ver modern_uninst_pe_ver
+          modern_uninst_pe_ver:
+            StrCpy $LegacyAssocUninstaller "0"
+            Goto done_uninst_pe_ver
+          legacy_uninst_pe_ver:
+            StrCpy $LegacyAssocUninstaller "1"
+            StrCpy $AssocLegacyHas070Run "1"
+            StrCpy $AssocLegacyHas016Image "1"
+            StrCpy $AssocLegacyHas013Video "1"
+            IntCmpU $R8 7 done_uninst_pe_ver +1 done_uninst_pe_ver
+            StrCpy $AssocLegacyHas070Run "0"
+            IntCmpU $R8 1 +1 no_016_pe_ver done_uninst_pe_ver
+            IntCmpU $R9 0x00060000 done_uninst_pe_ver no_016_pe_ver done_uninst_pe_ver
+            no_016_pe_ver:
+              StrCpy $AssocLegacyHas016Image "0"
+              IntCmpU $R8 0 +1 done_uninst_pe_ver done_uninst_pe_ver
+              IntCmpU $R9 0x000D0000 done_uninst_pe_ver +1 done_uninst_pe_ver
+              StrCpy $AssocLegacyHas013Video "0"
+          done_uninst_pe_ver:
+        ${EndIf}
+        ClearErrors
+      ${EndIf}
+      ${If} $LegacyAssocUninstaller == "1"
+        ; Hold the per-scope association mutex continuously across preparation, legacy `ExecWait`
+        ; (pre-0.8.4 uninstallers never acquire this mutex), and post-uninstall repair/rollback.
+        Call LocalSRAcquireAssocMutex
+        ${If} $AssocMutexFailed != "0"
+          BringToFront
+          ${If} ${Silent}
+          ${OrIf} $PassiveMode = 1
+            !insertmacro FailWith "$(unableToUninstall)"
+          ${EndIf}
+          MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
+          Abort
+        ${EndIf}
+        ; BEGIN LOCALSR_PRE_LEGACY_UNINSTALL_ASSOC
+        StrCpy $AssocKeepEmptyWriteFailed "0"
+        StrCpy $AssocKeepKeyWriteFailed "0"
+        Call LocalSRAcquireAssocMutex
+        ${If} $AssocMutexFailed != "0"
+          StrCpy $AssocPreUninstError "1"
+        ${Else}
+          StrCpy $AssocPrevInstDir ""
+          StrCpy $AssocLegacyInstDir ""
+          !insertmacro LOCALSR_LOAD_PREV_INSTDIR
+          ${If} $AssocPrevInstDir == ""
+            StrCpy $AssocPrevInstDir "$4"
+          ${EndIf}
+          !insertmacro LOCALSR_CAPTURE_INSTDIR_ALIASES
+          {{#each file_associations as |association| ~}}
+            !if "{{association.rank}}" == "Alternate"
+              StrCpy $AssocCleanupError "0"
+              {{#each association.ext as |ext| ~}}
+                !insertmacro LOCALSR_PRE_LEGACY_UNINSTALL_EXT "{{ext}}" "{{or association.name ext}}"
+              {{/each}}
+            !else if "{{association.rank}}" == "None"
+              StrCpy $AssocCleanupError "0"
+              {{#each association.ext as |ext| ~}}
+                !insertmacro LOCALSR_PRE_LEGACY_UNINSTALL_EXT "{{ext}}" "{{or association.name ext}}"
+              {{/each}}
+            !else if "{{association.rank}}" == "Default"
+              {{#each association.ext as |ext| ~}}
+                !insertmacro LOCALSR_PRE_LEGACY_UNINSTALL_DEFAULT "{{ext}}" "{{or association.name ext}}"
+              {{/each}}
+            !else if "{{association.rank}}" == "Owner"
+              {{#each association.ext as |ext| ~}}
+                !insertmacro LOCALSR_PRE_LEGACY_UNINSTALL_DEFAULT "{{ext}}" "{{or association.name ext}}"
+              {{/each}}
+            !else
+              !error "Unhandled file association rank: {{association.rank}}"
+            !endif
+          {{/each}}
+          StrCpy $AssocPrevInstDir ""
+          StrCpy $AssocPrevLongInstDir ""
+          StrCpy $AssocPrevShortInstDir ""
+          StrCpy $AssocPrevShortExeName ""
+          StrCpy $AssocLegacyInstDir ""
+          StrCpy $AssocLegacyLongInstDir ""
+          StrCpy $AssocLegacyShortInstDir ""
+          StrCpy $AssocLegacyShortExeName ""
+          Call LocalSRReleaseAssocMutex
+        ${EndIf}
+        ; END LOCALSR_PRE_LEGACY_UNINSTALL_ASSOC
+        ${If} $AssocPreUninstError != "0"
+          ; Preparation failed on at least one extension; keep non-empty recovery backups in
+          ; place for the still-installed pre-0.8.4 uninstaller, restore the installer window
+          ; hidden before uninstall, and refuse to invoke the legacy uninstaller.
+          ; BEGIN LOCALSR_ROLLBACK_LEGACY_UNINSTALL_ASSOC
+          Call LocalSRAcquireAssocMutex
+          ${If} $AssocMutexFailed == "0"
+            {{#each file_associations as |association| ~}}
+              !if "{{association.rank}}" == "Alternate"
+                {{#each association.ext as |ext| ~}}
+                  !insertmacro LOCALSR_CANCELLED_LEGACY_UNINSTALL_EXT "{{ext}}" "{{or association.name ext}}"
+                {{/each}}
+              !else if "{{association.rank}}" == "None"
+                {{#each association.ext as |ext| ~}}
+                  !insertmacro LOCALSR_CANCELLED_LEGACY_UNINSTALL_EXT "{{ext}}" "{{or association.name ext}}"
+                {{/each}}
+              !else if "{{association.rank}}" == "Default"
+                {{#each association.ext as |ext| ~}}
+                  !insertmacro LOCALSR_CANCELLED_LEGACY_UNINSTALL_EXT "{{ext}}" "{{or association.name ext}}"
+                {{/each}}
+              !else if "{{association.rank}}" == "Owner"
+                {{#each association.ext as |ext| ~}}
+                  !insertmacro LOCALSR_CANCELLED_LEGACY_UNINSTALL_EXT "{{ext}}" "{{or association.name ext}}"
+                {{/each}}
+              !else
+                !error "Unhandled file association rank: {{association.rank}}"
+              !endif
+            {{/each}}
+            Call LocalSRReleaseAssocMutex
+          ${EndIf}
+          !insertmacro LOCALSR_NOTIFY_ASSOC_CHANGED
+          ; END LOCALSR_ROLLBACK_LEGACY_UNINSTALL_ASSOC
+          Call LocalSRReleaseAssocMutex
+          BringToFront
+          ${If} ${Silent}
+          ${OrIf} $PassiveMode = 1
+            !insertmacro FailWith "$(unableToUninstall)"
+          ${EndIf}
+          MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
+          Abort
+        ${EndIf}
+      ${EndIf}
+      StrCpy $R9 "$4"
+      ${If} $R9 == ""
+        ClearErrors
+        ReadRegStr $R9 SHCTX "${MANUPRODUCTKEY}" "PrevAssocInstDir"
+      ${EndIf}
+      ${If} $R9 == ""
+        ClearErrors
+        ReadRegStr $R9 SHCTX "${MANUPRODUCTKEY}" "LegacyAssocInstDir"
+      ${EndIf}
+      ClearErrors
       ExecWait '$R1' $0
+      ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|} ; ExecWait failed, set fake exit code
     ${EndIf}
 
     BringToFront
 
-    ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|} ; ExecWait failed, set fake exit code
+    ${If} $WixMode = 1
+      ${IfThen} ${Errors} ${|} StrCpy $0 2 ${|} ; ExecWait failed, set fake exit code
+    ${EndIf}
 
     StrCpy $R2 "0"
     ${If} $0 = 0
@@ -2944,6 +8073,39 @@ Function PageLeaveReinstall
 
     ${If} $R2 != "1"
     ${OrIf} $R3 == "1"
+      ${If} $WixMode = 0
+      ${AndIf} $LegacyAssocUninstaller == "1"
+        ; Legacy uninstaller was cancelled or failed; keep mirrored backups in place so the
+        ; still-installed pre-0.8.4 uninstaller preserves handlers on a later uninstall.
+        Call LocalSRAcquireAssocMutex
+        ${If} $AssocMutexFailed == "0"
+          {{#each file_associations as |association| ~}}
+            !if "{{association.rank}}" == "Alternate"
+              {{#each association.ext as |ext| ~}}
+                !insertmacro LOCALSR_CANCELLED_LEGACY_UNINSTALL_EXT "{{ext}}" "{{or association.name ext}}"
+              {{/each}}
+            !else if "{{association.rank}}" == "None"
+              {{#each association.ext as |ext| ~}}
+                !insertmacro LOCALSR_CANCELLED_LEGACY_UNINSTALL_EXT "{{ext}}" "{{or association.name ext}}"
+              {{/each}}
+            !else if "{{association.rank}}" == "Default"
+              {{#each association.ext as |ext| ~}}
+                !insertmacro LOCALSR_CANCELLED_LEGACY_UNINSTALL_EXT "{{ext}}" "{{or association.name ext}}"
+              {{/each}}
+            !else if "{{association.rank}}" == "Owner"
+              {{#each association.ext as |ext| ~}}
+                !insertmacro LOCALSR_CANCELLED_LEGACY_UNINSTALL_EXT "{{ext}}" "{{or association.name ext}}"
+              {{/each}}
+            !else
+              !error "Unhandled file association rank: {{association.rank}}"
+            !endif
+          {{/each}}
+          Call LocalSRReleaseAssocMutex
+        ${EndIf}
+        !insertmacro LOCALSR_NOTIFY_ASSOC_CHANGED
+        Call LocalSRReleaseAssocMutex
+      ${EndIf}
+
       ; User cancelled wix uninstaller? return to select un/reinstall page
       ${If} $WixMode = 1
       ${AndIf} $0 = 1602
@@ -2956,8 +8118,54 @@ Function PageLeaveReinstall
       ${EndIf}
 
       ; Other errors? show generic error message and return to select un/reinstall page
+      ${If} ${Silent}
+      ${OrIf} $PassiveMode = 1
+        !insertmacro FailWith "$(unableToUninstall)"
+      ${EndIf}
       MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
       Abort
+    ${EndIf}
+
+    ${If} $WixMode = 0
+      ${If} $R9 != ""
+        StrCpy $AssocPrevInstDir "$R9"
+      ${EndIf}
+      ClearErrors
+      ReadRegStr $AssocLegacyInstDir SHCTX "${MANUPRODUCTKEY}" "LegacyAssocInstDir"
+      ClearErrors
+    ${EndIf}
+
+    ${If} $WixMode = 0
+    ${AndIf} $LegacyAssocUninstaller == "1"
+      ; BEGIN LOCALSR_POST_LEGACY_UNINSTALL_ASSOC
+      Call LocalSRAcquireAssocMutex
+      ${If} $AssocMutexFailed == "0"
+        {{#each file_associations as |association| ~}}
+          !if "{{association.rank}}" == "Alternate"
+            {{#each association.ext as |ext| ~}}
+              !insertmacro LOCALSR_POST_LEGACY_UNINSTALL_EXT "{{ext}}" "{{or association.name ext}}"
+            {{/each}}
+          !else if "{{association.rank}}" == "None"
+            {{#each association.ext as |ext| ~}}
+              !insertmacro LOCALSR_POST_LEGACY_UNINSTALL_EXT "{{ext}}" "{{or association.name ext}}"
+            {{/each}}
+          !else if "{{association.rank}}" == "Default"
+            {{#each association.ext as |ext| ~}}
+              !insertmacro LOCALSR_POST_LEGACY_UNINSTALL_EXT "{{ext}}" "{{or association.name ext}}"
+            {{/each}}
+          !else if "{{association.rank}}" == "Owner"
+            {{#each association.ext as |ext| ~}}
+              !insertmacro LOCALSR_POST_LEGACY_UNINSTALL_EXT "{{ext}}" "{{or association.name ext}}"
+            {{/each}}
+          !else
+            !error "Unhandled file association rank: {{association.rank}}"
+          !endif
+        {{/each}}
+        Call LocalSRReleaseAssocMutex
+      ${EndIf}
+      !insertmacro LOCALSR_NOTIFY_ASSOC_CHANGED
+      ; END LOCALSR_POST_LEGACY_UNINSTALL_ASSOC
+      Call LocalSRReleaseAssocMutex
     ${EndIf}
 
     ; The NSIS uninstaller was run in place (`_?=`), so it cannot delete itself
@@ -3896,6 +9104,44 @@ Section Install
     {{/each}}
   ${EndIf}
 
+  ; Read-only preflight across all required Open-With and Default/Owner file associations
+  ; before creating $INSTDIR, overwriting binaries, or writing UNINSTKEY.
+  ; BEGIN LOCALSR_PREFLIGHT_INSTALL_FILE_ASSOC
+  StrCpy $AssocRegisterError "0"
+  StrCpy $AssocOpenWithPrepared "0"
+  StrCpy $AssocOpenWithFailed "0"
+  Call LocalSRAcquireAssocMutex
+  ${If} $AssocMutexFailed != "0"
+    StrCpy $AssocRegisterError "1"
+  ${Else}
+    !insertmacro LOCALSR_LOAD_PREV_INSTDIR
+    ClearErrors
+    {{#each file_associations as |association| ~}}
+      !if "{{association.rank}}" == "Alternate"
+        ${If} $AssocOpenWithPrepared == "0"
+          Call LocalSRPreflightInstallOpenWith
+          StrCpy $AssocOpenWithPrepared "1"
+        ${EndIf}
+      !else if "{{association.rank}}" == "None"
+      !else if "{{association.rank}}" == "Default"
+        {{#each association.ext as |ext| ~}}
+          !insertmacro LOCALSR_PREFLIGHT_INSTALL_DEFAULT "{{ext}}" "{{or association.name ext}}"
+        {{/each}}
+      !else if "{{association.rank}}" == "Owner"
+        {{#each association.ext as |ext| ~}}
+          !insertmacro LOCALSR_PREFLIGHT_INSTALL_DEFAULT "{{ext}}" "{{or association.name ext}}"
+        {{/each}}
+      !else
+        !error "Unhandled file association rank: {{association.rank}}"
+      !endif
+    {{/each}}
+    Call LocalSRReleaseAssocMutex
+  ${EndIf}
+  ; END LOCALSR_PREFLIGHT_INSTALL_FILE_ASSOC
+  ${If} $AssocRegisterError != "0"
+    !insertmacro FailWith "$(installWriteFailed)"
+  ${EndIf}
+
   ClearErrors
   SetOutPath $INSTDIR
   ${If} ${Errors}
@@ -3943,12 +9189,13 @@ Section Install
     !insertmacro FailWith "$(installWriteFailed)"
   ${EndIf}
 
-  ; Create file associations
-  {{#each file_associations as |association| ~}}
-    {{#each association.ext as |ext| ~}}
-       !insertmacro APP_ASSOCIATE "{{ext}}" "{{or association.name ext}}" "{{association-description association.description ext}}" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0" "Open with ${PRODUCTNAME}" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
-    {{/each}}
-  {{/each}}
+  ; Hold the hive-scoped file-association mutex across deep-link registration, MANUPRODUCTKEY /
+  ; UNINSTKEY ownership writes, and the file-association transaction so concurrent installs cannot
+  ; split registered install metadata from Software\Classes associations.
+  Call LocalSRAcquireAssocMutex
+  ${If} $AssocMutexFailed != "0"
+    !insertmacro FailWith "$(installWriteFailed)"
+  ${EndIf}
 
   ; Register deep links
   {{#each deep_link_protocols as |protocol| ~}}
@@ -3958,14 +9205,27 @@ Section Install
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
 
-  ; Create uninstaller and required registry entries, failing closed on any write error.
-  ClearErrors
+  ; Create uninstaller and required registry entries before touching legacy file-association
+  ; backups so any subsequent registration failure never leaves a pre-0.8.4 uninstaller on disk.
+  ; Persist both the immediate prior install directory (`PrevAssocInstDir`) and any older uncleaned
+  ; legacy directory (`LegacyAssocInstDir`) before overwriting `MANUPRODUCTKEY` `""` so multi-hop
+  ; relocations (`A -> B -> C` or `A -> B -> A`) recognize all prior LocalSR directories.
+  !insertmacro LOCALSR_LOAD_PREV_INSTDIR
+  ${If} $AssocPrevInstDir != ""
+  ${AndIf} $AssocPrevInstDir != "$INSTDIR"
+    WriteRegStr SHCTX "${MANUPRODUCTKEY}" "PrevAssocInstDir" "$AssocPrevInstDir"
+    ${If} $AssocLegacyInstDir == ""
+      StrCpy $AssocLegacyInstDir "$AssocPrevInstDir"
+      WriteRegStr SHCTX "${MANUPRODUCTKEY}" "LegacyAssocInstDir" "$AssocLegacyInstDir"
+    ${EndIf}
+  ${EndIf}
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
   !if "${INSTALLMODE}" == "both"
     WriteRegStr SHCTX "${UNINSTKEY}" $InstallMode 1
   !endif
   ${If} ${Errors}
+    Call LocalSRReleaseAssocMutex
     !insertmacro FailWith "$(installWriteFailed)"
   ${EndIf}
 
@@ -3988,6 +9248,7 @@ Section Install
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
   ${If} ${Errors}
+    Call LocalSRReleaseAssocMutex
     !insertmacro FailWith "$(installWriteFailed)"
   ${EndIf}
 
@@ -4001,6 +9262,297 @@ Section Install
     WriteRegStr SHCTX "${UNINSTKEY}" "URLUpdateInfo" "${HOMEPAGE}"
     WriteRegStr SHCTX "${UNINSTKEY}" "HelpLink" "${HOMEPAGE}"
   !endif
+
+  ; Register default file associations (e.g. .localsr-run) without hijacking alternate media types.
+  ; Alternate media types register solely under Applications\${MAINBINARYNAME}.exe\SupportedTypes
+  ; for "Open with", and clean up legacy APP_ASSOCIATE keys only after required registrations
+  ; succeeded (preserving legacy backups if registration fails).
+  ; BEGIN LOCALSR_INSTALL_FILE_ASSOC
+  StrCpy $AssocRegisterError "0"
+  StrCpy $AssocAnyCleanupError "0"
+  StrCpy $AssocOpenWithPrepared "0"
+  StrCpy $AssocOpenWithFailed "0"
+  Call LocalSRAcquireAssocMutex
+  ${If} $AssocMutexFailed != "0"
+    StrCpy $AssocRegisterError "1"
+  ${Else}
+    !insertmacro LOCALSR_LOAD_PREV_INSTDIR
+    !insertmacro LOCALSR_CAPTURE_INSTDIR_ALIASES
+    ClearErrors
+    ; Phase 1: Read-only preflight across all required Open-With and Default/Owner registrations
+    ; so any locked/malformed target aborts before mutating either Open-With or `.localsr-run`.
+    {{#each file_associations as |association| ~}}
+      !if "{{association.rank}}" == "Alternate"
+        ${If} $AssocOpenWithPrepared == "0"
+          Call LocalSRPreflightInstallOpenWith
+          StrCpy $AssocOpenWithPrepared "1"
+        ${EndIf}
+      !else if "{{association.rank}}" == "None"
+      !else if "{{association.rank}}" == "Default"
+        {{#each association.ext as |ext| ~}}
+          !insertmacro LOCALSR_PREFLIGHT_INSTALL_DEFAULT "{{ext}}" "{{or association.name ext}}"
+        {{/each}}
+      !else if "{{association.rank}}" == "Owner"
+        {{#each association.ext as |ext| ~}}
+          !insertmacro LOCALSR_PREFLIGHT_INSTALL_DEFAULT "{{ext}}" "{{or association.name ext}}"
+        {{/each}}
+      !else
+        !error "Unhandled file association rank: {{association.rank}}"
+      !endif
+    {{/each}}
+  ${EndIf}
+  ${If} $AssocRegisterError == "0"
+    ; Upfront 2PC recovery before Phase 2a takes fresh snapshots:
+    ; - If `__localsr_tx_committed == "1"`, finish rolling forward (dispose Default/Owner
+    ;   `.__localsr_bak` trees first, then Open-With `.__localsr_bak`).
+    ; - Otherwise, roll back BOTH any uncommitted Default/Owner `.__localsr_bak` (`__ext_wal`)
+    ;   and any uncommitted Open-With `.__localsr_bak` so a subsequent Phase-2a failure can
+    ;   never strand half of an earlier interrupted transaction.
+    !insertmacro LOCALSR_READ_REG_SZ "" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_tx_committed"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocOpenWithFailed "1"
+      StrCpy $AssocRegisterError "1"
+    ${ElseIf} $AssocReadState == "1"
+    ${AndIf} $AssocReadVal == "1"
+      StrCpy $AssocDefaultCommitBakError "0"
+      !insertmacro LOCALSR_PRESERVE_FOREIGN_BAK "Applications\${MAINBINARYNAME}.exe" "" ""
+      {{#each file_associations as |association| ~}}
+        !if "{{association.rank}}" == "Alternate"
+        !else if "{{association.rank}}" == "None"
+        !else if "{{association.rank}}" == "Default"
+          {{#each association.ext as |ext| ~}}
+            ${If} $AssocRegisterError == "0"
+              !insertmacro LOCALSR_PRESERVE_FOREIGN_BAK "{{or association.name ext}}" "{{or association.name ext}}" "{{ext}}"
+            ${EndIf}
+          {{/each}}
+        !else if "{{association.rank}}" == "Owner"
+          {{#each association.ext as |ext| ~}}
+            ${If} $AssocRegisterError == "0"
+              !insertmacro LOCALSR_PRESERVE_FOREIGN_BAK "{{or association.name ext}}" "{{or association.name ext}}" "{{ext}}"
+            ${EndIf}
+          {{/each}}
+        !else
+          !error "Unhandled file association rank: {{association.rank}}"
+        !endif
+      {{/each}}
+      ${If} $AssocRegisterError == "0"
+        {{#each file_associations as |association| ~}}
+          !if "{{association.rank}}" == "Alternate"
+          !else if "{{association.rank}}" == "None"
+          !else if "{{association.rank}}" == "Default"
+            {{#each association.ext as |ext| ~}}
+              !insertmacro LOCALSR_COMMIT_DEFAULT_BAK "{{or association.name ext}}"
+            {{/each}}
+          !else if "{{association.rank}}" == "Owner"
+            {{#each association.ext as |ext| ~}}
+              !insertmacro LOCALSR_COMMIT_DEFAULT_BAK "{{or association.name ext}}"
+            {{/each}}
+          !else
+            !error "Unhandled file association rank: {{association.rank}}"
+          !endif
+        {{/each}}
+        ${If} $AssocDefaultCommitBakError != "0"
+          StrCpy $AssocRegisterError "1"
+        ${Else}
+          Call LocalSRDisposeCommittedOpenWithBak
+        ${EndIf}
+      ${EndIf}
+    ${Else}
+      {{#each file_associations as |association| ~}}
+        !if "{{association.rank}}" == "Alternate"
+        !else if "{{association.rank}}" == "None"
+        !else if "{{association.rank}}" == "Default"
+          {{#each association.ext as |ext| ~}}
+            !insertmacro LOCALSR_RECOVER_UNCOMMITTED_DEFAULT "{{ext}}" "{{or association.name ext}}"
+          {{/each}}
+        !else if "{{association.rank}}" == "Owner"
+          {{#each association.ext as |ext| ~}}
+            !insertmacro LOCALSR_RECOVER_UNCOMMITTED_DEFAULT "{{ext}}" "{{or association.name ext}}"
+          {{/each}}
+        !else
+          !error "Unhandled file association rank: {{association.rank}}"
+        !endif
+      {{/each}}
+      Call LocalSRRecoverUncommittedOpenWith
+    ${EndIf}
+  ${EndIf}
+  ${If} $AssocRegisterError == "0"
+  ${AndIf} $AssocOpenWithFailed == "0"
+    StrCpy $AssocOpenWithPrepared "0"
+    StrCpy $AssocOpenWithBakState ""
+    StrCpy $AssocClassBakState ""
+    StrCpy $AssocDefaultCommitBakError "0"
+    StrCpy $AssocDeferOpenWithCommit "1"
+    ; Phase 2a: Register all Alternate Open-With entries first while retaining
+    ; `Applications\${MAINBINARYNAME}.exe.__localsr_bak` until Default/Owner succeeds.
+    {{#each file_associations as |association| ~}}
+      !if "{{association.rank}}" == "Alternate"
+        ${If} $AssocOpenWithPrepared == "0"
+          !insertmacro LOCALSR_REGISTER_OPENWITH_APP
+          StrCpy $AssocOpenWithPrepared "1"
+        ${EndIf}
+        {{#each association.ext as |ext| ~}}
+          !insertmacro LOCALSR_REGISTER_OPENWITH_EXT "{{ext}}"
+        {{/each}}
+      !else if "{{association.rank}}" == "None"
+      !else if "{{association.rank}}" == "Default"
+      !else if "{{association.rank}}" == "Owner"
+      !else
+        !error "Unhandled file association rank: {{association.rank}}"
+      !endif
+    {{/each}}
+    ; Phase 2b: Register Default/Owner associations only if all Open-With writes succeeded;
+    ; both backups stay in flight until `__localsr_tx_committed` records the single 2PC commit.
+    ${If} $AssocRegisterError == "0"
+    ${AndIf} $AssocOpenWithFailed == "0"
+      {{#each file_associations as |association| ~}}
+        !if "{{association.rank}}" == "Alternate"
+        !else if "{{association.rank}}" == "None"
+        !else if "{{association.rank}}" == "Default"
+          ${If} $AssocRegisterError == "0"
+            {{#each association.ext as |ext| ~}}
+              !insertmacro LOCALSR_ASSOCIATE_DEFAULT "{{ext}}" "{{or association.name ext}}" "{{association-description association.description ext}}" "$\"$AssocLongInstDir\${MAINBINARYNAME}.exe$\",0" "Open with ${PRODUCTNAME}" "$\"$AssocLongInstDir\${MAINBINARYNAME}.exe$\" $\"%1$\""
+            {{/each}}
+          ${EndIf}
+        !else if "{{association.rank}}" == "Owner"
+          ${If} $AssocRegisterError == "0"
+            {{#each association.ext as |ext| ~}}
+              !insertmacro LOCALSR_ASSOCIATE_DEFAULT "{{ext}}" "{{or association.name ext}}" "{{association-description association.description ext}}" "$\"$AssocLongInstDir\${MAINBINARYNAME}.exe$\",0" "Open with ${PRODUCTNAME}" "$\"$AssocLongInstDir\${MAINBINARYNAME}.exe$\" $\"%1$\""
+            {{/each}}
+          ${EndIf}
+        !else
+          !error "Unhandled file association rank: {{association.rank}}"
+        !endif
+      {{/each}}
+    ${EndIf}
+    StrCpy $AssocDefaultCommitBakError "0"
+    ${If} $AssocRegisterError == "0"
+    ${AndIf} $AssocOpenWithFailed == "0"
+    ${AndIf} $AssocOpenWithBakState != ""
+      ClearErrors
+      WriteRegStr SHCTX "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_tx_committed" "1"
+      ${If} ${Errors}
+        StrCpy $AssocOpenWithFailed "1"
+        StrCpy $AssocRegisterError "1"
+      ${EndIf}
+    ${EndIf}
+    ${If} $AssocRegisterError == "0"
+    ${AndIf} $AssocOpenWithFailed == "0"
+      ; Persist `LocalSR.__preserved` only after `__localsr_tx_committed` is durable so any
+      ; pre-commit failure or crash leaves `LocalSR.__preserved` completely untouched.
+      !insertmacro LOCALSR_PRESERVE_FOREIGN_BAK "Applications\${MAINBINARYNAME}.exe" "" ""
+      {{#each file_associations as |association| ~}}
+        !if "{{association.rank}}" == "Alternate"
+        !else if "{{association.rank}}" == "None"
+        !else if "{{association.rank}}" == "Default"
+          {{#each association.ext as |ext| ~}}
+            ${If} $AssocRegisterError == "0"
+              !insertmacro LOCALSR_PRESERVE_FOREIGN_BAK "{{or association.name ext}}" "{{or association.name ext}}" "{{ext}}"
+            ${EndIf}
+          {{/each}}
+        !else if "{{association.rank}}" == "Owner"
+          {{#each association.ext as |ext| ~}}
+            ${If} $AssocRegisterError == "0"
+              !insertmacro LOCALSR_PRESERVE_FOREIGN_BAK "{{or association.name ext}}" "{{or association.name ext}}" "{{ext}}"
+            ${EndIf}
+          {{/each}}
+        !else
+          !error "Unhandled file association rank: {{association.rank}}"
+        !endif
+      {{/each}}
+      ${If} $AssocRegisterError != "0"
+        StrCpy $AssocDefaultCommitBakError "1"
+        StrCpy $AssocRegisterError "0"
+      ${Else}
+        {{#each file_associations as |association| ~}}
+          !if "{{association.rank}}" == "Alternate"
+          !else if "{{association.rank}}" == "None"
+          !else if "{{association.rank}}" == "Default"
+            {{#each association.ext as |ext| ~}}
+              !insertmacro LOCALSR_COMMIT_DEFAULT_BAK "{{or association.name ext}}"
+            {{/each}}
+          !else if "{{association.rank}}" == "Owner"
+            {{#each association.ext as |ext| ~}}
+              !insertmacro LOCALSR_COMMIT_DEFAULT_BAK "{{or association.name ext}}"
+            {{/each}}
+          !else
+            !error "Unhandled file association rank: {{association.rank}}"
+          !endif
+        {{/each}}
+      ${EndIf}
+    ${Else}
+      {{#each file_associations as |association| ~}}
+        !if "{{association.rank}}" == "Alternate"
+        !else if "{{association.rank}}" == "None"
+        !else if "{{association.rank}}" == "Default"
+          {{#each association.ext as |ext| ~}}
+            !insertmacro LOCALSR_RECOVER_UNCOMMITTED_DEFAULT "{{ext}}" "{{or association.name ext}}"
+          {{/each}}
+        !else if "{{association.rank}}" == "Owner"
+          {{#each association.ext as |ext| ~}}
+            !insertmacro LOCALSR_RECOVER_UNCOMMITTED_DEFAULT "{{ext}}" "{{or association.name ext}}"
+          {{/each}}
+        !else
+          !error "Unhandled file association rank: {{association.rank}}"
+        !endif
+      {{/each}}
+    ${EndIf}
+    !insertmacro LOCALSR_FINALIZE_OPENWITH_APP
+  ${EndIf}
+  ${If} $AssocRegisterError == "0"
+    {{#each file_associations as |association| ~}}
+      !if "{{association.rank}}" == "Alternate"
+        StrCpy $AssocCleanupError "0"
+        {{#each association.ext as |ext| ~}}
+          !insertmacro LOCALSR_CLEAN_LEGACY_EXT "{{ext}}" "{{or association.name ext}}"
+        {{/each}}
+        {{#if association.name}}
+          !insertmacro LOCALSR_DELETE_LEGACY_CLASS "{{association.name}}"
+        {{else}}
+          {{#each association.ext as |ext| ~}}
+            !insertmacro LOCALSR_DELETE_LEGACY_CLASS "{{ext}}"
+          {{/each}}
+        {{/if}}
+      !else if "{{association.rank}}" == "None"
+        StrCpy $AssocCleanupError "0"
+        {{#each association.ext as |ext| ~}}
+          !insertmacro LOCALSR_CLEAN_LEGACY_EXT "{{ext}}" "{{or association.name ext}}"
+        {{/each}}
+        {{#if association.name}}
+          !insertmacro LOCALSR_DELETE_LEGACY_CLASS "{{association.name}}"
+        {{else}}
+          {{#each association.ext as |ext| ~}}
+            !insertmacro LOCALSR_DELETE_LEGACY_CLASS "{{ext}}"
+          {{/each}}
+        {{/if}}
+      !else if "{{association.rank}}" == "Default"
+      !else if "{{association.rank}}" == "Owner"
+      !else
+        !error "Unhandled file association rank: {{association.rank}}"
+      !endif
+    {{/each}}
+  ${EndIf}
+  ${If} $AssocRegisterError == "0"
+  ${AndIf} $AssocAnyCleanupError == "0"
+    ClearErrors
+    DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "PrevAssocInstDir"
+    DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "LegacyAssocInstDir"
+    ClearErrors
+  ${EndIf}
+  StrCpy $AssocPrevInstDir ""
+  StrCpy $AssocLegacyInstDir ""
+  ${If} $AssocMutexFailed == "0"
+    Call LocalSRReleaseAssocMutex
+  ${EndIf}
+  !insertmacro LOCALSR_NOTIFY_ASSOC_CHANGED
+  ; END LOCALSR_INSTALL_FILE_ASSOC
+  Call LocalSRReleaseAssocMutex
+  ${If} $AssocRegisterError != "0"
+    !insertmacro FailWith "$(installWriteFailed)"
+  ${EndIf}
+  ${If} $AssocAnyCleanupError != "0"
+    DetailPrint "Note: Some legacy file-association registry entries could not be cleaned up and were preserved."
+  ${EndIf}
 
   ; Create start menu shortcut
   !insertmacro MUI_STARTMENU_WRITE_BEGIN Application
@@ -4277,6 +9829,12 @@ Section Uninstall
   StrCpy $UninstallRootHandle 0
   StrCpy $UninstallSelfLocked 0
   StrCpy $UninstallLaunchPostExitCleanup 0
+  StrCpy $AssocPrevInstDir ""
+  StrCpy $AssocLegacyInstDir ""
+  !insertmacro LOCALSR_UN_LOAD_PREV_INSTDIR
+  !insertmacro LOCALSR_UN_CAPTURE_INSTDIR_ALIASES
+  StrCpy $AssocUninstSavedLongDir $AssocLongInstDir
+  StrCpy $AssocUninstSavedShortDir $AssocShortInstDir
 
   ${If} $InstallMode == "AllUsers"
   ${OrIf} $UninstallerElevated <> 0
@@ -4294,6 +9852,35 @@ Section Uninstall
   !endif
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+
+  ; Preflight file associations and Open-With entries owned by LocalSR before deleting binaries
+  ; or UNINSTKEY so a read-only or malformed owned key fails closed without leaving an active
+  ; ProgID or Open-With command pointing to a deleted executable, while unowned/WRP keys never block.
+  ; BEGIN LOCALSR_PREFLIGHT_UNINSTALL_FILE_ASSOC
+  StrCpy $AssocOwnedCleanupError "0"
+  Call ${LOCALSR_UN_PREFIX}LocalSRAcquireAssocMutex
+  ${If} $AssocMutexFailed != "0"
+    StrCpy $AssocOwnedCleanupError "1"
+  ${Else}
+    !insertmacro LOCALSR_UN_LOAD_PREV_INSTDIR
+    !insertmacro LOCALSR_UN_CAPTURE_INSTDIR_ALIASES
+    !insertmacro LOCALSR_UN_PREFLIGHT_OWNED_OPENWITH
+    {{#each file_associations as |association| ~}}
+      {{#each association.ext as |ext| ~}}
+        !insertmacro LOCALSR_UN_PREFLIGHT_OWNED_EXT "{{ext}}" "{{or association.name ext}}"
+      {{/each}}
+    {{/each}}
+    Call ${LOCALSR_UN_PREFIX}LocalSRReleaseAssocMutex
+  ${EndIf}
+  ; END LOCALSR_PREFLIGHT_UNINSTALL_FILE_ASSOC
+  ${If} $AssocOwnedCleanupError != "0"
+    DetailPrint "$(uninstallFilesIncomplete)"
+    SetErrorLevel 2
+    ${IfNot} ${Silent}
+      MessageBox MB_OK|MB_ICONSTOP "$(uninstallFilesIncomplete)" /SD IDOK
+    ${EndIf}
+    Abort
+  ${EndIf}
 
   ; Clean per-user payloads and caches only during a non-elevated CurrentUser uninstall,
   ; using the host binary's reparse-point-safe cleanup before removing the binary.
@@ -4638,12 +10225,328 @@ Section Uninstall
     RMDir "$INSTDIR"
   ${EndIf}
 
-  ; Delete app associations
-  {{#each file_associations as |association| ~}}
-    {{#each association.ext as |ext| ~}}
-      !insertmacro APP_UNASSOCIATE "{{ext}}" "{{or association.name ext}}"
+  ; Delete app associations and clean up any legacy alternate-type keys
+  ; (relies on pre-RMDir `$AssocLongInstDir` / `$AssocShortInstDir` captured before file removal)
+  Call ${LOCALSR_UN_PREFIX}LocalSRAcquireAssocMutex
+  ; BEGIN LOCALSR_UNINSTALL_FILE_ASSOC
+  StrCpy $AssocAnyCleanupError "0"
+  StrCpy $AssocTxRecoveryError "0"
+  Call ${LOCALSR_UN_PREFIX}LocalSRAcquireAssocMutex
+  ${If} $AssocMutexFailed != "0"
+    StrCpy $AssocAnyCleanupError "1"
+    ${If} $INSTDIR != ""
+      Push $R9
+      ClearErrors
+      WriteRegStr SHCTX "${MANUPRODUCTKEY}" "PrevAssocInstDir" "$INSTDIR"
+      ReadRegStr $R9 SHCTX "${MANUPRODUCTKEY}" "LegacyAssocInstDir"
+      ${If} $R9 == ""
+        WriteRegStr SHCTX "${MANUPRODUCTKEY}" "LegacyAssocInstDir" "$INSTDIR"
+      ${EndIf}
+      ClearErrors
+      Pop $R9
+    ${EndIf}
+  ${Else}
+    !insertmacro LOCALSR_UN_LOAD_PREV_INSTDIR
+    ${If} $AssocLongInstDir == ""
+      !insertmacro LOCALSR_UN_CAPTURE_INSTDIR_ALIASES
+    ${Else}
+      Push "$AssocPrevInstDir"
+      Call ${LOCALSR_UN_PREFIX}LocalSRResolveDirAliases
+      StrCpy $AssocPrevInstDir $AssocResolvedRawDir
+      StrCpy $AssocPrevLongInstDir $AssocResolvedLongDir
+      StrCpy $AssocPrevShortInstDir $AssocResolvedShortDir
+      StrCpy $AssocPrevShortExeName $AssocResolvedShortExe
+      Push "$AssocLegacyInstDir"
+      Call ${LOCALSR_UN_PREFIX}LocalSRResolveDirAliases
+      StrCpy $AssocLegacyInstDir $AssocResolvedRawDir
+      StrCpy $AssocLegacyLongInstDir $AssocResolvedLongDir
+      StrCpy $AssocLegacyShortInstDir $AssocResolvedShortDir
+      StrCpy $AssocLegacyShortExeName $AssocResolvedShortExe
+    ${EndIf}
+    ; Upfront 2PC recovery before uninstalling live entries: if an earlier install belonging to
+    ; this installation crashed before committing (`__localsr_tx_committed != "1"`), roll back
+    ; any uncommitted `.__localsr_bak` trees + `__ext_wal` first so a pre-commit foreign backup
+    ; is restored instead of deleted, and skip destructive 2PC cleanup if recovery fails.
+    StrCpy $AssocRegisterError "0"
+    StrCpy $AssocOpenWithFailed "0"
+    StrCpy $AssocDefaultCommitBakError "0"
+    !insertmacro LOCALSR_READ_REG_SZ "${LOCALSR_UN_PREFIX}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_tx_committed"
+    ${If} $AssocReadState == "2"
+      StrCpy $AssocTxRecoveryError "1"
+      StrCpy $AssocAnyCleanupError "1"
+    ${ElseIf} $AssocReadState == "1"
+    ${AndIf} $AssocReadVal == "1"
+      !insertmacro LOCALSR_READ_REG_SZ "${LOCALSR_UN_PREFIX}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_target_cmd"
+      ${If} $AssocReadState == "2"
+        StrCpy $AssocTxRecoveryError "1"
+        StrCpy $AssocAnyCleanupError "1"
+      ${Else}
+        StrCpy $AssocCommandOwned "1"
+        ${If} $AssocReadState == "1"
+        ${AndIf} $AssocReadVal != ""
+          Push "$AssocReadVal"
+          Call ${LOCALSR_UN_PREFIX}LocalSRCheckCommandOwned
+        ${Else}
+          Push "Applications\${MAINBINARYNAME}.exe"
+          Call ${LOCALSR_UN_PREFIX}LocalSRIsClassForeign
+          ${If} $AssocClassForeign == "2"
+            StrCpy $AssocTxRecoveryError "1"
+            StrCpy $AssocAnyCleanupError "1"
+            StrCpy $AssocCommandOwned "0"
+          ${ElseIf} $AssocClassForeign == "1"
+            StrCpy $AssocCommandOwned "0"
+          ${EndIf}
+        ${EndIf}
+        ${If} $AssocCommandOwned == "1"
+          !insertmacro LOCALSR_UN_PRESERVE_FOREIGN_BAK "Applications\${MAINBINARYNAME}.exe" "" ""
+          {{#each file_associations as |association| ~}}
+            !if "{{association.rank}}" == "Alternate"
+            !else if "{{association.rank}}" == "None"
+            !else if "{{association.rank}}" == "Default"
+              {{#each association.ext as |ext| ~}}
+                ${If} $AssocRegisterError == "0"
+                  !insertmacro LOCALSR_UN_PRESERVE_FOREIGN_BAK "{{or association.name ext}}" "{{or association.name ext}}" "{{ext}}"
+                ${EndIf}
+              {{/each}}
+            !else if "{{association.rank}}" == "Owner"
+              {{#each association.ext as |ext| ~}}
+                ${If} $AssocRegisterError == "0"
+                  !insertmacro LOCALSR_UN_PRESERVE_FOREIGN_BAK "{{or association.name ext}}" "{{or association.name ext}}" "{{ext}}"
+                ${EndIf}
+              {{/each}}
+            !else
+              !error "Unhandled file association rank: {{association.rank}}"
+            !endif
+          {{/each}}
+          ${If} $AssocRegisterError != "0"
+            StrCpy $AssocTxRecoveryError "1"
+            StrCpy $AssocAnyCleanupError "1"
+          ${Else}
+            {{#each file_associations as |association| ~}}
+              !if "{{association.rank}}" == "Alternate"
+              !else if "{{association.rank}}" == "None"
+              !else if "{{association.rank}}" == "Default"
+                {{#each association.ext as |ext| ~}}
+                  !insertmacro LOCALSR_UN_COMMIT_DEFAULT_BAK "{{or association.name ext}}"
+                {{/each}}
+              !else if "{{association.rank}}" == "Owner"
+                {{#each association.ext as |ext| ~}}
+                  !insertmacro LOCALSR_UN_COMMIT_DEFAULT_BAK "{{or association.name ext}}"
+                {{/each}}
+              !else
+                !error "Unhandled file association rank: {{association.rank}}"
+              !endif
+            {{/each}}
+            ${If} $AssocDefaultCommitBakError != "0"
+              StrCpy $AssocTxRecoveryError "1"
+              StrCpy $AssocAnyCleanupError "1"
+            ${Else}
+              Call ${LOCALSR_UN_PREFIX}LocalSRDisposeCommittedOpenWithBak
+              ${If} $AssocRegisterError != "0"
+              ${OrIf} $AssocOpenWithFailed != "0"
+                StrCpy $AssocTxRecoveryError "1"
+                StrCpy $AssocAnyCleanupError "1"
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${Else}
+      {{#each file_associations as |association| ~}}
+        !if "{{association.rank}}" == "Alternate"
+        !else if "{{association.rank}}" == "None"
+        !else if "{{association.rank}}" == "Default"
+          {{#each association.ext as |ext| ~}}
+            !insertmacro LOCALSR_READ_REG_SZ "${LOCALSR_UN_PREFIX}" "${LOCALSR_CLASSES_ROOT}\\{{or association.name ext}}.__localsr_bak" "__localsr_bak_target_cmd"
+            ${If} $AssocReadState == "2"
+              StrCpy $AssocTxRecoveryError "1"
+              StrCpy $AssocAnyCleanupError "1"
+            ${ElseIf} $AssocReadState == "1"
+            ${AndIf} $AssocReadVal != ""
+              Push "$AssocReadVal"
+              Call ${LOCALSR_UN_PREFIX}LocalSRCheckCommandOwned
+              ${If} $AssocCommandOwned == "1"
+                !insertmacro LOCALSR_UN_RECOVER_UNCOMMITTED_DEFAULT "{{ext}}" "{{or association.name ext}}"
+              ${EndIf}
+            ${Else}
+              Push "{{or association.name ext}}"
+              Call ${LOCALSR_UN_PREFIX}LocalSRIsClassForeign
+              ${If} $AssocClassForeign == "0"
+                !insertmacro LOCALSR_UN_RECOVER_UNCOMMITTED_DEFAULT "{{ext}}" "{{or association.name ext}}"
+              ${ElseIf} $AssocClassForeign == "2"
+                StrCpy $AssocTxRecoveryError "1"
+                StrCpy $AssocAnyCleanupError "1"
+              ${EndIf}
+            ${EndIf}
+          {{/each}}
+        !else if "{{association.rank}}" == "Owner"
+          {{#each association.ext as |ext| ~}}
+            !insertmacro LOCALSR_READ_REG_SZ "${LOCALSR_UN_PREFIX}" "${LOCALSR_CLASSES_ROOT}\\{{or association.name ext}}.__localsr_bak" "__localsr_bak_target_cmd"
+            ${If} $AssocReadState == "2"
+              StrCpy $AssocTxRecoveryError "1"
+              StrCpy $AssocAnyCleanupError "1"
+            ${ElseIf} $AssocReadState == "1"
+            ${AndIf} $AssocReadVal != ""
+              Push "$AssocReadVal"
+              Call ${LOCALSR_UN_PREFIX}LocalSRCheckCommandOwned
+              ${If} $AssocCommandOwned == "1"
+                !insertmacro LOCALSR_UN_RECOVER_UNCOMMITTED_DEFAULT "{{ext}}" "{{or association.name ext}}"
+              ${EndIf}
+            ${Else}
+              Push "{{or association.name ext}}"
+              Call ${LOCALSR_UN_PREFIX}LocalSRIsClassForeign
+              ${If} $AssocClassForeign == "0"
+                !insertmacro LOCALSR_UN_RECOVER_UNCOMMITTED_DEFAULT "{{ext}}" "{{or association.name ext}}"
+              ${ElseIf} $AssocClassForeign == "2"
+                StrCpy $AssocTxRecoveryError "1"
+                StrCpy $AssocAnyCleanupError "1"
+              ${EndIf}
+            ${EndIf}
+          {{/each}}
+        !else
+          !error "Unhandled file association rank: {{association.rank}}"
+        !endif
+      {{/each}}
+      !insertmacro LOCALSR_READ_REG_SZ "${LOCALSR_UN_PREFIX}" "${LOCALSR_CLASSES_ROOT}\Applications\${MAINBINARYNAME}.exe.__localsr_bak" "__localsr_bak_target_cmd"
+      ${If} $AssocReadState == "2"
+        StrCpy $AssocTxRecoveryError "1"
+        StrCpy $AssocAnyCleanupError "1"
+      ${ElseIf} $AssocReadState == "1"
+      ${AndIf} $AssocReadVal != ""
+        Push "$AssocReadVal"
+        Call ${LOCALSR_UN_PREFIX}LocalSRCheckCommandOwned
+        ${If} $AssocCommandOwned == "1"
+          Call ${LOCALSR_UN_PREFIX}LocalSRRecoverUncommittedOpenWith
+        ${EndIf}
+      ${Else}
+        Push "Applications\${MAINBINARYNAME}.exe"
+        Call ${LOCALSR_UN_PREFIX}LocalSRIsClassForeign
+        ${If} $AssocClassForeign == "0"
+          Call ${LOCALSR_UN_PREFIX}LocalSRRecoverUncommittedOpenWith
+        ${ElseIf} $AssocClassForeign == "2"
+          StrCpy $AssocTxRecoveryError "1"
+          StrCpy $AssocAnyCleanupError "1"
+        ${EndIf}
+      ${EndIf}
+      ${If} $AssocRegisterError != "0"
+      ${OrIf} $AssocOpenWithFailed != "0"
+        StrCpy $AssocTxRecoveryError "1"
+        StrCpy $AssocAnyCleanupError "1"
+      ${EndIf}
+    ${EndIf}
+    ${If} $AssocTxRecoveryError == "0"
+      !insertmacro LOCALSR_UN_UNREGISTER_OPENWITH_APP
+    ${EndIf}
+    {{#each file_associations as |association| ~}}
+      !if "{{association.rank}}" == "Default"
+        ${If} $AssocTxRecoveryError == "0"
+          StrCpy $AssocCleanupError "0"
+          {{#each association.ext as |ext| ~}}
+            !insertmacro LOCALSR_UN_CLEAN_LEGACY_EXT "{{ext}}" "{{or association.name ext}}"
+          {{/each}}
+          {{#if association.name}}
+            !insertmacro LOCALSR_UN_DELETE_LEGACY_CLASS "{{association.name}}"
+          {{else}}
+            {{#each association.ext as |ext| ~}}
+              !insertmacro LOCALSR_UN_DELETE_LEGACY_CLASS "{{ext}}"
+            {{/each}}
+          {{/if}}
+        ${EndIf}
+      !else if "{{association.rank}}" == "Owner"
+        ${If} $AssocTxRecoveryError == "0"
+          StrCpy $AssocCleanupError "0"
+          {{#each association.ext as |ext| ~}}
+            !insertmacro LOCALSR_UN_CLEAN_LEGACY_EXT "{{ext}}" "{{or association.name ext}}"
+          {{/each}}
+          {{#if association.name}}
+            !insertmacro LOCALSR_UN_DELETE_LEGACY_CLASS "{{association.name}}"
+          {{else}}
+            {{#each association.ext as |ext| ~}}
+              !insertmacro LOCALSR_UN_DELETE_LEGACY_CLASS "{{ext}}"
+            {{/each}}
+          {{/if}}
+        ${EndIf}
+      !else
+        StrCpy $AssocCleanupError "0"
+        {{#each association.ext as |ext| ~}}
+          !insertmacro LOCALSR_UN_CLEAN_LEGACY_EXT "{{ext}}" "{{or association.name ext}}"
+        {{/each}}
+        {{#if association.name}}
+          !insertmacro LOCALSR_UN_DELETE_LEGACY_CLASS "{{association.name}}"
+        {{else}}
+          {{#each association.ext as |ext| ~}}
+            !insertmacro LOCALSR_UN_DELETE_LEGACY_CLASS "{{ext}}"
+          {{/each}}
+        {{/if}}
+      !endif
     {{/each}}
-  {{/each}}
+    ${If} $AssocAnyCleanupError == "0"
+      Push $R9
+      ClearErrors
+      ReadRegStr $R9 SHCTX "${MANUPRODUCTKEY}" ""
+      ${If} $R9 == ""
+        DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "PrevAssocInstDir"
+        DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "LegacyAssocInstDir"
+      ${Else}
+        Push "$R9"
+        Call ${LOCALSR_UN_PREFIX}LocalSRResolveDirAliases
+        ${If} $AssocResolvedRawDir == "$INSTDIR"
+        ${OrIf} $AssocResolvedLongDir == "$INSTDIR"
+        ${OrIf} $AssocResolvedShortDir == "$INSTDIR"
+          DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "PrevAssocInstDir"
+          DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "LegacyAssocInstDir"
+        ${ElseIf} $AssocLongInstDir != ""
+        ${AndIf} $AssocResolvedLongDir == "$AssocLongInstDir"
+          DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "PrevAssocInstDir"
+          DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "LegacyAssocInstDir"
+        ${ElseIf} $AssocShortInstDir != ""
+        ${AndIf} $AssocResolvedShortDir == "$AssocShortInstDir"
+          DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "PrevAssocInstDir"
+          DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "LegacyAssocInstDir"
+        ${EndIf}
+      ${EndIf}
+      ClearErrors
+      Pop $R9
+    ${ElseIf} $INSTDIR != ""
+      Push $R9
+      ClearErrors
+      WriteRegStr SHCTX "${MANUPRODUCTKEY}" "PrevAssocInstDir" "$INSTDIR"
+      ReadRegStr $R9 SHCTX "${MANUPRODUCTKEY}" "LegacyAssocInstDir"
+      ${If} $R9 == ""
+        WriteRegStr SHCTX "${MANUPRODUCTKEY}" "LegacyAssocInstDir" "$INSTDIR"
+      ${EndIf}
+      ClearErrors
+      Pop $R9
+    ${EndIf}
+    StrCpy $AssocLongInstDir ""
+    StrCpy $AssocShortInstDir ""
+    StrCpy $AssocPrevInstDir ""
+    StrCpy $AssocLegacyInstDir ""
+    Call ${LOCALSR_UN_PREFIX}LocalSRReleaseAssocMutex
+  ${EndIf}
+  !insertmacro LOCALSR_NOTIFY_ASSOC_CHANGED
+  ; END LOCALSR_UNINSTALL_FILE_ASSOC
+  StrCpy $AssocUninstOwnsRegistry "1"
+  ClearErrors
+  ReadRegStr $R7 SHCTX "${MANUPRODUCTKEY}" ""
+  ${If} $R7 != ""
+    Push "$R7"
+    Call ${LOCALSR_UN_PREFIX}LocalSRResolveDirAliases
+    ${If} $AssocResolvedRawDir != "$INSTDIR"
+    ${AndIf} $AssocResolvedLongDir != "$INSTDIR"
+    ${AndIf} $AssocResolvedShortDir != "$INSTDIR"
+      ${If} $AssocUninstSavedLongDir == ""
+      ${OrIf} $AssocResolvedLongDir != "$AssocUninstSavedLongDir"
+        ${If} $AssocUninstSavedShortDir == ""
+        ${OrIf} $AssocResolvedShortDir != "$AssocUninstSavedShortDir"
+          StrCpy $AssocUninstOwnsRegistry "0"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $AssocAnyCleanupError != "0"
+    DetailPrint "Note: Some file-association registry entries could not be cleaned up and were preserved."
+  ${EndIf}
 
   ; Delete deep links
   {{#each deep_link_protocols as |protocol| ~}}
@@ -4656,6 +10559,7 @@ Section Uninstall
   ; Remove shortcuts if not updating; per-user shell calls (Jump List / taskbar unpin)
   ; run only for a non-elevated CurrentUser uninstall so AllUsers / UAC never edits admin state.
   ${If} $UpdateMode <> 1
+  ${AndIf} $AssocUninstOwnsRegistry == "1"
     ${If} $InstallMode == "CurrentUser"
     ${AndIf} $UninstallerElevated <> 1
       !insertmacro DeleteAppUserModelId
@@ -4696,17 +10600,20 @@ Section Uninstall
   ${EndIf}
 
   ; Remove registry information for add/remove programs
-  !if "${INSTALLMODE}" == "both"
-    DeleteRegKey SHCTX "${UNINSTKEY}"
-  !else if "${INSTALLMODE}" == "perMachine"
-    DeleteRegKey HKLM "${UNINSTKEY}"
-  !else
-    DeleteRegKey HKCU "${UNINSTKEY}"
-  !endif
+  ${If} $AssocUninstOwnsRegistry == "1"
+    !if "${INSTALLMODE}" == "both"
+      DeleteRegKey SHCTX "${UNINSTKEY}"
+    !else if "${INSTALLMODE}" == "perMachine"
+      DeleteRegKey HKLM "${UNINSTKEY}"
+    !else
+      DeleteRegKey HKCU "${UNINSTKEY}"
+    !endif
+  ${EndIf}
 
   ; Removes the Autostart entry for ${PRODUCTNAME} from the HKCU Run key if it exists
   ; (non-elevated CurrentUser uninstall only so elevated runs never edit admin HKCU).
   ${If} $UpdateMode <> 1
+  ${AndIf} $AssocUninstOwnsRegistry == "1"
   ${AndIf} $InstallMode == "CurrentUser"
   ${AndIf} $UninstallerElevated <> 1
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
@@ -4717,8 +10624,16 @@ Section Uninstall
   ; via elevated NSIS RMDir /r.
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
-    ; Clear the install location $INSTDIR from registry
-    DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
+  ${AndIf} $AssocUninstOwnsRegistry == "1"
+    ; Clear the install location $INSTDIR from registry while retaining any surviving
+    ; `LegacyAssocInstDir` recovery value if file-association cleanup encountered an error.
+    ${If} $AssocAnyCleanupError == "0"
+      DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
+    ${Else}
+      DeleteRegValue SHCTX "${MANUPRODUCTKEY}" ""
+      DeleteRegValue SHCTX "${MANUPRODUCTKEY}" "Installer Language"
+      DeleteRegKey /ifempty SHCTX "${MANUPRODUCTKEY}"
+    ${EndIf}
     DeleteRegKey /ifempty SHCTX "${MANUKEY}"
 
     ${If} $InstallMode == "CurrentUser"
@@ -4729,6 +10644,7 @@ Section Uninstall
       DeleteRegKey /ifempty HKCU "${MANUKEY}"
     ${EndIf}
   ${EndIf}
+  Call ${LOCALSR_UN_PREFIX}LocalSRReleaseAssocMutex
 
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL
     !insertmacro NSIS_HOOK_POSTUNINSTALL

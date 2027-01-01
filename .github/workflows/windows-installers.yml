@@ -129,6 +129,7 @@ jobs:
           if ("${{ matrix.id }}" -eq "windows-x86_64-cpu") {
             Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber
             python scripts/verify_windows_nsis_admin_root.py
+            python scripts/verify_windows_nsis_file_associations.py
           }
 
       - name: Create the build environment
