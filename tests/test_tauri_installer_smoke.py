@@ -166,6 +166,7 @@ def test_windows_smoke_uses_installed_host_without_starting_webview(
 
     monkeypatch.setattr(smoke, "run", fake_run)
     monkeypatch.setattr(smoke, "_windows_is_elevated", lambda: False)
+    monkeypatch.setattr(smoke, "_verify_windows_file_associations", lambda **_kw: None)
     smoke.smoke_windows(artifact, report, {}, 240)
 
     install_calls = [c for c in calls if isinstance(c, str) and " /D=" in c]
@@ -246,6 +247,7 @@ def test_windows_smoke_elevated_checks_refusal_and_runs_all_users_in_program_fil
 
     monkeypatch.setattr(smoke, "run", fake_run)
     monkeypatch.setattr(smoke, "_run_windows_normal_user", fake_normal)
+    monkeypatch.setattr(smoke, "_verify_windows_file_associations", lambda **_kw: None)
     smoke.smoke_windows(artifact, report, {}, 240)
 
     assert len(normal_calls) == 2
@@ -300,6 +302,7 @@ def test_windows_smoke_elevated_rejects_non_refusal_exit_code(tmp_path: Path, mo
 
     monkeypatch.setattr(smoke, "run", fake_run)
     monkeypatch.setattr(smoke, "_run_windows_normal_user", fake_normal)
+    monkeypatch.setattr(smoke, "_verify_windows_file_associations", lambda **_kw: None)
     with pytest.raises(RuntimeError, match="exit code 2"):
         smoke._smoke_windows_install(artifact, tmp_path / "user", report, {}, 240)
 
@@ -650,6 +653,7 @@ def _remove(install_dir: Path, names) -> None:
 def _run_chain(tmp_path: Path, monkeypatch, uninstall) -> list[str]:
     calls: list[str] = []
     monkeypatch.setattr(smoke, "_windows_is_elevated", lambda: False)
+    monkeypatch.setattr(smoke, "_verify_windows_file_associations", lambda **_kw: None)
     monkeypatch.setattr(smoke, "run", _fake_update_chain(calls, uninstall))
     older = [tmp_path / "old-0.6.4-setup.exe", tmp_path / "old-0.7.0-setup.exe"]
     smoke.check_windows_update_then_uninstall(older, tmp_path / "new-setup.exe", {}, 240)
@@ -814,6 +818,7 @@ def test_windows_smoke_settings_uninstall_checks_hklm_key_and_pending_renames(
 
     monkeypatch.setattr(smoke, "run", fake_run)
     monkeypatch.setattr(smoke, "_run_windows_normal_user", fake_normal)
+    monkeypatch.setattr(smoke, "_verify_windows_file_associations", lambda **_kw: None)
     monkeypatch.setattr(smoke, "_hklm_uninstall_key_exists", lambda: False, raising=False)
     monkeypatch.setattr(smoke, "_pending_file_rename_operations", lambda: [], raising=False)
 
@@ -1036,3 +1041,368 @@ def test_macos_release_script_runs_preflight_isolated_host_smoke_and_dmg_arch_ch
     )
     assert arch_check in code
     assert code.index(arch_check) > dmg_pos
+
+
+def test_verify_windows_file_associations_enforces_open_with_shadows_and_uninstall(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import types
+
+    registry: dict[tuple[int, str], dict[str, str]] = {}
+
+    class FakeKey:
+        def __init__(self, root: int, subkey: str, values: dict[str, str]) -> None:
+            self._root = root
+            self._subkey = subkey
+            self._values = values
+
+        def __enter__(self) -> "FakeKey":
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+    readonly_keys: set[tuple[int, str]] = set()
+    noread_keys: set[tuple[int, str]] = set()
+
+    def open_key(root: int, subkey: str, _reserved: int = 0, access: int = 0x20019) -> FakeKey:
+        if (root, subkey) in noread_keys:
+            raise PermissionError(subkey)
+        if (access & 0x0002) and (root, subkey) in readonly_keys:
+            raise PermissionError(subkey)
+        if (root, subkey) in registry:
+            return FakeKey(root, subkey, registry[(root, subkey)])
+        prefix = f"{subkey}\\"
+        if any(r == root and k.startswith(prefix) for r, k in registry):
+            return FakeKey(root, subkey, {})
+        raise FileNotFoundError(subkey)
+
+    def enum_key(key: FakeKey, index: int) -> str:
+        prefix = f"{key._subkey}\\"
+        children = sorted(
+            {
+                k[len(prefix) :].split("\\", 1)[0]
+                for r, k in registry
+                if r == key._root and k.startswith(prefix)
+            }
+        )
+        if 0 <= index < len(children):
+            return children[index]
+        raise OSError(259, "No more data is available")
+
+    def query_value_ex(key: FakeKey, name: str) -> tuple[str, int]:
+        if name not in key._values:
+            raise FileNotFoundError(name)
+        return key._values[name], 1
+
+    fake_winreg = types.SimpleNamespace(
+        HKEY_CURRENT_USER=1,
+        HKEY_LOCAL_MACHINE=2,
+        KEY_SET_VALUE=0x0002,
+        OpenKey=open_key,
+        EnumKey=enum_key,
+        QueryValueEx=query_value_ex,
+    )
+    monkeypatch.setattr(smoke, "windows_host", lambda: True)
+    monkeypatch.setitem(sys.modules, "winreg", fake_winreg)
+    install_dir = tmp_path / "LocalSR"
+    install_dir.mkdir()
+    exe_str = str((install_dir / "localsr-next.exe").resolve())
+
+    # Valid installed CurrentUser state passes
+    registry[(1, r"Software\Classes\Applications\localsr-next.exe\SupportedTypes")] = {
+        ".png": "",
+        ".dng": "",
+        ".mp4": "",
+        ".mkv": "",
+    }
+    registry[(1, r"Software\Classes\.localsr-run")] = {"": "LocalSR run request"}
+    registry[(1, r"Software\Classes\Applications\localsr-next.exe\shell\open\command")] = {
+        "": f'"{exe_str}" "%1"'
+    }
+    registry[(1, r"Software\Classes\LocalSR run request\shell\open\command")] = {
+        "": f'"{exe_str}" "%1"'
+    }
+    smoke._verify_windows_file_associations(
+        all_users=False, installed=True, install_dir=install_dir
+    )
+
+    # Stale or malformed open command fails closed even when SupportedTypes and ProgID exist
+    registry[(1, r"Software\Classes\Applications\localsr-next.exe\shell\open\command")] = {
+        "": r'"C:\WrongDir\localsr-next.exe" "%1"'
+    }
+    with pytest.raises(RuntimeError, match="shell\\\\open\\\\command"):
+        smoke._verify_windows_file_associations(
+            all_users=False, installed=True, install_dir=install_dir
+        )
+    registry[(1, r"Software\Classes\Applications\localsr-next.exe\shell\open\command")] = {
+        "": f'"{exe_str}" "%1"'
+    }
+    registry[(1, r"Software\Classes\LocalSR run request\shell\open\command")] = {"": f'"{exe_str}"'}
+    with pytest.raises(RuntimeError, match="LocalSR run request\\\\shell\\\\open\\\\command"):
+        smoke._verify_windows_file_associations(
+            all_users=False, installed=True, install_dir=install_dir
+        )
+    registry[(1, r"Software\Classes\LocalSR run request\shell\open\command")] = {
+        "": f'"{exe_str}" "unexpected" "%1"'
+    }
+    with pytest.raises(RuntimeError, match="LocalSR run request\\\\shell\\\\open\\\\command"):
+        smoke._verify_windows_file_associations(
+            all_users=False, installed=True, install_dir=install_dir
+        )
+    registry[(1, r"Software\Classes\LocalSR run request\shell\open\command")] = {
+        "": f'"{exe_str}" "%1"'
+    }
+
+    # Verify native Windows NSIS ACL probe SDDL masks deny DELETE (0x10000) and KEY_SET_VALUE (0x0002)
+    # while retaining WRITE_DAC (0x40000) for finally: restoration.
+    import re as _re
+
+    import verify_windows_nsis_file_associations as nsis_verify
+
+    ro_match = _re.search(r"0x[0-9a-fA-F]+", nsis_verify.READONLY_DACL)
+    nr_match = _re.search(r"0x[0-9a-fA-F]+", nsis_verify.NOREAD_DACL)
+    nq_match = _re.search(r"0x[0-9a-fA-F]+", nsis_verify.NOQUERY_DACL)
+    assert ro_match is not None and nr_match is not None and nq_match is not None
+    ro_mask = int(ro_match.group(0), 16)
+    nr_mask = int(nr_match.group(0), 16)
+    nq_mask = int(nq_match.group(0), 16)
+    assert (ro_mask & 0x10000) == 0, "READONLY_DACL must not grant DELETE (0x10000)"
+    assert (ro_mask & 0x00002) == 0, "READONLY_DACL must not grant KEY_SET_VALUE (0x0002)"
+    assert (ro_mask & 0x40000) == 0x40000, "READONLY_DACL must retain WRITE_DAC (0x40000)"
+    assert (nr_mask & 0x10000) == 0, "NOREAD_DACL must not grant DELETE (0x10000)"
+    assert (nr_mask & 0x20019) != 0x20019 and (nr_mask & 0x00019) == 0
+    assert (nr_mask & 0x40000) == 0x40000, "NOREAD_DACL must retain WRITE_DAC (0x40000)"
+    assert (nq_mask & 0x50008) == 0x50008, "NOQUERY_DACL must grant WRITE_DAC|DELETE|ENUM"
+    assert (nq_mask & 0x00003) == 0, "NOQUERY_DACL must deny KEY_QUERY_VALUE and KEY_SET_VALUE"
+
+    # Empty "" HKCU shadow on .png fails closed
+    registry[(1, r"Software\Classes\.png")] = {"": ""}
+    with pytest.raises(RuntimeError, match="shadowing HKLM"):
+        smoke._verify_windows_file_associations(
+            all_users=False, installed=True, install_dir=install_dir
+        )
+    del registry[(1, r"Software\Classes\.png")]
+
+    # Leftover legacy ProgID or legacy .__localsr_bak fails closed when installed
+    registry[(1, r"Software\Classes\LocalSR image input")] = {"": "hijack"}
+    with pytest.raises(RuntimeError, match="hijacked media ProgID"):
+        smoke._verify_windows_file_associations(
+            all_users=False, installed=True, install_dir=install_dir
+        )
+    del registry[(1, r"Software\Classes\LocalSR image input")]
+    registry[(1, r"Software\Classes\LocalSR video input.__localsr_bak")] = {"": "staging"}
+    with pytest.raises(RuntimeError, match="LocalSR video input\\.__localsr_bak"):
+        smoke._verify_windows_file_associations(
+            all_users=False, installed=True, install_dir=install_dir
+        )
+    registry[(1, r"Software\Classes\LocalSR video input.__localsr_bak\shell\open\command")] = {
+        "": r'"C:\ForeignInstall\localsr-next.exe" "%1"'
+    }
+    smoke._verify_windows_file_associations(
+        all_users=False, installed=True, install_dir=install_dir
+    )
+    del registry[(1, r"Software\Classes\LocalSR video input.__localsr_bak")]
+    del registry[(1, r"Software\Classes\LocalSR video input.__localsr_bak\shell\open\command")]
+    registry[(1, r"Software\Classes\LocalSR image input\shell\open\command")] = {
+        "": r'"C:\ForeignInstall\localsr-next.exe" "%1"'
+    }
+    registry[(1, r"Software\Classes\LocalSR image input.__localsr_bak\shell\open\command")] = {
+        "": f'"{exe_str}" "%1"'
+    }
+    with pytest.raises(RuntimeError, match="LocalSR image input\\.__localsr_bak"):
+        smoke._verify_windows_file_associations(
+            all_users=False, installed=True, install_dir=install_dir
+        )
+    del registry[(1, r"Software\Classes\LocalSR image input\shell\open\command")]
+    del registry[(1, r"Software\Classes\LocalSR image input.__localsr_bak\shell\open\command")]
+
+    # AllUsers tolerates WRP read-only/unreadable unowned HKLM keys, while CurrentUser rejects them
+    registry[(2, r"Software\Classes\Applications\localsr-next.exe\SupportedTypes")] = {
+        ".png": "",
+        ".dng": "",
+        ".mp4": "",
+        ".mkv": "",
+    }
+    registry[(2, r"Software\Classes\.localsr-run")] = {"": "LocalSR run request"}
+    registry[(2, r"Software\Classes\Applications\localsr-next.exe\shell\open\command")] = {
+        "": f'"{exe_str}" "%1"'
+    }
+    registry[(2, r"Software\Classes\LocalSR run request\shell\open\command")] = {
+        "": f'"{exe_str}" "%1"'
+    }
+    registry[(2, r"Software\Classes\.png")] = {
+        "": "PhotoViewer.PNG",
+        "LocalSR image input_backup": "PhotoViewer.PNG",
+    }
+    readonly_keys.add((2, r"Software\Classes\.png"))
+    noread_keys.add((2, r"Software\Classes\.mkv"))
+    smoke._verify_windows_file_associations(all_users=True, installed=True, install_dir=install_dir)
+    readonly_keys.clear()
+    with pytest.raises(RuntimeError, match="LocalSR image input_backup"):
+        smoke._verify_windows_file_associations(
+            all_users=True, installed=True, install_dir=install_dir
+        )
+    noread_keys.clear()
+    del registry[(2, r"Software\Classes\.png")]
+    for hklm_k in [k for k in registry if k[0] == 2]:
+        del registry[hklm_k]
+
+    # Uninstall must clear Applications\localsr-next.exe (including partial command-less residue),
+    # .__localsr_bak trees, and .localsr-run markers while tolerating a foreign Open-With owner.
+    with pytest.raises(RuntimeError, match="pointing to"):
+        smoke._verify_windows_file_associations(
+            all_users=False, installed=False, install_dir=install_dir
+        )
+    del registry[(1, r"Software\Classes\Applications\localsr-next.exe\shell\open\command")]
+    with pytest.raises(RuntimeError, match="without shell\\\\open\\\\command"):
+        smoke._verify_windows_file_associations(
+            all_users=False, installed=False, install_dir=install_dir
+        )
+    # Restored command-less foreign registration carrying a custom shell verb (or NoOpenWith) is valid
+    registry[(1, r"Software\Classes\Applications\localsr-next.exe")] = {
+        "FriendlyAppName": "OtherVendor"
+    }
+    registry[(1, r"Software\Classes\Applications\localsr-next.exe\shell\edit\command")] = {
+        "": r'"D:\OtherVendor\edit.exe" "%1"'
+    }
+    del registry[(1, r"Software\Classes\LocalSR run request\shell\open\command")]
+    registry[(1, r"Software\Classes\LocalSR run request")] = {"NoOpenWith": ""}
+    registry[(1, r"Software\Classes\LocalSR run request\shell\aaa_preview\command")] = {
+        "": f'"{exe_str}" "%1"'
+    }
+    registry[(1, r"Software\Classes\.localsr-run")] = {"": "LocalSR run request"}
+    smoke._verify_windows_file_associations(
+        all_users=False, installed=False, install_dir=install_dir
+    )
+    # Hybrid tree with owned shell\open\command AND foreign shell\edit\command is classified foreign
+    registry[(1, r"Software\Classes\Applications\localsr-next.exe\shell\open\command")] = {
+        "": f'"{exe_str}" "%1"'
+    }
+    smoke._verify_windows_file_associations(
+        all_users=False, installed=False, install_dir=install_dir
+    )
+    registry.clear()
+    registry[(1, r"Software\Classes\Applications\localsr-next.exe\shell\open\command")] = {
+        "": r'"C:\ForeignInstall\localsr-next.exe" "%1"'
+    }
+    registry[(1, r"Software\Classes\LocalSR run request\shell\open\command")] = {
+        "": r'"C:\ForeignInstall\localsr-next.exe" "%1"'
+    }
+    registry[(1, r"Software\Classes\.localsr-run")] = {
+        "": "LocalSR run request",
+        "LocalSR run request_backup": "prior.run",
+    }
+    registry[(1, r"Software\Classes\LocalSR image input\shell\open\command")] = {
+        "": r'"C:\ForeignLegacyInstall\localsr-next.exe" "%1"'
+    }
+    registry[(1, r"Software\Classes\.png")] = {
+        "": "LocalSR image input",
+        "LocalSR image input_backup": "PhotoViewer.PNG",
+    }
+    smoke._verify_windows_file_associations(
+        all_users=False, installed=False, install_dir=install_dir
+    )
+    registry[(1, r"Software\Classes\LocalSR image input\shell\open\command")] = {
+        "": f'"{exe_str}" "%1"'
+    }
+    with pytest.raises(RuntimeError, match="hijacked media ProgID"):
+        smoke._verify_windows_file_associations(
+            all_users=False, installed=False, install_dir=install_dir
+        )
+    del registry[(1, r"Software\Classes\LocalSR image input\shell\open\command")]
+    del registry[(1, r"Software\Classes\.png")]
+    # Pre-captured 8.3 short-path alias still detects stale owned commands after uninstall deletes the binary
+    short_exe = r"C:\Users\RUNNER~1\AppData\Local\Temp\LOCALS~1\LOCALS~1.EXE"
+    registry[(1, r"Software\Classes\Applications\localsr-next.exe\shell\open\command")] = {
+        "": f'"{short_exe}" "%1"'
+    }
+    with pytest.raises(RuntimeError, match="pointing to"):
+        smoke._verify_windows_file_associations(
+            all_users=False,
+            installed=False,
+            install_dir=install_dir,
+            extra_exe_aliases={short_exe.lower()},
+        )
+    registry[
+        (1, r"Software\Classes\Applications\localsr-next.exe.__localsr_bak\shell\open\command")
+    ] = {"": f'"{exe_str}" "%1"'}
+    with pytest.raises(RuntimeError, match="__localsr_bak"):
+        smoke._verify_windows_file_associations(
+            all_users=False, installed=False, install_dir=install_dir
+        )
+    registry.clear()
+    registry[(1, r"Software\Classes\LocalSR run request.__localsr_bak")] = {"": "orphan"}
+    with pytest.raises(RuntimeError, match="__localsr_bak"):
+        smoke._verify_windows_file_associations(
+            all_users=False, installed=False, install_dir=install_dir
+        )
+    registry.clear()
+    registry[(1, r"Software\Classes\LocalSR image input.__localsr_bak")] = {"": "orphan"}
+    with pytest.raises(RuntimeError, match="LocalSR image input\\.__localsr_bak"):
+        smoke._verify_windows_file_associations(
+            all_users=False, installed=False, install_dir=install_dir
+        )
+    registry[(1, r"Software\Classes\LocalSR image input\shell\open\command")] = {
+        "": r'"C:\ForeignLegacyInstall\localsr-next.exe" "%1"'
+    }
+    smoke._verify_windows_file_associations(
+        all_users=False, installed=False, install_dir=install_dir
+    )
+    registry[(1, r"Software\Classes\LocalSR image input.__localsr_bak\shell\open\command")] = {
+        "": f'"{exe_str}" "%1"'
+    }
+    with pytest.raises(RuntimeError, match="LocalSR image input\\.__localsr_bak"):
+        smoke._verify_windows_file_associations(
+            all_users=False, installed=False, install_dir=install_dir
+        )
+    registry.clear()
+    registry[(1, r"Software\Classes\.localsr-run")] = {"LocalSR run request_keep_key": "1"}
+    with pytest.raises(RuntimeError, match="LocalSR run request_keep_key"):
+        smoke._verify_windows_file_associations(
+            all_users=False, installed=False, install_dir=install_dir
+        )
+    registry.clear()
+    # Foreign handler whose arguments happen to mention install_dir, or a custom helper/custom
+    # arguments inside install_dir (foreign under NSIS LocalSRCheckCommandOwned), must NOT be
+    # misclassified as owned; and LocalSR.__preserved owned by another install is allowed while
+    # an uncleaned LocalSR.__preserved owned by install_dir fails even when live is foreign.
+    registry[(1, r"Software\Classes\LocalSR image input\shell\open\command")] = {
+        "": f'"C:\\OtherApp\\viewer.exe" "{exe_str}" "%1"'
+    }
+    registry[(1, r"Software\Classes\.png")] = {"": "LocalSR image input"}
+    smoke._verify_windows_file_associations(
+        all_users=False, installed=False, install_dir=install_dir
+    )
+    helper_str = str((install_dir / "vendor-helper.exe").resolve())
+    registry[(1, r"Software\Classes\Applications\localsr-next.exe\shell\open\command")] = {
+        "": f'"{helper_str}" "%1"'
+    }
+    registry[(1, r"Software\Classes\LocalSR run request\shell\open\command")] = {
+        "": f'"{exe_str}" --inspect "%1"'
+    }
+    registry[(1, r"Software\Classes\LocalSR.__preserved\Applications\localsr-next.exe")] = {
+        "__localsr_preserved_owner_cmd": r'"C:\DirB\localsr-next.exe" "%1"'
+    }
+    smoke._verify_windows_file_associations(
+        all_users=False, installed=False, install_dir=install_dir
+    )
+    registry[(1, r"Software\Classes\LocalSR.__preserved\Applications\localsr-next.exe")] = {
+        "__localsr_preserved_owner_cmd": f'"{exe_str}" "%1"'
+    }
+    with pytest.raises(RuntimeError, match="LocalSR\\.__preserved"):
+        smoke._verify_windows_file_associations(
+            all_users=False, installed=False, install_dir=install_dir
+        )
+    del registry[(1, r"Software\Classes\Applications\localsr-next.exe\shell\open\command")]
+    del registry[(1, r"Software\Classes\LocalSR run request\shell\open\command")]
+    registry[(1, r"Software\Classes\LocalSR.__preserved\Applications\localsr-next.exe")] = {
+        "__localsr_preserved_owner_cmd": r'"C:\DirB\localsr-next.exe" "%1"'
+    }
+    smoke._verify_windows_file_associations(
+        all_users=False, installed=False, install_dir=install_dir
+    )
+    registry.clear()
+    smoke._verify_windows_file_associations(
+        all_users=False, installed=False, install_dir=install_dir
+    )

@@ -39,15 +39,16 @@ from .pipeline import (
 )
 from .plans import (
     LADDERS,
-    MAC_BUDGET_BYTES,
     MAC_HOST_BYTES,
     MAC_MAX_WINDOW,
-    MAC_METAL_CAP_BYTES,
+    MAC_WORKER_BASE_BYTES,
     TRANSFORMER_BYTES,
     UPSCALER_BYTES,
     KVSRPlan,
     choose_plan,
     host_refusal,
+    mac_budget_bytes,
+    mac_metal_cap_bytes,
     next_smaller_plan,
     oom_exhausted,
     plan_host_need_bytes,
@@ -237,13 +238,19 @@ class KandinskyVSREngine:
         self.models = None
         free, where = self._free()
         host_free = self._host_free()
+        mac_budget = mac_budget_bytes() if self.kind == "mps" else None
         plan_opts = {
             "native_conv3d_decode": self._native_conv3d_decode,
             "element_bytes": self._element_bytes,
         }
         if plan is None:
             plan, need = choose_plan(
-                free, self.kind, model_scale, host_free_bytes=host_free, **plan_opts
+                free,
+                self.kind,
+                model_scale,
+                host_free_bytes=host_free,
+                mac_budget=mac_budget,
+                **plan_opts,
             )
             if plan is None:
                 if host_free is not None and self.kind != "mps":
@@ -253,11 +260,28 @@ class KandinskyVSREngine:
                             host_refusal(host_free, host_fit[1], model_scale, plan=host_fit[0])
                         )
                 raise TemporalEngineUnavailable(
-                    refusal(free, need, self.kind, where, model_scale, **plan_opts)
+                    refusal(
+                        free,
+                        need,
+                        self.kind,
+                        where,
+                        model_scale,
+                        mac_budget=mac_budget,
+                        **plan_opts,
+                    )
                 )
         elif (need := plan_need_bytes(plan, self.kind, model_scale, **plan_opts)) > free:
             raise TemporalEngineUnavailable(
-                refusal(free, need, self.kind, where, model_scale, plan=plan, **plan_opts)
+                refusal(
+                    free,
+                    need,
+                    self.kind,
+                    where,
+                    model_scale,
+                    plan=plan,
+                    mac_budget=mac_budget,
+                    **plan_opts,
+                )
             )
         elif (
             host_free is not None
@@ -270,7 +294,7 @@ class KandinskyVSREngine:
         if self.kind == "mps":
             if plan.window > MAC_MAX_WINDOW:
                 raise TemporalEngineUnavailable(MAC_WINDOW_ERROR)
-            if not plan.staged or need > MAC_BUDGET_BYTES:
+            if not plan.staged or (mac_budget is not None and need > mac_budget):
                 raise TemporalEngineUnavailable(
                     "This Kandinsky VSR memory plan exceeds the Apple GPU budget."
                 )
@@ -368,12 +392,15 @@ class KandinskyVSREngine:
 
         if self._previous_cap is None:
             self._previous_cap = float(os.environ.get("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "1.7"))
-        driver_bytes = torch.mps.driver_allocated_memory()
+        mac_budget = mac_budget_bytes()
+        metal_cap = mac_metal_cap_bytes(mac_budget)
+        driver_bytes = int(torch.mps.driver_allocated_memory())
         other_bytes = max(0, process_memory(psutil.Process()) - driver_bytes)
+        excess_other = max(0, other_bytes - MAC_WORKER_BASE_BYTES)
         limit = min(
-            MAC_METAL_CAP_BYTES,
+            metal_cap,
             driver_bytes + free - MAC_HOST_BYTES,
-            MAC_BUDGET_BYTES - other_bytes - MAC_HOST_BYTES - host_extra,
+            mac_budget - MAC_HOST_BYTES - host_extra - excess_other,
         )
         # Both Apple scale routes use the x2 latent bank beside the transformer.
         if limit < TRANSFORMER_BYTES + UPSCALER_BYTES[2]:
@@ -381,9 +408,8 @@ class KandinskyVSREngine:
                 "Kandinsky VSR 2.0 has too little memory for its Apple GPU plan. "
                 "Close other programs or choose a smaller output size."
             )
-        torch.mps.set_per_process_memory_fraction(
-            min(2.0, limit / int(torch.mps.recommended_max_memory()))
-        )
+        recommended = max(1, int(torch.mps.recommended_max_memory()))
+        torch.mps.set_per_process_memory_fraction(min(2.0, limit / recommended))
 
     def _admit(
         self,
@@ -407,8 +433,9 @@ class KandinskyVSREngine:
         available = free if self._free_bytes is not None else free + device_bytes(self.models)
         host_extra_for_plan = host_extra if callable(host_extra) else lambda _plan: host_extra
         current_extra = 0
-        if self.kind == "mps":
-            available = min(available, MAC_BUDGET_BYTES)
+        mac_budget = mac_budget_bytes() if self.kind == "mps" else None
+        if self.kind == "mps" and mac_budget is not None:
+            available = min(available, mac_budget)
             current_extra = host_extra_for_plan(self.plan)
         plan_opts = {
             "native_conv3d_decode": self._native_conv3d_decode,
@@ -436,6 +463,7 @@ class KandinskyVSREngine:
             encode_extra=encode_extra,
             host_extra=host_extra_for_plan,
             host_free_bytes=host_free,
+            mac_budget=mac_budget,
             **plan_opts,
         )
         if plan is None:
@@ -448,7 +476,9 @@ class KandinskyVSREngine:
                         host_refusal(host_free, host_fit[1], scale, plan=host_fit[0])
                     )
             raise TemporalEngineUnavailable(
-                refusal(available, need, self.kind, where, scale, **plan_opts)
+                refusal(
+                    available, need, self.kind, where, scale, mac_budget=mac_budget, **plan_opts
+                )
             )
         models = self.models
         if (plan.staged, plan.offload, plan.stream_blocks) != (

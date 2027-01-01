@@ -73,7 +73,7 @@ def test_the_windows_cpu_leg_runs_the_older_release_upgrade_check():
     assert "matrix.backend == 'CPU'" in save and "matrix.backend == 'CUDA'" in save
     check = _step(steps, "Update from older releases with their own update code")["run"]
     upgrade, installers = check.split('if ("${{ matrix.backend }}" -ne "CUDA")')
-    # CPU and CUDA run upgrade_check.py with the tags older_releases_for() gives (no --from).
+    # CPU and CUDA run upgrade_check.py with bounded_releases_for() by default (no --from).
     assert 'if ("${{ matrix.backend }}" -ne "DirectML")' in upgrade
     assert "scripts/upgrade_check.py" in upgrade and "--from" not in upgrade
     # CPU and DirectML still install over published installers; the newest older release
@@ -99,27 +99,31 @@ def test_the_linux_rocm_leg_runs_the_older_release_upgrade_steps(backend):
     assert check["env"]["PYTHONUNBUFFERED"] == "1"
 
 
-def test_the_cpu_leg_checks_every_older_release_and_rocm_the_oldest_and_newest():
-    import re
-    import subprocess
+def test_the_cpu_leg_checks_bounded_older_releases_and_rocm_the_oldest_and_newest():
     import sys
 
-    steps = _workflow("linux-appimages.yml")["jobs"]["appimage"]["steps"]
-    run = _step(steps, "Update from older releases with their own update code")["run"]
-    branch = run[run.index('if [ "${{ matrix.backend }}" = "AMD-ROCm" ]') : run.index("fi\n")]
-    assert 'from=(--from "${ends[0]}" --from "${ends[1]}")' in branch
-    assert run.rstrip().endswith('"${from[@]}"')
-    assert run.index("from=()") < run.index("if [")
-    picker = re.search(r'python -c "([^"]+)"', branch).group(1)
-    picker = picker.replace("${{ matrix.id }}", "linux-x86_64-rocm")
-    out = subprocess.run(
-        [sys.executable, "-c", picker], cwd=ROOT, capture_output=True, text=True, check=True
-    ).stdout.split()
     sys.path.insert(0, str(ROOT / "scripts"))
     import upgrade_check
 
-    every = upgrade_check.older_releases_for("linux-x86_64-rocm")
-    assert out == [every[0], every[-1]] and len(every) > 2
+    steps = _workflow("linux-appimages.yml")["jobs"]["appimage"]["steps"]
+    cache_run = _step(steps, "Compute older-release upgrade probe cache key")["run"]
+    assert "upgrade_check.bounded_releases_for(" in cache_run
+    assert "upgrade-probes-ubuntu-22.04-x64-${{ matrix.id }}-" in cache_run
+
+    run = _step(steps, "Update from older releases with their own update code")["run"]
+    assert 'python scripts/upgrade_check.py --target "${{ matrix.id }}"' in run
+    assert "--from" not in run
+
+    every_rocm = upgrade_check.older_releases_for("linux-x86_64-rocm")
+    assert list(upgrade_check.bounded_releases_for("linux-x86_64-rocm")) == [
+        every_rocm[0],
+        every_rocm[-1],
+    ]
+    assert len(every_rocm) > 2
+
+    cpu_bounded = upgrade_check.bounded_releases_for("linux-x86_64-cpu")
+    assert set(upgrade_check.UPDATER_EPOCH_RELEASES) <= set(cpu_bounded)
+    assert cpu_bounded[-2:] == upgrade_check.OLDER_RELEASES[-2:]
 
 
 def test_the_rocm_upgrade_check_has_room_and_keeps_the_packages():

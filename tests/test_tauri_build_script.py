@@ -1901,3 +1901,147 @@ def test_nsis_unified_elevation_and_admin_root_probe_compile() -> None:
             check=True,
         )
         assert "compiled cleanly" in res.stdout
+
+
+def test_nsis_file_associations_never_hijack_alternate_media_types() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    config = json.loads((ROOT / "desktop/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
+    associations = config["bundle"]["fileAssociations"]
+
+    # Only LocalSR's own .localsr-run extension may claim default ownership;
+    # every image and video extension group stays Alternate.
+    default_exts = [
+        ext
+        for entry in associations
+        if entry.get("rank", "Default") in ("Default", "Owner")
+        for ext in entry["ext"]
+    ]
+    assert default_exts == ["localsr-run"]
+    alternate_entries = [entry for entry in associations if entry.get("rank") == "Alternate"]
+    assert {entry["name"] for entry in alternate_entries} == {
+        "LocalSR image input",
+        "LocalSR video input",
+    }
+    alternate_exts = [ext for entry in alternate_entries for ext in entry["ext"]]
+    assert len(alternate_exts) == 43
+    assert len(set(alternate_exts)) == 43
+
+    # The NSIS template must not run Tauri's unconditional APP_ASSOCIATE / APP_UNASSOCIATE,
+    # and Var InstallMode must be declared before LocalSRReadRegSz is compiled.
+    assert "!insertmacro APP_ASSOCIATE " not in template
+    assert "!insertmacro APP_UNASSOCIATE " not in template
+    assert "!define /ifndef LOCALSR_SHCNF_FLUSHNOWAIT 0x3000" in template
+    assert template.index("\nVar InstallMode\n") < template.index(
+        "; BEGIN LOCALSR_FILE_ASSOCIATION_MACROS"
+    )
+
+    # Interactive upgrade must shield alternate media associations around legacy pre-0.8.4
+    # uninstallers while mirroring any reassigned Default/Owner handler before ExecWait.
+    reinstall_start = template.index("\nFunction PageLeaveReinstall\n")
+    reinstall_body = template[reinstall_start : template.index("\nFunctionEnd\n", reinstall_start)]
+    assert 'nsis_tauri_utils::SemverCompare "0.8.4-beta" $R7' in reinstall_body
+    assert 'nsis_tauri_utils::SemverCompare $R7 "invalid"' in reinstall_body
+    assert "SemverCompare $R7 $R7" not in reinstall_body
+    for marker in (
+        "LOCALSR_FILE_ASSOCIATION_MACROS",
+        "LOCALSR_PRE_LEGACY_UNINSTALL_ASSOC",
+        "LOCALSR_ROLLBACK_LEGACY_UNINSTALL_ASSOC",
+        "LOCALSR_POST_LEGACY_UNINSTALL_ASSOC",
+        "LOCALSR_INSTALL_FILE_ASSOC",
+        "LOCALSR_PREFLIGHT_UNINSTALL_FILE_ASSOC",
+        "LOCALSR_UNINSTALL_FILE_ASSOC",
+    ):
+        assert template.count(f"; BEGIN {marker}") == 1
+        assert template.count(f"; END {marker}") == 1
+    pre_pos = reinstall_body.index("; BEGIN LOCALSR_PRE_LEGACY_UNINSTALL_ASSOC")
+    exec_pos = reinstall_body.index("ExecWait '$R1' $0", pre_pos)
+    post_pos = reinstall_body.index("; BEGIN LOCALSR_POST_LEGACY_UNINSTALL_ASSOC", exec_pos)
+    assert pre_pos < exec_pos < post_pos
+    pre_block = reinstall_body[pre_pos:exec_pos]
+    post_block = reinstall_body[post_pos:]
+    assert "!insertmacro LOCALSR_PRE_LEGACY_UNINSTALL_EXT" in pre_block
+    assert "!insertmacro LOCALSR_PRE_LEGACY_UNINSTALL_DEFAULT" in pre_block
+    assert '!if "{{association.rank}}" == "Alternate"' in pre_block
+    assert '!error "Unhandled file association rank: {{association.rank}}"' in pre_block
+    assert "${If} $AssocPreUninstError != " in pre_block
+    rollback_pos = pre_block.index("; BEGIN LOCALSR_ROLLBACK_LEGACY_UNINSTALL_ASSOC")
+    notify_pos = pre_block.index("!insertmacro LOCALSR_NOTIFY_ASSOC_CHANGED", rollback_pos)
+    bring_pos = pre_block.index("BringToFront", notify_pos)
+    passive_pos = pre_block.index("${OrIf} $PassiveMode = 1", bring_pos)
+    abort_pos = pre_block.index("Abort", passive_pos)
+    assert rollback_pos < notify_pos < bring_pos < passive_pos < abort_pos
+    assert "RegOpenKeyExW" in template
+    assert "RegQueryValueExW" in template
+    assert "0x0002" in template
+
+    # System::Call inside file-association macros must use uppercase R0..R9 (never lowercase r2..r9).
+    import re
+
+    macros_block = template[
+        template.index("; BEGIN LOCALSR_FILE_ASSOCIATION_MACROS") : template.index(
+            "; END LOCALSR_FILE_ASSOCIATION_MACROS"
+        )
+    ]
+    assert re.search(r"(?m)^[^;\n]*System::Call[^\n]*\b\.?r[0-9]\b", macros_block) is None
+    assert "!insertmacro LOCALSR_POST_LEGACY_UNINSTALL_EXT" in post_block
+    assert '!error "Unhandled file association rank: {{association.rank}}"' in post_block
+
+    install_start = template.index("\nSection Install\n")
+    install_body = template[install_start : template.index("\nSectionEnd\n", install_start)]
+    assert "LOCALSR_PREFLIGHT_UNINSTALL_FILE_ASSOC" not in install_body
+    assert "LOCALSR_UN_" not in install_body
+    assert "Call un." not in install_body
+    assert "; BEGIN LOCALSR_PREFLIGHT_INSTALL_FILE_ASSOC" in install_body
+    assert install_body.index("; BEGIN LOCALSR_PREFLIGHT_INSTALL_FILE_ASSOC") < install_body.index(
+        'File "${MAINBINARYSRCPATH}"'
+    )
+    assert "; BEGIN LOCALSR_REINSTALL_PREFLIGHT_FILE_ASSOC" in reinstall_body
+    reinst_uninst_pos = reinstall_body.index("reinst_uninstall:")
+    reinst_preflight_pos = reinstall_body.index(
+        "; BEGIN LOCALSR_REINSTALL_PREFLIGHT_FILE_ASSOC", reinst_uninst_pos
+    )
+    assert reinst_preflight_pos < reinstall_body.index("HideWindow", reinst_uninst_pos)
+    assert reinst_preflight_pos < reinstall_body.index("${If} $WixMode = 1", reinst_uninst_pos)
+    assert reinst_preflight_pos < reinstall_body.index("; BEGIN LOCALSR_PRE_LEGACY_UNINSTALL_ASSOC")
+    assert '!if "{{association.rank}}" == "Alternate"' in install_body
+    assert '!else if "{{association.rank}}" == "Default"' in install_body
+    assert '!else if "{{association.rank}}" == "Owner"' in install_body
+    assert '!error "Unhandled file association rank: {{association.rank}}"' in install_body
+    assert "!insertmacro LOCALSR_REGISTER_OPENWITH_APP" in install_body
+    assert '!insertmacro LOCALSR_CLEAN_LEGACY_EXT "{{ext}}"' in install_body
+    assert "!insertmacro LOCALSR_DELETE_LEGACY_CLASS" in install_body
+    assert '!insertmacro LOCALSR_REGISTER_OPENWITH_EXT "{{ext}}"' in install_body
+    assert '!insertmacro LOCALSR_ASSOCIATE_DEFAULT "{{ext}}"' in install_body
+    assert "!insertmacro LOCALSR_NOTIFY_ASSOC_CHANGED" in install_body
+    assert "${If} $AssocRegisterError != " in install_body
+
+    uninstall_start = template.index("\nSection Uninstall\n")
+    uninstall_body = template[uninstall_start : template.index("\nSectionEnd\n", uninstall_start)]
+    assert "; BEGIN LOCALSR_PREFLIGHT_UNINSTALL_FILE_ASSOC" in uninstall_body
+    assert "!insertmacro LOCALSR_UN_PREFLIGHT_OWNED_OPENWITH" in uninstall_body
+    assert '!insertmacro LOCALSR_UN_PREFLIGHT_OWNED_EXT "{{ext}}"' in uninstall_body
+    assert uninstall_body.index(
+        "; BEGIN LOCALSR_PREFLIGHT_UNINSTALL_FILE_ASSOC"
+    ) < uninstall_body.index("Delete the app directory and its content from disk")
+    assert "!insertmacro LOCALSR_UN_UNREGISTER_OPENWITH_APP" in uninstall_body
+    assert '!insertmacro LOCALSR_UN_CLEAN_LEGACY_EXT "{{ext}}"' in uninstall_body
+    assert "!insertmacro LOCALSR_UN_DELETE_LEGACY_CLASS" in uninstall_body
+    assert "!insertmacro LOCALSR_NOTIFY_ASSOC_CHANGED" in uninstall_body
+
+    # Probe helper must use LogicLib instead of fragile relative jumps across macros.
+    probe_source = (ROOT / "scripts/verify_windows_nsis_file_associations.py").read_text(
+        encoding="utf-8"
+    )
+    assert "IfErrors +2" not in probe_source
+    assert "IfErrors 0 +2" not in probe_source
+    assert "Goto +2" not in probe_source
+
+    if shutil.which("makensis") or shutil.which("makensis.exe"):
+        args = [
+            sys.executable,
+            str(ROOT / "scripts/verify_windows_nsis_file_associations.py"),
+        ]
+        if os.name != "nt":
+            args.append("--compile-only")
+        res = subprocess.run(args, capture_output=True, text=True, check=True)
+        assert "compiled cleanly" in res.stdout or "verification passed" in res.stdout

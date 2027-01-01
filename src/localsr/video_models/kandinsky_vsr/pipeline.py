@@ -1364,9 +1364,12 @@ def fused_kvae_norms(module: nn.Module, device: torch.device) -> Iterator[None]:
 
 
 def _clear_mlx_cache() -> None:
-    try:
-        import mlx.core as mx
+    import sys
 
+    mx = sys.modules.get("mlx.core")
+    if mx is None:
+        return
+    try:
         mx.clear_cache()
     except Exception:
         pass
@@ -1586,8 +1589,10 @@ def release_cached(device: torch.device) -> None:
 
     gc.collect()
     if device.type == "mps":
-        torch.mps.synchronize()
-        torch.mps.empty_cache()
+        if torch.backends.mps.is_available():
+            torch.mps.synchronize()
+            torch.mps.empty_cache()
+        _clear_mlx_cache()
     elif device.type == "cuda":
         torch.cuda.empty_cache()
 

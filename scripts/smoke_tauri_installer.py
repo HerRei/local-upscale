@@ -617,7 +617,15 @@ def _smoke_windows_install(
     else:
         run(install_cmd, env=env, timeout=timeout)
     executable = installed_windows_executable(install_dir)
+    exe_aliases, dir_aliases = _windows_install_path_aliases(install_dir)
     check_installed_windows_licences(install_dir)
+    _verify_windows_file_associations(
+        all_users="/AllUsers" in install_args,
+        installed=True,
+        install_dir=install_dir,
+        extra_exe_aliases=exe_aliases,
+        extra_dir_aliases=dir_aliases,
+    )
     # A Windows service or CI runner may run in Session 0, with no
     # interactive desktop. Exercise the installed Rust host and bundled worker before
     # WebView initialization so this acceptance test does not require an
@@ -654,6 +662,13 @@ def _smoke_windows_install(
         run(uninstall_cmd, env=env, timeout=timeout)
     if executable.exists():
         raise RuntimeError(f"uninstaller left the installed executable behind: {executable}")
+    _verify_windows_file_associations(
+        all_users="/AllUsers" in install_args,
+        installed=False,
+        install_dir=install_dir,
+        extra_exe_aliases=exe_aliases,
+        extra_dir_aliases=dir_aliases,
+    )
     if settings_uninstall:
         if _hklm_uninstall_key_exists():
             raise RuntimeError(
@@ -719,6 +734,398 @@ def _files_and_folders(root: Path) -> tuple[set[Path], set[Path]]:
     return files, folders
 
 
+def _windows_path_variants(path: Path) -> set[str]:
+    variants = {str(path).lower(), str(path.resolve()).lower()}
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        for fn_name in ("GetShortPathNameW", "GetLongPathNameW"):
+            fn = getattr(kernel32, fn_name)
+            fn.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+            fn.restype = ctypes.c_uint32
+            buf = ctypes.create_unicode_buffer(32768)
+            n = fn(str(path), buf, len(buf))
+            if 0 < n < len(buf):
+                variants.add(buf.value.lower())
+    return variants
+
+
+def _windows_install_path_aliases(install_dir: Path) -> tuple[set[str], set[str]]:
+    """Capture long and 8.3 short aliases for `install_dir` and `localsr-next.exe`."""
+    sep_chars = "\\/"
+    target_exe = install_dir / "localsr-next.exe"
+    dir_aliases = {v.rstrip(sep_chars) for v in _windows_path_variants(install_dir)}
+    cur = install_dir
+    dir_tail: list[str] = []
+    while not cur.exists() and cur.parent != cur:
+        dir_tail.append(cur.name)
+        cur = cur.parent
+    if cur.exists() and dir_tail:
+        dir_suffix = "\\".join(reversed(dir_tail)).lower()
+        for anc in _windows_path_variants(cur):
+            dir_aliases.add(f"{anc.rstrip(sep_chars)}\\{dir_suffix}")
+
+    exe_aliases = set(_windows_path_variants(target_exe))
+    for d_alias in dir_aliases:
+        exe_aliases.add(f"{d_alias}\\localsr-next.exe")
+        exe_aliases.add(f"{d_alias}\\locals~1.exe")
+    return exe_aliases, dir_aliases
+
+
+def _verify_windows_file_associations(
+    *,
+    all_users: bool,
+    installed: bool,
+    install_dir: Path,
+    extra_exe_aliases: set[str] | None = None,
+    extra_dir_aliases: set[str] | None = None,
+) -> None:
+    """Assert Windows Software\\Classes never hijacks media types and cleans up on uninstall."""
+    if not windows_host():
+        return
+    import winreg
+
+    root = winreg.HKEY_LOCAL_MACHINE if all_users else winreg.HKEY_CURRENT_USER
+    scope = "HKLM" if all_users else "HKCU"
+    app_key_path = r"Software\Classes\Applications\localsr-next.exe"
+    computed_exes, computed_dirs = _windows_install_path_aliases(install_dir)
+    sep_chars = "\\/"
+    expected_candidates = computed_exes | {item.lower() for item in (extra_exe_aliases or set())}
+    for raw_dir in computed_dirs | (extra_dir_aliases or set()):
+        dir_norm = raw_dir.rstrip(sep_chars).lower()
+        if dir_norm:
+            expected_candidates.add(f"{dir_norm}\\localsr-next.exe")
+            expected_candidates.add(f"{dir_norm}\\locals~1.exe")
+
+    def _exe_matches_install(exe_part: str) -> bool:
+        if not exe_part or '"' in exe_part:
+            return False
+        if exe_part.lower() in expected_candidates:
+            return True
+        exe_path = Path(exe_part)
+        return exe_path.exists() and str(exe_path.resolve()).lower() in expected_candidates
+
+    def command_matches_install(raw_cmd: str) -> bool:
+        stripped = raw_cmd.strip()
+        if not stripped.startswith('"') or not stripped.endswith('" "%1"'):
+            return False
+        return _exe_matches_install(stripped[1:-6])
+
+    def command_owned_by_install(raw_cmd: str) -> bool:
+        if command_matches_install(raw_cmd):
+            return True
+        stripped = raw_cmd.strip()
+        if stripped.startswith('"') or not stripped.endswith(' "%1"'):
+            return False
+        return _exe_matches_install(stripped[:-5])
+
+    def key_exists(subkey: str) -> bool:
+        try:
+            with winreg.OpenKey(root, subkey):
+                return True
+        except FileNotFoundError:
+            return False
+
+    transient_markers = (
+        "__localsr_bak_in_flight",
+        "__localsr_bak_complete",
+        "__localsr_bak_target_cmd",
+        "__localsr_bak_deleting_live",
+        "__localsr_bak_live_cleared",
+        "__localsr_tx_committed",
+        "__localsr_preserved_ext",
+        "__localsr_preserved_ext_type",
+        "__localsr_preserved_owner_cmd",
+        "__localsr_preserved_ready",
+        "__localsr_restore_in_flight",
+    )
+
+    def classify_existing_tree(tree_subkey: str) -> str:
+        has_open_cmd_key = True
+        cmd_val = ""
+        try:
+            with winreg.OpenKey(root, rf"{tree_subkey}\shell\open\command") as cmd_key:
+                cmd_val = str(winreg.QueryValueEx(cmd_key, "")[0]).strip()
+        except FileNotFoundError:
+            has_open_cmd_key = False
+        has_owned_cmd = False
+        if cmd_val:
+            if not command_owned_by_install(cmd_val):
+                return "foreign"
+            has_owned_cmd = True
+        with winreg.OpenKey(root, tree_subkey) as tree_key:
+            try:
+                winreg.QueryValueEx(tree_key, "NoOpenWith")
+                return "foreign"
+            except FileNotFoundError:
+                pass
+        try:
+            shell_key = winreg.OpenKey(root, rf"{tree_subkey}\shell")
+        except FileNotFoundError:
+            shell_key = None
+        if shell_key is not None:
+            with shell_key:
+                verb_idx = 0
+                while True:
+                    try:
+                        verb = winreg.EnumKey(shell_key, verb_idx)
+                    except OSError:
+                        break
+                    verb_idx += 1
+                    try:
+                        with winreg.OpenKey(
+                            root, rf"{tree_subkey}\shell\{verb}\command"
+                        ) as verb_cmd_key:
+                            try:
+                                verb_cmd = str(winreg.QueryValueEx(verb_cmd_key, "")[0]).strip()
+                            except FileNotFoundError:
+                                verb_cmd = ""
+                            if verb_cmd:
+                                if not command_owned_by_install(verb_cmd):
+                                    return "foreign"
+                                has_owned_cmd = True
+                            try:
+                                delegate = str(
+                                    winreg.QueryValueEx(verb_cmd_key, "DelegateExecute")[0]
+                                ).strip()
+                            except FileNotFoundError:
+                                delegate = ""
+                            if delegate:
+                                return "foreign"
+                    except FileNotFoundError:
+                        pass
+                    try:
+                        with winreg.OpenKey(
+                            root, rf"{tree_subkey}\shell\{verb}\DropTarget"
+                        ) as drop_key:
+                            clsid = str(winreg.QueryValueEx(drop_key, "CLSID")[0]).strip()
+                            if clsid:
+                                return "foreign"
+                    except FileNotFoundError:
+                        pass
+        return "owned" if (has_open_cmd_key or has_owned_cmd) else "partial"
+
+    foreign_legacy_classes: set[str] = set()
+    for legacy_class in ("LocalSR image input", "LocalSR video input"):
+        if not key_exists(rf"Software\Classes\{legacy_class}"):
+            continue
+        if classify_existing_tree(rf"Software\Classes\{legacy_class}") != "foreign":
+            raise RuntimeError(f"{scope} still has hijacked media ProgID {legacy_class!r}")
+        foreign_legacy_classes.add(legacy_class)
+
+    for ext in (".png", ".jpg", ".mp4", ".mkv"):
+        try:
+            key_ctx = winreg.OpenKey(root, rf"Software\Classes\{ext}")
+        except OSError as exc:
+            if isinstance(exc, FileNotFoundError) or (
+                all_users and isinstance(exc, PermissionError)
+            ):
+                continue
+            raise
+        with key_ctx as key:
+            try:
+                default_val, _ = winreg.QueryValueEx(key, "")
+            except FileNotFoundError:
+                default_val = None
+            if (
+                default_val in ("LocalSR image input", "LocalSR video input")
+                and default_val not in foreign_legacy_classes
+            ):
+                raise RuntimeError(
+                    f"{scope}\\Software\\Classes\\{ext} default still points to {default_val!r}"
+                )
+            if not all_users and default_val == "":
+                raise RuntimeError(
+                    f"HKCU\\Software\\Classes\\{ext} has empty '' default shadowing HKLM"
+                )
+            for bkp_class in ("LocalSR image input", "LocalSR video input"):
+                if bkp_class in foreign_legacy_classes:
+                    continue
+                bkp = f"{bkp_class}_backup"
+                try:
+                    winreg.QueryValueEx(key, bkp)
+                except FileNotFoundError:
+                    continue
+                if all_users:
+                    key_set_value = getattr(winreg, "KEY_SET_VALUE", 0x0002)
+                    try:
+                        with winreg.OpenKey(root, rf"Software\Classes\{ext}", 0, key_set_value):
+                            pass
+                    except OSError as exc:
+                        if isinstance(exc, PermissionError):
+                            continue
+                        raise
+                raise RuntimeError(f"{scope}\\Software\\Classes\\{ext} still has {bkp!r}")
+
+    def verify_backup_tree(bak_subkey: str, *, live_is_foreign: bool, actor: str) -> None:
+        if not key_exists(bak_subkey):
+            return
+        with winreg.OpenKey(root, bak_subkey) as bak_key:
+            try:
+                target_cmd = str(
+                    winreg.QueryValueEx(bak_key, "__localsr_bak_target_cmd")[0]
+                ).strip()
+            except FileNotFoundError:
+                target_cmd = ""
+        if target_cmd:
+            if command_owned_by_install(target_cmd):
+                raise RuntimeError(
+                    f"{actor} left staging backup {scope}\\{bak_subkey} pointing to {install_dir}"
+                )
+            return
+        state = classify_existing_tree(bak_subkey)
+        if state == "foreign":
+            return
+        try:
+            with winreg.OpenKey(root, rf"{bak_subkey}\shell\open\command") as cmd_key:
+                cmd_val = str(winreg.QueryValueEx(cmd_key, "")[0]).strip()
+        except FileNotFoundError:
+            cmd_val = ""
+        if not cmd_val and live_is_foreign:
+            return
+        if cmd_val and command_owned_by_install(cmd_val):
+            raise RuntimeError(
+                f"{actor} left staging backup {scope}\\{bak_subkey} pointing to {install_dir}"
+            )
+        raise RuntimeError(f"{actor} left staging backup {scope}\\{bak_subkey} behind")
+
+    if installed:
+        for sample_ext in (".png", ".dng", ".mp4", ".mkv"):
+            with winreg.OpenKey(root, rf"{app_key_path}\SupportedTypes") as st_key:
+                winreg.QueryValueEx(st_key, sample_ext)
+        with winreg.OpenKey(root, rf"{app_key_path}\shell\open\command") as app_cmd_key:
+            app_cmd = str(winreg.QueryValueEx(app_cmd_key, "")[0])
+            if not command_matches_install(app_cmd):
+                raise RuntimeError(
+                    f"unexpected {scope}\\{app_key_path}\\shell\\open\\command: {app_cmd!r} (expected {install_dir})"
+                )
+        with winreg.OpenKey(root, r"Software\Classes\.localsr-run") as run_key:
+            val, _ = winreg.QueryValueEx(run_key, "")
+            if val != "LocalSR run request":
+                raise RuntimeError(f"unexpected .localsr-run ProgID: {val!r}")
+        with winreg.OpenKey(
+            root, r"Software\Classes\LocalSR run request\shell\open\command"
+        ) as run_cmd_key:
+            run_cmd = str(winreg.QueryValueEx(run_cmd_key, "")[0])
+            if not command_matches_install(run_cmd):
+                raise RuntimeError(
+                    f"unexpected {scope}\\Software\\Classes\\LocalSR run request\\shell\\open\\command: {run_cmd!r}"
+                )
+        for live_tree in (app_key_path, r"Software\Classes\LocalSR run request"):
+            if key_exists(rf"{live_tree}.__localsr_bak"):
+                raise RuntimeError(
+                    f"installer left staging backup {scope}\\{live_tree}.__localsr_bak"
+                )
+            with winreg.OpenKey(root, live_tree) as tree_key:
+                for transient_marker in transient_markers:
+                    try:
+                        winreg.QueryValueEx(tree_key, transient_marker)
+                    except FileNotFoundError:
+                        continue
+                    raise RuntimeError(f"installer left {scope}\\{live_tree}::{transient_marker}")
+        for legacy_class in ("LocalSR image input", "LocalSR video input"):
+            verify_backup_tree(
+                rf"Software\Classes\{legacy_class}.__localsr_bak",
+                live_is_foreign=(legacy_class in foreign_legacy_classes),
+                actor="installer",
+            )
+    else:
+
+        def verify_uninstalled_live_tree(tree_subkey: str) -> bool:
+            if not key_exists(tree_subkey):
+                return False
+            state = classify_existing_tree(tree_subkey)
+            if state == "foreign":
+                with winreg.OpenKey(root, tree_subkey) as tree_key:
+                    for transient_marker in transient_markers:
+                        try:
+                            winreg.QueryValueEx(tree_key, transient_marker)
+                        except FileNotFoundError:
+                            continue
+                        raise RuntimeError(
+                            f"uninstaller left {scope}\\{tree_subkey}::{transient_marker}"
+                        )
+                return True
+            if state == "partial":
+                raise RuntimeError(
+                    f"uninstaller left partial {scope}\\{tree_subkey} without shell\\open\\command"
+                )
+            raise RuntimeError(f"uninstaller left {scope}\\{tree_subkey} pointing to {install_dir}")
+
+        app_is_foreign = verify_uninstalled_live_tree(app_key_path)
+        run_is_foreign = verify_uninstalled_live_tree(r"Software\Classes\LocalSR run request")
+        verify_backup_tree(
+            rf"{app_key_path}.__localsr_bak",
+            live_is_foreign=app_is_foreign,
+            actor="uninstaller",
+        )
+        verify_backup_tree(
+            r"Software\Classes\LocalSR run request.__localsr_bak",
+            live_is_foreign=run_is_foreign,
+            actor="uninstaller",
+        )
+        for legacy_class in ("LocalSR image input", "LocalSR video input"):
+            verify_backup_tree(
+                rf"Software\Classes\{legacy_class}.__localsr_bak",
+                live_is_foreign=(legacy_class in foreign_legacy_classes),
+                actor="uninstaller",
+            )
+        has_foreign_preserved = False
+        for preserved_subkey in (
+            r"Software\Classes\LocalSR.__preserved\Applications\localsr-next.exe",
+            r"Software\Classes\LocalSR.__preserved\LocalSR run request",
+        ):
+            if not key_exists(preserved_subkey):
+                continue
+            with winreg.OpenKey(root, preserved_subkey) as p_key:
+                try:
+                    owner_cmd = str(
+                        winreg.QueryValueEx(p_key, "__localsr_preserved_owner_cmd")[0]
+                    ).strip()
+                except FileNotFoundError:
+                    owner_cmd = ""
+            if not owner_cmd or command_owned_by_install(owner_cmd):
+                raise RuntimeError(
+                    f"uninstaller left {scope}\\{preserved_subkey} behind for {install_dir}"
+                )
+            has_foreign_preserved = True
+        if not has_foreign_preserved and key_exists(r"Software\Classes\LocalSR.__preserved"):
+            raise RuntimeError(
+                f"uninstaller left {scope}\\Software\\Classes\\LocalSR.__preserved behind"
+            )
+        if not run_is_foreign:
+            try:
+                with winreg.OpenKey(root, r"Software\Classes\.localsr-run") as run_key:
+                    try:
+                        val, _ = winreg.QueryValueEx(run_key, "")
+                    except FileNotFoundError:
+                        val = None
+                    if val == "LocalSR run request":
+                        raise RuntimeError(
+                            f"uninstaller left {scope}\\Software\\Classes\\.localsr-run pointing to LocalSR"
+                        )
+                    if not all_users and val == "":
+                        raise RuntimeError(
+                            "uninstaller left HKCU\\Software\\Classes\\.localsr-run empty '' shadow default"
+                        )
+                    for marker_name in (
+                        "LocalSR run request_backup",
+                        "LocalSR run request_keep_empty",
+                        "LocalSR run request_keep_key",
+                        "LocalSR run request_clear_empty",
+                    ):
+                        try:
+                            winreg.QueryValueEx(run_key, marker_name)
+                        except FileNotFoundError:
+                            continue
+                        raise RuntimeError(
+                            f"uninstaller left {scope}\\Software\\Classes\\.localsr-run::{marker_name}"
+                        )
+            except FileNotFoundError:
+                pass
+
+
 def _registered_install_location() -> str | None:
     """Where the per-user uninstall entry says LocalSR is, or None without one."""
     if not windows_host():
@@ -769,6 +1176,14 @@ def check_windows_update_then_uninstall(
                 env=env,
                 timeout=timeout,
             )
+        exe_aliases, dir_aliases = _windows_install_path_aliases(install_dir)
+        _verify_windows_file_associations(
+            all_users=False,
+            installed=True,
+            install_dir=install_dir,
+            extra_exe_aliases=exe_aliases,
+            extra_dir_aliases=dir_aliases,
+        )
         uninstall = _build_windows_cmdline(
             [str(install_dir / "uninstall.exe"), "/S"], raw_tail=f"_?={install_dir}"
         )
@@ -798,6 +1213,13 @@ def check_windows_update_then_uninstall(
         location = _registered_install_location()
         if location and Path(location).is_dir() and os.path.samefile(location, install_dir):
             raise RuntimeError(f"the uninstall after {chain} kept its uninstall entry")
+        _verify_windows_file_associations(
+            all_users=False,
+            installed=False,
+            install_dir=install_dir,
+            extra_exe_aliases=exe_aliases,
+            extra_dir_aliases=dir_aliases,
+        )
         print(f"ok: {chain}, uninstalled; only the user's files are left", flush=True)
 
 

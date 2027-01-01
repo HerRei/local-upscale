@@ -138,6 +138,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+          fetch-tags: true
       - name: Classify pull request scope
         id: scope
         run: python3 scripts/ci_docs_only.py
@@ -203,7 +204,7 @@ jobs:
           "$PYTHON" -m pip install --disable-pip-version-check -e ".[dev,video,face]"
           # The GPU check's tests run the exported graphs on ONNX Runtime's CPU provider;
           # onnxruntime comes from pyproject.toml, while onnx and pytest-xdist stay test-only here.
-          "$PYTHON" -m pip install --disable-pip-version-check "onnx==1.22.0" "numpy<2" "pytest-xdist==3.9.0"
+          "$PYTHON" -m pip install --disable-pip-version-check "av==18.1.1" "onnx==1.22.0" "numpy<2" "pytest-xdist==3.9.0"
           "$PYTHON" -m pip install --disable-pip-version-check build
       - name: Type check
         if: ${{ !cancelled() && steps.pyenv.outcome == 'success' }}
@@ -330,7 +331,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -m pip install --disable-pip-version-check --no-cache-dir -e ".[dev,video,face]"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -m pip install --disable-pip-version-check --no-cache-dir "onnx==1.22.0" "numpy<2" "pytest-xdist==3.9.0"
+          & $python -m pip install --disable-pip-version-check --no-cache-dir "av==18.1.1" "onnx==1.22.0" "numpy<2" "pytest-xdist==3.9.0"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -c "import torch, torchvision; print(f'torch={torch.__version__} torchvision={torchvision.__version__} cpu_capability={torch.backends.cpu.get_cpu_capability()}')"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -421,7 +422,7 @@ jobs:
           "$PYTHON" -m pip install --disable-pip-version-check --upgrade "pip==26.2.1"
           "$PYTHON" -m pip install --disable-pip-version-check "torch==2.15.0" "torchvision==0.29.2"
           "$PYTHON" -m pip install --disable-pip-version-check -e ".[dev,video,face]"
-          "$PYTHON" -m pip install --disable-pip-version-check "onnx==1.22.0" "numpy<2" "pytest-xdist==3.9.0"
+          "$PYTHON" -m pip install --disable-pip-version-check "av==18.1.1" "onnx==1.22.0" "numpy<2" "pytest-xdist==3.9.0"
       - name: Run the Python test suite
         # Two workers (3 vCPU, 7 GB), one file per worker at a time; tests/test_png_writer.py
         # needs most of the memory on its own and runs afterwards in a fresh process.
@@ -549,7 +550,7 @@ jobs:
       - name: Classify pull request scope
         id: scope
         run: python scripts/ci_docs_only.py
-      - name: Compile and run NSIS Program Files authorization probe
+      - name: Compile and run NSIS authorization and file-association probes
         if: steps.scope.outputs.docs_only != 'true'
         run: |
           $ErrorActionPreference = "Stop"
@@ -572,4 +573,6 @@ jobs:
             Write-Host "ACL summary for ${p}: Owner=$($acl.Owner) Protected=$($acl.AreAccessRulesProtected)"
           }
           python scripts/verify_windows_nsis_admin_root.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/verify_windows_nsis_file_associations.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

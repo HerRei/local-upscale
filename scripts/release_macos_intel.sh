@@ -178,9 +178,34 @@ notarize() {
   python3 -c "import json,sys; r=json.load(open(sys.argv[1])); print(r.get('status'), r.get('id')); sys.exit(0 if r.get('status')=='Accepted' else 1)" "$report"
 }
 
+COMPLETED=0
+OWNED_RELEASE_LOCK=0
 cleanup() {
-  if [[ "$DRY_RUN" != "1" ]]; then
-    rm -rf "$OUT/upgrade-check" "$UPGRADE_CARGO_TARGET/debug" "$UPGRADE_CARGO_TARGET/$RUST_TARGET/debug"
+  local rc=$?
+  if [[ "$DRY_RUN" != "1" && "${OWNED_RELEASE_LOCK:-1}" == "1" ]]; then
+    if [[ -d "$UPGRADE_CARGO_TARGET" ]]; then
+      exec 8>"$UPGRADE_CARGO_TARGET/.cargo-target.lock"
+      if python3 -c 'import fcntl, sys
+try:
+    fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(1)'; then
+        rm -rf "$OUT/upgrade-check" "$UPGRADE_CARGO_TARGET/debug" "$UPGRADE_CARGO_TARGET/$RUST_TARGET/debug"
+        python3 -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_UN)'
+      else
+        rm -rf "$OUT/upgrade-check"
+      fi
+      exec 8>&-
+    else
+      rm -rf "$OUT/upgrade-check"
+    fi
+    if [[ "${OWNED_RELEASE_LOCK:-0}" == "1" ]]; then
+      python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_UN)'
+      exec 9>&-
+    fi
+  fi
+  if [[ "$rc" -eq 0 && "${COMPLETED:-0}" != "1" ]]; then
+    exit 1
   fi
 }
 
@@ -210,6 +235,13 @@ if [[ "$DRY_RUN" == "1" ]]; then
   echo "+ require x86_64 venv at $X86_VENV (matching $LOCK_FILE)"
 else
   mkdir -p "$OUT"
+  exec 9>"$OUT/.release.lock"
+  python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' || {
+    echo "ERROR: another Intel Mac release build is already running in $OUT" >&2
+    exit 1
+  }
+  OWNED_RELEASE_LOCK=1
+  export LOCALSR_RELEASE_LOCK_OUT="$OUT"
   test -z "$(git status --porcelain -- src desktop packaging scripts protocol pyproject.toml uv.lock "$LOCK_FILE" LICENSE LICENSE-EXCEPTIONS THIRD_PARTY_NOTICES.md)" || {
     echo "uncommitted source changes" >&2
     exit 1
@@ -437,22 +469,55 @@ if [[ -z "${LOCALSR_MIN_FREE_GB:-}" ]]; then
 else
   require_free_gb "$(( LOCALSR_MIN_FREE_GB < 25 ? LOCALSR_MIN_FREE_GB : 25 ))" "Intel Mac update checks"
 fi
-if [[ "$DRY_RUN" == "1" ]]; then
-  UPGRADE_TAGS=$(python3 -c 'import sys; sys.path.insert(0, "scripts"); import upgrade_check; print(" ".join(upgrade_check.older_releases_for("macos-x86_64-cpu")))')
+if [[ "${LOCALSR_ALL_OLDER_RELEASES:-0}" == "1" ]]; then
+  UPGRADE_EXPR='(t for t in upgrade_check.older_releases_for("macos-x86_64-cpu") if upgrade_check._older(t, sys.argv[1]))'
+  UPGRADE_DELTA_ARGS=(--fetch-delta-seed --test-engine-delta)
 else
-  UPGRADE_TAGS=$(arch -x86_64 "$X86_PY" -c 'import sys; sys.path.insert(0, "scripts"); import upgrade_check; print(" ".join(upgrade_check.older_releases_for("macos-x86_64-cpu")))')
+  UPGRADE_EXPR='upgrade_check.bounded_releases_for("macos-x86_64-cpu", candidate_version=sys.argv[1])'
+  UPGRADE_DELTA_ARGS=(--fetch-delta-seed --test-engine-delta --btier-delta-fallback)
+fi
+if [[ "$DRY_RUN" == "1" ]]; then
+  UPGRADE_TAGS=$(python3 -c "import sys; sys.path.insert(0, 'scripts'); import upgrade_check; print(' '.join($UPGRADE_EXPR))" "$VERSION")
+  INTEL_OLDER_CHECK=(python3)
+else
+  UPGRADE_TAGS=$(arch -x86_64 "$X86_PY" -c "import sys; sys.path.insert(0, 'scripts'); import upgrade_check; print(' '.join($UPGRADE_EXPR))" "$VERSION")
+  INTEL_OLDER_CHECK=(arch -x86_64 "$X86_PY")
+fi
+if [[ -z "${UPGRADE_TAGS// /}" ]] && "${INTEL_OLDER_CHECK[@]}" -c 'import sys; sys.path.insert(0, "scripts"); import upgrade_check; sys.exit(0 if upgrade_check._older(upgrade_check.INTEL_MAC_MIN_RELEASE, sys.argv[1]) else 1)' "$VERSION"; then
+  echo "ERROR: no older releases selected for macos-x86_64-cpu upgrade_check" >&2
+  exit 1
 fi
 for tag in $UPGRADE_TAGS; do
   thin_snapshots
   CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_TARGET="$RUST_TARGET" \
     run_x86_py scripts/upgrade_check.py --target "$TARGET_ID" --payload "$ENGINE_OUT" \
-    --app-archive "$UPDATE" --fetch-delta-seed --test-engine-delta \
+    --app-archive "$UPDATE" "${UPGRADE_DELTA_ARGS[@]}" \
     --from "$tag" --version "$VERSION" --work "$OUT/upgrade-check" \
     --cargo-target "$UPGRADE_CARGO_TARGET" \
     --probe-cache "$UPGRADE_PROBE_CACHE" \
     --prune-cargo-target
 done
-run_cmd rm -rf "$OUT/upgrade-check" "$UPGRADE_CARGO_TARGET/debug" "$UPGRADE_CARGO_TARGET/$RUST_TARGET/debug"
+if [[ "$DRY_RUN" != "1" && "${LOCALSR_ALL_OLDER_RELEASES:-0}" != "1" && -d "$UPGRADE_PROBE_CACHE" ]]; then
+  arch -x86_64 "$X86_PY" -c 'import pathlib, sys; sys.path.insert(0, "scripts"); import upgrade_check; eligible = [t for t in upgrade_check.older_releases_for("macos-x86_64-cpu") if upgrade_check._older(t, sys.argv[3])]; keep = tuple(dict.fromkeys([*sys.argv[2].split(), *eligible[-4:]])); upgrade_check._prune_unselected_probes(pathlib.Path(sys.argv[1]), keep, target_id="macos-x86_64-cpu")' "$UPGRADE_PROBE_CACHE" "$UPGRADE_TAGS" "$VERSION"
+fi
+if [[ "$DRY_RUN" == "1" ]]; then
+  run_cmd rm -rf "$OUT/upgrade-check" "$UPGRADE_CARGO_TARGET/debug" "$UPGRADE_CARGO_TARGET/$RUST_TARGET/debug"
+elif [[ -d "$UPGRADE_CARGO_TARGET" ]]; then
+  exec 8>"$UPGRADE_CARGO_TARGET/.cargo-target.lock"
+  if python3 -c 'import fcntl, sys
+try:
+    fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(1)'; then
+    rm -rf "$OUT/upgrade-check" "$UPGRADE_CARGO_TARGET/debug" "$UPGRADE_CARGO_TARGET/$RUST_TARGET/debug"
+    python3 -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_UN)'
+  else
+    rm -rf "$OUT/upgrade-check"
+  fi
+  exec 8>&-
+else
+  rm -rf "$OUT/upgrade-check"
+fi
 
 step "corresponding source and notices (x86_64)"
 if [[ "$DRY_RUN" == "1" ]]; then
@@ -582,3 +647,4 @@ step "done"
 if [[ "$DRY_RUN" != "1" ]]; then
   cat "$OUT/SHA256SUMS-x86_64"
 fi
+COMPLETED=1

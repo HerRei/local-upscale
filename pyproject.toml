@@ -1,6 +1,6 @@
 [project]
 name = "localsr"
-version = "0.8.3-beta"
+version = "0.8.4-beta"
 description = "A local-first desktop application for image and video restoration using Tauri, PyTorch, and Spandrel."
 authors = [{name = "Hermes Reisner"}]
 readme = "README.md"
@@ -30,7 +30,7 @@ dependencies = [
     # libdeflate bindings (MIT, libdeflate statically inside the wheel): 1.6-2.1x faster TIFF strip
     # deflate than zlib-ng. Wheels exist for every shipped target; the code falls back to zlib without it.
     "deflate>=0.9.0",
-    "av>=12.0.0",
+    "av>=12.0.0,<19",
     "psutil>=7.0.0",
     "einops",
     # 4.10 is the newest line with both macOS 12 x86_64 and arm64 wheels

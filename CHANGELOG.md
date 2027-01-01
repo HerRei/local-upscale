@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.4-beta] - Unreleased
+
+### Fixed
+
+- **Windows file associations & Explorer "Type" column (#338, #342):** Fixed the Windows NSIS installer overwriting `Software\Classes\.<ext>` for the 43 image, RAW, and video formats and replacing their "Type" descriptions in Windows Explorer and Directory Opus with `Image that can be enhanced by LocalSR` or `Video that can be enhanced by LocalSR Labs`. Media extensions now register only as **Open with** candidates under `Software\Classes\Applications\localsr-next.exe\SupportedTypes`, while `.localsr-run` remains associated cleanly without clobbering backups across updates. Upgrading removes legacy LocalSR media associations in the upgraded installation scope (CurrentUser or AllUsers; if installed in both scopes, upgrade both), restores previous handlers where a usable backup exists, and notifies Windows Shell to refresh associations; users who manually picked LocalSR as the default app for a media type may need to re-select their preferred default app.
+- **Kandinsky VSR 2.0 on 24 GB+ Apple Silicon Macs (#339):** Scaled the Apple GPU memory budget proportionally with installed unified memory above 16 GB (`10.5 GB` on 24 GB Macs, keeping the `7 GB` budget on 16 GB Macs) so `1080p → 4K` (`2×`) is no longer refused against the 16 GB cap, stopped the Metal watermark calculation from subtracting baseline worker process memory below the admitted plan's stage need during `720p → 1440p` (`2×`), freed transient MLX DiT tensors before copying outputs back to PyTorch MPS, and kept out-of-memory diagnostics aligned with the active frame-window size after plan step-downs.
+- **Bounded older-release `upgrade_check` runtime (#333, #340):** Bounded default `scripts/upgrade_check.py` runs, probe cache keys, and macOS release scripts to `O(epochs)` representative updater/chunk boundary releases plus the two newest published releases on CPU/Apple Silicon (`(oldest, newest)` on multi-GB GPU editions and Intel Mac, with `--all-older-releases` / `LOCALSR_ALL_OLDER_RELEASES=1` for full sweeps) and pruned unselected tag binaries from `--probe-cache` so Windows CUDA and Intel Mac release verification no longer time out as `OLDER_RELEASES` grows (@RickiNano).
+
 ## [0.8.3-beta] - 2026-12-30
 
 ### New

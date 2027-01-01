@@ -474,7 +474,9 @@ jobs:
           import hashlib, pathlib, sys
           sys.path.insert(0, "scripts")
           import upgrade_check
-          rels = upgrade_check.older_releases_for("${{ env.TARGET_ID }}")
+          ver = upgrade_check.version()
+          assert upgrade_check.bounded_releases_for("${{ env.TARGET_ID }}", candidate_version=ver)
+          rels = upgrade_check.selected_releases_for("${{ env.TARGET_ID }}", candidate_version=ver)
           tags = ",".join(rels)
           tag_hash = hashlib.sha256(tags.encode()).hexdigest()[:16]
           probe_bytes = (
@@ -499,7 +501,7 @@ jobs:
 
       - name: Update from older Intel releases with their own update code
         id: upgrade-check
-        timeout-minutes: 60
+        timeout-minutes: 105
         run: |
           CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 \
             python scripts/upgrade_check.py --target "$TARGET_ID" \

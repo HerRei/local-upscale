@@ -663,7 +663,8 @@ jobs:
       # of older releases, built from their tags, must accept this release's engine package,
       # and this host must record and start the engine they install. The ROCm leg runs it too:
       # its engine comes as split parts (updates.rs), a path the CPU AppImage never takes, and
-      # it is cheaper than CUDA's. Both legs build the same probes, so they share the cache.
+      # it is cheaper than CUDA's. Each leg caches its own bounded probe set (falling back to the
+      # shared prefix on first run).
       - name: Make room for the ROCm upgrade check
         if: matrix.backend == 'AMD-ROCm'
         run: |
@@ -684,7 +685,9 @@ jobs:
           import hashlib, pathlib, sys
           sys.path.insert(0, "scripts")
           import upgrade_check
-          rels = upgrade_check.older_releases_for("${{ matrix.id }}")
+          ver = upgrade_check.version()
+          assert upgrade_check.bounded_releases_for("${{ matrix.id }}", candidate_version=ver)
+          rels = upgrade_check.selected_releases_for("${{ matrix.id }}", candidate_version=ver)
           tags = ",".join(rels)
           tag_hash = hashlib.sha256(tags.encode()).hexdigest()[:16]
           probe_bytes = (
@@ -693,8 +696,9 @@ jobs:
           )
           probe_hash = hashlib.sha256(probe_bytes).hexdigest()[:12]
           last_tag = rels[-1]
-          print(f"key=upgrade-probes-ubuntu-22.04-x64-{last_tag}-{tag_hash}-{probe_hash}")
-          print("restore=upgrade-probes-ubuntu-22.04-x64-")
+          print(f"key=upgrade-probes-ubuntu-22.04-x64-${{ matrix.id }}-{last_tag}-{tag_hash}-{probe_hash}")
+          print("restore=upgrade-probes-ubuntu-22.04-x64-${{ matrix.id }}-")
+          print("legacy_restore=upgrade-probes-ubuntu-22.04-x64-")
           PY
 
       # Restore and save are separate steps so the probes survive a failed or timed-out check
@@ -710,6 +714,7 @@ jobs:
           restore-keys: |
             ${{ steps.upgrade-cache-key.outputs.key }}-partial-
             ${{ steps.upgrade-cache-key.outputs.restore }}
+            ${{ steps.upgrade-cache-key.outputs.legacy_restore }}
 
       - name: Update from older releases with their own update code
         if: matrix.backend == 'CPU' || matrix.backend == 'AMD-ROCm'
@@ -719,18 +724,11 @@ jobs:
         env:
           PYTHONUNBUFFERED: "1"
         run: |
-          from=()
-          if [ "${{ matrix.backend }}" = "AMD-ROCm" ]; then
-            # The CPU leg updates from every older release on this OS with the same update
-            # code. The ROCm leg updates from the oldest and the newest of them: all 13 did not
-            # finish in the 240 minutes left after its build (run 51631112929).
-            mapfile -t ends < <(python -c "import sys; sys.path.insert(0, 'scripts'); import upgrade_check; r = upgrade_check.older_releases_for('${{ matrix.id }}'); print(r[0]); print(r[-1])")
-            from=(--from "${ends[0]}" --from "${ends[1]}")
-          fi
+          # Default bounded selection in upgrade_check.py checks representative updater epochs
+          # plus the two newest releases on CPU and (oldest, newest) on AMD-ROCm (#333).
           python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload /mnt/lsr/out \
             --work /mnt/lsr/upgrade-check --cargo-target /mnt/lsr/cargo-old \
-            --probe-cache /mnt/lsr/upgrade-probe-cache --fetch-delta-seed --prune-cargo-target \
-            "${from[@]}"
+            --probe-cache /mnt/lsr/upgrade-probe-cache --fetch-delta-seed --prune-cargo-target
 
       - name: Save compiled older-release upgrade probes
         if: >-

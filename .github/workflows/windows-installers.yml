@@ -129,6 +129,7 @@ jobs:
           if ("${{ matrix.id }}" -eq "windows-x86_64-cpu") {
             Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber
             python scripts/verify_windows_nsis_admin_root.py
+            python scripts/verify_windows_nsis_file_associations.py
           }
 
       - name: Create the build environment
@@ -276,9 +277,9 @@ jobs:
       # The 0.5.2 incident (docs/postmortems/2026-11-23-updates-from-0.5.0.md): the updaters
       # of older releases, built from their tags, must accept this release's engine package,
       # and this host must record and start the engine they install. CUDA has no bundled
-      # engine to fall back on, so it is the edition where that matters most; the CPU leg runs
-      # the same check for every release in upgrade_check.older_releases_for(), as the Linux CPU
-      # AppImage does; DirectML shares the CPU leg's updater code.
+      # engine to fall back on, so it checks (oldest_eligible, newest_eligible); the CPU leg
+      # runs the bounded updater-epoch + newest-releases check in upgrade_check.bounded_releases_for(),
+      # as the Linux CPU AppImage does; DirectML shares the CPU leg's updater code.
       # The 0.7.0 uninstall: an update writes the new engine over the old one and leaves the
       # files only the old engine had, and the per-user uninstall of an updated CPU or
       # DirectML copy stopped with exit 2. Those editions install the published installers of
@@ -293,7 +294,7 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          python -c "import hashlib, pathlib, sys; sys.path.insert(0, 'scripts'); import upgrade_check; rels = upgrade_check.older_releases_for('${{ matrix.id }}'); tags = ','.join(rels); tag_hash = hashlib.sha256(tags.encode()).hexdigest()[:16]; probe_bytes = pathlib.Path('scripts/upgrade_check/old_release_probe.rs').read_bytes() + pathlib.Path('scripts/upgrade_check/delta_release_probe.rs').read_bytes(); probe_hash = hashlib.sha256(probe_bytes).hexdigest()[:12]; last_tag = rels[-1]; print(f'key=upgrade-probes-windows-2022-x64-{last_tag}-{tag_hash}-{probe_hash}'); print('restore=upgrade-probes-windows-2022-x64-')" |
+          python -c "import hashlib, pathlib, sys; sys.path.insert(0, 'scripts'); import upgrade_check; ver = upgrade_check.version(); rels = upgrade_check.selected_releases_for('${{ matrix.id }}', candidate_version=ver); assert upgrade_check.bounded_releases_for('${{ matrix.id }}', candidate_version=ver); tags = ','.join(rels); tag_hash = hashlib.sha256(tags.encode()).hexdigest()[:16]; probe_bytes = pathlib.Path('scripts/upgrade_check/old_release_probe.rs').read_bytes() + pathlib.Path('scripts/upgrade_check/delta_release_probe.rs').read_bytes(); probe_hash = hashlib.sha256(probe_bytes).hexdigest()[:12]; last_tag = rels[-1]; print(f'key=upgrade-probes-windows-2022-x64-${{ matrix.id }}-{last_tag}-{tag_hash}-{probe_hash}'); print('restore=upgrade-probes-windows-2022-x64-${{ matrix.id }}-'); print('legacy_restore=upgrade-probes-windows-2022-x64-')" |
             Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       # Restore and save are separate steps so the probes survive a failed or timed-out check:
@@ -310,6 +311,7 @@ jobs:
           restore-keys: |
             ${{ steps.upgrade-cache-key.outputs.key }}-partial-
             ${{ steps.upgrade-cache-key.outputs.restore }}
+            ${{ steps.upgrade-cache-key.outputs.legacy_restore }}
 
       - name: Update from older releases with their own update code
         id: upgrade-check
@@ -323,8 +325,9 @@ jobs:
             # On D:, the runner's larger drive: C: (82 GB free) filled up in 0.7.1, and D:
             # (157 GB free) filled up in 0.7.4 after 12 tags accumulated old-host cargo targets
             # and unpacked profiles. --prune-cargo-target keeps disk usage bounded across tags.
-            # Given no tags, the check takes upgrade_check.older_releases_for(<target>): every
-            # release in OLDER_RELEASES, less the withdrawn pre-0.7 CUDA ones.
+            # Given no tags, upgrade_check.py runs upgrade_check.bounded_releases_for(<target>):
+            # (oldest_eligible, newest_eligible) on CUDA and representative updater epochs plus
+            # the two most recent releases on CPU (#333).
             Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
             python scripts/upgrade_check.py --target "${{ matrix.id }}" --payload "$env:LSR\out" `
               --work "D:\lsr-upgrade\upgrade-check" --cargo-target "D:\lsr-upgrade\cargo-old" `
