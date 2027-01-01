@@ -4491,11 +4491,16 @@ class WorkerServer:
         blends_context = bool(getattr(engine, "blends_context", False))
         blends = blends_context and overlap > 0
         backfill_tail = not blends_context
-        memory.configure(
-            memory.latest.output_width,
-            memory.latest.output_height,
-            min(window, getattr(engine, "temporal_window", window)),
-        )
+
+        def sync_memory_window() -> None:
+            if engine is not None:
+                memory.configure(
+                    memory.latest.output_width,
+                    memory.latest.output_height,
+                    min(window, getattr(engine, "temporal_window", window)),
+                )
+
+        sync_memory_window()
 
         def rebuild_engine() -> None:
             nonlocal engine
@@ -4586,45 +4591,43 @@ class WorkerServer:
 
             sleep_span = sleep_detector.start()
             try:
-                result = run_frames()
-            except Exception as error:  # noqa: BLE001
-                if (
-                    self.cancel_event.is_set()
-                    or not is_sleep_gpu_error(
-                        error,
-                        device_str,
-                        resolved_device=getattr(engine, "device", None),
-                    )
-                    or not sleep_span.slept()
-                ):
-                    raise
                 try:
-                    rebuild_engine()
-                    if self.cancel_event.is_set():
-                        raise InterruptedError("video job cancelled")
                     result = run_frames()
-                except InterruptedError:
-                    raise
-                except Exception as retry_error:  # noqa: BLE001
-                    if self.cancel_event.is_set():
-                        raise InterruptedError("video job cancelled") from retry_error
-                    sleep_failed["cause"] = retry_error
-                    raise InterruptedError("video job sleep interrupted") from retry_error
-                continued = sleep_continued_message(platform_name=sleep_detector.platform_name)
-                sleep_logger.info("%s", continued)
-                send_message(LogMessage(level="info", message=continued))
+                except Exception as error:  # noqa: BLE001
+                    if (
+                        self.cancel_event.is_set()
+                        or not is_sleep_gpu_error(
+                            error,
+                            device_str,
+                            resolved_device=getattr(engine, "device", None),
+                        )
+                        or not sleep_span.slept()
+                    ):
+                        raise
+                    try:
+                        rebuild_engine()
+                        if self.cancel_event.is_set():
+                            raise InterruptedError("video job cancelled")
+                        result = run_frames()
+                    except InterruptedError:
+                        raise
+                    except Exception as retry_error:  # noqa: BLE001
+                        if self.cancel_event.is_set():
+                            raise InterruptedError("video job cancelled") from retry_error
+                        sleep_failed["cause"] = retry_error
+                        raise InterruptedError("video job sleep interrupted") from retry_error
+                    continued = sleep_continued_message(platform_name=sleep_detector.platform_name)
+                    sleep_logger.info("%s", continued)
+                    send_message(LogMessage(level="info", message=continued))
+            finally:
+                if blends:
+                    sync_memory_window()
             if self.cancel_event.is_set():
                 raise InterruptedError("video job cancelled")
             if len(result) != len(context) + len(chunk):
                 raise ValueError(
                     f"Temporal engine returned {len(result)} frames for "
                     f"{len(context) + len(chunk)} input frames."
-                )
-            if blends:
-                memory.configure(
-                    memory.latest.output_width,
-                    memory.latest.output_height,
-                    min(window, getattr(engine, "temporal_window", window)),
                 )
             sources = context + chunk if blends else chunk
             result = [

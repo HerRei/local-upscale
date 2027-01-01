@@ -535,6 +535,8 @@ def _fake_gpu(monkeypatch, kind: str) -> None:
     monkeypatch.setattr(kvsr_engine, "resolve_device", lambda _d: torch.device(kind))
     monkeypatch.setattr(kvsr_engine, "compute_dtype", lambda *_a: torch.float32)
     monkeypatch.setattr(kvsr_engine, "host_free_memory", lambda: 32 * GIB)
+    if kind == "mps":
+        monkeypatch.setattr(plans, "mac_total_memory", lambda: 16 * GIB)
 
 
 def test_mac_uses_staged_weights_even_when_metal_reports_extra_memory(monkeypatch):
@@ -648,6 +650,174 @@ def test_mac_admission_reports_measured_memory_when_the_job_fits_the_fixed_budge
         engine.process_frames([frame] * 33, resolution=1440)
     assert "Close other programs" in str(error.value)
     assert caps == []
+
+
+def test_24gb_mac_admits_1080p_to_4k_and_720p_to_1440p_and_steps_down_when_busy(
+    mac_admission_engine, monkeypatch
+):
+    engine, measured, caps = mac_admission_engine
+    monkeypatch.setattr(plans, "mac_total_memory", lambda: 24 * GIB)
+    budget_24 = plans.mac_budget_bytes(24 * GIB)
+    assert budget_24 == 10_500_000_000
+
+    measured["free"] = 18 * GIB
+    out_1440 = engine.process_frames([np.zeros((720, 1280, 3), np.uint8)] * 33, resolution=1440)
+    assert engine.plan is plans.MAC_STAGED
+    assert len(out_1440) == 33
+    assert caps[-1][0] + caps[-1][1] == budget_24
+
+    out_4k = engine.process_frames([np.zeros((1080, 1920, 3), np.uint8)] * 33, resolution=2160)
+    assert engine.plan is plans.MAC_STAGED
+    assert len(out_4k) == 33
+
+    # Under heavier memory pressure (8 GiB free), 1080p -> 4K steps down cleanly to MAC_SHORT.
+    measured["free"] = 8 * GIB
+    out_4k_short = engine.process_frames(
+        [np.zeros((1080, 1920, 3), np.uint8)] * 33, resolution=2160
+    )
+    assert engine.plan is plans.MAC_SHORT
+    assert len(out_4k_short) == 33
+
+    # Below MAC_SHORT's need, refusal names the live free memory rather than the 16 GB 7 GB cap.
+    caps.clear()
+    measured["free"] = 7 * GIB
+    monkeypatch.setattr(kvsr_engine, "run_windows", lambda *a, **kw: pytest.fail("started stages"))
+    with pytest.raises(TemporalEngineUnavailable, match=r"7\.0 GB is free \(measured\)") as error:
+        engine.process_frames([np.zeros((1080, 1920, 3), np.uint8)] * 33, resolution=2160)
+    assert "fixed 7 GB" not in str(error.value)
+    assert "Close other programs" in str(error.value)
+    assert caps == []
+
+    # An oversized 8K target that exceeds the 24 GB Mac's budget reports the 10.5 GB budget.
+    measured["free"] = 20 * GIB
+    with pytest.raises(TemporalEngineUnavailable, match=r"fixed 10\.5 GB Apple GPU memory budget"):
+        engine.process_frames([np.zeros((2160, 3840, 3), np.uint8)] * 33, resolution=4320)
+
+
+def test_cap_mps_preserves_stage_headroom_for_normal_worker_rss(monkeypatch):
+    import localsr.worker.edit_guard as edit_guard
+
+    _fake_gpu(monkeypatch, "mps")
+    fractions: list[float] = []
+    state = {
+        "total": 16 * GIB,
+        "recommended": 11 * GIB,
+        "driver": 0,
+        "rss": int(1.35 * GIB),
+    }
+    monkeypatch.setattr(plans, "mac_total_memory", lambda: state["total"])
+    monkeypatch.setattr(edit_guard, "process_memory", lambda _p: state["rss"])
+    monkeypatch.setattr(
+        torch.mps, "driver_allocated_memory", lambda: state["driver"], raising=False
+    )
+    monkeypatch.setattr(
+        torch.mps, "recommended_max_memory", lambda: state["recommended"], raising=False
+    )
+    monkeypatch.setattr(
+        torch.mps,
+        "set_per_process_memory_fraction",
+        lambda frac: fractions.append(frac),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        KandinskyVSREngine,
+        "_load",
+        lambda self, plan: SimpleNamespace(
+            device=self.device,
+            dtype=self.dtype,
+            transformer=None,
+            vae=None,
+            upscalers={},
+            tile_sizes=((512, 512), (512, 768), (768, 512)),
+            release=lambda: None,
+        ),
+    )
+    monkeypatch.setattr(kvsr_engine, "_to_output", lambda frame, _w, _h: frame)
+    monkeypatch.setattr(
+        kvsr_engine,
+        "run_windows",
+        lambda models, clips, scale, **kw: [
+            kw["consume"](i, np.zeros((len(c), 1, 1, 3), np.uint8)) for i, c in enumerate(clips)
+        ],
+    )
+
+    # 16 GB Mac running 720p -> 1440p: shorter 12-frame clip admits MAC_STAGED with cap >=
+    # MAC_STAGED's Metal peak; 33-frame clip steps down to MAC_SHORT with cap >= MAC_SHORT's peak.
+    monkeypatch.setattr(kvsr_engine, "free_memory", lambda _d: (10 * GIB, "measured"))
+    files = {role: Path(role) for role in kvsr_engine.ROLES}
+    engine_16 = KandinskyVSREngine("", "mps", files=files)
+    engine_16.process_frames([np.zeros((720, 1280, 3), np.uint8)] * 12, resolution=1440)
+    assert engine_16.plan is plans.MAC_STAGED
+    metal_need_staged_16 = plans.plan_need_bytes(plans.MAC_STAGED, "mps", 2) - plans.MAC_HOST_BYTES
+    assert fractions[-1] * state["recommended"] >= metal_need_staged_16
+
+    engine_16.process_frames([np.zeros((720, 1280, 3), np.uint8)] * 33, resolution=1440)
+    assert engine_16.plan is plans.MAC_SHORT
+    metal_need_short = plans.plan_need_bytes(plans.MAC_SHORT, "mps", 2) - plans.MAC_HOST_BYTES
+    assert fractions[-1] * state["recommended"] >= metal_need_short
+
+    # Abnormal non-Metal worker bloat on a 16 GB Mac still refuses before running stages.
+    state["rss"] = int(5.2 * GIB)
+    with pytest.raises(TemporalEngineUnavailable, match="too little memory for its Apple GPU plan"):
+        engine_16.process_frames([np.zeros((720, 1280, 3), np.uint8)] * 33, resolution=1440)
+
+    # 24 GB Mac with 20 GiB wired limit running 1080p -> 4K (MAC_STAGED): full stage headroom.
+    state.update({"total": 24 * GIB, "recommended": 20 * GIB, "rss": int(1.5 * GIB)})
+    monkeypatch.setattr(kvsr_engine, "free_memory", lambda _d: (18 * GIB, "measured"))
+    engine_24 = KandinskyVSREngine("", "mps", files=files)
+    engine_24.process_frames([np.zeros((1080, 1920, 3), np.uint8)] * 33, resolution=2160)
+    assert engine_24.plan is plans.MAC_STAGED
+    metal_need_staged = plans.plan_need_bytes(plans.MAC_STAGED, "mps", 2) - plans.MAC_HOST_BYTES
+    assert fractions[-1] * state["recommended"] >= metal_need_staged
+
+
+def test_worker_oom_after_plan_step_down_reports_active_window_size(tmp_path, monkeypatch):
+    import localsr.worker.server as server_module
+
+    source = tmp_path / "in.mp4"
+    output = tmp_path / "out.mp4"
+    _write_clip(source, _frames(21, 64, 48), 24)
+    monkeypatch.setattr(server_module, "require_video_room", lambda *_a, **_k: None)
+    monkeypatch.setattr(server_module, "send_message", lambda _m: None)
+
+    class SteppingDownOOMEngine:
+        blends_context = True
+        temporal_window = 17
+        max_temporal_window = 43
+        max_temporal_overlap = 4
+        log_callback = None
+
+        def process_frames(self, frames, *, progress_callback=None, **kwargs):
+            self.temporal_window = 9
+            if progress_callback is not None:
+                progress_callback("enhancing", 0, 1)
+            raise TemporalEngineUnavailable(plans.oom_exhausted(plans.MAC_SHORT, "mps"))
+
+        def close(self):
+            pass
+
+    worker = SimpleNamespace(
+        cancel_event=threading.Event(),
+        _emit_live_preview=lambda _: None,
+        _keep_partial_for_job=lambda _: False,
+    )
+    with pytest.raises(RuntimeError, match="windows of 9 frames") as exc:
+        WorkerServer._run_temporal_video_job(
+            worker,
+            "kvsr-window-sync",
+            {
+                "video_path": str(source),
+                "output_video_path": str(output),
+                "model_kind": "kandinsky_vsr",
+                "device": "mps",
+                "target_resolution": 96,
+                "temporal_window": 33,
+                "temporal_overlap": 8,
+                "preview_enabled": False,
+            },
+            lambda *_a, **_k: SteppingDownOOMEngine(),
+        )
+    assert "windows of 17 frames" not in str(exc.value)
 
 
 def test_no_plan_refuses_with_the_need_and_the_free_memory(monkeypatch):

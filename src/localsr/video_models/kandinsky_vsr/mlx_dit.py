@@ -540,6 +540,8 @@ class TorchMLXKVSRDiT(torch.nn.Module):
                 y_mx = self.mlx_dit(x_mx, t_mx).astype(mx.float32)
                 mx.eval(y_mx)
                 out_np = np.array(y_mx)
+            del x_mx, t_mx, y_mx
+            mx.clear_cache()
             if not np.isfinite(out_np).all():
                 raise RuntimeError("Kandinsky VSR MLX transformer produced non-finite values.")
             out = torch.from_numpy(out_np).to(

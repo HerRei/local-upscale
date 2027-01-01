@@ -187,7 +187,31 @@ DECODE_TILE_REF = 27
 MAC_DECODER_WORKSPACE = 3_000_000_000
 MAC_HOST_BYTES = 500_000_000
 MAC_BUDGET_BYTES = 7_000_000_000
-MAC_METAL_CAP_BYTES = 5_850_000_000
+MAC_METAL_CAP_BYTES = 6_000_000_000
+MAC_BASE_TOTAL_BYTES = 16 * _GIB
+MAC_WORKER_BASE_BYTES = 1_600_000_000
+
+
+def mac_total_memory() -> int:
+    """Total unified memory on this Mac in bytes."""
+    import psutil
+
+    return int(psutil.virtual_memory().total)
+
+
+def mac_budget_bytes(total_ram_bytes: int | None = None) -> int:
+    """Apple GPU memory budget for Kandinsky VSR: 7 GB on 16 GB Macs, scaling
+    proportionally with unified memory above 16 GiB (10.5 GB on 24 GB Macs)."""
+    total = mac_total_memory() if total_ram_bytes is None else int(total_ram_bytes)
+    return max(MAC_BUDGET_BYTES, (total * MAC_BUDGET_BYTES) // MAC_BASE_TOTAL_BYTES)
+
+
+def mac_metal_cap_bytes(budget_bytes: int | None = None) -> int:
+    """Maximum Metal allocation cap for ``budget_bytes`` (6 GB on 16 GB Macs)."""
+    budget = mac_budget_bytes() if budget_bytes is None else int(budget_bytes)
+    return max(MAC_METAL_CAP_BYTES, budget - (MAC_BUDGET_BYTES - MAC_METAL_CAP_BYTES))
+
+
 # Allocator and kernel workspace above the live tensors on separate graphics memory, as
 # Kandinsky ImageSR's lowmem.py counts it.
 DISCRETE_OVERHEAD = 1.17
@@ -570,6 +594,7 @@ def choose_plan(
     encode_extra: int = 0,
     host_extra: Callable[[KVSRPlan], int] | None = None,
     host_free_bytes: int | None = None,
+    mac_budget: int | None = None,
     native_conv3d_decode: bool = False,
     element_bytes: int = _NATIVE_CONV3D_DEFAULT_ELEM_BYTES,
 ) -> tuple[KVSRPlan | None, int]:
@@ -578,6 +603,11 @@ def choose_plan(
     or ``(None, need of the smallest plan)``."""
     steps = ladder or LADDERS[device_kind]
     if not (native_conv3d_decode and device_kind == "cuda"):
+        mps_budget = (
+            (mac_budget_bytes() if mac_budget is None else int(mac_budget))
+            if device_kind == "mps"
+            else 0
+        )
         smallest_need = 0
         for plan in steps:
             need = plan_need_bytes(plan, device_kind, scale, encode_extra=encode_extra)
@@ -585,7 +615,7 @@ def choose_plan(
                 need += host_extra(plan)
             if smallest_need == 0 or need < smallest_need:
                 smallest_need = need
-            if free_bytes < need or (device_kind == "mps" and need > MAC_BUDGET_BYTES):
+            if free_bytes < need or (device_kind == "mps" and need > mps_budget):
                 continue
             if (
                 host_free_bytes is not None
@@ -768,6 +798,7 @@ def refusal(
     scale: float,
     *,
     plan: KVSRPlan | None = None,
+    mac_budget: int | None = None,
     native_conv3d_decode: bool = False,
     element_bytes: int = _NATIVE_CONV3D_DEFAULT_ELEM_BYTES,
 ) -> str:
@@ -784,11 +815,17 @@ def refusal(
     )
     requested = plan or smallest
     label = f"the {plan.name} plan" if plan else "its smallest plan"
-    if device_kind == "mps" and need_bytes > MAC_BUDGET_BYTES:
+    mps_budget = (
+        (mac_budget_bytes() if mac_budget is None else int(mac_budget))
+        if device_kind == "mps"
+        else 0
+    )
+    if device_kind == "mps" and need_bytes > mps_budget:
+        budget_gb = f"{mps_budget / 1e9:.1f}".rstrip("0").rstrip(".")
         return (
             f"Kandinsky VSR 2.0 needs about {need_bytes / 1e9:.1f} GB of memory for "
             f"{scale:g}x with {label} (windows of {requested.window} frames), exceeding "
-            f"the fixed {MAC_BUDGET_BYTES / 1e9:g} GB Apple GPU memory budget. "
+            f"the fixed {budget_gb} GB Apple GPU memory budget. "
             "Choose a smaller output size. Use Per frame."
         )
     return (
