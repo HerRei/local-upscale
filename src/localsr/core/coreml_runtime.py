@@ -43,6 +43,7 @@ from .. import __version__ as APP_VERSION
 # The tables and the catalog rule live in coreml_units (standard library only), so the release
 # checks export the desktop catalog before the engine's dependencies are installed.
 from .coreml_units import (
+    APPLE_GPU_FP16,
     COMPUTE_UNITS,
     COMPUTE_UNITS_BY_CHECKPOINT,
     CORE_ML_GPU,
@@ -104,6 +105,9 @@ TIMEOUT_RETRY_SECONDS = 7 * 86400
 SPEED_REJECTION_RETRY_SECONDS = 7 * 86400
 SPEED_REJECTION_MAX_USES = 20
 SPEED_REJECTION_REASON = "slower than PyTorch"
+# An acceptance is as old as its timings: one made while another program held the GPU would
+# otherwise keep a slower unit for good. Measured again after this long.
+SPEED_ACCEPTANCE_SECONDS = 7 * 86400
 # A load after a late finish that takes no longer than this came from the system's
 # compile cache, so the next job can use the program at once.
 CACHED_LOAD_SECONDS = 15.0
@@ -672,6 +676,21 @@ def _speed_rejection_holds(value: dict) -> bool:
     return _now() < recorded + timedelta(seconds=SPEED_REJECTION_RETRY_SECONDS)
 
 
+def _speed_acceptance_holds(value: dict) -> bool:
+    if value.get("coreml_ms") is None:
+        return True
+    try:
+        recorded = datetime.fromisoformat(str(value["recorded"]))
+    except (KeyError, ValueError):
+        return False
+    return _now() < recorded + timedelta(seconds=SPEED_ACCEPTANCE_SECONDS)
+
+
+def speed_margin(unit: str) -> float:
+    """How much slower than PyTorch a unit may be and still run the model."""
+    return NEURAL_ENGINE_SPEED_MARGIN if unit == NEURAL_ENGINE else 1.0
+
+
 # The program, as (identity, shape), whose conversion or load holds the slot, and since when.
 _slot_lock = threading.Lock()
 _slot_program: tuple[str, tuple[int, int]] | None = None
@@ -797,6 +816,8 @@ class _Program:
             return None
         if _is_speed_rejection(value):
             return value if _speed_rejection_holds(value) else None
+        if value.get("accepted") and not _speed_acceptance_holds(value):
+            return None
         return value
 
     def store_verdict(self, unit: str, verdict: dict) -> None:
@@ -1013,6 +1034,9 @@ class _CoreMLImage(torch.nn.Module):
         self._fallback_parked = False
         self._fast_fallback: torch.nn.Module | None = None
         self.architecture = descriptor.architecture.name
+        # FP16 on the Apple GPU is compared with FP32 on the first tile for APPLE_GPU_FP16.
+        self._fast_unchecked = _engine_architecture(self.architecture) in APPLE_GPU_FP16
+        self._refused_dtype: torch.dtype | None = None
         _optimize_torch_fallback(self.fallback, self.architecture)
         factor = getattr(descriptor.model, "shuffle_factor", None)
         self.window_phase = factor if isinstance(factor, int) and factor > 0 else 1
@@ -1034,6 +1058,12 @@ class _CoreMLImage(torch.nn.Module):
         self.source_descriptor = descriptor
         # (height, width) of the one input shape Core ML runs at.
         self.shape: tuple[int, int] | None = None
+        # A video's (height, width), and how many times as many pixels as PyTorch's tiles the
+        # fixed tile shape computes for one of its frames.
+        self.picture: tuple[int, int] | None = None
+        self._prepared_picture: tuple[int, int] | None = None
+        self.padding_cost = 1.0
+        self._padded_shape: tuple[int, int] | None = None
         self.cancel_event: threading.Event | None = None
         self.status_callback: Callable[[str], None] | None = None
         self.note_callback: Callable[[str], None] | None = None
@@ -1106,7 +1136,13 @@ class _CoreMLImage(torch.nn.Module):
         # A new job gets its own budget, and tries again the routes it gave up for lack
         # of time (a stored timeout still skips its unit at once).
         self.deadline = None
+        # Every frame of a video comes here. It is one use of a speed rejection, not one each:
+        # the units would be measured again every SPEED_REJECTION_MAX_USES frames.
+        same_video = self.picture is not None and self.picture == self._prepared_picture
+        self._prepared_picture = self.picture
         for state in self.states.values():
+            if same_video and state.get("too_slow"):
+                continue
             if state.pop("retry", False) and state["runner"] is None:
                 state["remaining"] = list(self.units)
                 skipped = state.get("skipped_speed_units")
@@ -1123,8 +1159,14 @@ class _CoreMLImage(torch.nn.Module):
             or current[0] * current[1] > 1.5 * shape[0] * shape[1]
         ):
             self.shape = shape
+        self._weigh_padding(tile_size, halo, whole=frame is not None)
         active = self.states.get(self.shape) if self.shape is not None else None
-        if self._scoped_active and active is not None and active["runner"] is not None:
+        if (
+            self._scoped_active
+            and not same_video
+            and active is not None
+            and active["runner"] is not None
+        ):
             skipped = active.get("skipped_speed_units")
             program: _Program | None = active["program"]
             if skipped and program is not None:
@@ -1146,6 +1188,44 @@ class _CoreMLImage(torch.nn.Module):
                     skipped.clear()
                     if self.batch_shape == self.shape:
                         self.batch_runners.clear()
+
+    def _weigh_padding(self, tile_size: int, halo: int, *, whole: bool) -> None:
+        """Set ``padding_cost`` for this job's pictures.
+
+        PyTorch computes a tile at the size it has, a compiled program always at its full
+        shape: a 720x576 frame in 512 px tiles is 2.4 times the work for it. A whole-frame
+        program has no such tiles, and a scoped one (configure_video_scope) was measured on
+        whole videos."""
+        cost = 1.0
+        tiled = not whole and not self.scoped_compact_auto
+        if self.picture is not None and self.shape is not None and tiled:
+            height, width = self.picture
+            rows, columns = -(-height // tile_size), -(-width // tile_size)
+            cost = (rows * columns * self.shape[0] * self.shape[1]) / (
+                (height + 2 * halo * rows) * (width + 2 * halo * columns)
+            )
+        cost = max(1.0, cost)
+        shape = self.shape if cost > 1.0 else None
+        if (cost, shape) == (self.padding_cost, self._padded_shape):
+            return
+        self.padding_cost, self._padded_shape = cost, shape
+        for state in self.states.values():
+            # Decide again where the padding decided, or now would.
+            program, unit = state["program"], state["unit"]
+            loaded = state["runner"] is not None and not state["pending"]
+            if state.pop("skipped_for_padding", False) or (
+                loaded and not self._worth_padding(unit, program.verdict(unit), program.shape)
+            ):
+                state.update(runner=None, unit=None, pending=False, remaining=list(self.units))
+
+    def _worth_padding(self, unit: str, verdict: dict | None, shape: tuple[int, int]) -> bool:
+        """Whether an accepted unit is still fast enough at ``shape`` with this job's padding."""
+        if shape != self._padded_shape:
+            return True
+        if verdict is None or verdict.get("coreml_ms") is None or verdict.get("torch_ms") is None:
+            return True
+        cost = verdict["coreml_ms"] * self.padding_cost
+        return cost <= verdict["torch_ms"] * speed_margin(unit)
 
     def prepare_whole_frame(self) -> bool:
         """Convert and load the prepared whole-frame program; False when unavailable."""
@@ -1398,7 +1478,8 @@ class _CoreMLImage(torch.nn.Module):
             return True
         program: _Program = state["program"]
         return any(
-            (verdict := program.verdict(unit)) is None or verdict.get("accepted")
+            (verdict := program.verdict(unit)) is None
+            or (verdict.get("accepted") and self._worth_padding(unit, verdict, shape))
             for unit in state["remaining"]
         )
 
@@ -1501,8 +1582,32 @@ class _CoreMLImage(torch.nn.Module):
             ).eval()
             _optimize_torch_fallback(self._fast_fallback, self.architecture)
             self._park_fallback()
-        image = image.to(self.fallback_device, self.fallback_fast_dtype)
-        return self.fallback_call(self._fast_fallback, image)
+        fast = self.fallback_call(
+            self._fast_fallback, image.to(self.fallback_device, self.fallback_fast_dtype)
+        )
+        return self._checked_fast(image, fast) if self._fast_unchecked else fast
+
+    def _checked_fast(self, image: torch.Tensor, fast: torch.Tensor) -> torch.Tensor:
+        """Hold the fast precision to Core ML's own accuracy bar on a real tile, once.
+
+        Below it the model stays in FP32. A tile without detail says nothing, so the next one
+        is compared."""
+        reference = self._run_fallback(image)
+        detail = float(image.detach().float().std(dim=(-2, -1), unbiased=False).max())
+        if detail < MINIMUM_GATE_DETAIL:
+            return reference
+        ours = fast.detach().to("cpu", torch.float32).numpy()
+        psnr = _psnr(ours, reference.detach().to("cpu", torch.float32).numpy())
+        if np.isfinite(ours).all() and psnr >= MINIMUM_PSNR:
+            self._fast_unchecked = False
+            self._park_fallback()
+            return fast
+        logger.warning("%s keeps FP32: FP16 is only %.1f dB close", self.architecture, psnr)
+        refused = self.fallback_fast_dtype
+        # The units were timed against a precision that is not used: time them again.
+        self.set_fallback_fast_dtype(self.fallback_dtype)
+        self._refused_dtype = refused
+        return reference
 
     def _run_fallback_tiled(
         self,
@@ -1566,8 +1671,9 @@ class _CoreMLImage(torch.nn.Module):
                 torch.cuda.empty_cache()
 
     def set_fallback_fast_dtype(self, dtype: torch.dtype) -> None:
-        if self.fallback_fast_dtype != dtype:
+        if self.fallback_fast_dtype != dtype and dtype != self._refused_dtype:
             self.fallback_fast_dtype = dtype
+            self._fast_unchecked = _engine_architecture(self.architecture) in APPLE_GPU_FP16
             self._drop_fast_fallback()
             self.states.clear()
             self.active_unit = None
@@ -1771,6 +1877,9 @@ class _CoreMLImage(torch.nn.Module):
                             if callable(record_use):
                                 record_use(unit)
                     continue
+            if verdict is not None and not self._worth_padding(unit, verdict, program.shape):
+                state["skipped_for_padding"] = True
+                continue
             if not (program.compiled / "coremldata.bin").exists():
                 try:
                     self._convert(state, unit)
@@ -1809,8 +1918,9 @@ class _CoreMLImage(torch.nn.Module):
                 self._announce(unit)
             return
         if skipped_for_speed:
-            state["retry"] = True
+            state["retry"] = state["too_slow"] = True
         if skipped_for_timeout:
+            state["too_slow"] = False
             # Every later job looks again: the stored timeout may have expired or been lifted,
             # and each result that ran without Core ML for this reason says so.
             state["retry"] = True
@@ -1944,8 +2054,7 @@ class _CoreMLImage(torch.nn.Module):
             # The bounded prediction above ran this program on this tile: it is warm.
             coreml_ms = self._time(lambda: self._predict(runner, padded), warm=True)
             torch_ms = self._time_torch_path(padded)
-            margin = NEURAL_ENGINE_SPEED_MARGIN if unit == NEURAL_ENGINE else 1.0
-            accepted = coreml_ms <= torch_ms * margin
+            accepted = coreml_ms <= torch_ms * speed_margin(unit)
         reason = (
             (
                 "matched"
@@ -1974,6 +2083,12 @@ class _CoreMLImage(torch.nn.Module):
             coreml_ms,
             torch_ms,
         )
+        if accepted and not self._worth_padding(
+            unit, {"coreml_ms": coreml_ms, "torch_ms": torch_ms}, program.shape
+        ):
+            state["skipped_for_padding"] = True
+            self._next_runner(state)
+            return None
         if accepted:
             state["pending"] = False
             self._announce(unit)
@@ -1981,7 +2096,7 @@ class _CoreMLImage(torch.nn.Module):
             self._park_fallback()
             return candidate
         if reason == SPEED_REJECTION_REASON:
-            state["retry"] = True
+            state["retry"] = state["too_slow"] = True
             skipped = state.setdefault("skipped_speed_units", [])
             if unit not in skipped:
                 skipped.append(unit)
@@ -2159,6 +2274,10 @@ class CoreMLImageDescriptor:
 
     def set_note_callback(self, callback):
         self.model.note_callback = callback
+
+    def set_picture(self, picture: tuple[int, int] | None) -> None:
+        """A video's (height, width), or None for photos; used by the next prepare_tiles."""
+        self.model.picture = picture
 
     def prepare_tiles(self, tile_size: int, halo: int, frame: tuple[int, int] | None = None):
         self.model.prepare(tile_size, halo, frame)

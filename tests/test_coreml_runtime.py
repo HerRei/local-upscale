@@ -548,6 +548,155 @@ def test_slower_core_ml_keeps_pytorch(fake_coreml, monkeypatch):
     assert converted.model.active_unit is None
 
 
+def _times(monkeypatch, values):
+    timings = iter(values)
+    monkeypatch.setattr(
+        coreml_runtime._CoreMLImage,
+        "_time",
+        staticmethod(lambda function, synchronize=None, repeats=2, warm=False: next(timings)),
+    )
+
+
+def test_a_video_that_wastes_most_of_the_fixed_shape_runs_on_pytorch(fake_coreml, monkeypatch):
+    """Core ML wins per tile, but a 30x30 frame in 24 px tiles needs four full ones."""
+    _times(monkeypatch, [10.0, 12.0])
+    converted = CoreMLImageDescriptor(fake_coreml.original, units=(CORE_ML_GPU,), identity="pad")
+    converted.set_picture((30, 30))
+    run(converted, side_tile=24)
+    # 4 tiles of 32x32 against (30 + 2 * 2 * 4) ** 2 pixels
+    assert converted.model.padding_cost == pytest.approx(4096 / 2116)
+    assert FakeProgram.stores[("pad", (32, 32))][CORE_ML_GPU]["accepted"]
+    assert converted.model.active_unit is None
+    assert converted.fixed_input_shape is None
+    loads = len(fake_coreml.loads)
+    run(converted, side_tile=24)
+    assert len(fake_coreml.loads) == loads  # the next frame decides from the stored timings
+    # A frame that fills its tiles, and photos, use the program without another check.
+    converted.set_picture((24, 24))
+    run(converted, side_tile=24)
+    assert converted.model.active_unit == CORE_ML_GPU
+    converted.set_picture((30, 30))
+    run(converted, side_tile=24)
+    assert converted.fixed_input_shape is None
+    # The tiles' padding says nothing about a program for the whole frame.
+    accepted = {"accepted": True, "coreml_ms": 10.0, "torch_ms": 12.0}
+    assert not converted.model._worth_padding(CORE_ML_GPU, accepted, (32, 32))
+    assert converted.model._worth_padding(CORE_ML_GPU, accepted, (48, 48))
+    converted.set_picture(None)
+    run(converted, side_tile=24)
+    assert converted.fixed_input_shape == (32, 32)
+
+
+@pytest.mark.parametrize("video", [True, False])
+def test_the_engine_tells_core_ml_the_size_of_a_video_s_frames(fake_coreml, video):
+    converted = CoreMLImageDescriptor(fake_coreml.original, units=(NEURAL_ENGINE,), identity="v")
+    engine = InferenceEngine(model_adapter=None)
+    engine._loaded_models["fix"] = (converted, torch.device("cpu"), torch.float32)
+    engine._active_path = "fix"
+    engine._sync_legacy_fields()
+    # A fix step says only that it runs video frames, not how many (video_chain.py).
+    engine.process_frame(
+        image(20, 28),
+        SimpleNamespace(
+            architecture="FBCNN",
+            scale=2,
+            out_channels=3,
+            size_requirements_mult=1,
+            size_requirements_min=0,
+        ),
+        tile_size=16,
+        halo=4,
+        cancel_event=threading.Event(),
+        progress_callback=lambda *_a: None,
+        safe_memory=False,
+        whole_frame=video,
+    )
+    assert converted.model.picture == ((20, 28) if video else None)
+
+
+def test_the_frames_of_a_video_are_one_use_of_a_speed_rejection(real_program, monkeypatch):
+    (real_program.compiled).mkdir(parents=True, exist_ok=True)
+    (real_program.compiled / "coremldata.bin").write_bytes(b"ok")
+    original = tiny_descriptor("SPAN")
+    loads = []
+    monkeypatch.setattr(
+        coreml_runtime,
+        "_load_compiled",
+        lambda _path, unit: (loads.append(unit), FakeRunner(unit, "match", original))[1],
+    )
+    monkeypatch.setattr(coreml_runtime, "_Program", lambda *_args: real_program)
+    _times(monkeypatch, [45.0, 25.0, 20.0, 25.0])  # the Neural Engine is slower, the GPU faster
+    converted = CoreMLImageDescriptor(
+        original, units=(NEURAL_ENGINE, CORE_ML_GPU), identity="frames"
+    )
+    converted.set_picture((24, 24))
+    for _ in range(3 * coreml_runtime.SPEED_REJECTION_MAX_USES):
+        run(converted, side_tile=24)
+    assert loads == [NEURAL_ENGINE, CORE_ML_GPU]
+    assert converted.model.active_unit == CORE_ML_GPU
+    assert real_program.verdict(NEURAL_ENGINE)["uses"] <= 1
+
+    # The same with no unit left: PyTorch runs the video without another measurement.
+    loads.clear()
+    real_program.verdicts_path.unlink()
+    _times(monkeypatch, [45.0, 25.0])
+    slow = CoreMLImageDescriptor(original, units=(NEURAL_ENGINE,), identity="frames")
+    slow.set_picture((24, 24))
+    for _ in range(3 * coreml_runtime.SPEED_REJECTION_MAX_USES):
+        run(slow, side_tile=24)
+    assert loads == [NEURAL_ENGINE]
+    assert slow.model.active_unit is None
+
+
+def test_an_acceptance_is_measured_again_after_a_week(real_program, monkeypatch):
+    now = datetime(2026, 12, 21, 12, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr(coreml_runtime, "_now", lambda: now)
+    timed = {"accepted": True, "reason": "matched and fast enough", "coreml_ms": 9, "torch_ms": 9}
+    real_program.store_verdict(NEURAL_ENGINE, timed)
+    real_program.store_verdict(CORE_ML_GPU, {"accepted": True, "reason": "matched"})
+    monkeypatch.setattr(coreml_runtime, "_now", lambda: now + timedelta(days=6))
+    assert real_program.verdict(NEURAL_ENGINE)["accepted"]
+    monkeypatch.setattr(coreml_runtime, "_now", lambda: now + timedelta(days=8))
+    assert real_program.verdict(NEURAL_ENGINE) is None
+    assert real_program.verdict(CORE_ML_GPU)["accepted"]  # no timings that could be outdated
+
+
+@pytest.mark.parametrize("close", [True, False])
+def test_fp16_that_no_gate_vouches_for_is_compared_with_fp32_once(fake_coreml, monkeypatch, close):
+    converted = CoreMLImageDescriptor(
+        tiny_descriptor("PLKSR"), units=(), identity="fp16", fallback_fast_dtype=torch.float16
+    )
+    model = converted.model
+    model.fallback_device = torch.device("meta")  # not "cpu", which has no fast precision
+    calls = []
+
+    def call(module, tensor):
+        calls.append(module)
+        with torch.no_grad():
+            result = fake_coreml.original.model(tensor)
+        return result if close or module is model.fallback else result + 0.5
+
+    monkeypatch.setattr(model, "fallback_call", call)
+    monkeypatch.setattr(model, "_unpark_fallback", lambda: None)
+    monkeypatch.setattr(model, "_park_fallback", lambda: None)
+    fast = object()
+    model._fast_fallback = fast
+    monkeypatch.setattr(torch.Tensor, "to", lambda self, *_args, **_kwargs: self)
+    flat = torch.full((1, 3, 16, 16), 0.5)
+    model._run_fast_fallback(flat)
+    assert calls == [fast, model.fallback]  # a tile without detail decides nothing
+    calls.clear()
+    first = model._run_fast_fallback(image(16, 16)[None])
+    torch.testing.assert_close(first, fake_coreml.original.model(image(16, 16)[None]).detach())
+    assert calls == [fast, model.fallback]
+    calls.clear()
+    model._run_fast_fallback(image(16, 16)[None])
+    assert calls == [fast if close else model.fallback]
+    # The next job asks for FP16 again, and a refusal still holds.
+    model.set_fallback_fast_dtype(torch.float16)
+    assert model.fallback_fast_dtype == (torch.float16 if close else torch.float32)
+
+
 def test_conversion_failure_rules_out_every_unit_once(fake_coreml, monkeypatch):
     FakeProgram.fail_conversion = True
 
@@ -1752,6 +1901,8 @@ def test_span_whole_frame_conversion_failure_falls_back_to_tiles(fake_coreml, mo
 
     monkeypatch.setattr(coreml_runtime, "_Program", program)
     monkeypatch.setattr(FakeProgram, "ensure_compiled", failing_whole_frame)
+    # Fast enough to pay for what these small tiles waste of the program's 32x32 shape.
+    _times(monkeypatch, [1.0, 4.0])
 
     converted = CoreMLImageDescriptor(
         fake_coreml.original, units=(NEURAL_ENGINE,), identity=f"wf-fail-{type(error).__name__}"

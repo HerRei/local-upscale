@@ -39,6 +39,15 @@ COMPUTE_UNITS_BY_CHECKPOINT: dict[str, tuple[str, ...]] = {
     "localsr_faces_x1": (NEURAL_ENGINE, CORE_ML_GPU),
 }
 
+# Architectures that may also run in FP16 in PyTorch on the Apple GPU although Spandrel does not
+# list them for half precision and their FP16 gate entry (fp16_gate.json) fails on its largest
+# error: on a Mac they run in FP16 anyway, through the Core ML programs above. RealPLKSR
+# (4xNomosWebPhoto) on an M5 Max: 2.2 times as fast as FP32, at least 65.8 dB and at most 4
+# levels off on film frames. The 145 to 152 levels of the gate's `flat_gradient` are the model's
+# own: on that synthetic gradient the FP32 output is up to 241 levels off it as well, and moves by
+# 126 when the input changes by a millionth.
+APPLE_GPU_FP16 = frozenset({"PLKSR"})
+
 
 def engine_architecture(architecture: str) -> str:
     """The checkpoint's (Spandrel's) name for a catalog architecture: `RealPLKSR` -> `PLKSR`."""

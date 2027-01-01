@@ -18,7 +18,7 @@ import torch
 import torch.nn.functional as F
 
 from . import cpu_threads, fast_cnn, speed_modes, xpu_speed
-from .coreml_units import GATE_ARCH_ALIASES
+from .coreml_units import APPLE_GPU_FP16, GATE_ARCH_ALIASES, engine_architecture
 from .memory_errors import DeviceOutOfMemoryError, is_out_of_memory
 from .model_catalog import file_stamp
 from .mps_quantise import quantise_core, quantise_core_hwc
@@ -2052,6 +2052,12 @@ class InferenceEngine:
                 device_index=getattr(device, "index", None),
                 speed_mode=self.speed_mode,
             )
+            if (
+                precision_str in ("auto", "fp16")
+                and device.type == "mps"
+                and engine_architecture(architecture) in APPLE_GPU_FP16
+            ):
+                torch_precision = torch.float16
         from . import pulse_tensorrt
 
         # TensorRT builds FP16 engines, so Finest (FP32) stays on PyTorch.
@@ -2373,9 +2379,14 @@ class InferenceEngine:
         halo: int,
         path: str | None = None,
         frame: tuple[int, int] | None = None,
+        picture: tuple[int, int] | None = None,
     ) -> None:
-        """Tell a fixed-shape backend the largest tile (or whole frame) it will receive."""
+        """Tell a fixed-shape backend the largest tile (or whole frame) it will receive, and
+        the (height, width) of a video, whose frames all get the same tiles."""
         entry = self._loaded_models.get(path or self._active_path or "")
+        set_picture = getattr(entry[0], "set_picture", None) if entry is not None else None
+        if callable(set_picture):
+            set_picture(picture)
         prepare = getattr(entry[0], "prepare_tiles", None) if entry is not None else None
         if callable(prepare):
             prepare(tile_size, halo, frame)
@@ -3591,7 +3602,12 @@ class InferenceEngine:
                             float_output=float_output,
                             expected_frames=expected_video_frames,
                         )
-                    self.prepare_tiles(current_tile_size, halo, frame=(h, w) if whole else None)
+                    self.prepare_tiles(
+                        current_tile_size,
+                        halo,
+                        frame=(h, w) if whole else None,
+                        picture=(h, w) if whole_frame else None,
+                    )
                     if whole and coreml_whole:
                         model.set_cancel_event(cancel_event)
                         if not model.prepare_whole_frame():

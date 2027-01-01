@@ -56,6 +56,15 @@
       "measured_on": "Apple M1 Pro",
       "date": "2026-11-27"
     },
+    "FBCNN": {
+      "passed": true,
+      "min_psnr": 62.44,
+      "max_abs_error": 1,
+      "nan_inf": false,
+      "speedup": 2.007,
+      "measured_on": "Apple M5 Max",
+      "date": "2027-01-01"
+    },
     "HAT": {
       "passed": false,
       "min_psnr": null,

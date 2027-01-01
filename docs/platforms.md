@@ -178,11 +178,15 @@ Windows CUDA edition in the app (#212 found a wrong install folder, fixed in 0.7
   `~/Library/Caches/LocalSR/coreml`; the program never leaves the Mac. The next photos
   use it, and its first tile then runs both ways. Core ML is kept only if it matches the PyTorch result (at
   least 45 dB PSNR) and is not more than 1.3× slower than MPS, or not slower at all
-  for the GPU program; the verdict is stored per Mac, macOS version and toolchain,
-  and anything that fails, times out or errors keeps MPS. Each model runs at one
-  fixed input size, so edge tiles get a full window of neighbouring pixels instead
-  of padding. Tiles larger than 512 px with a 32 px halo (16 px for Real-ESRGAN,
-  whose conversion needs too much memory beyond that) and the benchmark keep MPS.
+  for the GPU program; the verdict is stored per Mac, macOS version and toolchain, and
+  anything that fails, times out or errors keeps MPS. PyTorch is timed in FP16 where
+  the model allows it: FBCNN by its FP16 gate entry, RealPLKSR while its first tile
+  reaches 45 dB against FP32. For a video the comparison also counts that the program
+  computes its full size for every edge tile, and an accepted unit is timed again
+  after a week. Each model runs at one fixed input size, so edge tiles get a full
+  window of neighbouring pixels instead of padding. Tiles larger than 512 px with a 32
+  px halo (16 px for Real-ESRGAN, whose conversion needs too much memory beyond that)
+  and the benchmark keep MPS.
   This is the *Neural Engine* entry under Hardware, the default on Macs where Core
   ML is available (it is not listed elsewhere); the status bar names the unit the
   selected model will use, or says the model is unsupported on the Neural Engine.
