@@ -1047,7 +1047,7 @@ Function ${UN}LocalSRPreserveForeignBak
                   ClearErrors
                   StrCpy $R2 "1"
                 ${Else}
-                  System::Call 'advapi32::RegCopyTreeW(p R6, p 0, p R3) i .R7'
+                  System::Call 'shlwapi::SHCopyKeyW(p R6, p 0, p R3, i 0) i .R7'
                   System::Call 'advapi32::RegCloseKey(p R3)'
                   System::Call 'advapi32::RegCloseKey(p R6)'
                   ${If} $R7 <> 0
@@ -1260,7 +1260,7 @@ Function ${UN}LocalSRRestorePreservedForeignClass
               System::Call 'advapi32::RegCloseKey(p R6)'
               StrCpy $AssocAnyCleanupError "1"
             ${Else}
-              System::Call 'advapi32::RegCopyTreeW(p R6, p 0, p R3) i .R7'
+              System::Call 'shlwapi::SHCopyKeyW(p R6, p 0, p R3, i 0) i .R7'
               System::Call 'advapi32::RegCloseKey(p R3)'
               System::Call 'advapi32::RegCloseKey(p R6)'
               ${If} $R7 <> 0
@@ -1883,7 +1883,7 @@ FunctionEnd
 ; (ERROR_FILE_NOT_FOUND = 2) or can be recursively opened with `$AssocPreflightTreeSam`
 ; (default `0x00010009 = DELETE | KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE` matching NSIS
 ; myRegDeleteKeyEx; `0x00030019 = DELETE | KEY_READ` during install preflight to match
-; RegCopyTreeW + DeleteRegKey) on the root key and every descendant subkey.
+; SHCopyKeyW + DeleteRegKey) on the root key and every descendant subkey.
 !macro DEFINE_LOCALSR_PREFLIGHT_DELETE_TREE_FN UN
 Function ${UN}LocalSRPreflightDeleteTree
   Exch $R9 ; SUBKEY
@@ -3348,7 +3348,7 @@ Function LocalSRBackupRegTree
           StrCpy $R2 "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
         ${EndIf}
         ; Publish `__localsr_bak_in_flight = "1"` and `__localsr_bak_target_cmd` BEFORE
-        ; `RegCopyTreeW` copies any foreign tree into `$R9`.
+        ; `SHCopyKeyW` copies any foreign tree into `$R9`.
         ClearErrors
         WriteRegStr SHCTX "$R9" "__localsr_bak_in_flight" "1"
         WriteRegStr SHCTX "$R9" "__localsr_bak_target_cmd" "$R2"
@@ -3360,7 +3360,7 @@ Function LocalSRBackupRegTree
           ClearErrors
           StrCpy $R2 "2"
         ${Else}
-          System::Call 'advapi32::RegCopyTreeW(p R6, p 0, p R3) i .R7'
+          System::Call 'shlwapi::SHCopyKeyW(p R6, p 0, p R3, i 0) i .R7'
           System::Call 'advapi32::RegCloseKey(p R3)'
           System::Call 'advapi32::RegCloseKey(p R6)'
           ${If} $R7 <> 0
@@ -3442,7 +3442,7 @@ Function ${UN}LocalSRRestoreRegTree
           ${If} ${Errors}
             StrCpy $R7 5
           ${Else}
-            System::Call 'advapi32::RegCopyTreeW(p R6, p 0, p R3) i .R7'
+            System::Call 'shlwapi::SHCopyKeyW(p R6, p 0, p R3, i 0) i .R7'
           ${EndIf}
           System::Call 'advapi32::RegCloseKey(p R3)'
         ${EndIf}

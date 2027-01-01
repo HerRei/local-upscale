@@ -2148,9 +2148,9 @@ def _emulate_preprocessed_probe(
                         open_handles[next_handle] = full_sub
                         vars_map[reg_var_name(out_h)] = str(next_handle)
                     vars_map[reg_var_name(out_rc)] = str(rc)
-                elif "RegCopyTreeW" in expr:
+                elif "SHCopyKeyW" in expr:
                     m = re.search(
-                        r"RegCopyTreeW\(p ([Rr][0-9]+), p 0, p ([Rr][0-9]+)\) i \.([Rr][0-9]+)",
+                        r"shlwapi::SHCopyKeyW\(p ([Rr][0-9]+), p 0, p ([Rr][0-9]+), i 0\) i \.([Rr][0-9]+)",
                         expr,
                     )
                     assert m is not None, expr
