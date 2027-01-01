@@ -591,9 +591,9 @@ FunctionEnd
 !endif
 
 ; Serialize file-association preflight, recovery, registration, and cleanup across concurrent
-; LocalSR installer/uninstaller processes operating on the same registry hive across all Windows
-; sessions (Global\ HKLM lock for AllUsers; Global\ SID-scoped lock for CurrentUser HKCU, with no
-; session-local fallback that could split ownership).
+; LocalSR installer/uninstaller processes operating on the same registry hive (Global\ HKLM lock
+; for AllUsers; session Local\ SID-scoped lock for CurrentUser HKCU with explicit SDDL so both
+; unelevated `Just me` users without `SeCreateGlobalPrivilege` and elevated tokens synchronize).
 !macro DEFINE_LOCALSR_ASSOC_MUTEX_FNS UN
 Function ${UN}LocalSRAcquireAssocMutex
   Push $R4
@@ -613,15 +613,14 @@ Function ${UN}LocalSRAcquireAssocMutex
     !insertmacro LOCALSR_IS_ALLUSERS_SCOPE $R4
     ${If} $R4 == "1"
       ; Explicit SDDL granting GENERIC_ALL to NT AUTHORITY\SYSTEM and BUILTIN\Administrators plus
-      ; `CreateMutexExW(..., SYNCHRONIZE = 0x00100000)` prevents ERROR_ACCESS_DENIED when SYSTEM
-      ; and interactive elevated Administrator accounts (or distinct admins) serialize on HKLM.
+      ; `CreateMutexW` (`MUTEX_ALL_ACCESS`) prevents ERROR_ACCESS_DENIED across SYSTEM and admins.
       StrCpy $R7 0
       System::Call 'advapi32::ConvertStringSecurityDescriptorToSecurityDescriptorW(w "D:(A;;GA;;;SY)(A;;GA;;;BA)", i 1, *p .R7, p 0) i .R8'
       ${If} $R8 <> 0
       ${AndIf} $R7 != 0
         System::Call '*(i 12, p R7, i 0) p .R9'
         ${If} $R9 != 0
-          System::Call 'kernel32::CreateMutexExW(p R9, w "Global\LocalSR_FileAssoc_HKLM", i 0, i 0x00100000) p .R5'
+          System::Call 'kernel32::CreateMutexW(p R9, i 0, w "Global\LocalSR_FileAssoc_HKLM") p .R5'
           System::Free $R9
         ${EndIf}
         System::Call 'kernel32::LocalFree(p R7)'
@@ -661,7 +660,17 @@ Function ${UN}LocalSRAcquireAssocMutex
         ${EndIf}
       ${EndIf}
       ${If} $AssocCurrentUserSid != ""
-        System::Call 'kernel32::CreateMutexExW(p 0, w "Global\LocalSR_FileAssoc_HKCU_$AssocCurrentUserSid", i 0, i 0x00100000) p .R5'
+        StrCpy $R7 0
+        System::Call 'advapi32::ConvertStringSecurityDescriptorToSecurityDescriptorW(w "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;$AssocCurrentUserSid)", i 1, *p .R7, p 0) i .R8'
+        ${If} $R8 <> 0
+        ${AndIf} $R7 != 0
+          System::Call '*(i 12, p R7, i 0) p .R9'
+          ${If} $R9 != 0
+            System::Call 'kernel32::CreateMutexW(p R9, i 0, w "Local\LocalSR_FileAssoc_HKCU_$AssocCurrentUserSid") p .R5'
+            System::Free $R9
+          ${EndIf}
+          System::Call 'kernel32::LocalFree(p R7)'
+        ${EndIf}
       ${EndIf}
     ${EndIf}
     ${If} $R5 = 0

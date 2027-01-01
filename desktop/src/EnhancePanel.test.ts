@@ -3,7 +3,7 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { tick } from 'svelte';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.svelte';
 import EnhancePanel from './EnhancePanel.svelte';
 import { demoSnapshot } from './lib/demo';
@@ -1300,6 +1300,13 @@ describe('Method segments (GUI check 18 Dec, item 2)', () => {
 });
 
 describe('Time row in the foot (GUI check 18 Dec, items 3 and 4)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-13T12:00:00'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   const at = new Date('2026-12-05T10:00:00').getTime() / 1000;
   const answer = (seconds: number) => ({
     seconds,

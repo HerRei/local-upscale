@@ -1849,9 +1849,13 @@ def _emulate_preprocessed_probe(
                         expr,
                     )
                     assert m is not None, expr
-                    sddl, out_sd, out_rc = m.groups()
-                    if sddl != "D:(A;;GA;;;SY)(A;;GA;;;BA)":
-                        raise RuntimeError(f"Unexpected HKLM mutex SDDL: {sddl!r}")
+                    sddl_raw, out_sd, out_rc = m.groups()
+                    sddl = unescape_nsis(sddl_raw)
+                    if sddl not in (
+                        "D:(A;;GA;;;SY)(A;;GA;;;BA)",
+                        "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;S-1-5-21-1000-1000-1000-1001)",
+                    ):
+                        raise RuntimeError(f"Unexpected mutex SDDL: {sddl!r}")
                     next_handle += 1
                     local_allocs[next_handle] = sddl
                     vars_map[reg_var_name(out_sd)] = str(next_handle)
@@ -1898,22 +1902,23 @@ def _emulate_preprocessed_probe(
                         raise ValueError(
                             f"Forbidden fixed-size struct deref in emulator (use lstrcpynW): {expr}"
                         )
-                elif "CreateMutexExW" in expr:
+                elif "CreateMutexW" in expr:
                     m = re.search(
-                        r'CreateMutexExW\(p (0|[Rr][0-9]+), w "([^"]+)", i 0, i (0x[0-9a-fA-F]+|\d+)\) p \.([Rr][0-9]+)',
+                        r'CreateMutexW\(p (0|[Rr][0-9]+), i 0, w "([^"]+)"\) p \.([Rr][0-9]+)',
                         expr,
                     )
                     assert m is not None, expr
-                    sa_arg, m_name_raw, access_raw, out_h = m.groups()
+                    sa_arg, m_name_raw, out_h = m.groups()
                     m_name = unescape_nsis(m_name_raw)
-                    if not m_name.startswith("Global\\"):
-                        raise RuntimeError(f"Expected Global\\ mutex name, got {m_name!r}")
-                    if int(access_raw, 0) != 0x00100000:
-                        raise RuntimeError(f"Expected SYNCHRONIZE (0x00100000), got {access_raw}")
+                    sa_id = int(vars_map[reg_var_name(sa_arg)] or "0") if sa_arg != "0" else 0
+                    if sa_id not in heap_blocks:
+                        raise RuntimeError(f"Mutex {m_name!r} missing explicit SECURITY_ATTRIBUTES")
                     if m_name == "Global\\LocalSR_FileAssoc_HKLM":
-                        sa_id = int(vars_map[reg_var_name(sa_arg)] or "0") if sa_arg != "0" else 0
-                        if sa_id not in heap_blocks:
-                            raise RuntimeError("HKLM mutex missing explicit SECURITY_ATTRIBUTES")
+                        pass
+                    elif m_name.startswith("Local\\LocalSR_FileAssoc_HKCU_S-1-"):
+                        pass
+                    else:
+                        raise RuntimeError(f"Unexpected mutex name: {m_name!r}")
                     seen_mutex_names.add(m_name)
                     next_handle += 1
                     open_mutexes[next_handle] = (m_name, False)
