@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.8.4-beta] - Unreleased
+## [0.8.4-beta] - 2027-01-01
 
 ### Fixed
 
