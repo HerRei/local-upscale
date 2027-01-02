@@ -2357,3 +2357,43 @@ def test_user_ffmpeg_export_keeps_mp4_timed_text_captions(
     )
     assert caption_cues(output) == [(1.0, "first"), (1.6, "second")]
     assert not [n for n in notes if "Subtitles" in n], notes
+
+
+def test_load_external_ffmpeg_rejects_nonzero_encoders_exit(tmp_path, monkeypatch):
+    fake_ffmpeg = tmp_path / "ffmpeg"
+    fake_ffmpeg.write_bytes(b"#!/bin/sh\n")
+    fake_ffmpeg.chmod(0o755)
+
+    def fake_run(args, **_kwargs):
+        if "-version" in args:
+            return subprocess.CompletedProcess(args, 0, stdout="ffmpeg version 7.1\n", stderr="")
+        return subprocess.CompletedProcess(
+            args, 1, stdout=" V....D libx264 H.264\n", stderr="encoder query failed\n"
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(ExternalFFmpegError, match="encoder query failed"):
+        load_external_ffmpeg(str(fake_ffmpeg))
+    checked = external_ffmpeg.check_ffmpeg(str(fake_ffmpeg))
+    assert checked["ok"] is False
+    assert checked["version"] == ""
+    assert "encoder query failed" in checked["error"]
+
+
+def test_load_external_ffmpeg_explains_winerror_193(tmp_path, monkeypatch):
+    fake_video = tmp_path / "clip.mp4"
+    fake_video.write_bytes(b"not an exe")
+    fake_video.chmod(0o755)
+
+    def raise_winerror_193(*_args, **_kwargs):
+        err = OSError(8, "%1 is not a valid Win32 application")
+        err.winerror = 193
+        raise err
+
+    monkeypatch.setattr(subprocess, "run", raise_winerror_193)
+    with pytest.raises(ExternalFFmpegError) as exc_info:
+        load_external_ffmpeg(str(fake_video))
+    message = str(exc_info.value)
+    assert "not a valid Windows FFmpeg program" in message
+    assert str(fake_video) in message
+    assert "Find installed" in message

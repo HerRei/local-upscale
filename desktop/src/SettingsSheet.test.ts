@@ -5,6 +5,25 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
+  checkExternalFFmpeg: vi.fn<
+    (path: string) => Promise<{
+      ok: boolean;
+      path: string;
+      version: string;
+      h264: boolean;
+      hevc: boolean;
+      prores: boolean;
+      error: string;
+    }>
+  >(async (path) => ({
+    ok: true,
+    path,
+    version: '7.1',
+    h264: true,
+    hevc: true,
+    prores: true,
+    error: '',
+  })),
   chooseExternalFFmpeg: vi.fn<() => Promise<string | null>>(async () => null),
   nvidiaPackStatus: vi.fn(async () => ({
     supported: true,
@@ -832,6 +851,62 @@ describe('SettingsSheet', () => {
     api.chooseExternalFFmpeg.mockRejectedValueOnce('The file picker failed.');
     await user.click(screen.getByRole('button', { name: 'Choose FFmpeg' }));
     expect(await screen.findByText(/The file picker failed\./)).toBeTruthy();
+
+    api.chooseExternalFFmpeg.mockResolvedValueOnce('C:\\Videos\\clip.mp4');
+    api.checkExternalFFmpeg.mockResolvedValueOnce({
+      ok: false,
+      path: 'C:\\Videos\\clip.mp4',
+      version: '',
+      h264: false,
+      hevc: false,
+      prores: false,
+      error: 'The selected file is not a valid Windows FFmpeg program (C:\\Videos\\clip.mp4).',
+    });
+    await user.click(screen.getByRole('button', { name: 'Choose FFmpeg' }));
+    expect(await screen.findByText(/not a valid Windows FFmpeg program/)).toBeTruthy();
+    expect(view.props.updateSettings).not.toHaveBeenCalledWith({
+      external_ffmpeg_path: 'C:\\Videos\\clip.mp4',
+    });
+
+    api.chooseExternalFFmpeg.mockResolvedValueOnce('C:\\ffmpeg\\bin\\ffmpeg.exe');
+    await user.click(screen.getByRole('button', { name: 'Choose FFmpeg' }));
+    await waitFor(() =>
+      expect(view.props.updateSettings).toHaveBeenCalledWith({
+        external_ffmpeg_path: 'C:\\ffmpeg\\bin\\ffmpeg.exe',
+      }),
+    );
+
+    api.chooseExternalFFmpeg.mockResolvedValueOnce('C:\\ffmpeg\\bin\\ffmpeg-booting.exe');
+    api.checkExternalFFmpeg.mockRejectedValueOnce({
+      code: 'errors.host.engineNotStarted',
+      detail: 'The inference engine has not started yet. Try again shortly.',
+    });
+    await user.click(screen.getByRole('button', { name: 'Choose FFmpeg' }));
+    await waitFor(() =>
+      expect(view.props.updateSettings).toHaveBeenCalledWith({
+        external_ffmpeg_path: 'C:\\ffmpeg\\bin\\ffmpeg-booting.exe',
+      }),
+    );
+    expect(await screen.findByText(/engine has not started yet/i)).toBeTruthy();
+    expect(screen.queryByText(/\[object Object\]/)).toBeNull();
+
+    let resolveFind!: (paths: string[]) => void;
+    api.detectExternalFFmpeg.mockReturnValueOnce(
+      new Promise<string[]>((resolve) => {
+        resolveFind = resolve;
+      }),
+    );
+    const findClick = user.click(screen.getByRole('button', { name: 'Find installed' }));
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('button', { name: 'Choose FFmpeg' }) as HTMLButtonElement).disabled,
+      ).toBe(true),
+    );
+    expect((screen.getByRole('button', { name: /Don.?t use/ }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    resolveFind([]);
+    await findClick;
 
     expect(screen.getByText(/1 KB/)).toBeTruthy();
     await view.rerender({

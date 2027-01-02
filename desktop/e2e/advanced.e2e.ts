@@ -280,6 +280,21 @@ test('chooses an external FFmpeg through the host and displays the chosen path',
   await expect
     .poll(async () => (await lastSaved(page)).external_ffmpeg_path)
     .toBe('/chosen/ffmpeg');
+
+  await answer(page, 'choose_external_ffmpeg', '/videos/clip.mp4');
+  await answer(page, 'check_external_ffmpeg', {
+    ok: false,
+    path: '/videos/clip.mp4',
+    version: '',
+    h264: false,
+    hevc: false,
+    prores: false,
+    error: 'The selected file is not a valid Windows FFmpeg program (/videos/clip.mp4).',
+  });
+  await choose.click();
+  await expect(page.getByRole('status')).toContainText('not a valid Windows FFmpeg program');
+  await expect(field).toContainText('/chosen/ffmpeg');
+  expect((await lastSaved(page)).external_ffmpeg_path).toBe('/chosen/ffmpeg');
 });
 
 test('chooses the editing runtime through the host and sends that path to Start Edit', async ({

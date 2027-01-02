@@ -13350,6 +13350,7 @@
     systemCodecs={systemCodecs(snapshot.capabilities)?.label ?? ''}
     installed={snapshot.capabilities?.media?.external_ffmpeg?.candidates ?? []}
     container={settings.video_container ?? 'mp4'}
+    codec={settings.video_codec ?? ''}
     onSelected={useExternalFFmpeg}
     onClose={() => (ffmpegNotice = null)}
   />

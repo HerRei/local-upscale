@@ -284,7 +284,14 @@ def load_external_ffmpeg(path: str | None) -> ExternalFFmpeg | None:
                 creationflags=_creation_flags(),
                 env=native_environment(),
             )
-        except (OSError, subprocess.SubprocessError) as error:
+        except OSError as error:
+            if getattr(error, "winerror", None) == 193:
+                raise ExternalFFmpegError(
+                    f"The selected file is not a valid Windows FFmpeg program ({selected}). "
+                    "Choose ffmpeg.exe, or click Find installed."
+                ) from error
+            raise ExternalFFmpegError(f"Could not run the selected FFmpeg: {error}") from error
+        except subprocess.SubprocessError as error:
             raise ExternalFFmpegError(f"Could not run the selected FFmpeg: {error}") from error
 
     version = ask("-version")
@@ -294,6 +301,8 @@ def load_external_ffmpeg(path: str | None) -> ExternalFFmpeg | None:
     if match is None:
         raise ExternalFFmpegError(f"The selected program does not identify as FFmpeg: {selected}")
     encoders = ask("-encoders")
+    if encoders.returncode != 0:
+        raise ExternalFFmpegError(_start_failure(selected, str(executable), encoders))
     names = frozenset(
         parts[1]
         for line in encoders.stdout.splitlines()

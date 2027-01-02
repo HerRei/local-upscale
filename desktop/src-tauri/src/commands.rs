@@ -11759,6 +11759,10 @@ async fn pick_program(app: AppHandle, title: &str, current: &str) -> AppResult<O
     use tauri_plugin_dialog::DialogExt;
 
     let mut dialog = app.dialog().file().set_title(title);
+    #[cfg(windows)]
+    {
+        dialog = dialog.add_filter("Programs", &["exe", "com"]);
+    }
     if let Some(folder) = Path::new(current)
         .parent()
         .filter(|folder| crate::grants::is_local(current) && folder.is_dir())
