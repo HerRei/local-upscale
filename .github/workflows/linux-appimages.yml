@@ -736,7 +736,7 @@ jobs:
           && steps.upgrade-cache-key.outputs.key != ''
           && steps.upgrade-probe-restore.outputs.cache-hit != 'true'
           && (steps.upgrade-check.outcome == 'success' || steps.upgrade-check.outcome == 'failure')
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /mnt/lsr/upgrade-probe-cache
           key: ${{ steps.upgrade-cache-key.outputs.key }}${{ steps.upgrade-check.outcome != 'success' && format('-partial-{0}-{1}', github.run_id, github.run_attempt) || '' }}
