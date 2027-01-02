@@ -3,6 +3,7 @@ import { formatBytes } from './format';
 import { formatList, translate, type Translator } from './i18n';
 import { plainError } from './plainError';
 import type {
+  CapabilityInfo,
   EngineCatalogEntry,
   EngineManagerSnapshot,
   FeedUnreachableError,
@@ -213,6 +214,38 @@ export function recommendedEngineOffer(
   const current = engines.installed.find((item) => item.active && engineUsable(item));
   if (offer && current) offer.currentEngine = engineDisplayName(current.backend);
   return offer;
+}
+
+/**
+ * The graphics card engine to switch to before a benchmark, or null when the run already covers
+ * the card. It follows the host's recommendation and not `capabilities.gpu_suggestion`, which
+ * also names Intel integrated graphics that DirectML runs slower than the CPU does. Turning down
+ * the first-start offer does not silence it: the score would still leave the card out.
+ */
+export function benchmarkGpuEngine(
+  engines: EngineManagerSnapshot | undefined,
+  capabilities: Pick<CapabilityInfo, 'devices'>,
+): string | null {
+  if (!engines || !engines.supported || engines.managed_by_store) return null;
+  if (engines.active_backend !== 'cpu') return null;
+  // A source build reports the CPU engine whatever its Python environment can run.
+  if (capabilities.devices.some((device) => isGpuBackend(device.type) || device.type === 'mps'))
+    return null;
+  const backend = engines.recommendation.backend;
+  if (!isGpuBackend(backend) || nvidiaEngineBlocked(engines, backend)) return null;
+  // The CPU engine runs Intel graphics through OpenVINO, so a discrete Arc card is in the score
+  // although the host recommends DirectML for it. An integrated OpenVINO device alone does not
+  // cover a discrete Arc card, and beside another maker's card OpenVINO covers only Intel's.
+  if (
+    /\bintel\b/i.test(engines.recommendation.adapter_name ?? '') &&
+    capabilities.devices.some((device) => device.type === 'openvino' && !device.is_integrated)
+  )
+    return null;
+  const available =
+    engines.configured ||
+    engines.installed.some((item) => item.backend === backend && engineUsable(item)) ||
+    engines.catalog.some((entry) => entry.backend === backend);
+  return available ? backend : null;
 }
 
 function engineOffer(
