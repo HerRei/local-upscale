@@ -37,6 +37,13 @@ class TemporalEngineUnavailable(RuntimeError):
 
 def seedvr2_runtime_issue() -> str | None:
     """The Intel Mac engine's PyTorch 2.2 cannot register modern Diffusers custom ops."""
+    from localsr.core.edition import (
+        LEGACY_APPLE_SILICON_MACOS_REASON,
+        is_legacy_apple_silicon_macos,
+    )
+
+    if is_legacy_apple_silicon_macos():
+        return LEGACY_APPLE_SILICON_MACOS_REASON
     try:
         torch_version = tuple(int(part) for part in version("torch").split(".")[:2])
         diffusers_version = tuple(int(part) for part in version("diffusers").split(".")[:2])
@@ -61,8 +68,15 @@ LIVE_NO_CORE_ML = (
 
 def live_runtime_issue() -> str | None:
     """Live ×2 (Labs) runs on the Neural Engine of Apple silicon Macs, through Core ML."""
+    from localsr.core.edition import (
+        LEGACY_APPLE_SILICON_MACOS_REASON,
+        is_legacy_apple_silicon_macos,
+    )
+
     if sys.platform != "darwin" or platform.machine().lower() != "arm64":
         return LIVE_NOT_APPLE_SILICON
+    if is_legacy_apple_silicon_macos():
+        return LEGACY_APPLE_SILICON_MACOS_REASON
     # coreml_runtime.coreml_available without importing that module (and PyTorch with it) at
     # the engine's handshake: coremltools' native module is there.
     spec = find_spec("coremltools")
@@ -76,6 +90,13 @@ def live_runtime_issue() -> str | None:
 
 def kandinsky_vsr_runtime_issue() -> str | None:
     """Kandinsky VSR 2.0 needs Diffusers 0.42, PyTorch 2.5 and gguf."""
+    from localsr.core.edition import (
+        LEGACY_APPLE_SILICON_MACOS_REASON,
+        is_legacy_apple_silicon_macos,
+    )
+
+    if is_legacy_apple_silicon_macos():
+        return LEGACY_APPLE_SILICON_MACOS_REASON
     missing = (
         "Kandinsky VSR 2.0 requires the optional video runtime. "
         "Frame-by-frame video remains available."
@@ -164,7 +185,14 @@ def _torch_supports_flashvsr() -> bool:
 
 def flashvsr_runtime_issue() -> str | None:
     """FlashVSR runs on Apple Silicon via MLX or on NVIDIA CUDA / AMD ROCm via PyTorch."""
+    from localsr.core.edition import (
+        LEGACY_APPLE_SILICON_MACOS_REASON,
+        is_legacy_apple_silicon_macos,
+    )
+
     if sys.platform == "darwin" and platform.machine().lower() == "arm64":
+        if is_legacy_apple_silicon_macos():
+            return LEGACY_APPLE_SILICON_MACOS_REASON
         if not mlx_installed():
             return (
                 "FlashVSR requires MLX on Apple Silicon, which is not installed in this build. "
@@ -194,6 +222,10 @@ def mlx_installed() -> bool:
 
 def mlx_probe_main() -> int:
     """Child side of ``mlx_usable``: load MLX and run one tiny Metal computation."""
+    from localsr.core.edition import is_legacy_apple_silicon_macos
+
+    if is_legacy_apple_silicon_macos():
+        return 1
     import mlx.core as mx
 
     mx.eval(mx.zeros(4) + 1)
@@ -207,6 +239,10 @@ def mlx_usable() -> bool:
     load (0.6.0 on macOS 14 and 15, issue #183). Importing it in the engine itself would
     take the whole engine down at the handshake, so only a child ever tries first.
     """
+    from localsr.core.edition import is_legacy_apple_silicon_macos
+
+    if is_legacy_apple_silicon_macos():
+        return False
     if sys.modules.get("mlx.core") is not None:
         return True
     with _MLX_CHECK_LOCK:
@@ -219,7 +255,14 @@ _MLX_CHECK_LOCK = threading.Lock()
 def start_mlx_check() -> None:
     """Start the MLX check in the background where FlashVSR would use it, so the handshake
     finds its answer (mlx_usable waits for a check under way rather than starting another)."""
-    if sys.platform == "darwin" and platform.machine().lower() == "arm64" and mlx_installed():
+    from localsr.core.edition import is_legacy_apple_silicon_macos
+
+    if (
+        sys.platform == "darwin"
+        and platform.machine().lower() == "arm64"
+        and not is_legacy_apple_silicon_macos()
+        and mlx_installed()
+    ):
         threading.Thread(target=mlx_usable, name="mlx-check", daemon=True).start()
 
 
@@ -323,6 +366,8 @@ def resolve_video_engine(kind: str):
     if kind == SPANDREL_IMAGE_KIND:
         return None
     if kind == "seedvr2":
+        if issue := seedvr2_runtime_issue():
+            raise TemporalEngineUnavailable(issue)
         try:
             from localsr.video_models.seedvr2.engine import SeedVR2Engine
         except ImportError as error:

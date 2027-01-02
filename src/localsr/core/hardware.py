@@ -16,7 +16,11 @@ import torch
 from . import gpu_fallback, rocm_env
 from .coreml_runtime import coreml_available
 from .cuda_policy import fp16_is_fast
-from .edition import is_intel_mac_edition
+from .edition import (
+    LEGACY_APPLE_SILICON_MACOS_REASON,
+    is_intel_mac_edition,
+    is_legacy_apple_silicon_macos,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -408,7 +412,7 @@ def _xpu_memory(free: int, total: int, available_ram: int, *, integrated: bool) 
 
 def mps_usable() -> bool:
     """Whether PyTorch's Apple Metal backend is built into this binary and usable here."""
-    if is_intel_mac_edition():
+    if is_intel_mac_edition() or is_legacy_apple_silicon_macos():
         return False
     mps = getattr(torch.backends, "mps", None)
     if mps is None:
@@ -1004,6 +1008,16 @@ def get_capability_report() -> dict:
     fallback = gpu_fallback.fallback_notice(
         route_losses, devices, device_choice=report["device_choice"]
     )
+    if fallback is None and is_legacy_apple_silicon_macos():
+        fallback = {
+            "route": "mps",
+            "route_name": "Apple GPU (Metal)",
+            "reason": "legacy_macos",
+            "device_name": _apple_chip_name() or "Apple GPU",
+            "fallback_device_id": "cpu",
+            "fallback_name": "CPU",
+            "detail": LEGACY_APPLE_SILICON_MACOS_REASON,
+        }
     if fallback is not None:
         report["gpu_fallback"] = fallback
     return report

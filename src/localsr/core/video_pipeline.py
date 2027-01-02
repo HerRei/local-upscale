@@ -895,10 +895,10 @@ def _sdr_to_hdr_converter(config: VideoJobConfig, probe, engine) -> SdrToHdr | N
     if config.video_codec in {"h264", "prores"}:
         raise ValueError(SDR_TO_HDR_EIGHT_BIT_MESSAGE)
     validate_hdr_encoder(config.video_codec, config.external_ffmpeg, config.container)
+    from .hardware import mps_usable
+
     kind = config.device_str.split(":", 1)[0]
-    usable = (kind == "cuda" and torch.cuda.is_available()) or (
-        kind == "mps" and torch.backends.mps.is_available()
-    )
+    usable = (kind == "cuda" and torch.cuda.is_available()) or (kind == "mps" and mps_usable())
     return SdrToHdr(
         transfer=str(config.sdr_to_hdr.get("format", "pq")),
         strength=float(config.sdr_to_hdr.get("strength", 0.5)),
@@ -1604,8 +1604,10 @@ def _release_after_last_frame(frames, engine, device_str: str):
     release = getattr(engine, "release_model", None)
     if callable(release):
         release()
+    from .hardware import mps_usable
+
     kind = device_str.split(":", 1)[0]
-    if kind == "mps" and torch.backends.mps.is_available():
+    if kind == "mps" and mps_usable():
         torch.mps.empty_cache()
     elif kind == "cuda" and torch.cuda.is_available():
         torch.cuda.empty_cache()

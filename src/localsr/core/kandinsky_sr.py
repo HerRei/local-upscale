@@ -578,6 +578,13 @@ def admit(
     ram = int(psutil.virtual_memory().total) if total_ram is None else int(total_ram)
     resolved_dtypes: tuple[str, str] | None = None
     if kind == "mps":
+        from localsr.core.edition import (
+            LEGACY_APPLE_SILICON_MACOS_REASON,
+            is_legacy_apple_silicon_macos,
+        )
+
+        if is_legacy_apple_silicon_macos():
+            raise KandinskyRefused(LEGACY_APPLE_SILICON_MACOS_REASON)
         # A Mac sold as 16 GB reports 16 GiB.
         if ram < model.min_unified_memory_gb * GIB:
             raise KandinskyRefused(
@@ -776,7 +783,9 @@ def memory_reading(device: str, *, held_bytes: int = 0) -> tuple[int | None, str
 
             free = max(0, int(cuda_effective_mem_get_info(_cuda_index(device))[0]) + reusable)
             where = f"free on {device}"
-        elif kind == "mps" and mps_usable():
+        elif kind == "mps":
+            if not mps_usable():
+                return None, "mps is not usable on this Mac"
             recommended = int(torch.mps.recommended_max_memory())
             allocated = int(torch.mps.driver_allocated_memory())
             # Credit reusable bytes only up to what Metal actually holds (no duplicate credit).

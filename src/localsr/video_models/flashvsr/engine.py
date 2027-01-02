@@ -802,10 +802,17 @@ def _to_output(frame: np.ndarray, width: int, height: int) -> np.ndarray:
 
 
 def _resolve_device_and_backend(device: str) -> tuple[str, str]:
+    from localsr.core.edition import (
+        LEGACY_APPLE_SILICON_MACOS_REASON,
+        is_legacy_apple_silicon_macos,
+    )
+
     device_str = str(device)
     backend = device_str.split(":", 1)[0]
     if backend == "auto":
         if sys.platform == "darwin":
+            if is_legacy_apple_silicon_macos():
+                raise ValueError(LEGACY_APPLE_SILICON_MACOS_REASON)
             return "mps", "mps"
         if _has_rocm():
             return "cuda", "rocm"
@@ -816,6 +823,8 @@ def _resolve_device_and_backend(device: str) -> tuple[str, str]:
             "Choose Per frame for the CPU or other backends."
         )
     if backend == "mps":
+        if is_legacy_apple_silicon_macos():
+            raise ValueError(LEGACY_APPLE_SILICON_MACOS_REASON)
         return "mps", "mps"
     if backend == "cuda":
         if not re.fullmatch(r"cuda(?::\d+)?", device_str):

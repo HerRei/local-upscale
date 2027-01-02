@@ -761,10 +761,12 @@ def compose(
 def _torch_device(device: str):
     import torch
 
+    from .hardware import mps_usable
+
     kind = device.partition(":")[0]
     if kind == "cuda" and torch.cuda.is_available():
         return torch.device(device)
-    if kind == "mps" and torch.backends.mps.is_available():
+    if kind == "mps" and mps_usable():
         return torch.device("mps")
     return torch.device("cpu")
 

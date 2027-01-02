@@ -461,6 +461,22 @@ it('keeps SeedVR2 out of presets when live GPU memory or host RAM cannot fit it'
   expect(videoModelUnavailable(seedQ4, seedOnly, tight, 'cuda:0')?.reason).toContain('Per frame');
 });
 
+it('does not block SeedVR2 Q4 on a 24 GB Mac from startup raw reclaimable RAM (#356)', () => {
+  const mac24Busy = {
+    devices: [device('mps', 18)],
+    system_ram_total: 24 * GIB,
+    system_ram_available: 7.5 * GIB,
+  };
+  expect(videoModelUnavailable(seedQ4, seedOnly, mac24Busy, 'mps')).toBeUndefined();
+  // Installed-RAM floor still blocks an 8 GB Mac.
+  const mac8 = {
+    devices: [device('mps', 6)],
+    system_ram_total: 8 * GIB,
+    system_ram_available: 5 * GIB,
+  };
+  expect(videoModelUnavailable(seedQ4, seedOnly, mac8, 'mps')?.reason).toContain('16 GB');
+});
+
 it('scales the SeedVR2 CUDA floors with the job output size like the engine does', () => {
   // An 8 GB card with the desktop holding part of it: the 1080p floors (6.5 GiB free GPU,
   // 7.1 GiB free RAM for Q4) refuse it, the engine's share of them at 540p/720p does not

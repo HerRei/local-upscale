@@ -629,6 +629,10 @@ def native_environment() -> dict:
     every entry inside these folders goes, from every variable.
     """
     environment = os.environ.copy()
+    from localsr.core.edition import is_legacy_apple_silicon_macos
+
+    if is_legacy_apple_silicon_macos():
+        environment["GGML_METAL_DEVICES"] = "0"
     if getattr(sys, "frozen", False):
         for key in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
             original = environment.get(key + "_ORIG", "")

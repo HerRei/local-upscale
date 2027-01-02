@@ -22,6 +22,10 @@ def _device_str(device: Union[torch.device, str]) -> str:
 
 def is_mps_available() -> bool:
     """Check if MPS (Apple Metal) backend is available."""
+    from localsr.core.edition import is_intel_mac_edition, is_legacy_apple_silicon_macos
+
+    if is_intel_mac_edition() or is_legacy_apple_silicon_macos():
+        return False
     mps = getattr(torch.backends, 'mps', None)
     return bool(
         mps is not None

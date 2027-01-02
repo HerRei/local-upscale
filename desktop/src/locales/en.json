@@ -3345,6 +3345,7 @@
   "settings.performance.hardware.cpuFasterNote": "LocalSR uses the CPU: it was faster than the {{device}} in the speed check.",
   "settings.performance.hardware.desc": "Which processor runs the models. A model that cannot use your choice runs on the next best one.",
   "settings.performance.hardware.directmlNote": "DirectML has not been tested on real hardware yet. The first time a model runs on this GPU, LocalSR checks once that it gives the same result as the CPU. Choose a smaller tile if shared memory is tight.",
+  "settings.performance.hardware.gpuFallbackLegacyMacosNote": "Apple GPU and Neural Engine acceleration require macOS 15 or newer. LocalSR is using {{fallback}} on this Mac. Update macOS to enable GPU acceleration.",
   "settings.performance.hardware.gpuFallbackNote": "{{route}} does not support this GPU ({{device}}). Available alternative: {{fallback}}.",
   "settings.performance.hardware.gpuFallbackStartNote": "{{route}} could not start on {{device}}. Available alternative: {{fallback}}.",
   "settings.performance.hardware.label": "Hardware",

@@ -102,8 +102,11 @@ class LiveUpscaler:
         import torch
 
         from .coreml_runtime import NEURAL_ENGINE
+        from .edition import LEGACY_APPLE_SILICON_MACOS_REASON, is_legacy_apple_silicon_macos
         from .model_adapter import ModelAdapter
 
+        if is_legacy_apple_silicon_macos():
+            raise LiveVideoUnavailable(LEGACY_APPLE_SILICON_MACOS_REASON)
         self.shape = tuple(shape)
         adapter = adapter if adapter is not None else ModelAdapter()
         descriptor, _ = adapter.load(

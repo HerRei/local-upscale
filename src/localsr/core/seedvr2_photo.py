@@ -741,6 +741,10 @@ def _stop_past_swap_ceiling(
 
 
 def _engine_class() -> Callable[..., Any]:
+    from localsr.core.video_engines import seedvr2_runtime_issue
+
+    if issue := seedvr2_runtime_issue():
+        raise RecoverRefused(issue)
     from localsr.video_models.seedvr2.engine import SeedVR2Engine
 
     return SeedVR2Engine

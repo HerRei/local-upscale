@@ -360,7 +360,14 @@ def _onnx_providers() -> list[Any]:
     except Exception:  # noqa: BLE001
         return ["CPUExecutionProvider"]
 
-    if mode in {"auto", "coreml"} and sys.platform == "darwin" and platform.machine() == "arm64":
+    from .edition import is_legacy_apple_silicon_macos
+
+    if (
+        mode in {"auto", "coreml"}
+        and sys.platform == "darwin"
+        and platform.machine() == "arm64"
+        and not is_legacy_apple_silicon_macos()
+    ):
         if "CoreMLExecutionProvider" in available:
             return [
                 (

@@ -287,6 +287,23 @@ describe('hardware routes', () => {
     expect(gpuFallbackNote({ gpu_fallback: null })).toBe('');
     expect(gpuFallbackNote({})).toBe('');
   });
+
+  it('explains why Apple Silicon on macOS 14 uses the CPU (#350)', () => {
+    expect(
+      gpuFallbackNote({
+        gpu_fallback: {
+          route: 'mps',
+          route_name: 'Apple GPU (Metal)',
+          reason: 'legacy_macos',
+          device_name: 'Apple M2 Pro',
+          fallback_device_id: 'cpu',
+          fallback_name: 'CPU',
+        },
+      }),
+    ).toBe(
+      'Apple GPU and Neural Engine acceleration require macOS 15 or newer. LocalSR is using CPU on this Mac. Update macOS to enable GPU acceleration.',
+    );
+  });
 });
 
 describe('gpuFallbackNote in the Windows ROCm edition', () => {

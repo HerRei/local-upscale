@@ -411,6 +411,11 @@ def _resolve_torch_device(device_str: str) -> torch.device:
         return torch_directml.device(index)
     if device_str.startswith("qnn"):
         raise RuntimeError("QNN devices run through ONNX Runtime, not PyTorch.")
+    if device_str == "mps" or device_str.startswith("mps:"):
+        from .edition import LEGACY_APPLE_SILICON_MACOS_REASON, is_legacy_apple_silicon_macos
+
+        if is_legacy_apple_silicon_macos():
+            raise RuntimeError(LEGACY_APPLE_SILICON_MACOS_REASON)
     return torch.device(device_str)
 
 

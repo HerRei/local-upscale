@@ -373,6 +373,11 @@ def reset_gpu_after_sleep(
     gc.collect()
     kind = (backend or str(device_str or "").split(":", 1)[0]).lower()
 
+    if kind == "mps":
+        from .edition import is_legacy_apple_silicon_macos
+
+        if is_legacy_apple_silicon_macos():
+            return
     if kind == "mps" and (model_kind == "flashvsr" or "mlx.core" in sys.modules):
         try:
             import mlx.core as mx
@@ -386,7 +391,9 @@ def reset_gpu_after_sleep(
     try:
         import torch
 
-        if kind == "mps" and torch.backends.mps.is_available():
+        from .hardware import mps_usable
+
+        if kind == "mps" and mps_usable():
             torch.mps.empty_cache()
         elif kind in {"cuda", "rocm"} and torch.cuda.is_available():
             torch.cuda.empty_cache()

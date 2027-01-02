@@ -42,6 +42,7 @@ def test_mps_and_cpu_capabilities_always_describe_shared_memory(monkeypatch):
     gib = 1024**3
     monkeypatch.setattr(hardware.sys, "platform", "darwin")
     monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(hardware.platform, "mac_ver", lambda: ("15.4", ("", "", ""), ""))
     monkeypatch.delenv("LOCALSR_EDITION", raising=False)
     monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 8 * gib))
     monkeypatch.setattr(hardware, "_mps_memory", lambda _total, _available: (12 * gib, 6 * gib))
@@ -517,6 +518,7 @@ def test_mps_snapshot_exposes_allocator_and_pressure(monkeypatch):
     # macos-15-intel must not take this path.
     monkeypatch.setattr(hardware.sys, "platform", "darwin")
     monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(hardware.platform, "mac_ver", lambda: ("15.4", ("", "", ""), ""))
     monkeypatch.delenv("LOCALSR_EDITION", raising=False)
     monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 5 * gib))
     monkeypatch.setattr(hardware.torch.backends.mps, "is_built", lambda: True)
@@ -975,6 +977,7 @@ def test_mps_capability_report_carries_apple_chip_name(monkeypatch):
     gib = 1024**3
     monkeypatch.setattr(hardware.sys, "platform", "darwin")
     monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(hardware.platform, "mac_ver", lambda: ("15.4", ("", "", ""), ""))
     monkeypatch.delenv("LOCALSR_EDITION", raising=False)
     monkeypatch.setattr(hardware, "_system_memory", lambda: (16 * gib, 11 * gib))
     monkeypatch.setattr(hardware, "_mps_memory", lambda _total, _available: (12 * gib, 8 * gib))
@@ -1300,8 +1303,217 @@ def test_intel_mac_edition_disables_mps_even_when_torch_reports_mps_available(mo
 
     # Apple silicon macOS keeps MPS usable when PyTorch reports MPS available.
     monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(hardware.platform, "mac_ver", lambda: ("15.4", ("", "", ""), ""))
     assert hardware.is_intel_mac_edition() is False
     assert hardware.mps_usable() is True
+
+
+def test_legacy_apple_silicon_macos_disables_gpu_and_emits_fallback_without_probing_mps(
+    monkeypatch,
+):
+    from pathlib import Path
+
+    from localsr.core import (
+        coreml_runtime,
+        edition,
+        image_edit,
+        inference,
+        live_video,
+        raw_denoise,
+        video_engines,
+    )
+    from localsr.video_models.flashvsr import engine as flashvsr_engine
+
+    gib = 1024**3
+    monkeypatch.setattr(edition.sys, "platform", "darwin")
+    monkeypatch.setattr(edition.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(edition.platform, "mac_ver", lambda: ("14.8.3", ("", "", ""), ""))
+    monkeypatch.delenv("LOCALSR_EDITION", raising=False)
+    monkeypatch.setattr(hardware.sys, "platform", "darwin")
+    monkeypatch.setattr(hardware.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(hardware, "_system_memory", lambda: (32 * gib, 20 * gib))
+    monkeypatch.setattr(hardware, "_system_pressure_snapshot", lambda _total, _available: {})
+    monkeypatch.setattr(hardware, "_apple_chip_name", lambda: "Apple M2 Pro")
+
+    def forbid_mps():
+        raise AssertionError("MPS must never be probed on macOS < 15")
+
+    monkeypatch.setattr(hardware.torch.backends.mps, "is_built", forbid_mps)
+    monkeypatch.setattr(hardware.torch.backends.mps, "is_available", forbid_mps)
+    monkeypatch.setattr(hardware.torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(
+        hardware.torch,
+        "xpu",
+        SimpleNamespace(is_available=lambda: False),
+        raising=False,
+    )
+
+    assert edition.is_legacy_apple_silicon_macos() is True
+    assert hardware.mps_usable() is False
+
+    coreml_runtime.coreml_available.cache_clear()
+    try:
+        assert coreml_runtime.coreml_available() is False
+    finally:
+        coreml_runtime.coreml_available.cache_clear()
+
+    report = hardware.get_capability_report()
+    assert [device["id"] for device in report["devices"]] == ["cpu"]
+    assert report["gpu_fallback"]["route"] == "mps"
+    assert report["gpu_fallback"]["reason"] == "legacy_macos"
+    assert report["gpu_fallback"]["device_name"] == "Apple M2 Pro"
+    assert report["gpu_fallback"]["fallback_device_id"] == "cpu"
+
+    with pytest.raises(RuntimeError, match="macOS 15"):
+        inference._resolve_torch_device("mps")
+    with pytest.raises(RuntimeError, match="macOS 15"):
+        inference._resolve_torch_device("mps:0")
+    assert inference._resolve_torch_device("cpu").type == "cpu"
+
+    assert video_engines.mlx_usable() is False
+    assert "macOS 15" in (video_engines.seedvr2_runtime_issue() or "")
+    assert "macOS 15" in (video_engines.flashvsr_runtime_issue() or "")
+    assert "macOS 15" in (video_engines.kandinsky_vsr_runtime_issue() or "")
+    assert "macOS 15" in (video_engines.live_runtime_issue() or "")
+
+    with pytest.raises(ValueError, match="macOS 15"):
+        flashvsr_engine._resolve_device_and_backend("mps")
+    with pytest.raises(ValueError, match="macOS 15"):
+        flashvsr_engine._resolve_device_and_backend("auto")
+    with pytest.raises(live_video.LiveVideoUnavailable, match="macOS 15"):
+        live_video.LiveEngine("/nonexistent.pth", (256, 256))
+    with pytest.raises(ValueError, match="macOS 15"):
+        image_edit.resolve_edit_gpu(Path("/bin/true"), "mps", "METAL")
+
+    monkeypatch.setattr(raw_denoise.sys, "platform", "darwin")
+    monkeypatch.setattr(raw_denoise.platform, "machine", lambda: "arm64")
+    monkeypatch.delenv(raw_denoise.EP_ENV, raising=False)
+    monkeypatch.setitem(
+        sys.modules,
+        "onnxruntime",
+        SimpleNamespace(
+            get_available_providers=lambda: ["CoreMLExecutionProvider", "CPUExecutionProvider"]
+        ),
+    )
+    assert raw_denoise._onnx_providers() == ["CPUExecutionProvider"]
+    monkeypatch.setenv(raw_denoise.EP_ENV, "coreml")
+    assert raw_denoise._onnx_providers() == ["CPUExecutionProvider"]
+
+    # Additional P1/P2 Sonoma paths: worker request normalization (explicit + automatic),
+    # RIFE, VOSR, Steppe, Kandinsky SR, SeedVR2 factory/photo, Kandinsky VSR, sleep recovery,
+    # video pipeline cleanup, backend probe, and GGML_METAL_DEVICES=0 in native_environment.
+    from localsr.core import (
+        backend_validation,
+        child_processes,
+        kandinsky_sr,
+        seedvr2_photo,
+        sleep_recovery,
+        steppe_sr,
+        video_pipeline,
+        vosr_sr,
+    )
+    from localsr.video_models.kandinsky_vsr import engine as kandinsky_vsr_engine
+    from localsr.video_models.rife import engine as rife_engine
+    from localsr.worker.server import WorkerServer
+
+    worker = WorkerServer.__new__(WorkerServer)
+    worker._engine = None
+    worker.last_capabilities = None
+    assert worker._resolve_automatic_request_device({"device": "mps"})["device"] == "cpu"
+    assert (
+        worker._resolve_automatic_request_device({"device": "mps", "automatic_device": False})[
+            "device"
+        ]
+        == "cpu"
+    )
+    assert (
+        worker._resolve_automatic_request_device({"device": "mps:0", "automatic_device": True})[
+            "device"
+        ]
+        == "cpu"
+    )
+
+    assert rife_engine.torch_device_for("mps").type == "cpu"
+    with pytest.raises(vosr_sr.VosrRefused, match="macOS 15"):
+        vosr_sr.load(None, None, Path("/tmp"), "mps", 512, 512)
+    with pytest.raises(steppe_sr.SteppeRefused, match="macOS 15"):
+        steppe_sr.load(None, None, Path("/tmp"), "mps", 512, 512)
+    assert vosr_sr._mps_supports_bf16("mps") is False
+    assert steppe_sr._mps_supports_bf16("mps") is False
+    assert kandinsky_sr.memory_reading("mps")[0] is None
+    with pytest.raises(kandinsky_sr.KandinskyRefused, match="macOS 15"):
+        kandinsky_sr.admit(kandinsky_sr.photo_model("kandinsky_imagesr_2_q8"), "mps", "auto")
+    with pytest.raises(video_engines.TemporalEngineUnavailable, match="macOS 15"):
+        video_engines.resolve_video_engine("seedvr2")
+    with pytest.raises(seedvr2_photo.RecoverRefused, match="macOS 15"):
+        seedvr2_photo._engine_class()
+    with pytest.raises(video_engines.TemporalEngineUnavailable, match="macOS 15"):
+        kandinsky_vsr_engine.resolve_device("mps")
+    assert video_engines.mlx_probe_main() == 1
+    assert backend_validation.probe("cpu")["mps_is_built"] is False
+    assert child_processes.native_environment().get("GGML_METAL_DEVICES") == "0"
+
+    # Sleep recovery and video cleanup must not touch MPS or import MLX on Sonoma.
+    sleep_recovery.reset_gpu_after_sleep("mps", model_kind="flashvsr")
+    assert list(video_pipeline._release_after_last_frame(iter([1, 2]), None, "mps")) == [1, 2]
+
+    # Unreadable SystemVersion.plist must not crash worker startup and must fall back
+    # to the Darwin kernel version cleanly.
+    def deny_mac_ver():
+        raise PermissionError("SystemVersion.plist unreadable")
+
+    monkeypatch.setattr(edition.platform, "mac_ver", deny_mac_ver)
+    monkeypatch.setattr(
+        edition.os,
+        "uname",
+        lambda: SimpleNamespace(sysname="Darwin", release="23.6.0"),
+        raising=False,
+    )
+    assert edition.is_legacy_apple_silicon_macos(sys_platform="darwin", machine="arm64") is True
+    monkeypatch.setattr(
+        edition.os,
+        "uname",
+        lambda: SimpleNamespace(sysname="Darwin", release="24.1.0"),
+        raising=False,
+    )
+    assert edition.is_legacy_apple_silicon_macos(sys_platform="darwin", machine="arm64") is False
+
+    # Unknown macOS version fails closed when passed explicitly; macOS 15+, Intel, Linux,
+    # and Windows are unaffected.
+    assert (
+        edition.is_legacy_apple_silicon_macos(sys_platform="darwin", machine="arm64", mac_ver="")
+        is True
+    )
+    assert (
+        edition.is_legacy_apple_silicon_macos(
+            sys_platform="darwin", machine="arm64", mac_ver="15.0"
+        )
+        is False
+    )
+    assert (
+        edition.is_legacy_apple_silicon_macos(
+            sys_platform="darwin", machine="arm64", mac_ver="26.2"
+        )
+        is False
+    )
+    assert (
+        edition.is_legacy_apple_silicon_macos(
+            sys_platform="darwin", machine="x86_64", mac_ver="14.8.3"
+        )
+        is False
+    )
+    assert (
+        edition.is_legacy_apple_silicon_macos(
+            sys_platform="linux", machine="aarch64", mac_ver="14.8.3"
+        )
+        is False
+    )
+    assert (
+        edition.is_legacy_apple_silicon_macos(
+            sys_platform="win32", machine="arm64", mac_ver="14.8.3"
+        )
+        is False
+    )
 
 
 def test_intel_mac_edition_lists_no_edit_features(monkeypatch):

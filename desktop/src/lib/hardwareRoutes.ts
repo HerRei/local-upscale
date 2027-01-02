@@ -209,6 +209,9 @@ export function gpuFallbackNote(
     device: cleanDeviceName(fallback.device_name),
     fallback: fallback.fallback_name,
   };
+  if (fallback.reason === 'legacy_macos') {
+    return tr('settings.performance.hardware.gpuFallbackLegacyMacosNote', values);
+  }
   if (fallback.reason === 'init_failed') {
     return tr('settings.performance.hardware.gpuFallbackStartNote', values);
   }

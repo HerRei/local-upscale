@@ -667,8 +667,8 @@ export interface CapabilityInfo {
   npu_architectures?: string[];
   /** Automatic default device choice and why it landed there (C24). */
   device_choice?: DeviceChoice;
-  /** A native GPU route (Windows Intel XPU or AMD ROCm) this computer cannot use, and the
-   *  device that takes the work: DirectML on the same GPU, or the CPU (core/gpu_fallback.py). */
+  /** A native GPU route (Windows Intel XPU / AMD ROCm, or legacy macOS Apple GPU) this
+   *  computer cannot use, and the device that takes the work instead (core/gpu_fallback.py). */
   gpu_fallback?: GpuFallback | null;
 }
 
@@ -677,7 +677,7 @@ export interface CapabilityInfo {
 export interface GpuFallback {
   route: string;
   route_name: string;
-  reason: 'unsupported' | 'init_failed';
+  reason: 'unsupported' | 'init_failed' | 'legacy_macos';
   device_name: string;
   fallback_device_id: string;
   fallback_name: string;

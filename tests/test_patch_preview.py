@@ -1889,10 +1889,11 @@ def test_undecodable_video_patch_decodes_bounded_window_via_external_ffmpeg(
     bundle_dir.mkdir()
     harness.server._verify_preview_bundle = lambda _mid, _ek, bdir: Path(bdir)
     captured_means: list[list[float]] = []
+    captured_output_sizes: list[tuple[int, int] | None] = []
 
     class StubTemporalEngine:
-        def __init__(self, *_a, **_kw):
-            pass
+        def __init__(self, *_a, **kw):
+            captured_output_sizes.append(kw.get("output_size"))
 
         def process_frames(self, frames, **_kw):
             assert 1 <= len(frames) <= 5
@@ -1924,6 +1925,8 @@ def test_undecodable_video_patch_decodes_bounded_window_via_external_ffmpeg(
     assert _types(temporal_ok)[-1] == "patch_completed", temporal_ok
     assert len(_done(temporal_ok)) == 1
     assert len(captured_means) == 1 and len(captured_means[0]) == 5
+    assert len(captured_output_sizes) == 1 and captured_output_sizes[0] is not None
+    assert all(side >= 64 for side in captured_output_sizes[0])
     # Frame 3 has pixel value 30 + 3 * 25 = 105, which must be the center frame returned.
     from io import BytesIO
 

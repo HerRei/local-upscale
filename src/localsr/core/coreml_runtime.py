@@ -215,7 +215,11 @@ def benchmark_gate(minimum_psnr: float):
 @functools.cache
 def coreml_available() -> bool:
     """Whether this process can convert and run Core ML programs."""
+    from .edition import is_legacy_apple_silicon_macos
+
     if sys.platform != "darwin" or platform.machine() != "arm64":
+        return False
+    if is_legacy_apple_silicon_macos():
         return False
     # coremltools imports even without its native module and then silently
     # cannot run anything, so look for that module. Finding it does not import

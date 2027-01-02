@@ -1054,6 +1054,11 @@ class WorkerServer:
             if stop.is_set():
                 self._emit_prepare_progress(data, "skipped", 0.0, "Stopped")
                 return
+            from localsr.core.edition import is_legacy_apple_silicon_macos
+
+            if is_legacy_apple_silicon_macos():
+                self._emit_prepare_progress(data, "skipped", 100.0, "")
+                return
             if model_kind == "kandinsky_sr":
                 import localsr.core.kandinsky_sr as kandinsky_sr
 
@@ -1156,6 +1161,14 @@ class WorkerServer:
             return
         if data.get("install_prepare"):
             self._prepare_install_once(data, stop)
+            return
+        from localsr.core.edition import is_legacy_apple_silicon_macos
+
+        if is_legacy_apple_silicon_macos() and (
+            str(data.get("device") or "").split(":", 1)[0] == "mps"
+            or str(data.get("model_kind") or "spandrel_image")
+            in {"kandinsky_sr", "flashvsr", "seedvr2", "kandinsky_vsr"}
+        ):
             return
         model_kind = str(data.get("model_kind") or "spandrel_image")
         _release_recover_cache(self._engine)
@@ -2805,7 +2818,9 @@ class WorkerServer:
         gc.collect()
         torch = sys.modules.get("torch")
         if torch is not None:
-            if torch.backends.mps.is_available():
+            from localsr.core.hardware import mps_usable
+
+            if mps_usable():
                 torch.mps.empty_cache()
             elif torch.cuda.is_available():
                 torch.cuda.empty_cache()
@@ -3067,9 +3082,11 @@ class WorkerServer:
                         gc.collect()
                         import torch
 
+                        from localsr.core.hardware import mps_usable
+
                         if torch.cuda.is_available():
                             torch.cuda.empty_cache()
-                        elif torch.backends.mps.is_available():
+                        elif mps_usable():
                             torch.mps.empty_cache()
                         send_message(JobStarted(job_id=job_id))
                         data = self._resolve_automatic_request_device(data)
@@ -3304,9 +3321,11 @@ class WorkerServer:
             try:
                 import torch
 
+                from localsr.core.hardware import mps_usable
+
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
-                elif torch.backends.mps.is_available():
+                elif mps_usable():
                     torch.mps.empty_cache()
             except RuntimeError:
                 pass
@@ -3950,10 +3969,18 @@ class WorkerServer:
     def _resolve_automatic_request_device(
         self, data: dict[str, Any], *, family: str | None = None
     ) -> dict[str, Any]:
-        """Re-resolve ``data['device']`` for queued Automatic jobs after a GPU crash."""
-        if not isinstance(data, dict) or not data.get("automatic_device"):
+        """Re-resolve ``data['device']`` for queued Automatic jobs after a GPU crash,
+        and normalize stale Apple Silicon ``mps`` requests to ``cpu`` on macOS < 15."""
+        if not isinstance(data, dict):
             return data
         requested = data.get("device")
+        if isinstance(requested, str) and requested.split(":", 1)[0] == "mps":
+            from localsr.core.edition import is_legacy_apple_silicon_macos
+
+            if is_legacy_apple_silicon_macos():
+                return {**data, "device": "cpu"}
+        if not data.get("automatic_device"):
+            return data
         if not isinstance(requested, str) or not requested:
             return data
         devices: list[dict] = []
@@ -4842,7 +4869,9 @@ class WorkerServer:
             try:
                 import torch
 
-                if torch.backends.mps.is_available():
+                from localsr.core.hardware import mps_usable
+
+                if mps_usable():
                     torch.mps.empty_cache()
                 elif torch.cuda.is_available():
                     torch.cuda.empty_cache()
@@ -5307,6 +5336,8 @@ class WorkerServer:
                     "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Per frame instead."
                 )
         if model_kind == "flashvsr":
+            if issue := flashvsr_runtime_issue():
+                raise ValueError(issue)
             raw_device = str(data.get("device", ""))
             backend = raw_device.split(":", 1)[0]
             if backend == "cuda":
@@ -5322,16 +5353,14 @@ class WorkerServer:
                     "FlashVSR runs on Apple Silicon GPU (mps), NVIDIA CUDA, or AMD ROCm GPU only. "
                     "Choose frame-by-frame video for CPU or other backends."
                 )
-        if model_kind == "flashvsr" and (issue := flashvsr_runtime_issue()):
-            raise ValueError(issue)
         if model_kind == "kandinsky_vsr":
+            if issue := kandinsky_vsr_runtime_issue():
+                raise ValueError(issue)
             if str(data.get("device", "")).split(":", 1)[0] not in {"mps", "cuda", "auto"}:
                 raise ValueError(
                     "Kandinsky VSR 2.0 runs on Apple, NVIDIA CUDA and AMD ROCm graphics only. "
                     "Choose one of those devices, or a frame-by-frame model."
                 )
-            if issue := kandinsky_vsr_runtime_issue():
-                raise ValueError(issue)
         engine_factory = resolve_video_engine(model_kind)
         if engine_factory is not None:
             if (

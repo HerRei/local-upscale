@@ -306,9 +306,11 @@ _PARAM_CACHE: dict[tuple[str, tuple[int, ...]], torch.Tensor] = {}
 
 @functools.cache
 def _metal_lib() -> Any | None:
+    from .hardware import mps_usable
+
     if not (hasattr(torch, "mps") and hasattr(torch.mps, "compile_shader")):
         return None
-    if not torch.backends.mps.is_available():
+    if not mps_usable():
         return None
     try:
         return torch.mps.compile_shader(_METAL_SOURCE)

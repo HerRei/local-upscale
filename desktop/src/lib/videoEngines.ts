@@ -361,7 +361,7 @@ function liveMemoryIssue(
       ? { kind: 'busy_gpu' as const, neededBytes: gpuFloor * GIB, freeBytes: freeGpu }
       : cuda && freeRam > 0 && freeRam < hostFloor * GIB
         ? { kind: 'host_shortage' as const, neededBytes: hostFloor * GIB, freeBytes: freeRam }
-        : deviceId === 'mps' && freeRam > 0 && freeRam < macFloor * GIB
+        : deviceId === 'mps' && macFloor > 0 && freeRam > 0 && freeRam < macFloor * GIB
           ? { kind: 'busy_mac' as const, neededBytes: macFloor * GIB, freeBytes: freeRam }
           : undefined;
   return (
@@ -417,13 +417,17 @@ export function videoModelUnavailable(
         : 10;
     // The CUDA floors were measured at 1080p; the engine gives smaller outputs their share.
     const share = seedvr2ShareOf1080p(outputSize);
+    // On Apple Silicon, system_ram_available is a startup snapshot of raw reclaimable pages
+    // without macOS VM compression/swap headroom, whereas the worker checks live
+    // macos_obtainable_memory() at preview/job start (#356). Keep installed-RAM floors above
+    // and let the worker decide transient Mac headroom instead of blocking 24 GB Macs here.
     return liveMemoryIssue(
       'SeedVR2',
       capabilities,
       deviceId,
       Math.max(6.5, model.min_vram_gb * 0.75) * share,
       hostFloor * share,
-      model.model_id.includes('7b') ? 11.3 : model.model_id.includes('q4') ? 8.8 : 13.1,
+      0,
       tr,
     );
   }

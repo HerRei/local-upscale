@@ -1542,6 +1542,16 @@ class PatchRunner:
         ratio = max(1.0, min(4.0, ratio))
         crop_short = max(1, min(crop_w, crop_h))
         crop_res = max(64, int(round(crop_short * ratio)))
+        crop_output_size = (
+            max(64, int(round(crop_w * ratio))),
+            max(64, int(round(crop_h * ratio))),
+        )
+        if engine_kind == "seedvr2":
+            engine_key = (*engine_key, crop_output_size)
+            engine_cached = (
+                self.cache.temporal_engine is not None
+                and self.cache.temporal_engine[0] == engine_key
+            )
 
         if engine_cached and self.cache.temporal_engine is not None:
             engine = self.cache.temporal_engine[1]
@@ -1551,7 +1561,14 @@ class PatchRunner:
             factory = resolve_video_engine(engine_kind)
             if factory is None:
                 raise ValueError(f"Video AI engine '{engine_kind}' is unavailable.")
-            engine = factory(load_dir, str(job["device"]), str(job["precision"]), model_id=model_id)
+            extra_kwargs = {"output_size": crop_output_size} if engine_kind == "seedvr2" else {}
+            engine = factory(
+                load_dir,
+                str(job["device"]),
+                str(job["precision"]),
+                model_id=model_id,
+                **extra_kwargs,
+            )
             self.cache.temporal_engine = (engine_key, engine)
 
         def on_progress(_stage: str, completed: int = 0, total: int = 0) -> None:
