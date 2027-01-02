@@ -19,6 +19,7 @@ from localsr.core.cuda_tuning import (
     FLASHVSR_FLEX_SWITCH,
     FLASHVSR_FP16_SWITCH,
     FLASHVSR_LQ_BATCHED_SWITCH,
+    FLASHVSR_LQ_CONV2D_SWITCH,
     HAT_TILE_SWITCH,
     IMAGESR_STREAM_Q8_SWITCH,
     PINNED_TRANSFER_SWITCH,
@@ -35,6 +36,7 @@ from localsr.core.cuda_tuning import (
     select_cuda_face_batch,
     select_cuda_flashvsr_dtype,
     select_cuda_flashvsr_lq_batched,
+    select_cuda_flashvsr_lq_conv2d,
     select_cuda_flashvsr_sparse_attention,
     select_cuda_frame_transfer,
     select_cuda_imagesr_prefer_stream_q8,
@@ -181,6 +183,68 @@ def test_flashvsr_precision_flex_and_lq_batched_rules_and_switches(monkeypatch):
     assert select_cuda_flashvsr_sparse_attention(info=l4) == "gather"
     monkeypatch.setenv(FLASHVSR_LQ_BATCHED_SWITCH, "0")
     assert select_cuda_flashvsr_lq_batched(info=l4) is False
+
+
+@pytest.mark.parametrize(
+    ("capability", "free_gib", "expected"),
+    [
+        ((6, 1), 60.0, False),
+        ((7, 5), 60.0, False),
+        ((8, 6), 60.0, False),
+        ((8, 9), 60.0, False),
+        ((9, 0), 60.0, True),
+        ((12, 0), 15.0, False),
+    ],
+)
+def test_flashvsr_lq_conv2d_only_where_it_was_measured_faster(
+    monkeypatch, capability, free_gib, expected
+):
+    gpu = _gpu(capability, free_gib=free_gib)
+    assert select_cuda_flashvsr_lq_conv2d(info=gpu) is expected
+    monkeypatch.setenv(FLASHVSR_LQ_CONV2D_SWITCH, "0")
+    assert select_cuda_flashvsr_lq_conv2d(info=gpu) is False
+    monkeypatch.delenv(FLASHVSR_LQ_CONV2D_SWITCH)
+    monkeypatch.setenv(DISABLE_CUDA_TUNING_ENV, "1")
+    assert select_cuda_flashvsr_lq_conv2d(info=gpu) is False
+
+
+@pytest.mark.parametrize(
+    ("capability", "dtype", "expected"),
+    [
+        ((9, 0), torch.bfloat16, True),
+        ((9, 0), torch.float16, False),
+        ((8, 9), torch.bfloat16, False),
+    ],
+)
+def test_flashvsr_engine_sets_lq_conv2d_for_bf16(
+    monkeypatch, tmp_path, capability, dtype, expected
+):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from localsr.video_models.flashvsr import engine as fvsr_engine
+    from localsr.video_models.flashvsr.torch_flashvsr import pipeline as torch_pipe
+    from localsr.video_models.flashvsr.torch_flashvsr.lq_proj import Causal_LQ4x_Proj
+
+    with torch.device("meta"):
+        projector = Causal_LQ4x_Proj(in_dim=3, out_dim=8, layer_num=1)
+
+    class FakePipe:
+        @classmethod
+        def from_pretrained(cls, _dir, *, device, dtype, layout="v11"):
+            pipe = cls()
+            pipe.dit = SimpleNamespace(LQ_proj_in=projector)
+            return pipe
+
+    monkeypatch.setattr(torch_pipe, "FlashVSRTinyPipeline", FakePipe)
+    monkeypatch.setattr(fvsr_engine, "_resolve_device_and_backend", lambda _d: ("cuda:0", "cuda"))
+    monkeypatch.setattr(torch.cuda, "device", lambda _device: nullcontext())
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *, including_emulation=True: True)
+    _mock_nvidia_cuda(monkeypatch, capability, free_gib=60.0)
+
+    fvsr_engine.FlashVSREngine(str(tmp_path), "cuda:0", cuda_dtype=dtype)
+    assert projector.conv1.as_conv2d is expected
+    assert projector.conv2.as_conv2d is expected
 
 
 def test_rife_fp32_rule_and_switch(monkeypatch):

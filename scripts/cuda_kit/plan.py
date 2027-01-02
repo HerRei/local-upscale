@@ -49,6 +49,7 @@ TEXT_OPTIONS = {
         "dit_ops",
         "fused_qkv",
         "lq_batched",
+        "lq_conv2d",
         "tcd_chunk2",
         "channels_last",
         "compile_dit",

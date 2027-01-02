@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2025-2026 OpenImagingLab FlashVSR authors.
-# Modified for LocalSR: pruned Buffer_LQ4x_Proj (unused in v1.1 Tiny) and formatted for ruff.
+# Modified for LocalSR: pruned Buffer_LQ4x_Proj (unused in v1.1 Tiny), formatted for ruff, and
+# conv3d_as_conv2d added.
 
 import torch
 import torch.nn as nn
@@ -27,8 +28,25 @@ class RMS_norm(nn.Module):
         )
 
 
+def conv3d_as_conv2d(x, weight, bias, stride):
+    """An unpadded conv3d as one conv2d: the kernel's time steps become input channels.
+
+    For the LQ projection's shapes in BF16, cuDNN 9.26 falls back to its generic
+    ``implicit_convolveNd_sgemm`` kernel on an H200, more than 20 times as slow as this.
+    """
+    batch, channels, frames, height, width = x.shape
+    out_channels, _, kt, kh, kw = weight.shape
+    starts = range(0, frames - kt + 1, stride[0])
+    stacked = torch.stack([x[:, :, start : start + kt] for start in starts], dim=1)
+    stacked = stacked.reshape(batch * len(starts), channels * kt, height, width)
+    out = F.conv2d(stacked, weight.reshape(out_channels, -1, kh, kw), bias, stride=stride[1:])
+    return out.reshape(batch, len(starts), *out.shape[1:]).transpose(1, 2)
+
+
 class CausalConv3d(nn.Conv3d):
     """Causal 3d convolution."""
+
+    as_conv2d = False
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -49,6 +67,8 @@ class CausalConv3d(nn.Conv3d):
             x = torch.cat([cache_x, x], dim=2)
             padding[4] -= cache_x.shape[2]
         x = F.pad(x, padding, mode="replicate")
+        if self.as_conv2d:
+            return conv3d_as_conv2d(x, self.weight, self.bias, self.stride)
         if self.weight.is_contiguous(memory_format=torch.channels_last_3d) and not x.is_contiguous(
             memory_format=torch.channels_last_3d
         ):
@@ -143,6 +163,11 @@ class Causal_LQ4x_Proj(nn.Module):
         for i in range(self.layer_num):
             outputs.append(self.linear_layers[i](out_x))
         return outputs
+
+    def set_conv2d(self, enabled=True):
+        """Run both convolutions as conv2d, with the same weights and the same sums."""
+        self.conv1.as_conv2d = enabled
+        self.conv2.as_conv2d = enabled
 
     def clear_cache(self):
         self.cache = {}

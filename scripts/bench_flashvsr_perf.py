@@ -74,6 +74,7 @@ VARIANTS: tuple[str, ...] = (
     "attn_flex_dynamic",
     "attn_sage_rdna4",
     "lq_batched",
+    "lq_conv2d",
     "tcd_no_empty_cache",
     "tcd_chunk1",
     "tcd_chunk2",
@@ -287,6 +288,10 @@ def _configure_variant(
         "combined_fp16",
     ):
         pipe.batched_lq_proj = True
+
+    if variant == "lq_conv2d":
+        assert pipe.dit is not None
+        pipe.dit.LQ_proj_in.set_conv2d()
 
     if variant in (
         "tcd_no_empty_cache",

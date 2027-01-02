@@ -1,7 +1,8 @@
 """Per-model NVIDIA CUDA and AMD ROCm tuning tables, VRAM/arch rules, and off-switches.
 
 NVIDIA defaults come from paired PyTorch 2.15 measurements on NVIDIA T4 (``sm_75``) and
-L4 (``sm_89``) that passed the benchmark kit's quality gate. AMD ROCm defaults come from
+L4 (``sm_89``) that passed the benchmark kit's quality gate, and FlashVSR's ``lq_conv2d`` from
+an H200 (``sm_90``). AMD ROCm defaults come from
 real-weight PyTorch 2.13 + ROCm 7.2 measurements (the shipped Linux ROCm release stack) on
 RX 9060 XT (``gfx1200``) and Radeon VII (``gfx906``). Non-GPU devices (CPU, MPS, DirectML,
 OpenVINO, QNN) are never altered here. Every win has an individual environment switch to
@@ -40,6 +41,7 @@ SEEDVR2_FP8_RESIDENT_SWITCH = "LOCALSR_CUDA_SEEDVR2_FP8_RESIDENT"
 FLASHVSR_FP16_SWITCH = "LOCALSR_FLASHVSR_CUDA_FP16"
 FLASHVSR_FLEX_SWITCH = "LOCALSR_FLASHVSR_CUDA_FLEX"
 FLASHVSR_LQ_BATCHED_SWITCH = "LOCALSR_FLASHVSR_LQ_BATCHED"
+FLASHVSR_LQ_CONV2D_SWITCH = "LOCALSR_FLASHVSR_LQ_CONV2D"
 RIFE_FP32_SWITCH = "LOCALSR_CUDA_RIFE_FP32"
 FACES_BATCH_SWITCH = "LOCALSR_CUDA_FACES_BATCH"
 RESTORE_TILE_SWITCH = "LOCALSR_CUDA_RESTORE_TILE"
@@ -141,6 +143,18 @@ CUDA_TUNING_TABLE: tuple[CudaTuningRule, ...] = (
         min_free_vram_mib=5120,
         switch=FLASHVSR_LQ_BATCHED_SWITCH,
         measured_gain="L4 2.15 +10.17% [+9.32, +11.02], +94 MiB, 48.2 dB",
+    ),
+    # Not for every card: cuDNN 9.10 has a 3D kernel for these shapes on a GTX 1080 Ti. As conv2d
+    # the projection of a 1280x768 tile takes 18 % longer there and 3.4 GiB more (FP16). Memory was
+    # not measured on the H200, so 12 and 16 GB cards are left out.
+    CudaTuningRule(
+        model="flashvsr_v11",
+        setting="lq_conv2d",
+        value=True,
+        arch_classes=("hopper_blackwell",),
+        min_free_vram_mib=16384,
+        switch=FLASHVSR_LQ_CONV2D_SWITCH,
+        measured_gain="H200 2.15 BF16 conv1 197 to 8 ms, conv2 399 to 18 ms, 48.6 dB",
     ),
     CudaTuningRule(
         model="rife_4_26",
@@ -655,6 +669,21 @@ def select_cuda_flashvsr_lq_batched(
 ) -> bool:
     """Whether FlashVSR should batch LQ projection clips on CUDA sm_80+ (+10.2% on L4 2.15)."""
     rule = _find_rule("flashvsr_v11", "lq_batched")
+    resolved = _resolve_info(device, info)
+    if not _rule_matches(rule, resolved):
+        return False
+    assert resolved is not None
+    _log_rule(rule, resolved)
+    return True
+
+
+def select_cuda_flashvsr_lq_conv2d(
+    device: torch.device | str | None = None,
+    *,
+    info: CudaDeviceInfo | None = None,
+) -> bool:
+    """Whether FlashVSR's BF16 LQ projection should run its conv3d layers as conv2d (sm_90+)."""
+    rule = _find_rule("flashvsr_v11", "lq_conv2d")
     resolved = _resolve_info(device, info)
     if not _rule_matches(rule, resolved):
         return False
