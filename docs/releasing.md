@@ -1,6 +1,6 @@
 # Releasing
 
-Current release: **v0.8.3-beta**; release candidate: **v0.8.4-beta** for macOS, Windows and Linux. Release notes live in
+Current release: **v0.8.5-beta** for macOS, Windows and Linux. Release notes live in
 [`releases/`](releases/), one file per tag; that file is the GitHub release
 body.
 
@@ -284,6 +284,22 @@ the patches still apply, and run `linux-appimages.yml` on the branch; a pin chan
 rebuilds it once. Bump `recipe` when a change to the build script itself must rebuild.
 
 ### Windows
+
+`packaging/windows/installer.nsi` keeps NSIS `System.dll` usage at or below the `v0.8.3-beta`
+baseline (`289` `System::` lines and `233` `System::Call` lines): large dynamic Win32 registry and
+ACL loops inside an unsigned NSIS stub trigger Microsoft Defender's `Trojan:Win32/Wacatac.B!ml`
+machine-learning heuristic on download ([#348](https://github.com/HerRei/local-upscale/issues/348)).
+Put non-trivial Windows install, file-association, and uninstall recovery logic into compiled Rust
+inside `localsr-next.exe` (`desktop/src-tauri/src/windows_file_assoc.rs`) and call it from NSIS via
+`nsExec::ExecToStack`. `scripts/verify_windows_nsis_file_associations.py` and
+`tests/test_tauri_build_script.py` fail if `System::` or `System::Call` grows past the ceiling or
+if NSIS calls `RegOpenKeyExW`, `RegCreateKeyExW`, `RegQueryValueExW`, `RegSetValueExW`,
+`RegDeleteValueW`, `RegDeleteKey*`, `SHCopyKeyW`, or
+`ConvertStringSecurityDescriptorToSecurityDescriptorW`. Every `windows-installers.yml` job also
+runs `scripts/verify_windows_defender_scan.ps1` after updating Defender definitions and checking an
+EICAR positive control: it writes an internet `Zone.Identifier` (`ZoneId=3`) stream onto copies of
+the NSIS `.exe` installer, `localsr-next.exe`, and `uninstall.exe` and scans all three with
+`MpCmdRun.exe -Scan -ScanType 3 -DisableRemediation` (`-RequireOperational` on release runs).
 
 By hand on a Windows machine before publishing a Windows release:
 

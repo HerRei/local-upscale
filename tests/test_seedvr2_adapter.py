@@ -31,11 +31,17 @@ def test_mps_configuration_loads_weights_via_cpu_and_bounds_vae_work(tmp_path, m
     monkeypatch.setattr(adapter, "setup_generation_context", setup)
     monkeypatch.setattr(adapter, "prepare_runner", prepare)
     monkeypatch.setattr(adapter, "load_text_embeddings", lambda *args: {})
+    monkeypatch.delenv("LSR_SEEDVR2_VAE_OVERLAP", raising=False)
     model = adapter.SeedVR2Engine(str(tmp_path), "mps", "fp32")
     assert configuration["dit_offload_device"] == configuration["vae_offload_device"] == "cpu"
-    assert configuration["encode_tile_size"] == configuration["decode_tile_size"] == (128, 128)
+    assert configuration["encode_tile_size"] == configuration["decode_tile_size"] == (256, 256)
+    assert configuration["encode_tile_overlap"] == configuration["decode_tile_overlap"] == (64, 64)
     assert not configuration["dit_cache"] and not configuration["vae_cache"]  # no cross-job cache
     assert model.max_temporal_window == 5
+
+    monkeypatch.setenv("LSR_SEEDVR2_VAE_OVERLAP", "eighth")
+    adapter.SeedVR2Engine(str(tmp_path), "mps", "fp32")
+    assert configuration["encode_tile_overlap"] == configuration["decode_tile_overlap"] == (32, 32)
 
 
 def test_seedvr2_mlx_vae_default_and_disable_switch(tmp_path, monkeypatch):

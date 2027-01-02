@@ -142,6 +142,7 @@ def test_the_worker_lists_the_feature():
     features = _engine_features([])
     assert "patch_preview" in features
     assert "patch_remove" in features
+    assert "patch_external_ffmpeg" in features
 
 
 def test_one_noise_step_answers_with_a_png_of_the_region(harness):
@@ -1781,3 +1782,282 @@ def test_fix_only_prefix_with_upscale_output_scale_runs_without_primary_stage(ha
     messages = harness.run([_fix(harness.noise)], output_scale=2)
     assert _types(messages)[-1] == "patch_completed"
     assert len(_done(messages)) == 1
+
+
+def test_undecodable_video_patch_decodes_bounded_window_via_external_ffmpeg(
+    harness, monkeypatch, tmp_path
+):
+    from contextlib import contextmanager
+
+    from localsr.core import external_ffmpeg, media_bridge
+    from localsr.core.external_ffmpeg import SourcePlan
+    from localsr.core.video_io import encode_video
+    from localsr.worker import patch_preview
+
+    # Build a small readable VP9 file to act as the converted window intermediate,
+    # while reporting the user's .mp4 source as undecodable by the bundled runtime.
+    intermediate = tmp_path / "window_intermediate.webm"
+    frames_rgb = [np.full((64, 64, 3), 30 + idx * 25, dtype=np.uint8) for idx in range(6)]
+    encode_video(
+        iter(frames_rgb),
+        str(intermediate),
+        fps=24.0,
+        width=64,
+        height=64,
+        container_format="webm",
+        video_codec="vp9",
+        fast=True,
+    )
+    patent_mp4 = tmp_path / "patent_hevc.mp4"
+    patent_mp4.write_bytes(b"patent-hevc-placeholder")
+
+    monkeypatch.setattr(
+        patch_preview,
+        "_video_needs_bridge",
+        lambda path: Path(path) == patent_mp4,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        external_ffmpeg,
+        "plan_source",
+        lambda path, *_a, **_kw: SourcePlan(
+            video_decodable=Path(path) != patent_mp4,
+            audio_needs_conversion=False,
+        ),
+    )
+
+    seen_calls = []
+
+    def fake_load_bridge(user_path):
+        seen_calls.append(("load_bridge", user_path))
+        if not user_path:
+            return None
+        return media_bridge.MediaBridge(
+            system=None,
+            user=external_ffmpeg.ExternalFFmpeg(str(user_path), "7.1", frozenset({"libx264"})),
+        )
+
+    @contextmanager
+    def fake_user_decodable_source(path, *, ffmpeg, time_window=None, include_audio=True, **_kw):
+        seen_calls.append(
+            ("decodable_source", str(path), ffmpeg and ffmpeg.path, time_window, include_audio)
+        )
+        assert time_window is not None, (
+            "patch preview must never convert the full video without time_window"
+        )
+        assert include_audio is False, "patch preview must skip audio demux/conversion"
+        yield str(intermediate), str(intermediate)
+
+    monkeypatch.setattr(media_bridge, "load_media_bridge", fake_load_bridge)
+    monkeypatch.setattr(media_bridge, "external_timing", lambda _b, _p: (24.0, 6000.0))
+    monkeypatch.setattr(external_ffmpeg, "decodable_source", fake_user_decodable_source)
+
+    # Without external_ffmpeg selected, real media_bridge.decodable_source reports UndecodableVideoError.
+    failed = harness.run(
+        [_fix(harness.noise)],
+        image_path=str(patent_mp4),
+        frame_index=3,
+        region={"x": 0, "y": 0, "width": 32, "height": 32},
+    )
+    assert _types(failed)[-1] == "patch_failed"
+    assert "patent-licensed format" in failed[-1]["data"]["error_message"]
+
+    # With external_ffmpeg selected on a late frame (frame 24_000 = 1000s @ 24 fps),
+    # single-frame patch preview converts only a < 0.25s window around 1000s.
+    seen_calls.clear()
+    ok = harness.run(
+        [_fix(harness.noise)],
+        image_path=str(patent_mp4),
+        frame_index=24_000,
+        region={"x": 0, "y": 0, "width": 32, "height": 32},
+        external_ffmpeg="/opt/bin/ffmpeg",
+    )
+    assert _types(ok)[-1] == "patch_completed", ok
+    assert len(_done(ok)) == 1
+    win_calls = [call for call in seen_calls if call[0] == "decodable_source"]
+    assert len(win_calls) == 1
+    _, _, used_ffmpeg, (win_start, win_len), inc_audio = win_calls[0]
+    assert used_ffmpeg == "/opt/bin/ffmpeg"
+    assert inc_audio is False
+    assert abs(win_start - (23_999 / 24.0)) < 1e-3
+    assert 0.05 < win_len < 0.25
+
+    # Temporal video_ai patch preview also succeeds over a bounded 5-frame window
+    # and selects the exact center frame.
+    seen_calls.clear()
+    bundle_dir = tmp_path / "temporal_bundle"
+    bundle_dir.mkdir()
+    harness.server._verify_preview_bundle = lambda _mid, _ek, bdir: Path(bdir)
+    captured_means: list[list[float]] = []
+
+    class StubTemporalEngine:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def process_frames(self, frames, **_kw):
+            assert 1 <= len(frames) <= 5
+            captured_means.append([float(np.asarray(f).mean()) for f in frames])
+            return [np.asarray(f, dtype=np.uint8) for f in frames]
+
+    from localsr.core import video_engines
+
+    monkeypatch.setattr(
+        video_engines,
+        "resolve_video_engine",
+        lambda kind: StubTemporalEngine if kind == "seedvr2" else None,
+    )
+    temporal_ok = harness.run(
+        [
+            {
+                "kind": "video_ai",
+                "role": "primary",
+                "model_id": "seedvr2_3b_q4",
+                "model_path": str(bundle_dir),
+                "params": {"engine_kind": "seedvr2", "target_resolution": 64, "frame_count": 240},
+            }
+        ],
+        image_path=str(patent_mp4),
+        frame_index=3,
+        region={"x": 0, "y": 0, "width": 32, "height": 32},
+        external_ffmpeg="/opt/bin/ffmpeg",
+    )
+    assert _types(temporal_ok)[-1] == "patch_completed", temporal_ok
+    assert len(_done(temporal_ok)) == 1
+    assert len(captured_means) == 1 and len(captured_means[0]) == 5
+    # Frame 3 has pixel value 30 + 3 * 25 = 105, which must be the center frame returned.
+    from io import BytesIO
+
+    out_png = Image.open(BytesIO(base64.b64decode(_done(temporal_ok)[0]["data"]["png_base64"])))
+    assert abs(float(np.asarray(out_png).mean()) - 105.0) < 1.0
+
+    # A native-codec video (VP9) whose audio track would need conversion must never invoke the bridge.
+    seen_calls.clear()
+    monkeypatch.setattr(
+        patch_preview,
+        "_video_needs_bridge",
+        patch_preview._video_needs_bridge,
+    )
+    monkeypatch.setattr(
+        external_ffmpeg,
+        "plan_source",
+        lambda _p, *_a, **_kw: SourcePlan(video_decodable=True, audio_needs_conversion=True),
+    )
+    native_ok = harness.run(
+        [_fix(harness.noise)],
+        image_path=str(intermediate),
+        frame_index=2,
+        region={"x": 0, "y": 0, "width": 32, "height": 32},
+    )
+    assert _types(native_ok)[-1] == "patch_completed", native_ok
+    assert seen_calls == []
+
+
+def test_patch_video_external_ffmpeg_nonzero_start_and_fractional_23976_fps(
+    tmp_path: Path, monkeypatch
+):
+    """Real FFmpeg seek with non-zero start_time and 24000/1001 rational late-frame selection."""
+    import shutil
+    import subprocess
+    import threading
+    from fractions import Fraction
+
+    import av
+
+    from localsr.core import external_ffmpeg, media_bridge
+    from localsr.core.external_ffmpeg import SourcePlan
+    from localsr.worker import patch_preview
+
+    ffmpeg_bin = shutil.which("ffmpeg") or (
+        "/opt/homebrew/bin/ffmpeg" if Path("/opt/homebrew/bin/ffmpeg").is_file() else None
+    )
+    if not ffmpeg_bin:
+        pytest.skip("ffmpeg binary not installed")
+
+    # 1. Exact rational 24000/1001 late-frame planning (frame 24_000 = exact 1001.0s + start_pts).
+    ntsc_clip = tmp_path / "ntsc_header.mkv"
+    with av.open(str(ntsc_clip), mode="w") as container:
+        stream = container.add_stream("ffv1", rate=Fraction(24000, 1001))
+        stream.width = 32
+        stream.height = 32
+        stream.pix_fmt = "yuv420p"
+        frame = av.VideoFrame.from_ndarray(np.full((32, 32, 3), 64, dtype=np.uint8), format="rgb24")
+        for pkt in stream.encode(frame):
+            container.mux(pkt)
+        for pkt in stream.encode():
+            container.mux(pkt)
+
+    # Even if FFmpeg stderr prints rounded 23.98 fps, container header rational rate must win.
+    monkeypatch.setattr(media_bridge, "external_timing", lambda _b, _p: (23.98, 2000.0))
+    win_start, win_len, target_ts, fps = patch_preview._video_window_plan(
+        str(ntsc_clip),
+        24_000,
+        24_000,
+        24_000,
+        None,
+        threading.Event(),
+    )
+    assert abs(target_ts - 1001.0) < 1e-6, f"expected exact 1001.0s at frame 24000, got {target_ts}"
+    assert abs(win_start - (23_999 * 1001 / 24_000)) < 1e-6
+    assert 0.08 < win_len < 0.20
+    assert abs(fps - (24_000 / 1001)) < 1e-5
+
+    # 2. Real FFmpeg conversion with non-zero start_time (1.4s) + 24000/1001 fps:
+    # distinct grey level per frame so selecting the wrong frame fails immediately.
+    raw_frames = tmp_path / "frames"
+    raw_frames.mkdir()
+    num_frames = 36
+    for idx in range(num_frames):
+        val = 20 + idx * 6  # 20, 26, ..., 230
+        Image.fromarray(np.full((32, 32, 3), val, dtype=np.uint8), mode="RGB").save(
+            raw_frames / f"f_{idx:03d}.png"
+        )
+    offset_clip = tmp_path / "offset_1p4s.mkv"
+    subprocess.run(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-framerate",
+            "24000/1001",
+            "-i",
+            str(raw_frames / "f_%03d.png"),
+            "-output_ts_offset",
+            "1.4",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "rgb24",
+            str(offset_clip),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    monkeypatch.setattr(patch_preview, "_video_needs_bridge", lambda _p: True)
+    monkeypatch.setattr(
+        external_ffmpeg,
+        "plan_source",
+        lambda _p, *_a, **_kw: SourcePlan(video_decodable=False, audio_needs_conversion=False),
+    )
+    monkeypatch.setattr(
+        media_bridge,
+        "load_media_bridge",
+        lambda user_path: media_bridge.MediaBridge(
+            system=None,
+            user=external_ffmpeg.load_external_ffmpeg(user_path),
+        ),
+    )
+
+    for probe_idx in (0, 17, num_frames - 1):
+        decoded, center_idx = patch_preview._decode_video_window(
+            str(offset_clip),
+            probe_idx,
+            probe_idx,
+            probe_idx,
+            threading.Event(),
+            external_ffmpeg=ffmpeg_bin,
+        )
+        expected_val = 20 + probe_idx * 6
+        actual_val = float(decoded[center_idx].mean())
+        assert abs(actual_val - expected_val) < 1.5, (
+            f"frame {probe_idx} with 1.4s start offset decoded {actual_val}, expected {expected_val}"
+        )

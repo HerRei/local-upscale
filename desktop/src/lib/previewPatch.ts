@@ -433,6 +433,7 @@ export function patchRequestKey(request: {
     request.stageLimit ?? null,
     request.repairRev ?? 0,
     request.removeRev ?? 0,
+    (request.frameIndex ?? -1) >= 0 ? (input.external_ffmpeg_path ?? '') : '',
   ]);
 }
 

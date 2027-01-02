@@ -8393,6 +8393,32 @@ it('offers the FFmpeg notice for an undecodable phone video and re-inspects it o
   expect(screen.queryByRole('dialog', { name: 'This video needs FFmpeg' })).toBeNull();
 });
 
+it('re-probes failed videos when External FFmpeg is selected in Settings › Storage', async () => {
+  const media = {
+    ...video('hevc-clip', false),
+    probe_status: 'failed' as const,
+    error:
+      'This video uses a patent-licensed format (for example H.264, HEVC, WMV or MPEG-4 Part 2) that LocalSR does not include.',
+  };
+  const snapshot = readySnapshot([media]);
+  snapshot.settings.external_ffmpeg_path = '';
+  api.detectExternalFFmpeg.mockResolvedValue(['/opt/homebrew/bin/ffmpeg']);
+  api.probePath.mockClear();
+  const user = await mountWith(snapshot);
+
+  await user.click(screen.getByRole('button', { name: 'Settings' }));
+  const sheet = await screen.findByRole('dialog', { name: 'Settings' });
+  await user.click(within(sheet).getByRole('tab', { name: 'Storage' }));
+  await user.click(within(sheet).getByRole('button', { name: 'Find installed' }));
+
+  await waitFor(() =>
+    expect(api.saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ external_ffmpeg_path: '/opt/homebrew/bin/ffmpeg' }),
+    ),
+  );
+  await waitFor(() => expect(api.probePath).toHaveBeenCalledWith(media.path));
+});
+
 it('keeps ordinary probe failures out of the FFmpeg notice', async () => {
   const media = video('broken', true);
   await mountWith(readySnapshot([media]));

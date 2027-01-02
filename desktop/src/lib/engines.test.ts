@@ -47,6 +47,16 @@ describe('benchmarkGpuEngine', () => {
     expect(benchmarkGpuEngine(arc, { devices })).toBeNull();
     // Without Intel's compute driver there is no OpenVINO device, and the card is left out.
     expect(benchmarkGpuEngine(arc, capabilities)).toBe('directml');
+    // An integrated Intel OpenVINO device alone does not cover a discrete Arc card.
+    const openvinoIgpu = {
+      ...capabilities.devices[0],
+      id: 'openvino:0',
+      type: 'openvino',
+      is_integrated: true,
+    };
+    expect(benchmarkGpuEngine(arc, { devices: [...capabilities.devices, openvinoIgpu] })).toBe(
+      'directml',
+    );
     // An NVIDIA card beside Intel integrated graphics is still left out.
     expect(benchmarkGpuEngine(engines, { devices })).toBe('cuda');
   });

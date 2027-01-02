@@ -233,11 +233,12 @@ export function benchmarkGpuEngine(
     return null;
   const backend = engines.recommendation.backend;
   if (!isGpuBackend(backend) || nvidiaEngineBlocked(engines, backend)) return null;
-  // The CPU engine runs Intel graphics through OpenVINO, so an Arc card is in the score although
-  // the host recommends DirectML for it. Beside another maker's card, OpenVINO covers only Intel's.
+  // The CPU engine runs Intel graphics through OpenVINO, so a discrete Arc card is in the score
+  // although the host recommends DirectML for it. An integrated OpenVINO device alone does not
+  // cover a discrete Arc card, and beside another maker's card OpenVINO covers only Intel's.
   if (
     /\bintel\b/i.test(engines.recommendation.adapter_name ?? '') &&
-    capabilities.devices.some((device) => device.type === 'openvino')
+    capabilities.devices.some((device) => device.type === 'openvino' && !device.is_integrated)
   )
     return null;
   const available =

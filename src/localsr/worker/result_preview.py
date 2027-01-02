@@ -264,7 +264,7 @@ def _preview_message(image, path, width, height):
     JPEG, or a PNG when the picture has transparency."""
     profile = image.info.get("icc_profile")
     transparent = image.mode in ("RGBA", "LA", "PA") or (
-        image.mode == "P" and "transparency" in image.info
+        image.mode == "P" and image.has_transparency_data
     )
     alpha = None
     if transparent:

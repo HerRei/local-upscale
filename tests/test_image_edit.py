@@ -3296,17 +3296,21 @@ def test_apply_edit_mask_preserves_transparency_on_palette_la_and_pa_images():
 
     # 1. Palette PNG with tRNS chunk (transparent, translucent, and opaque palette indices).
     rgba_src = Image.new("RGBA", (w, h), (10, 20, 30, 0))
+    p_raw = Image.new("P", (w, h), 0)
+    p_raw.putpalette([10, 20, 30, 0, 40, 80, 120, 255, 150, 60, 30, 128], rawmode="RGBA")
     for y in range(h):
         for x in range(w):
             if (x + y) % 3 == 0:
                 rgba_src.putpixel((x, y), (40, 80, 120, 255))
+                p_raw.putpixel((x, y), 1)
             elif (x + y) % 3 == 1:
                 rgba_src.putpixel((x, y), (150, 60, 30, 128))
+                p_raw.putpixel((x, y), 2)
     buf = io.BytesIO()
-    rgba_src.convert("P", palette=Image.Palette.ADAPTIVE).save(buf, format="PNG")
+    p_raw.save(buf, format="PNG")
     buf.seek(0)
     p_trns = Image.open(buf)
-    assert p_trns.mode == "P" and "transparency" in p_trns.info
+    assert p_trns.mode == "P" and p_trns.has_transparency_data
 
     # 2. LA (greyscale + alpha) image.
     la_src = Image.new("LA", (w, h), (30, 0))

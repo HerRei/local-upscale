@@ -382,8 +382,15 @@ class SeedVR2Engine:
         if plan.offload_tensors:
             self.ctx["tensor_offload_device"] = torch.device("cpu")
         vae_tile = plan.vae_tile_size
-        overlap_divisor = 4 if os.getenv("LSR_SEEDVR2_VAE_OVERLAP") == "quarter" else 8
-        vae_overlap = vae_tile // overlap_divisor
+        overlap_override = (os.getenv("LSR_SEEDVR2_VAE_OVERLAP") or "").strip().lower()
+        if overlap_override == "quarter":
+            vae_overlap = vae_tile // 4
+        elif overlap_override == "eighth":
+            vae_overlap = vae_tile // 8
+        elif plan.vae_tile_overlap > 0:
+            vae_overlap = plan.vae_tile_overlap
+        else:
+            vae_overlap = vae_tile // 8
 
         runner, cache_context = prepare_runner(
             dit_model=self.dit_model,
@@ -681,7 +688,10 @@ class SeedVR2Engine:
             result = ctx["final_video"]
             if result.device.type != "cpu":
                 result = result.cpu()
-            result = result.to(torch.float32).clamp_(0.0, 1.0)
+            result = result.to(torch.float32)
+            if not torch.isfinite(result).all():
+                raise RuntimeError("SeedVR2 produced non-finite output values.")
+            result.clamp_(0.0, 1.0)
             output = (result * 255.0).round().to(torch.uint8).numpy()
             return [np.ascontiguousarray(frame) for frame in output]
         finally:

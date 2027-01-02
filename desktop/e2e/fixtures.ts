@@ -58,7 +58,13 @@ export const cutout: Scenario = {
  */
 export const dim: Scenario = {
   ...ready,
-  features: [...FEATURES, 'image_lowlight', 'stage_params_and_masks', 'patch_preview'],
+  features: [
+    ...FEATURES,
+    'image_lowlight',
+    'stage_params_and_masks',
+    'patch_preview',
+    'patch_external_ffmpeg',
+  ],
   settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
 };
 
@@ -207,6 +213,7 @@ export const objects: Scenario = {
     'stage_params_and_masks',
     'patch_preview',
     'patch_remove',
+    'patch_external_ffmpeg',
   ],
   settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
 };

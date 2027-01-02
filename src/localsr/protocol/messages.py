@@ -1428,11 +1428,14 @@ class PatchRequest:
     output_bit_depth: int = 8
     expected_source_file_identity: dict[str, int] | None = None
     fits_stretch: str = "auto"
+    external_ffmpeg: str | None = None
 
     def to_json(self) -> str:
         data = asdict(self)
         if data["expected_source_file_identity"] is None:
             del data["expected_source_file_identity"]
+        if data["external_ffmpeg"] is None:
+            del data["external_ffmpeg"]
         return json.dumps({"type": "patch_request", "data": data})
 
 

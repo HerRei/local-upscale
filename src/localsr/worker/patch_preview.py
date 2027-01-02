@@ -200,6 +200,8 @@ class PatchCache:
         self.source: tuple[tuple, _Source] | None = None
         # Loaded temporal video engine (FlashVSR / SeedVR2) kept warm while previewing frames.
         self.temporal_engine: tuple[tuple, Any] | None = None
+        # Validated media bridge keyed by (selected path, mtime_ns, size) while previewing video.
+        self.media_bridge: tuple[tuple, Any] | None = None
 
     def release_temporal(self) -> None:
         if self.temporal_engine is None:
@@ -217,6 +219,7 @@ class PatchCache:
 
     def clear(self) -> None:
         self.release_temporal()
+        self.media_bridge = None
         self.source = None
         self.steps.clear()
         self.geometries.clear()
@@ -379,6 +382,213 @@ class _Source:
         return int(self.tensor.shape[-2])
 
 
+def _video_needs_bridge(path: str) -> bool:
+    from localsr.core.external_ffmpeg import plan_source
+
+    return not plan_source(path, "mkv").video_decodable
+
+
+def _video_window_plan(
+    path: str,
+    start_f: int,
+    end_f: int,
+    center_f: int,
+    bridge: Any,
+    cancel_event: threading.Event,
+) -> tuple[float, float, float, float]:
+    """Return ``(win_start, win_len, target_center_ts, approx_fps)`` using exact container
+    packet/rational timing when headers are readable, falling back to ``external_timing``."""
+    from fractions import Fraction
+
+    import av
+
+    from localsr.core import media_bridge
+
+    av_err = getattr(av, "FFmpegError", None) or getattr(av, "AVError", OSError)
+    rate: Fraction | None = None
+    start_pts = Fraction(0)
+    packet_stamps: list[Fraction] | None = None
+    try:
+        with av.open(str(path), options={"protocol_whitelist": "file"}) as container:
+            if container.start_time is not None and container.start_time > 0:
+                start_pts = Fraction(int(container.start_time), 1_000_000)
+            if container.streams.video:
+                stream = container.streams.video[0]
+                raw_rate = stream.average_rate or stream.guessed_rate
+                if raw_rate and raw_rate > 0:
+                    rate = Fraction(int(raw_rate.numerator), int(raw_rate.denominator))
+                if stream.start_time is not None and stream.time_base is not None:
+                    v_start = Fraction(int(stream.start_time)) * Fraction(
+                        int(stream.time_base.numerator), int(stream.time_base.denominator)
+                    )
+                    if v_start >= 0:
+                        start_pts = v_start
+                # For short/medium frame indices, demuxing packet timestamps without a decoder
+                # resolves exact VFR/B-frame times without reading gigabytes on multi-hour files.
+                if end_f <= 4096:
+                    needed = end_f + 32
+                    stamps: list[Fraction] = []
+                    valid = True
+                    for packet in container.demux(stream):
+                        if cancel_event.is_set():
+                            raise InterruptedError("Cancelled between preview steps.")
+                        if packet.size == 0:
+                            continue
+                        if packet.pts is None or packet.time_base is None:
+                            valid = False
+                            break
+                        tb = Fraction(
+                            int(packet.time_base.numerator), int(packet.time_base.denominator)
+                        )
+                        stamps.append(Fraction(int(packet.pts)) * tb)
+                        if len(stamps) >= needed:
+                            break
+                    if valid and stamps:
+                        stamps.sort()
+                        packet_stamps = stamps
+    except InterruptedError:
+        raise
+    except (av_err, OSError, ValueError):
+        pass
+
+    if packet_stamps is not None and len(packet_stamps) > 0:
+        step = (Fraction(1) / rate) if rate is not None else Fraction(1, 30)
+        clamped_center = min(center_f, len(packet_stamps) - 1)
+        first_idx = min(max(0, start_f - 1), len(packet_stamps) - 1)
+        last_idx = min(len(packet_stamps) - 1, end_f + 1)
+        win_start_f = max(Fraction(0), packet_stamps[first_idx] - step / 4)
+        win_end_f = packet_stamps[last_idx] + step * 2
+        win_len_f = max(step * 2, win_end_f - win_start_f)
+        return (
+            float(win_start_f),
+            float(win_len_f),
+            float(packet_stamps[clamped_center]),
+            float(rate) if rate is not None else 30.0,
+        )
+
+    if rate is None:
+        ext_fps, _dur = (
+            media_bridge.external_timing(bridge, path) if bridge is not None else (0.0, 0.0)
+        )
+        fps_val = ext_fps if ext_fps > 0.0 else 30.0
+        rate = Fraction(fps_val).limit_denominator(1_000_000)
+
+    step = Fraction(1) / rate
+    win_start_f = max(Fraction(0), start_pts + max(0, start_f - 1) * step)
+    win_len_f = max(2 * step, (end_f - start_f + 3) * step)
+    target_center_f = start_pts + center_f * step
+    return float(win_start_f), float(win_len_f), float(target_center_f), float(rate)
+
+
+def _resolve_patch_media_bridge(
+    external_ffmpeg: str | None,
+    cache: PatchCache | None,
+) -> Any:
+    from localsr.core import media_bridge
+
+    selected = (external_ffmpeg or os.environ.get("LOCALSR_EXTERNAL_FFMPEG", "")).strip()
+    stat_key: tuple[int, int] | None = None
+    if selected:
+        try:
+            st = Path(selected).expanduser().stat()
+            stat_key = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stat_key = None
+    key = (selected, stat_key)
+    if (
+        cache is not None
+        and cache.media_bridge is not None
+        and cache.media_bridge[0] == key
+        and (not selected or stat_key is not None)
+    ):
+        return cache.media_bridge[1]
+    bridge = media_bridge.load_media_bridge(external_ffmpeg)
+    if cache is not None and (not selected or stat_key is not None):
+        cache.media_bridge = (key, bridge)
+    return bridge
+
+
+def _decode_video_window(
+    path: str,
+    start_frame: int,
+    end_frame: int,
+    center_frame: int,
+    cancel_event: threading.Event,
+    *,
+    external_ffmpeg: str | None = None,
+    cache: PatchCache | None = None,
+) -> tuple[list[np.ndarray], int]:
+    from localsr.core import media_bridge
+    from localsr.core.video_io import decode_timed_frames
+
+    start_f = max(0, int(start_frame))
+    end_f = max(start_f, int(end_frame))
+    center_f = min(max(start_f, int(center_frame)), end_f)
+
+    if not _video_needs_bridge(path):
+        decoded: list[np.ndarray] = []
+        frames_iter = decode_timed_frames(
+            path, start_f, end_f, cancel_event, hdr_mode="tone_map", decoder_threads=1
+        )
+        try:
+            for item in frames_iter:
+                if cancel_event.is_set():
+                    raise InterruptedError("Cancelled between preview steps.")
+                decoded.append(np.ascontiguousarray(np.asarray(item.rgb, dtype=np.uint8)))
+        finally:
+            frames_iter.close()
+        if not decoded:
+            raise ValueError("This video has no frame to preview.")
+        return decoded, min(max(0, center_f - start_f), len(decoded) - 1)
+
+    bridge = _resolve_patch_media_bridge(external_ffmpeg, cache)
+    win_start, win_len, target_center_ts, fps = _video_window_plan(
+        path, start_f, end_f, center_f, bridge, cancel_event
+    )
+
+    items: list[tuple[float, np.ndarray]] = []
+    with media_bridge.decodable_source(
+        path,
+        ffmpeg=bridge,
+        cancel_event=cancel_event,
+        time_window=(win_start, win_len),
+        include_audio=False,
+    ) as (frame_src, _audio_src):
+        frames_iter = decode_timed_frames(
+            str(frame_src), 0, None, cancel_event, hdr_mode="tone_map", decoder_threads=1
+        )
+        try:
+            for item in frames_iter:
+                if cancel_event.is_set():
+                    raise InterruptedError("Cancelled between preview steps.")
+                items.append(
+                    (
+                        float(item.timestamp),
+                        np.ascontiguousarray(np.asarray(item.rgb, dtype=np.uint8)),
+                    )
+                )
+        finally:
+            frames_iter.close()
+    if not items:
+        raise ValueError("This video has no frame to preview.")
+
+    shift = (
+        win_start
+        if (items[0][0] < 0.05 and win_start > 1.0 and items[-1][0] < target_center_ts - 1.5 / fps)
+        else 0.0
+    )
+    best_center = min(
+        range(len(items)),
+        key=lambda idx: abs((items[idx][0] + shift) - target_center_ts),
+    )
+    half_before = max(0, center_f - start_f)
+    half_after = max(0, end_f - center_f)
+    lo = max(0, best_center - half_before)
+    hi = min(len(items), best_center + half_after + 1)
+    window = [rgb for _ts, rgb in items[lo:hi]]
+    return window, best_center - lo
+
+
 def load_source(
     path: str,
     frame_index: int,
@@ -388,24 +598,24 @@ def load_source(
     keep_pixels: bool = False,
     expected_source_file_identity: dict[str, int] | None = None,
     fits_stretch: str = "auto",
+    external_ffmpeg: str | None = None,
+    cache: PatchCache | None = None,
 ) -> _Source:
     """The picture the patch cuts from: the photo as a job decodes it, or a video's frame."""
     import torch
 
     if is_video_input(path):
-        from localsr.core.video_io import decode_timed_frames
-
         index = max(0, int(frame_index))
-        frames = decode_timed_frames(
-            path, index, index, cancel_event, hdr_mode="tone_map", decoder_threads=1
+        frames, center_idx = _decode_video_window(
+            path,
+            index,
+            index,
+            index,
+            cancel_event,
+            external_ffmpeg=external_ffmpeg,
+            cache=cache,
         )
-        try:
-            frame = next(frames, None)
-        finally:
-            frames.close()
-        if frame is None:
-            raise ValueError("This video has no frame to preview.")
-        rgb = np.ascontiguousarray(np.asarray(frame.rgb, dtype=np.uint8).transpose(2, 0, 1))
+        rgb = np.ascontiguousarray(frames[center_idx].transpose(2, 0, 1))
         return _Source(torch.from_numpy(rgb).float().div_(255.0))
     load_kw: dict[str, Any] = {"bit_depth": bit_depth, "keep_pixels": keep_pixels}
     if expected_source_file_identity is not None:
@@ -542,6 +752,7 @@ class PatchRunner:
         )
         self.source: _Source | None = None
         self.expected_source_id: dict[str, int] | None = None
+        self.external_ffmpeg: str | None = None
         self.may_run_tiles = True
         self.may_run_remove = True
 
@@ -558,9 +769,16 @@ class PatchRunner:
     def run(self, patch_id: str, data: Mapping[str, Any]) -> None:
         started_at = time.monotonic()
         self.emit(PatchStarted(patch_id=patch_id))
+        raw_ffmpeg = data.get("external_ffmpeg")
+        self.external_ffmpeg = (
+            raw_ffmpeg.strip() if isinstance(raw_ffmpeg, str) and raw_ffmpeg.strip() else None
+        )
         raw_stages = [item for item in data["stages"] if isinstance(item, dict)]
         if len(raw_stages) == 1 and raw_stages[0].get("kind") == "video_ai":
-            self._run_temporal_video(patch_id, raw_stages[0], data, started_at)
+            try:
+                self._run_temporal_video(patch_id, raw_stages[0], data, started_at)
+            finally:
+                self.external_ffmpeg = None
             return
         pipeline, chips = self._plan(data)
         stage_count = len(chips)
@@ -589,6 +807,7 @@ class PatchRunner:
             padding,
             self.bit_depth,
             *((self.fits_stretch,) if is_fits_input(path) else ()),
+            *((self.external_ffmpeg or "",) if is_video_input(path) else ()),
             job["tile_size"],
             job["halo"],
             job["safe_memory"],
@@ -698,6 +917,7 @@ class PatchRunner:
         finally:
             self.source = None
             self.expected_source_id = None
+            self.external_ffmpeg = None
         self.emit(PatchCompleted(patch_id=patch_id, elapsed_seconds=time.monotonic() - started_at))
 
     def _announce(
@@ -754,7 +974,14 @@ class PatchRunner:
         decoded (same place, size, change times, file number and sampled bytes), decoded again
         otherwise. A video's frame is never kept."""
         if is_video_input(path):
-            return load_source(path, frame, self.cancel_event, bit_depth=self.bit_depth)
+            return load_source(
+                path,
+                frame,
+                self.cancel_event,
+                bit_depth=self.bit_depth,
+                external_ffmpeg=getattr(self, "external_ffmpeg", None),
+                cache=self.cache,
+            )
         expected_id_key = (
             tuple(sorted(expected_source_file_identity.items()))
             if expected_source_file_identity
@@ -1231,7 +1458,6 @@ class PatchRunner:
     ) -> None:
         """Preview one square of any video frame through FlashVSR or SeedVR2."""
         from localsr.core.video_engines import resolve_video_engine
-        from localsr.core.video_io import decode_timed_frames
 
         job = self._job_data(data)
         self.bit_depth = 8
@@ -1260,6 +1486,7 @@ class PatchRunner:
             job["device"],
             job["precision"],
             job["output_scale"],
+            self.external_ffmpeg or "",
         )
         cached = self.cache.get(cache_key)
         if cached is not None:
@@ -1290,20 +1517,15 @@ class PatchRunner:
         if frame_count > 0:
             end_f = min(frame_count - 1, end_f)
             start_f = min(start_f, end_f)
-        decoded: list[np.ndarray] = []
-        frames_iter = decode_timed_frames(
-            path, start_f, end_f, self.cancel_event, hdr_mode="tone_map", decoder_threads=1
+        decoded, center_idx = _decode_video_window(
+            path,
+            start_f,
+            end_f,
+            frame,
+            self.cancel_event,
+            external_ffmpeg=self.external_ffmpeg,
+            cache=self.cache,
         )
-        try:
-            for item in frames_iter:
-                self._check_cancelled()
-                decoded.append(np.ascontiguousarray(np.asarray(item.rgb, dtype=np.uint8)))
-        finally:
-            frames_iter.close()
-        if not decoded:
-            raise ValueError("This video has no frame to preview.")
-
-        center_idx = min(max(0, frame - start_f), len(decoded) - 1)
         src_h, src_w = int(decoded[0].shape[0]), int(decoded[0].shape[1])
         dummy_source = _Source(pixels=decoded[center_idx])
         geometry = _geometry(dummy_source, region, padding)

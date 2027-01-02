@@ -757,6 +757,7 @@ def _intermediate_arguments(
     frames: int = 0,
     copy_audio: bool = False,
     audio_copy_flags: list[bool] | tuple[bool, ...] | None = None,
+    include_audio: bool = True,
 ):
     base = ["-i", _file(source), "-map_metadata", "0", "-map_chapters", "-1", "-dn"]
     if video:
@@ -781,6 +782,8 @@ def _intermediate_arguments(
     if frames:
         return [*base, "-frames:v", str(frames), "-an", "-sn", "-f", "matroska", _file(destination)]
     tail = ["-copyts", "-f", "matroska", _file(destination)]
+    if not include_audio:
+        return [[*base, "-an", "-sn", *tail]]
     if audio_copy_flags and any(audio_copy_flags) and not all(audio_copy_flags):
         mixed = [
             arg
@@ -826,14 +829,17 @@ def decodable_source(
     on_convert: Callable[[], None] | None = None,
     decode_audio: bool = False,
     time_window: tuple[float, float] | None = None,
+    include_audio: bool = True,
 ) -> Iterator[tuple[str, str]]:
     """Yield ``(frame_source, audio_source)`` paths that the bundled runtime can read.
 
     The original file is used whenever possible. Otherwise the user's FFmpeg
     creates an FFV1 intermediate with copied or FLAC audio that is deleted afterwards.
     """
-    plan = plan_source(path, output_container, decode_audio=decode_audio)
-    if plan.video_decodable and not plan.audio_needs_conversion:
+    plan = plan_source(
+        path, output_container, decode_audio=decode_audio if include_audio else False
+    )
+    if plan.video_decodable and (not include_audio or not plan.audio_needs_conversion):
         yield path, path
         return
     if ffmpeg is None:
@@ -850,11 +856,18 @@ def decodable_source(
         if not plan.video_decodable:
             # Undecodable streams expose no dimensions; FFmpeg itself reports
             # an exhausted disk. Refuse obviously insufficient space up front.
-            ensure_free_space(directory, 2_000_000_000, "a lossless copy of the source video")
-        copy_audio = not decode_audio and _intermediate_audio_copyable(path, output_container)
+            required_space = (
+                100_000_000 if (time_window is not None and not include_audio) else 2_000_000_000
+            )
+            ensure_free_space(directory, required_space, "a lossless copy of the source video")
+        copy_audio = (
+            include_audio
+            and not decode_audio
+            and _intermediate_audio_copyable(path, output_container)
+        )
         audio_copy_flags = (
             None
-            if copy_audio or decode_audio
+            if not include_audio or copy_audio or decode_audio
             else _container_audio_copy_flags(Path(path), output_container, via_mkv=True)
         )
         attempts = _intermediate_arguments(
@@ -863,17 +876,17 @@ def decodable_source(
             video=not plan.video_decodable,
             copy_audio=copy_audio,
             audio_copy_flags=audio_copy_flags,
+            include_audio=include_audio,
         )
         if time_window is not None:
             start, length = time_window
-            # -seek_timestamp interprets the start as a source timestamp;
-            # -copyts retains that timeline for the window decoder and audio.
+            container_start = _container_start_seconds(path, ffmpeg=ffmpeg)
+            # FFmpeg's input -ss is relative to the container start_time; -copyts
+            # retains the original presentation timestamps in the intermediate.
             attempts = [
                 [
-                    "-seek_timestamp",
-                    "1",
                     "-ss",
-                    str(max(0, start - 0.002)),
+                    str(max(0.0, start - container_start - 0.002)),
                     "-t",
                     str(length + 0.004),
                     *args,
@@ -922,7 +935,46 @@ def first_frame_source(
 
 
 _DURATION = re.compile(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)")
+_START = re.compile(r"start:\s*(-?\d+(?:\.\d+)?)")
 _FPS = re.compile(r"(\d+(?:\.\d+)?) fps")
+
+
+def _container_start_seconds(path: str, *, ffmpeg: ExternalFFmpeg | None = None) -> float:
+    """Read the container's ``start_time`` in seconds so input ``-ss`` lands on ``start``."""
+    try:
+        import av
+
+        av_err = getattr(av, "FFmpegError", None) or getattr(av, "AVError", OSError)
+        try:
+            with av.open(str(path), options={"protocol_whitelist": "file"}) as container:
+                if container.start_time is not None:
+                    return float(container.start_time) / 1_000_000.0
+                for stream in container.streams:
+                    if (
+                        stream.type == "video"
+                        and stream.start_time is not None
+                        and stream.time_base is not None
+                    ):
+                        return float(stream.start_time * stream.time_base)
+                return 0.0
+        except (av_err, OSError, ValueError):
+            pass
+    except ImportError:
+        pass
+    if ffmpeg is not None:
+        result = subprocess.run(
+            local_inputs_only([ffmpeg.path, "-hide_banner", "-i", _file(path)]),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            creationflags=_creation_flags(),
+            env=native_environment(),
+        )
+        found = _START.search(result.stderr)
+        if found:
+            return float(found.group(1))
+    return 0.0
 
 
 def external_timing(ffmpeg: ExternalFFmpeg, path: str) -> tuple[float, float]:

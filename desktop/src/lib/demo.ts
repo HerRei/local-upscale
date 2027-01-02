@@ -190,7 +190,7 @@ export function demoSnapshot(scenario?: DemoScenario): AppSnapshot {
   const media: MediaItem[] = [];
   const jobs: JobRecord[] = [];
   const snapshot: AppSnapshot = {
-    app_version: '0.8.4-beta',
+    app_version: '0.8.5-beta',
     protocol_version: 1,
     catalog,
     media,

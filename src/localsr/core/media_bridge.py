@@ -384,6 +384,7 @@ def decodable_source(
     decode_audio: bool = False,
     stream_video: bool = False,
     time_window: tuple[float, float] | None = None,
+    include_audio: bool = True,
 ) -> Iterator[tuple[str | StreamedVideo | ImageSequence, str | None]]:
     """Yield ``(frame_source, audio_source)`` paths the bundled runtime can read.
 
@@ -399,8 +400,10 @@ def decodable_source(
         yield path, None
         return
     bridge = as_bridge(ffmpeg)
-    plan = plan_source(path, output_container, decode_audio=decode_audio)
-    if plan.video_decodable and not plan.audio_needs_conversion:
+    plan = plan_source(
+        path, output_container, decode_audio=decode_audio if include_audio else False
+    )
+    if plan.video_decodable and (not include_audio or not plan.audio_needs_conversion):
         yield path, path
         return
     provider = (
@@ -432,6 +435,7 @@ def decodable_source(
             on_convert=on_convert,
             decode_audio=decode_audio,
             time_window=time_window,
+            include_audio=include_audio,
         ) as sources:
             yield sources
         return
@@ -441,7 +445,7 @@ def decodable_source(
     try:
         intermediate = Path(directory) / "source.mkv"
         if stream_video and time_window is None and not plan.video_decodable:
-            reuse_original_audio = (
+            reuse_original_audio = not include_audio or (
                 not decode_audio
                 and not plan.audio_needs_conversion
                 and normalize_container(output_container) in {"mp4", "mov"}
@@ -458,7 +462,10 @@ def decodable_source(
             )
             return
         if not plan.video_decodable:
-            ensure_free_space(directory, 2_000_000_000, "a lossless copy of the source video")
+            required_space = (
+                100_000_000 if (time_window is not None and not include_audio) else 2_000_000_000
+            )
+            ensure_free_space(directory, required_space, "a lossless copy of the source video")
             note_route("convert", provider.name)
         provider.convert_source(
             path,
@@ -466,6 +473,7 @@ def decodable_source(
             video=not plan.video_decodable,
             cancel_event=cancel_event,
             progress=progress,
+            **({"audio": False} if not include_audio else {}),
             **({"time_window": time_window} if time_window is not None else {}),
         )
         if plan.video_decodable:
