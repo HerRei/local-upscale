@@ -783,9 +783,7 @@ def memory_reading(device: str, *, held_bytes: int = 0) -> tuple[int | None, str
 
             free = max(0, int(cuda_effective_mem_get_info(_cuda_index(device))[0]) + reusable)
             where = f"free on {device}"
-        elif kind == "mps":
-            if not mps_usable():
-                return None, "mps is not usable on this Mac"
+        elif kind == "mps" and mps_usable():
             recommended = int(torch.mps.recommended_max_memory())
             allocated = int(torch.mps.driver_allocated_memory())
             # Credit reusable bytes only up to what Metal actually holds (no duplicate credit).

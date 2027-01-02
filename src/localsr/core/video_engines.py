@@ -366,8 +366,13 @@ def resolve_video_engine(kind: str):
     if kind == SPANDREL_IMAGE_KIND:
         return None
     if kind == "seedvr2":
-        if issue := seedvr2_runtime_issue():
-            raise TemporalEngineUnavailable(issue)
+        from localsr.core.edition import (
+            LEGACY_APPLE_SILICON_MACOS_REASON,
+            is_legacy_apple_silicon_macos,
+        )
+
+        if is_legacy_apple_silicon_macos():
+            raise TemporalEngineUnavailable(LEGACY_APPLE_SILICON_MACOS_REASON)
         try:
             from localsr.video_models.seedvr2.engine import SeedVR2Engine
         except ImportError as error:

@@ -1440,7 +1440,7 @@ def test_legacy_apple_silicon_macos_disables_gpu_and_emits_fallback_without_prob
         steppe_sr.load(None, None, Path("/tmp"), "mps", 512, 512)
     assert vosr_sr._mps_supports_bf16("mps") is False
     assert steppe_sr._mps_supports_bf16("mps") is False
-    assert kandinsky_sr.memory_reading("mps")[0] is None
+    assert "RAM" in kandinsky_sr.memory_reading("mps")[1]
     with pytest.raises(kandinsky_sr.KandinskyRefused, match="macOS 15"):
         kandinsky_sr.admit(kandinsky_sr.photo_model("kandinsky_imagesr_2_q8"), "mps", "auto")
     with pytest.raises(video_engines.TemporalEngineUnavailable, match="macOS 15"):

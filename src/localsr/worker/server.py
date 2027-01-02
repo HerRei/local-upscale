@@ -25,7 +25,11 @@ os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.52")
 from localsr import __version__
 from localsr.core.disk_space import failure_fields, require_video_room
 from localsr.core.edit_memory import CPU_FALLBACK_FEATURE, EDIT_USER_LORAS_FEATURE
-from localsr.core.edition import missing_features
+from localsr.core.edition import (
+    LEGACY_APPLE_SILICON_MACOS_REASON,
+    is_legacy_apple_silicon_macos,
+    missing_features,
+)
 from localsr.core.eta import RemainingTime
 from localsr.core.image_formats import FITS_FEATURE, is_video_input
 from localsr.core.model_catalog import (
@@ -1054,8 +1058,6 @@ class WorkerServer:
             if stop.is_set():
                 self._emit_prepare_progress(data, "skipped", 0.0, "Stopped")
                 return
-            from localsr.core.edition import is_legacy_apple_silicon_macos
-
             if is_legacy_apple_silicon_macos():
                 self._emit_prepare_progress(data, "skipped", 100.0, "")
                 return
@@ -1162,8 +1164,6 @@ class WorkerServer:
         if data.get("install_prepare"):
             self._prepare_install_once(data, stop)
             return
-        from localsr.core.edition import is_legacy_apple_silicon_macos
-
         if is_legacy_apple_silicon_macos() and (
             str(data.get("device") or "").split(":", 1)[0] == "mps"
             or str(data.get("model_kind") or "spandrel_image")
@@ -3975,8 +3975,6 @@ class WorkerServer:
             return data
         requested = data.get("device")
         if isinstance(requested, str) and requested.split(":", 1)[0] == "mps":
-            from localsr.core.edition import is_legacy_apple_silicon_macos
-
             if is_legacy_apple_silicon_macos():
                 return {**data, "device": "cpu"}
         if not data.get("automatic_device"):
@@ -5336,8 +5334,8 @@ class WorkerServer:
                     "Choose SeedVR2 3B Q4, SeedVR2 3B Full detail, or Per frame instead."
                 )
         if model_kind == "flashvsr":
-            if issue := flashvsr_runtime_issue():
-                raise ValueError(issue)
+            if is_legacy_apple_silicon_macos():
+                raise ValueError(LEGACY_APPLE_SILICON_MACOS_REASON)
             raw_device = str(data.get("device", ""))
             backend = raw_device.split(":", 1)[0]
             if backend == "cuda":
@@ -5353,14 +5351,18 @@ class WorkerServer:
                     "FlashVSR runs on Apple Silicon GPU (mps), NVIDIA CUDA, or AMD ROCm GPU only. "
                     "Choose frame-by-frame video for CPU or other backends."
                 )
+        if model_kind == "flashvsr" and (issue := flashvsr_runtime_issue()):
+            raise ValueError(issue)
         if model_kind == "kandinsky_vsr":
-            if issue := kandinsky_vsr_runtime_issue():
-                raise ValueError(issue)
+            if is_legacy_apple_silicon_macos():
+                raise ValueError(LEGACY_APPLE_SILICON_MACOS_REASON)
             if str(data.get("device", "")).split(":", 1)[0] not in {"mps", "cuda", "auto"}:
                 raise ValueError(
                     "Kandinsky VSR 2.0 runs on Apple, NVIDIA CUDA and AMD ROCm graphics only. "
                     "Choose one of those devices, or a frame-by-frame model."
                 )
+            if issue := kandinsky_vsr_runtime_issue():
+                raise ValueError(issue)
         engine_factory = resolve_video_engine(model_kind)
         if engine_factory is not None:
             if (
