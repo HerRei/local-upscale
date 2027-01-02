@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "release": "0.8.5-beta",
+  "release": "0.8.6-beta",
   "beta_ready": true,
   "gates": [
     {

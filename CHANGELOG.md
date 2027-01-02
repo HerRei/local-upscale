@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.6-beta] - Unreleased
+
+### Fixed
+
+- **macOS 14 Sonoma Apple Silicon fallback (#350, #359):** Disables Apple GPU, Metal, Core ML, and MLX acceleration on macOS 14 Sonoma (where the current PyTorch runtime crashes on launch), falls back cleanly to CPU, and shows a note in **Hardware** explaining that Apple GPU acceleration requires macOS 15 Sequoia or newer.
+- **SeedVR2 memory check on Macs (#356, #359):** Evaluates the Apple Silicon SeedVR2 UI memory check against installed unified memory instead of instantaneous reclaimable RAM so `SeedVR2-3B Q4` is no longer locked out on 16 GB+ Macs when macOS holds file caches, and passes cropped preview dimensions into SeedVR2 live patch previews.
+- **Windows External FFmpeg picker and validation (#360):** Filters the Windows program picker to `*.exe` and `*.com`, validates chosen and detected FFmpeg programs before saving in **Settings › Storage** and the FFmpeg notice (including requested export codecs and stale-selection guards), rejects failed `-encoders` probes, turns `WinError 193` into an actionable message naming the chosen file and suggesting `ffmpeg.exe` or **Find installed**, and removes redundant `\\?\` verbatim prefixes from auto-detected short Windows paths when canonical identity matches.
+- **CPU benchmark confirmation and discrete Intel Arc OpenVINO detection (#345):** Asks before running a benchmark on CPU while a dedicated graphics card is present, and excludes discrete Intel Arc GPUs from integrated-GPU OpenVINO filtering (@RickiNano).
+- **Pillow 13.1 RGBA palette transparency (#355):** Preserves transparency cleanly on palette-indexed RGBA images under Pillow 13.1.
+
 ## [0.8.5-beta] - 2027-01-02
 
 ### Fixed
