@@ -31,6 +31,7 @@ from localsr.video_models.flashvsr.torch_flashvsr.lq_proj import (
     Causal_LQ4x_Proj,
     CausalConv3d,
     RMS_norm,
+    conv3d_as_conv2d,
 )
 from localsr.video_models.flashvsr.torch_flashvsr.pipeline import (
     FlashVSRTinyPipeline as VendoredTorchPipeline,
@@ -466,6 +467,45 @@ def test_flashvsr_plus_turbo_streams_chunks_with_per_layer_kv_cache(tmp_path, mo
     )
     assert batched_calls == [17, 16]
     assert torch.allclose(out_batched, out, atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.parametrize("frames", [4, 6, 11])
+@pytest.mark.parametrize("stride", [(2, 1, 1), (1, 2, 1)])
+@pytest.mark.parametrize("with_bias", [True, False])
+def test_conv3d_as_conv2d_is_the_same_convolution(frames, stride, with_bias):
+    torch.manual_seed(3)
+    x = torch.randn(2, 5, frames, 9, 7, dtype=torch.float64)
+    weight = torch.randn(6, 5, 4, 3, 3, dtype=torch.float64)
+    bias = torch.randn(6, dtype=torch.float64) if with_bias else None
+    expected = torch.nn.functional.conv3d(x, weight, bias, stride=stride)
+    actual = conv3d_as_conv2d(x, weight, bias, stride)
+    assert actual.shape == expected.shape
+    assert torch.allclose(actual, expected, rtol=0, atol=1e-12)
+
+
+def test_lq_projection_gives_the_same_tokens_as_conv2d():
+    torch.manual_seed(4)
+    proj = Causal_LQ4x_Proj(in_dim=3, out_dim=12, layer_num=2)
+    _shrink_lq_proj_for_test(proj, CausalConv3d, RMS_norm, out_dim=12, layer_num=2)
+    proj.double()
+    video = torch.rand(1, 3, 17, 64, 96, dtype=torch.float64) * 2 - 1
+
+    def run():
+        proj.clear_cache()
+        serial = [proj.stream_forward(video[:, :, :1])]
+        serial += [proj.stream_forward(video[:, :, i : i + 4]) for i in range(1, 17, 4)]
+        assert serial[0] is None
+        proj.clear_cache()
+        batched = proj.stream_forward_batched(video)
+        return [torch.cat([clip[i] for clip in serial[1:]], dim=1) for i in range(2)], batched
+
+    conv3d = run()
+    proj.set_conv2d()
+    assert proj.conv1.as_conv2d and proj.conv2.as_conv2d
+    conv2d = run()
+    for before, after in zip(conv3d, conv2d, strict=True):
+        for expected, actual in zip(before, after, strict=True):
+            assert torch.allclose(actual, expected, rtol=0, atol=1e-11)
 
 
 def test_gather_attention_matches_reference_on_random_and_lcsa_masks(monkeypatch):

@@ -59,7 +59,7 @@ FlexAttention" by flowerinheart) and 16 GB ROCm memory fixes.
   - `flow_match.py`: from `diffsynth/schedulers/flow_match.py`; pruned unused
     training/step methods.
   - `lq_proj.py`: from `examples/WanVSR/utils/utils.py`; kept `Causal_LQ4x_Proj`
-    and its layers, pruned `Buffer_LQ4x_Proj`.
+    and its layers, pruned `Buffer_LQ4x_Proj`, added `conv3d_as_conv2d`.
   - `tcdecoder.py`: from `examples/WanVSR/utils/TCDecoder.py`; kept `TAEHV`
     (with `set_rocm_cache_release`) and `build_tcdecoder`, pruned unused
     Diffusers wrapper and stdout print.

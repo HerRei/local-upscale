@@ -1044,6 +1044,12 @@ class FlashVSREngine:
             )
             if hasattr(self.pipeline, "batched_lq_proj"):
                 self.pipeline.batched_lq_proj = batched_lq
+            if self._backend == "cuda" and self.dtype == torch.bfloat16:
+                from localsr.core.cuda_tuning import select_cuda_flashvsr_lq_conv2d
+
+                lq_proj = getattr(getattr(self.pipeline, "dit", None), "LQ_proj_in", None)
+                if lq_proj is not None and select_cuda_flashvsr_lq_conv2d(self.device):
+                    lq_proj.set_conv2d()
             self.tcd_dtype: Any = self.dtype
             tcdecoder = getattr(self.pipeline, "TCDecoder", None)
             if tcdecoder is not None:
