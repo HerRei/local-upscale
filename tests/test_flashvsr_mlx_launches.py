@@ -74,7 +74,16 @@ def _random_attention_inputs(heads: int, l_q: int, l_kv: int, seed: int = 0):
     return q, k, v, mask
 
 
+def _without_matrix_units(monkeypatch):
+    """What every Mac before the M5 runs."""
+    from localsr.video_models.flashvsr.mlx_flashvsr import block_sparse_nax
+
+    monkeypatch.setattr(block_sparse_nax, "available", lambda: False)
+    monkeypatch.setattr(block_sparse_nax, "usable", lambda: False)
+
+
 def _record_kernel_launches(monkeypatch, bsa):
+    _without_matrix_units(monkeypatch)
     launches = []
     real_get = bsa._get_kernel
 
@@ -130,6 +139,7 @@ def test_block_sparse_attention_matches_dense_reference_when_split(monkeypatch):
     from localsr.video_models.flashvsr.mlx_flashvsr import attention, launches
     from localsr.video_models.flashvsr.mlx_flashvsr import block_sparse_attn as bsa
 
+    _without_matrix_units(monkeypatch)
     q, k, v, mask = _random_attention_inputs(heads=2, l_q=256, l_kv=512, seed=3)
     monkeypatch.setattr(launches, "MAX_LAUNCH_FLOPS", 3 * 4 * 32 * 128 * 128 * 4)
     split = bsa.block_sparse_attention_metal(q, k, v, mask)
@@ -153,6 +163,7 @@ def test_block_sparse_attention_reporter_tile_launches_stay_within_budget(monkey
         grids.append(kwargs["grid"])
         return [mx.zeros(kwargs["output_shapes"][0], dtype=kwargs["output_dtypes"][0])]
 
+    _without_matrix_units(monkeypatch)
     monkeypatch.setattr(bsa, "_get_kernel", lambda: fake_kernel)
     tokens = (1024 // 16) * (1280 // 16)
     for l_q, l_kv in ((6 * tokens, 6 * tokens), (2 * tokens, 8 * tokens)):  # step 0, streaming step
@@ -166,6 +177,74 @@ def test_block_sparse_attention_reporter_tile_launches_stay_within_budget(monkey
         assert len(grids) > 1
         assert max(worst) <= launches.MAX_LAUNCH_FLOPS
         assert sum(g[0] // 128 for g in grids) == 12 * l_q // 32
+
+
+@pytest.mark.parametrize(
+    ("architecture", "macos", "expected"),
+    [
+        ("applegpu_g17s", "27.3", True),  # M5 Max
+        ("applegpu_g18g", "26.2", True),  # M6
+        ("applegpu_g17g", "26.1", False),  # the system is too old
+        ("applegpu_g16s", "27.3", False),  # M4 Max
+        ("applegpu_g17p", "27.3", False),  # a phone needs generation 18
+        ("applegpu_g18p", "27.3", True),
+        ("", "27.3", False),
+        ("applegpu_g17s", "", False),
+    ],
+)
+def test_matrix_units_are_recognized_like_mlx_does(architecture, macos, expected):
+    _require_mlx()
+    from localsr.video_models.flashvsr.mlx_flashvsr import block_sparse_nax
+
+    assert block_sparse_nax.has_matrix_units(architecture, macos) is expected
+
+
+@pytest.mark.parametrize("dtype", ["bfloat16", "float16"])
+def test_matrix_unit_attention_matches_dense_in_any_split(monkeypatch, dtype):
+    _require_mlx()
+    import mlx.core as mx
+
+    from localsr.video_models.flashvsr.mlx_flashvsr import attention, block_sparse_nax
+    from localsr.video_models.flashvsr.mlx_flashvsr import block_sparse_attn as bsa
+
+    block_sparse_nax.usable.cache_clear()
+    if not block_sparse_nax.usable():
+        pytest.skip("this Mac's GPU has no matrix units")
+    q, k, v, mask = _random_attention_inputs(heads=3, l_q=512, l_kv=768, seed=5)
+    q, k, v = (a.astype(getattr(mx, dtype)) for a in (q, k, v))
+    whole = bsa.block_sparse_attention_metal(q, k, v, mask)
+    tile_flops = 4 * 64 * (768 // 128) * 128 * 128
+    monkeypatch.setattr(block_sparse_nax, "MAX_LAUNCH_FLOPS", 5 * tile_flops)
+    split = bsa.block_sparse_attention_metal(q, k, v, mask)
+    dense = attention._block_sparse_attention_dense(q, k, v, mask)
+    mx.eval(whole, split, dense)
+    assert split.shape == q.shape and split.dtype == q.dtype
+    assert bool(mx.array_equal(split, whole).item())
+    assert float(mx.max(mx.abs(split[:, 0, 128:256].astype(mx.float32))).item()) == 0.0
+    diff = mx.max(mx.abs(split.astype(mx.float32) - dense.astype(mx.float32)))
+    assert float(diff.item()) < 0.05
+
+
+@pytest.mark.parametrize("failure", ["raises", "wrong", "nan"])
+def test_a_matrix_unit_kernel_that_fails_its_check_is_not_used(monkeypatch, failure):
+    _require_mlx()
+    import mlx.core as mx
+
+    from localsr.video_models.flashvsr.mlx_flashvsr import block_sparse_nax
+
+    def broken(**kwargs):
+        if failure == "raises":
+            raise RuntimeError("Unable to build metal library from source")
+        value = 1.0 if failure == "wrong" else float("nan")
+        return [mx.full(kwargs["output_shapes"][0], value, dtype=kwargs["output_dtypes"][0])]
+
+    monkeypatch.setattr(block_sparse_nax, "has_matrix_units", lambda *_: True)
+    monkeypatch.setattr(block_sparse_nax, "get_kernel", lambda: broken)
+    block_sparse_nax.usable.cache_clear()
+    try:
+        assert block_sparse_nax.usable() is False
+    finally:
+        block_sparse_nax.usable.cache_clear()
 
 
 def _conv3d_reference(conv, x, cache):
@@ -188,6 +267,7 @@ def _conv3d_reference(conv, x, cache):
 @pytest.mark.parametrize("dtype_name", ["float32", "bfloat16"])
 def test_causal_conv3d_split_launches_match_single_conv3d(monkeypatch, with_cache, dtype_name):
     _require_mlx()
+    _without_matrix_units(monkeypatch)
     import mlx.core as mx
 
     from localsr.video_models.flashvsr.mlx_flashvsr import launches, lq_proj
@@ -227,13 +307,58 @@ def test_causal_conv3d_split_launches_match_single_conv3d(monkeypatch, with_cach
     assert bool(mx.array_equal(one, _conv3d_reference(small, x, cache)).item())
 
 
-def test_causal_lq_proj_stream_forward_matches_single_launch_convs(monkeypatch):
+def _distance(got, want):
+    """Root of the squared error over the size of ``want``."""
+    import mlx.core as mx
+
+    got, want = got.astype(mx.float32), want.astype(mx.float32)
+    return float(mx.sqrt(mx.mean((got - want) ** 2) / mx.mean(want**2)).item())
+
+
+@pytest.mark.parametrize("with_cache", [False, True])
+@pytest.mark.parametrize("stride", [(2, 1, 1), (1, 2, 2)])
+def test_the_matrix_units_conv3d_is_as_exact_as_mlx_conv3d(monkeypatch, with_cache, stride):
     _require_mlx()
     import mlx.core as mx
 
-    from localsr.video_models.flashvsr.mlx_flashvsr import launches
+    from localsr.video_models.flashvsr.mlx_flashvsr import block_sparse_nax, launches
+    from localsr.video_models.flashvsr.mlx_flashvsr.lq_proj import CausalConv3d
+
+    monkeypatch.setattr(block_sparse_nax, "available", lambda: True)
+    mx.random.seed(7)
+    conv = CausalConv3d(32, 300, (4, 3, 3), stride=stride, padding=(1, 1, 1))
+    x = mx.random.normal((2, 32, 4, 12, 20))
+    cache = mx.random.normal((2, 32, 2, 12, 20)) if with_cache else None
+    exact = _conv3d_reference(conv, x, cache)
+    mx.eval(exact)
+    # An M5's matrix units round even FP32 products; still four times closer than bfloat16.
+    assert _distance(conv(x, cache), exact) < 1e-3
+
+    conv.set_dtype(mx.bfloat16)
+    x = x.astype(mx.bfloat16)
+    cache = cache.astype(mx.bfloat16) if with_cache else None
+    conv3d = _distance(_conv3d_reference(conv, x, cache), exact)
+    submits = []
+    monkeypatch.setattr(launches, "submit_launch", lambda *a: submits.append(a))
+    columns, rows = 20 // stride[1], 12 // stride[1]
+    # Two videos, every output column, 36 taps of 32 channels into 300.
+    monkeypatch.setattr(launches, "MAX_LAUNCH_FLOPS", 5 * 2.0 * 2 * columns * 36 * 32 * 300)
+    split = conv(x, cache)
+    mx.eval(split)
+    assert len(submits) == split.shape[2] * -(-rows // 5)
+    assert split.dtype == mx.bfloat16 and split.shape == exact.shape
+    assert _distance(split, exact) < 1.2 * conv3d
+
+
+@pytest.mark.parametrize("matrix_units", [False, True])
+def test_causal_lq_proj_stream_forward_matches_single_launch_convs(monkeypatch, matrix_units):
+    _require_mlx()
+    import mlx.core as mx
+
+    from localsr.video_models.flashvsr.mlx_flashvsr import block_sparse_nax, launches
     from localsr.video_models.flashvsr.mlx_flashvsr.lq_proj import Causal_LQ4x_Proj, CausalConv3d
 
+    monkeypatch.setattr(block_sparse_nax, "available", lambda: matrix_units)
     mx.random.seed(11)
     proj = Causal_LQ4x_Proj(in_dim=3, out_dim=64, layer_num=2)
     proj.set_dtype(mx.bfloat16)
@@ -261,7 +386,10 @@ def test_causal_lq_proj_stream_forward_matches_single_launch_convs(monkeypatch):
     monkeypatch.setattr(launches, "MAX_LAUNCH_FLOPS", 2.0 * 6 * 128 * 36 * 2048)
     after = run()
     assert len(before) == len(after) == 4
-    assert all(bool(mx.array_equal(a, b).item()) for a, b in zip(before, after, strict=True))
+    if matrix_units:
+        assert all(_distance(a, b) < 0.02 for a, b in zip(after, before, strict=True))
+    else:
+        assert all(bool(mx.array_equal(a, b).item()) for a, b in zip(before, after, strict=True))
 
 
 @pytest.mark.parametrize(

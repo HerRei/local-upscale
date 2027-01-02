@@ -6,7 +6,7 @@ from typing import List, Optional, Tuple, Union
 import mlx.core as mx
 import mlx.nn as nn
 
-from . import launches
+from . import block_sparse_nax, launches
 
 CACHE_T = 2
 # Output channels per conv3d launch: keeps the launch's weight slice small enough to stay in
@@ -98,7 +98,10 @@ class CausalConv3d(nn.Conv3d):
         if self.dilation not in (1, (1, 1, 1)):
             y_nhwc = super().__call__(x_nhwc)
         else:
-            y_nhwc = _conv3d_in_short_launches(x_nhwc, self.weight, self.stride)
+            convolve = (
+                _conv3d_as_matmul if block_sparse_nax.available() else _conv3d_in_short_launches
+            )
+            y_nhwc = convolve(x_nhwc, self.weight, self.stride)
             if "bias" in self:
                 y_nhwc = y_nhwc + self.bias
         return y_nhwc.transpose(0, 4, 1, 2, 3)
@@ -141,6 +144,51 @@ def _conv3d_in_short_launches(
             parts.append(part)
         rows.append(parts[0] if len(parts) == 1 else mx.concatenate(parts, axis=-1))
     return rows[0] if len(rows) == 1 else mx.concatenate(rows, axis=2)
+
+
+def _conv3d_as_matmul(x: mx.array, weight: mx.array, stride: Tuple[int, int, int]) -> mx.array:
+    """Unpadded mx.conv3d as matrix products over bands of output rows, for the matrix units.
+
+    The same sums as mx.conv3d and as close to the FP32 result, but MLX's matrix product uses an
+    M5's matrix units. LQ_proj's convs at 1536x1024 on an M5 Max, two output steps: 194 -> 56 ms
+    (768->2048) and 876 -> 413 ms (2048->3072). One conv2d would be quicker still, but its
+    Winograd transform is 20 times further from FP32 in bfloat16. Not measured without matrix
+    units, so older Macs keep _conv3d_in_short_launches.
+
+    Each band is its own launch of at most launches.MAX_LAUNCH_FLOPS (GitHub #216).
+
+    x: (B, T, H, W, C) channels-last; weight: (O, kT, kH, kW, C). Returns (B, T', H', W', O).
+    """
+    b, t, h, w, c = x.shape
+    o, kt, kh, kw, _ = weight.shape
+    st, sh, sw = stride
+    h_out, w_out = (h - kh) // sh + 1, (w - kw) // sw + 1
+    kernel = weight.reshape(o, -1).T
+    row_ranges = launches.chunk_ranges(h_out, 2.0 * b * w_out * kt * kh * kw * c * o)
+    steps = []
+    for t0 in range(0, t - kt + 1, st):
+        rows = []
+        for r0, r1 in row_ranges:
+            # Every position of the kernel, side by side: one row of the product per output pixel.
+            patches = mx.concatenate(
+                [
+                    x[
+                        :,
+                        t0 + dt,
+                        sh * r0 + dh : sh * (r1 - 1) + dh + 1 : sh,
+                        dw : sw * (w_out - 1) + dw + 1 : sw,
+                    ]
+                    for dt in range(kt)
+                    for dh in range(kh)
+                    for dw in range(kw)
+                ],
+                axis=-1,
+            )
+            band = (patches.reshape(-1, patches.shape[-1]) @ kernel).reshape(b, -1, w_out, o)
+            launches.submit_launch(band)
+            rows.append(band)
+        steps.append(rows[0] if len(rows) == 1 else mx.concatenate(rows, axis=1))
+    return mx.stack(steps, axis=1)
 
 
 class PixelShuffle3d(nn.Module):

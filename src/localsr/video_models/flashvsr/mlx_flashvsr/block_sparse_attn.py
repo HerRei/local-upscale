@@ -5,11 +5,11 @@
 # _METAL_SOURCE are adapted from MLX's steel attention kernels (MIT License,
 # Copyright (c) 2024-2026 Apple Inc., mlx/backend/metal/kernels/steel/attn/; text in LICENSES/MLX-MIT.txt).
 
-from typing import Tuple
+from typing import Optional, Tuple
 
 import mlx.core as mx
 
-from . import launches
+from . import block_sparse_nax, launches
 
 _BLOCK_SIZE = 128
 _HEAD_DIM = 128
@@ -629,17 +629,21 @@ def block_sparse_attention_metal(
     k: mx.array,
     v: mx.array,
     mask: mx.array,
+    matrix_units: Optional[bool] = None,
 ) -> mx.array:
     """Metal block-sparse flash attention for 128x128 blocks and head_dim=128.
 
-    The work is split over launches of at most launches.MAX_LAUNCH_FLOPS each (counting every
-    kv block as selected), each sent as its own command buffer; the output does not change.
+    The work is split over launches of a bounded size (launches.MAX_LAUNCH_FLOPS, or the matrix
+    units' own bound, counting every kv block as selected), each sent as its own command buffer;
+    the output does not change.
 
     Args:
         q: Query tensor [B, H, L_q, 128] in bfloat16 or float16 (L_q % 128 == 0).
         k: Key tensor [B, H, L_kv, 128] matching q.dtype (L_kv % 128 == 0).
         v: Value tensor [B, H, L_kv, 128] matching q.dtype.
         mask: Boolean block mask [B, H, L_q // 128, L_kv // 128].
+        matrix_units: Use the kernel for an M5's matrix units (block_sparse_nax), or not; by
+            default where this Mac has them.
     """
     assert q.ndim == 4 and k.ndim == 4 and v.ndim == 4, "q, k, v must be 4D [B, H, L, D]"
     b, h, l_q, d = q.shape
@@ -669,11 +673,15 @@ def block_sparse_attention_metal(
     selected_kb, counts = compact_block_mask(mask)
     # Copy once here (the kernel needs row-contiguous inputs) instead of once per launch.
     q, k, v, selected_kb, counts = (mx.contiguous(a) for a in (q, k, v, selected_kb, counts))
-    total_tiles = b * h * (l_q // _BQ)
-    # Worst case per 32-row q tile: every kv block selected (QK^T and PV, 2 FLOP per MAC).
-    tile_flops = 4.0 * _BQ * n_kb * _BLOCK_SIZE * _HEAD_DIM
-    ranges = launches.chunk_ranges(total_tiles, tile_flops)
-    kernel = _get_kernel_fp16() if q.dtype == mx.float16 else _get_kernel()
+    if block_sparse_nax.usable() if matrix_units is None else matrix_units:
+        kernel, rows = block_sparse_nax.get_kernel(), block_sparse_nax.ROWS
+        max_cost = block_sparse_nax.MAX_LAUNCH_FLOPS
+    else:
+        kernel = _get_kernel_fp16() if q.dtype == mx.float16 else _get_kernel()
+        rows, max_cost = _BQ, launches.MAX_LAUNCH_FLOPS
+    # Worst case per q tile of `rows` rows: every kv block selected (QK^T and PV, 2 FLOP per MAC).
+    tile_flops = 4.0 * rows * n_kb * _BLOCK_SIZE * _HEAD_DIM
+    ranges = launches.chunk_ranges(b * h * (l_q // rows), tile_flops, max_cost=max_cost)
     outs = []
     for start, stop in ranges:
         part = kernel(
@@ -681,7 +689,7 @@ def block_sparse_attention_metal(
             template=[("T", q.dtype)],
             grid=((stop - start) * _THREADGROUP_SIZE, 1, 1),
             threadgroup=(_THREADGROUP_SIZE, 1, 1),
-            output_shapes=[((stop - start) * _BQ, _HEAD_DIM)],
+            output_shapes=[((stop - start) * rows, _HEAD_DIM)],
             output_dtypes=[q.dtype],
         )[0]
         if len(ranges) > 1:
