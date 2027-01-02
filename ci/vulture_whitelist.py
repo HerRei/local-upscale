@@ -405,3 +405,11 @@ __loader__
 # test_faces_geometry.py and test_faces_tracking.py; read by the small-face blind-test harness).
 small_restored
 small_faces_restored
+
+# Cross-module SeedVR2 MLX VAE abort flag read by excluded vendor attn_video_vae.py,
+# and Windows DACL SDDL constants imported by tests/test_tauri_build_script.py.
+_._localsr_mlx_vae_aborted
+READONLY_DACL
+NOREAD_DACL
+NOQUERY_DACL
+FULL_DACL
