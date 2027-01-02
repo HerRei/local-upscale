@@ -292,7 +292,9 @@ test('chooses an external FFmpeg through the host and displays the chosen path',
     error: 'The selected file is not a valid Windows FFmpeg program (/videos/clip.mp4).',
   });
   await choose.click();
-  await expect(page.getByRole('status')).toContainText('not a valid Windows FFmpeg program');
+  await expect(page.locator('.settings-note[role="status"]')).toContainText(
+    'not a valid Windows FFmpeg program',
+  );
   await expect(field).toContainText('/chosen/ffmpeg');
   expect((await lastSaved(page)).external_ffmpeg_path).toBe('/chosen/ffmpeg');
 });
