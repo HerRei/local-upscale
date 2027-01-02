@@ -476,15 +476,19 @@ def test_result_preview_with_transparency_is_a_png_that_keeps_the_alpha(tmp_path
 def test_result_preview_of_a_palette_png_with_transparency_keeps_it(tmp_path):
     index = np.zeros((32, 32), dtype=np.uint8)
     index[:, 16:] = 1
-    image = Image.fromarray(index, "P")
-    image.putpalette([0, 0, 0, 255, 0, 0] + [0] * 756)
-    path = tmp_path / "palette.png"
-    image.save(path, transparency=0)
-    result = render_result_preview({"image_path": str(path), "max_dimension": 64})
-    data, preview = _decoded(result.jpeg_base64)
-    assert data.startswith(b"\x89PNG")
-    alpha = np.asarray(preview.convert("RGBA"))[..., 3]
-    assert alpha[:, :8].max() == 0 and alpha[:, 24:].min() == 255
+    for name, save_kwargs, rawmode, palette in (
+        ("palette_idx.png", {"transparency": 0}, "RGB", [0, 0, 0, 255, 0, 0] + [0] * 756),
+        ("palette_rgba.png", {}, "RGBA", [0, 0, 0, 0, 255, 0, 0, 255, 0, 255, 0, 128]),
+    ):
+        image = Image.fromarray(index, "P")
+        image.putpalette(palette, rawmode=rawmode)
+        path = tmp_path / name
+        image.save(path, **save_kwargs)
+        result = render_result_preview({"image_path": str(path), "max_dimension": 64})
+        data, preview = _decoded(result.jpeg_base64)
+        assert data.startswith(b"\x89PNG"), name
+        alpha = np.asarray(preview.convert("RGBA"))[..., 3]
+        assert alpha[:, :8].max() == 0 and alpha[:, 24:].min() == 255, name
 
 
 def test_result_preview_without_transparency_stays_a_small_jpeg(tmp_path):
