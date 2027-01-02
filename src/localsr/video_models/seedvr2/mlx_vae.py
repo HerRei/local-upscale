@@ -424,6 +424,7 @@ class MLXVAEPhase:
             return False
         self.cache_limit = mx.set_cache_limit(64 * 2**20)
         self.model = model
+        model._localsr_mlx_vae_aborted = False
         model._localsr_mlx_vae_tile = self.evaluate
         return True
 
@@ -439,8 +440,11 @@ class MLXVAEPhase:
 
     def _fallback(self):
         model = self.model
+        if model is not None:
+            model._localsr_mlx_vae_aborted = True
         self.close()
-        model.to(self.device)
+        if model is not None:
+            model.to(self.device)
         return None
 
     def _read_tile(self, tile):
@@ -455,6 +459,8 @@ class MLXVAEPhase:
 
     def _write_tile(self, output, template):
         mx.eval(output)
+        if not bool(mx.all(mx.isfinite(output)).item()):
+            raise ValueError("MLX VAE output contains non-finite values")
         if self.metal_exchange:
             try:
                 mx.synchronize()

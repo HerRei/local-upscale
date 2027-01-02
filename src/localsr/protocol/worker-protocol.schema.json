@@ -576,7 +576,8 @@
               "expected_source_file_identity": {
                 "type": ["object", "null"],
                 "additionalProperties": { "type": "integer", "minimum": 0 }
-              }
+              },
+              "external_ffmpeg": { "type": ["string", "null"] }
             },
             "additionalProperties": false
           }

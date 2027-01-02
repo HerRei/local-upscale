@@ -7350,6 +7350,7 @@
       snapshot.settings.task !== 'edit' &&
       patch.task !== 'edit' &&
       hasEnhanceKeys(patch);
+    const prevFfmpeg = snapshot.settings.external_ffmpeg_path;
     const beforeEnhance = recordHistory ? enhancePart(snapshot.settings) : null;
     const beforeTask = recordHistory ? historyTaskMeta(snapshot.settings) : undefined;
     const next = { ...snapshot.settings, ...patch };
@@ -7380,11 +7381,20 @@
       });
     }
     if (api.isTauri()) {
+      const nextFfmpeg = next.external_ffmpeg_path;
+      const ffmpegChanged =
+        typeof patch.external_ffmpeg_path === 'string' &&
+        nextFfmpeg.trim().length > 0 &&
+        nextFfmpeg !== prevFfmpeg;
       const saved = api
         .saveSettings(snapshot.settings)
         // The host computes the suggestion from the saved settings: ask again for it.
-        .then(() => {
-          if (snapshot.settings.suggestions) scheduleRefresh();
+        .then(async () => {
+          if (ffmpegChanged && snapshot.settings.external_ffmpeg_path === nextFfmpeg) {
+            await reprobeFailedVideos();
+          } else if (snapshot.settings.suggestions) {
+            scheduleRefresh();
+          }
         })
         .catch((error) => reportError($t('app.error.saveSettings'), error));
       pendingSettingsSaves.add(saved);
@@ -11429,6 +11439,25 @@
     ffmpegNotice = { context: 'open', paths: path ? [path] : [] };
   }
 
+  async function reprobeFailedVideos(paths: string[] = []): Promise<void> {
+    const retry = snapshot.media.filter(
+      (media) =>
+        media.probe_status === 'failed' && (paths.includes(media.path) || media.kind === 'video'),
+    );
+    if (retry.length === 0) {
+      if (snapshot.settings.suggestions) scheduleRefresh();
+      return;
+    }
+    for (const media of retry) {
+      try {
+        await api.probePath(media.path);
+      } catch (error) {
+        console.error('Could not re-inspect the video', media.path, error);
+      }
+    }
+    await refresh();
+  }
+
   /** Save the FFmpeg the user chose, then re-inspect the videos that failed without it. */
   async function useExternalFFmpeg(path: string): Promise<void> {
     const notice = ffmpegNotice;
@@ -11448,19 +11477,7 @@
       return;
     }
     if (notice?.context !== 'open') return;
-    const retry = snapshot.media.filter(
-      (media) =>
-        media.probe_status === 'failed' &&
-        (notice.paths.includes(media.path) || media.kind === 'video'),
-    );
-    for (const media of retry) {
-      try {
-        await api.probePath(media.path);
-      } catch (error) {
-        console.error('Could not re-inspect the video', media.path, error);
-      }
-    }
-    await refresh();
+    await reprobeFailedVideos(notice.paths);
   }
 
   function mediaNamesFor(paths: string[]): string[] {

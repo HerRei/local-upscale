@@ -274,6 +274,20 @@ jobs:
           tar -C $env:LSR -czf "$env:LSR\out\$sourceName" source
           Get-ChildItem "$env:LSR\out"
 
+      - name: Scan the installer with Microsoft Defender
+        timeout-minutes: 45
+        run: |
+          $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
+          $artifact = Join-Path "$env:LSR\out" "LocalSR-v$version-${{ matrix.suffix }}"
+          $scanArgs = @{
+            InstallerPath  = $artifact
+            HostBinaryPath = "desktop/src-tauri/target/release/localsr-next.exe"
+            ReportPath     = "$artifact.defender.json"
+          }
+          if ('${{ inputs.release_tag }}' -ne '') { $scanArgs['RequireOperational'] = $true }
+          if ('${{ matrix.id }}' -eq 'windows-x86_64-cpu') { $scanArgs['CalibratePublishedReleases'] = $true }
+          ./scripts/verify_windows_defender_scan.ps1 @scanArgs
+
       # The 0.5.2 incident (docs/postmortems/2026-11-23-updates-from-0.5.0.md): the updaters
       # of older releases, built from their tags, must accept this release's engine package,
       # and this host must record and start the engine they install. CUDA has no bundled
@@ -448,9 +462,30 @@ jobs:
           }
 
           $uninstaller = Get-ChildItem -LiteralPath $installDir -Filter "uninstall*.exe" -File | Select-Object -First 1
-          if ($uninstaller) {
-            Start-Process -FilePath "cmd.exe" -Credential $credential -LoadUserProfile -Wait -WorkingDirectory C:\ `
-              -ArgumentList "/c", "$userEnv`"$($uninstaller.FullName)`" /S _?=$installDir" | Out-Null
+          if (-not $uninstaller) {
+            throw "Standard-user install produced no uninstaller in $installDir"
+          }
+          $userAssocCheck = Start-Process -FilePath "cmd.exe" -Credential $credential -LoadUserProfile -Wait -PassThru `
+            -WorkingDirectory C:\ -ArgumentList "/c", "reg query `"HKCU\Software\Classes\.localsr-run`" /ve && reg query `"HKCU\Software\Classes\Applications\localsr-next.exe\SupportedTypes`" /v .png"
+          if ($userAssocCheck.ExitCode -ne 0) {
+            throw "Standard-user install did not register HKCU file associations (exit $($userAssocCheck.ExitCode))"
+          }
+          $uninstScanArgs = @{
+            InstallerPath   = $artifact
+            HostBinaryPath  = $host_exe.FullName
+            UninstallerPath = $uninstaller.FullName
+          }
+          if ('${{ inputs.release_tag }}' -ne '') { $uninstScanArgs['RequireOperational'] = $true }
+          ./scripts/verify_windows_defender_scan.ps1 @uninstScanArgs
+          $userUninst = Start-Process -FilePath "cmd.exe" -Credential $credential -LoadUserProfile -Wait -PassThru `
+            -WorkingDirectory C:\ -ArgumentList "/c", "$userEnv`"$($uninstaller.FullName)`" /S _?=$installDir"
+          if ($userUninst.ExitCode -ne 0) {
+            throw "Standard-user uninstall failed with exit code $($userUninst.ExitCode)"
+          }
+          $userAssocGone = Start-Process -FilePath "cmd.exe" -Credential $credential -LoadUserProfile -Wait -PassThru `
+            -WorkingDirectory C:\ -ArgumentList "/c", "reg query `"HKCU\Software\Classes\LocalSR run request`""
+          if ($userAssocGone.ExitCode -eq 0) {
+            throw "Standard-user uninstall left HKCU LocalSR run request ProgID behind"
           }
 
           # With an all-users install present, a standard user's silent run must fail instead
@@ -699,6 +734,19 @@ jobs:
           python scripts/verify_shipped_binaries.py @binariesArgs --source-report "$env:LSR\source\manifest.json" --output "$artifact.shipped-binaries.json"
           tar -C $env:LSR -czf "$env:LSR\out\$sourceName" source
           Get-ChildItem "$env:LSR\out"
+
+      - name: Scan the ARM64 installer with Microsoft Defender
+        timeout-minutes: 45
+        run: |
+          $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
+          $artifact = Join-Path "$env:LSR\out" "LocalSR-v$version-$env:TARGET_SUFFIX"
+          $scanArgs = @{
+            InstallerPath  = $artifact
+            HostBinaryPath = "desktop/src-tauri/target/aarch64-pc-windows-msvc/release/localsr-next.exe"
+            ReportPath     = "$artifact.defender.json"
+          }
+          if ('${{ inputs.release_tag }}' -ne '') { $scanArgs['RequireOperational'] = $true }
+          ./scripts/verify_windows_defender_scan.ps1 @scanArgs
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -1044,6 +1092,21 @@ jobs:
             --engine-probe "$artifact.engine-probe.json" --engine $engine --installer $artifact `
             --portable-glob "$env:LSR\out\*-portable.zip" --parts-glob "$env:LSR\out\*.engine.tar.gz.part-*" `
             --report "$artifact.xpu-edition.json"
+
+      - name: Scan the Labs installer with Microsoft Defender
+        timeout-minutes: 45
+        run: |
+          $version = python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])"
+          $artifact = Join-Path "$env:LSR\out" "LocalSR-v$version-${{ matrix.suffix }}"
+          $isArm = "${{ matrix.architecture }}" -eq "arm64"
+          $hostExe = if ($isArm) { "desktop/src-tauri/target/aarch64-pc-windows-msvc/release/localsr-next.exe" } else { "desktop/src-tauri/target/release/localsr-next.exe" }
+          $scanArgs = @{
+            InstallerPath  = $artifact
+            HostBinaryPath = $hostExe
+            ReportPath     = "$artifact.defender.json"
+          }
+          if ('${{ inputs.release_tag }}' -ne '') { $scanArgs['RequireOperational'] = $true }
+          ./scripts/verify_windows_defender_scan.ps1 @scanArgs
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

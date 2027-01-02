@@ -120,7 +120,10 @@ def _fake_engines(monkeypatch) -> list:
         for _ in range(start, end + 1):
             yield SimpleNamespace(rgb=np.full((48, 48, 3), 90, dtype=np.uint8))
 
+    from localsr.worker import patch_preview
+
     monkeypatch.setattr(video_io, "decode_timed_frames", frames)
+    monkeypatch.setattr(patch_preview, "_video_needs_bridge", lambda _path: False)
     return loads
 
 

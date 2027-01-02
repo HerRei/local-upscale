@@ -604,6 +604,9 @@ def validate_patch_request(data: Any) -> None:
             for k, v in identity.items()
         ):
             raise InvalidRequest("expected_source_file_identity must be a file identity object.")
+    external_ffmpeg = data.get("external_ffmpeg")
+    if isinstance(external_ffmpeg, str) and "\0" in external_ffmpeg:
+        raise InvalidRequest("A path holds a NUL character.")
     try:
         require_ordinary_source(data["image_path"])
     except ValueError as error:
