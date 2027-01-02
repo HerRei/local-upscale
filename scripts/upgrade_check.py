@@ -84,6 +84,7 @@ OLDER_RELEASES = (
     "v0.8.2-beta",
     "v0.8.3-beta",
     "v0.8.4-beta",
+    "v0.8.5-beta",
 )
 # Representative updater / feed-schema / delta-chunk boundary releases across OLDER_RELEASES.
 # Every distinct non-test `(updates, engine_chunks, chunk, engine_files, engine_payload,
