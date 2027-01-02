@@ -326,3 +326,25 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(settings).toHaveScreenshot(`benchmark-running-models-${theme}-colour-blind.png`);
   });
 }
+
+test('a run on the CPU engine beside an unused graphics card asks first', async ({ page }) => {
+  await openApp(page, { ...scenario, devices: 'cpu' });
+  const settings = await panel(page);
+  const run = settings.getByRole('button', { name: 'Run benchmark', exact: true });
+  await run.click();
+  const change = settings.getByRole('button', { name: 'Change engine…' });
+  await expect(change).toBeFocused();
+  await expect(settings.getByText(/won't measure your graphics card/)).toBeVisible();
+  const axe = await new AxeBuilder({ page }).include('.benchmark-hw-card').analyze();
+  expect(axe.violations).toEqual([]);
+  expect(await hostCalls(page, 'start_benchmark')).toHaveLength(0);
+
+  await change.click();
+  const engine = page.getByRole('dialog', { name: 'Engine', exact: true });
+  await expect(engine).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(engine).toBeHidden();
+
+  await settings.getByRole('button', { name: 'Run on CPU anyway' }).click();
+  await expect.poll(async () => (await hostCalls(page, 'start_benchmark')).length).toBe(1);
+});

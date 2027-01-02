@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
 import {
+  benchmarkGpuEngine,
   engineDisplayName,
   engineErrorActions,
   engineListRows,
@@ -11,6 +12,67 @@ import {
   plainEngineError,
   recommendedEngineOffer,
 } from './engines';
+
+describe('benchmarkGpuEngine', () => {
+  const { engines: demoEngines, capabilities } = demoSnapshot();
+  const engines = demoEngines!;
+  const recommend = (backend: string, cuda_unavailable_reason: string | null = null) => ({
+    ...engines,
+    recommendation: { backend, adapter_name: 'Card', cuda_unavailable_reason },
+  });
+
+  it('names the recommended engine while the CPU engine runs', () => {
+    expect(benchmarkGpuEngine(engines, capabilities)).toBe('cuda');
+    expect(benchmarkGpuEngine(recommend('directml'), capabilities)).toBe('directml');
+    expect(benchmarkGpuEngine(recommend('directml', 'Kepler card'), capabilities)).toBe('directml');
+  });
+
+  it('is silent when no graphics card engine helps', () => {
+    // The host recommends the CPU for Intel integrated graphics, whatever the worker suggests.
+    const intel = {
+      ...capabilities,
+      gpu_suggestion: { name: 'Intel(R) UHD Graphics 620', download: 'DirectML' as const },
+    };
+    expect(benchmarkGpuEngine(recommend('cpu'), intel)).toBeNull();
+    expect(benchmarkGpuEngine(recommend('cpu', 'Fermi card'), capabilities)).toBeNull();
+  });
+
+  it('knows that the CPU engine measures Intel graphics through OpenVINO', () => {
+    const openvino = { ...capabilities.devices[0], id: 'openvino:GPU', type: 'openvino' };
+    const devices = [...capabilities.devices, openvino];
+    const arc = {
+      ...engines,
+      recommendation: { backend: 'directml', adapter_name: 'Intel Arc A770 Graphics' },
+    };
+    expect(benchmarkGpuEngine(arc, { devices })).toBeNull();
+    // Without Intel's compute driver there is no OpenVINO device, and the card is left out.
+    expect(benchmarkGpuEngine(arc, capabilities)).toBe('directml');
+    // An integrated Intel OpenVINO device alone does not cover a discrete Arc card.
+    const openvinoIgpu = {
+      ...capabilities.devices[0],
+      id: 'openvino:0',
+      type: 'openvino',
+      is_integrated: true,
+    };
+    expect(benchmarkGpuEngine(arc, { devices: [...capabilities.devices, openvinoIgpu] })).toBe(
+      'directml',
+    );
+    // An NVIDIA card beside Intel integrated graphics is still left out.
+    expect(benchmarkGpuEngine(engines, { devices })).toBe('cuda');
+  });
+
+  it('is silent when the card is measured already or its engine cannot be installed', () => {
+    expect(benchmarkGpuEngine({ ...engines, active_backend: 'cuda' }, capabilities)).toBeNull();
+    const cuda = { ...capabilities.devices[0], id: 'cuda:0', type: 'cuda' };
+    expect(benchmarkGpuEngine(engines, { devices: [cuda, ...capabilities.devices] })).toBeNull();
+    expect(benchmarkGpuEngine(undefined, capabilities)).toBeNull();
+    expect(benchmarkGpuEngine({ ...engines, supported: false }, capabilities)).toBeNull();
+    expect(benchmarkGpuEngine({ ...engines, managed_by_store: true }, capabilities)).toBeNull();
+    expect(
+      benchmarkGpuEngine({ ...engines, configured: false, catalog: [] }, capabilities),
+    ).toBeNull();
+  });
+});
 
 describe('engine helpers', () => {
   it('formats display and short names for every backend', () => {

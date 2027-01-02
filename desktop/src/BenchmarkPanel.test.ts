@@ -785,6 +785,7 @@ describe('BenchmarkPanel', () => {
       const tip = screen.getByRole('tooltip');
       expect(tip.textContent).toContain('1,000 is a fixed reference score.');
       expect(tip.textContent).toContain('A score of 2,000 means twice the speed on this test.');
+      expect(tip.textContent).toContain('Overall can be lower than the GPU score.');
       expect(tip.textContent).not.toContain('M1 Pro');
       await fireEvent.click(trigger);
     }
@@ -940,6 +941,81 @@ describe('BenchmarkPanel', () => {
     expect(found?.querySelector('.benchmark-board-rank')?.textContent).toBe(target[1]);
     await fireEvent.click(screen.getByRole('tab', { name: 'NPU' }));
     expect(screen.getByRole('tab', { name: 'NPU' }).getAttribute('aria-selected')).toBe('true');
+  });
+});
+
+describe('a run on the CPU engine beside an unused graphics card', () => {
+  const notice = /this benchmark won't measure your graphics card/;
+  const runButton = () => screen.getByRole('button', { name: 'Run benchmark' });
+  const anyway = () => screen.getByRole('button', { name: 'Run on CPU anyway' });
+  // The demo computer runs the CPU engine and is recommended the CUDA one.
+  const cpuOnly = () => demoSnapshot();
+
+  it('asks before the run, offers the engine dialog, and runs once answered', async () => {
+    const user = userEvent.setup();
+    const onRun = vi.fn();
+    const onChangeEngine = vi.fn();
+    render(BenchmarkPanel, { snapshot: cpuOnly(), onRun, onChangeEngine });
+    expect(screen.queryByText(notice)).toBeNull();
+
+    await user.click(runButton());
+    expect(screen.getByText(notice).textContent).toContain('NVIDIA CUDA engine');
+    expect(onRun).not.toHaveBeenCalled();
+    const change = screen.getByRole('button', { name: 'Change engine…' });
+    await waitFor(() => expect(document.activeElement).toBe(change));
+    await user.click(change);
+    expect(onChangeEngine).toHaveBeenCalledOnce();
+    expect(onRun).not.toHaveBeenCalled();
+
+    await user.click(anyway());
+    expect(onRun).toHaveBeenCalledOnce();
+    expect(screen.queryByText(notice)).toBeNull();
+    await user.click(runButton());
+    expect(onRun).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the short run short', async () => {
+    const user = userEvent.setup();
+    const snapshot = cpuOnly();
+    const onRun = vi.fn();
+    const onShortRun = vi.fn();
+    const [installed, missing] = snapshot.catalog.models;
+    render(BenchmarkPanel, {
+      snapshot,
+      onRun,
+      downloadView: {
+        missing: [missing],
+        installed: [installed],
+        downloading: '',
+        progress: 0,
+        added: [],
+        removalBusy: false,
+        removalMessage: '',
+        onShortRun,
+        onCancelDownload: () => {},
+        onKeep: () => {},
+        onRemove: () => {},
+      },
+    });
+    await user.click(screen.getByRole('button', { name: 'Run with what is installed' }));
+    expect(onShortRun).not.toHaveBeenCalled();
+    await user.click(anyway());
+    expect(onShortRun).toHaveBeenCalledOnce();
+    expect(onRun).not.toHaveBeenCalled();
+  });
+
+  it('drops the question when the graphics card engine starts', async () => {
+    const user = userEvent.setup();
+    const snapshot = cpuOnly();
+    const onRun = vi.fn();
+    const { rerender } = render(BenchmarkPanel, { snapshot, onRun });
+    await user.click(runButton());
+    await rerender({
+      snapshot: { ...snapshot, engines: { ...snapshot.engines!, active_backend: 'cuda' } },
+    });
+    expect(screen.queryByText(notice)).toBeNull();
+    await user.click(runButton());
+    expect(onRun).toHaveBeenCalledOnce();
   });
 });
 

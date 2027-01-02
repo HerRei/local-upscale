@@ -1,8 +1,10 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import HelpTip from './HelpTip.svelte';
+  import InlineMessage from './InlineMessage.svelte';
   import * as api from './lib/api';
+  import { benchmarkGpuEngine, engineDisplayName } from './lib/engines';
   import { formatBytes, formatRoughDuration, keepUnits } from './lib/format';
   import {
     activeLocale,
@@ -90,6 +92,7 @@
     api.benchmarkShareModelSpeeds;
   export let initialCommunityEntries: unknown = undefined;
   export let onRun: () => Promise<void> | void = () => {};
+  export let onChangeEngine: () => void = () => {};
   export let onCancel: () => Promise<void> | void = () => {};
   export let onExport: () => Promise<void> | void = () => {};
   export let onFetchLeaderboard: () => Promise<LeaderboardFetchResponse> = () =>
@@ -636,6 +639,31 @@
       openShareDialog();
   }
 
+  // A run on the CPU engine leaves the graphics card out of the score, so the first press of a
+  // run button says so. Once answered, it is not asked again while this panel is open.
+  let cpuRunAsked: 'full' | 'installed' | null = null;
+  let cpuRunAccepted = false;
+  let cpuRunNotice: HTMLDivElement | undefined;
+  $: gpuEngine = benchmarkGpuEngine(snapshot.engines, snapshot.capabilities);
+  $: if (running || !gpuEngine) cpuRunAsked = null;
+
+  async function startRun(kind: 'full' | 'installed'): Promise<void> {
+    if (gpuEngine && !cpuRunAccepted) {
+      cpuRunAsked = kind;
+      await tick();
+      cpuRunNotice?.querySelector('button')?.focus();
+      return;
+    }
+    cpuRunAsked = null;
+    if (kind === 'installed') downloadView?.onShortRun();
+    else await onRun();
+  }
+  function runOnCpu(): void {
+    const kind = cpuRunAsked ?? 'full';
+    cpuRunAccepted = true;
+    void startRun(kind);
+  }
+
   function flashCopied(kind: 'summary' | 'copied' | 'failed'): void {
     copiedState = kind;
     clearTimeout(copiedTimer);
@@ -962,7 +990,7 @@
                     models: downloadView.missing.map(displayName).join(', '),
                   })
                 : undefined)}
-            on:click={() => void onRun()}
+            on:click={() => void startRun('full')}
           >
             {error && downloadView?.missing.length
               ? $t('common.tryAgain')
@@ -987,10 +1015,23 @@
         title={$t('benchmark.download.shortRunTitle', {
           models: downloadView.installed.map(displayName).join(', '),
         })}
-        on:click={downloadView.onShortRun}
+        on:click={() => void startRun('installed')}
       >
         {$t('benchmark.download.runInstalled')}
       </button>
+    {/if}
+    {#if gpuEngine && cpuRunAsked}
+      <div class="benchmark-cpu-run" bind:this={cpuRunNotice}>
+        <InlineMessage
+          tone="warning"
+          message={$t('benchmark.cpuRun.notice', { engine: engineDisplayName(gpuEngine) })}
+          busy={busy || Boolean(blockReason)}
+          actions={[
+            { label: $t('benchmark.cpuRun.changeEngine'), onClick: onChangeEngine },
+            { label: $t('benchmark.cpuRun.runAnyway'), onClick: runOnCpu },
+          ]}
+        />
+      </div>
     {/if}
     {#if downloadView?.downloading}
       <p role="status">

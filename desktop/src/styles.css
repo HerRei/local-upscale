@@ -9771,6 +9771,9 @@ label.setting-label {
 .benchmark-hw-actions {
   flex: none;
 }
+.benchmark-cpu-run {
+  margin-top: var(--space-3);
+}
 .benchmark-live-head {
   display: flex;
   align-items: baseline;

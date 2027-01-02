@@ -1470,6 +1470,7 @@
             error={benchmarkError}
             downloadView={benchmarkDownloadView}
             onRun={onRunBenchmark}
+            onChangeEngine={onOpenEngineManager}
             onCancel={onCancelBenchmark}
             onExport={onExportBenchmark}
             onFetchLeaderboard={onFetchBenchmarkLeaderboard}
