@@ -163,7 +163,7 @@ class _DeterministicTraceEngine:
         self.notes.append(note)
         self.trace.append(["engine.add_note", note])
 
-    def prepare_tiles(self, tile_size, halo, model_path):
+    def prepare_tiles(self, tile_size, halo, model_path, picture=None):
         self.trace.append(["engine.prepare_tiles", tile_size, halo, model_path])
 
     def after_tile(self, device, safe_memory):
