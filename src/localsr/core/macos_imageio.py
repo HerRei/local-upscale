@@ -172,7 +172,7 @@ def encode_heic(
         return False
 
     has_alpha = image.mode in ("RGBA", "LA", "PA") or (
-        image.mode == "P" and "transparency" in image.info
+        image.mode == "P" and image.has_transparency_data
     )
     if has_alpha:
         raw_bytes = (

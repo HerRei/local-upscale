@@ -473,7 +473,7 @@ def _to_srgb(
     if image.mode in ("RGB", "RGBA"):
         return ImageCms.profileToProfile(image, source, srgb)
     alpha = None
-    if image.mode in ("LA", "PA") or (image.mode == "P" and "transparency" in image.info):
+    if image.mode in ("LA", "PA") or (image.mode == "P" and image.has_transparency_data):
         with_alpha = image.convert("LA" if image.mode == "LA" else "RGBA")
         alpha = with_alpha.getchannel("A")
         image = with_alpha.convert("L" if image.mode == "LA" else "RGB")
@@ -1962,7 +1962,7 @@ class ImageManager:
             )
 
         # Handle Alpha. Palette and grey images (GIF, PNG) keep their transparency.
-        if img.mode in ("LA", "PA") or (img.mode == "P" and "transparency" in img.info):
+        if img.mode in ("LA", "PA") or (img.mode == "P" and img.has_transparency_data):
             img = img.convert("RGBA")
         if img.mode == "RGBA":
             if not as_pixels:
