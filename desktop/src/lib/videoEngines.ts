@@ -419,15 +419,24 @@ export function videoModelUnavailable(
     const share = seedvr2ShareOf1080p(outputSize);
     // On Apple Silicon, system_ram_available is a startup snapshot of raw reclaimable pages
     // without macOS VM compression/swap headroom, whereas the worker checks live
-    // macos_obtainable_memory() at preview/job start (#356). Keep installed-RAM floors above
-    // and let the worker decide transient Mac headroom instead of blocking 24 GB Macs here.
+    // macos_obtainable_memory() at preview/job start (#356). Defer transient Mac headroom to
+    // the worker whenever installed RAM can physically fit the model, while still refusing
+    // models like full FP16 3B on 16/18 GB Macs whose working set cannot reach 13.1 GB.
+    const macFloor = model.model_id.includes('7b')
+      ? 11.3
+      : model.model_id.includes('q4')
+        ? 8.8
+        : 13.1;
+    const installedMacGb = Math.round(capabilities.system_ram_total / GIB);
+    const enforceableMacFloor =
+      deviceId === 'mps' && installedMacGb > 0 && installedMacGb * 0.72 >= macFloor ? 0 : macFloor;
     return liveMemoryIssue(
       'SeedVR2',
       capabilities,
       deviceId,
       Math.max(6.5, model.min_vram_gb * 0.75) * share,
       hostFloor * share,
-      0,
+      enforceableMacFloor,
       tr,
     );
   }

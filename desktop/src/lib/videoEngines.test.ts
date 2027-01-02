@@ -468,6 +468,14 @@ it('does not block SeedVR2 Q4 on a 24 GB Mac from startup raw reclaimable RAM (#
     system_ram_available: 7.5 * GIB,
   };
   expect(videoModelUnavailable(seedQ4, seedOnly, mac24Busy, 'mps')).toBeUndefined();
+  // Full FP16 3B still stays blocked on a 16 GB Mac whose working set cannot fit 13.1 GB.
+  const seedFull = { ...seedQ4, model_id: 'seedvr2_3b', name: 'SeedVR2-3B — Labs' };
+  const mac16 = {
+    devices: [device('mps', 11.8)],
+    system_ram_total: 16 * GIB,
+    system_ram_available: 11.2 * GIB,
+  };
+  expect(videoModelUnavailable(seedFull, seedOnly, mac16, 'mps')?.reason).toContain('Per frame');
   // Installed-RAM floor still blocks an 8 GB Mac.
   const mac8 = {
     devices: [device('mps', 6)],
