@@ -42,6 +42,7 @@ class SeedMemoryPlan:
     blocks_to_swap: int
     offload_tensors: bool
     keep_dit_resident: bool = False
+    vae_tile_overlap: int = 0
 
 
 @dataclass(frozen=True)
@@ -382,7 +383,10 @@ def seed_memory_plan(
     output_size: tuple[int, int] | None = None,
     total_frames: int = 0,
 ) -> SeedMemoryPlan:
-    if not device.startswith("cuda"):  # CUDA is also PyTorch's ROCm device API.
+    backend = device.split(":", 1)[0].lower()
+    if backend == "mps":
+        return SeedMemoryPlan(False, 5, 256, 0, False, False, 64)
+    if backend != "cuda":  # CUDA is also PyTorch's ROCm device API.
         return SeedMemoryPlan(False, 5, 128, 0, False)
 
     if os.environ.get("LSR_SEEDVR2_CUDA_MEMORY_PLAN", "1") == "0":

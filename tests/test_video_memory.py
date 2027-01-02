@@ -6,20 +6,27 @@ from localsr.core.video_memory import VideoMemoryMonitor, seed_memory_plan
 
 
 @pytest.mark.parametrize(
-    "device,low,frames,tile,blocks,tensors",
+    "device,low,frames,tile,overlap,blocks,tensors",
     [
-        ("cuda:0", True, 5, 128, 32, True),  # CUDA and ROCm use this same API.
-        ("cuda:0", False, 5, 128, 0, False),
-        ("mps", True, 5, 128, 0, False),
-        ("mps:0", False, 5, 128, 0, False),
-        ("cpu", True, 5, 128, 0, False),
+        ("cuda:0", True, 5, 128, 0, 32, True),  # CUDA and ROCm use this same API.
+        ("cuda:0", False, 5, 128, 0, 0, False),
+        ("mps", True, 5, 256, 64, 0, False),
+        ("mps:0", False, 5, 256, 64, 0, False),
+        ("cpu", True, 5, 128, 0, 0, False),
     ],
 )
-def test_platform_memory_plan(device, low, frames, tile, blocks, tensors):
+def test_platform_memory_plan(device, low, frames, tile, overlap, blocks, tensors):
     plan = seed_memory_plan(device, low)
-    assert (plan.clip_frames, plan.vae_tile_size, plan.blocks_to_swap, plan.offload_tensors) == (
+    assert (
+        plan.clip_frames,
+        plan.vae_tile_size,
+        plan.vae_tile_overlap,
+        plan.blocks_to_swap,
+        plan.offload_tensors,
+    ) == (
         frames,
         tile,
+        overlap,
         blocks,
         tensors,
     )

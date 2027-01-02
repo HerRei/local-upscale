@@ -1932,3 +1932,96 @@ fn truncated_prefix_without_primary_sends_output_scale_one() {
     assert_eq!(steps[1].state, "missing");
     assert_eq!(steps[1].model_id, "ddcolor_modelscope");
 }
+
+#[test]
+fn video_patch_sends_granted_external_ffmpeg_only_when_engine_supports_it() {
+    let harness = Harness::new();
+    let clip = harness._directory.path().join("clip.mp4");
+    std::fs::write(&clip, "patent-video").unwrap();
+    harness.state.grants.grant_media_file(&clip);
+    {
+        let database = lock(&harness.state.database).unwrap();
+        database
+            .insert_media("vid1", clip.to_str().unwrap(), "clip.mp4", "video")
+            .unwrap();
+        database
+            .update_media_probe(
+                clip.to_str().unwrap(),
+                "video",
+                1280,
+                720,
+                120,
+                24.0,
+                5.0,
+                "preview",
+                "",
+                "",
+                true,
+                "",
+            )
+            .unwrap();
+    }
+    let ffmpeg = harness._directory.path().join("ffmpeg");
+    std::fs::write(&ffmpeg, "stub-ffmpeg").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let ffmpeg_str = ffmpeg.to_string_lossy().into_owned();
+    harness.state.programs.grant(&ffmpeg_str);
+    lock(&harness.state.settings).unwrap().external_ffmpeg_path = ffmpeg_str.clone();
+
+    let mut video_ask = harness.ask("a", input());
+    video_ask.media_id = "vid1".into();
+    video_ask.frame_index = Some(12);
+    video_ask.force = true;
+
+    // 1. Old engine without `patch_external_ffmpeg`: field must be omitted so strict schema validation passes.
+    request_checked(&harness.state, video_ask.clone()).unwrap();
+    let sent_old = harness.messages();
+    let req_old = sent_old
+        .iter()
+        .find(|m| m["type"] == "patch_request")
+        .unwrap();
+    assert!(
+        req_old["data"].get("external_ffmpeg").is_none(),
+        "old engines reject unknown patch_request fields: {req_old}"
+    );
+    let old_patch_id = req_old["data"]["patch_id"].as_str().unwrap().to_owned();
+    apply_message(
+        &harness.state,
+        &WorkerEnvelope {
+            message_type: "patch_failed".into(),
+            data: json!({
+                "patch_id": old_patch_id,
+                "error_message": "This video uses a patent-licensed format (for example H.264, HEVC, WMV or MPEG-4 Part 2) that LocalSR does not include."
+            }),
+        },
+    )
+    .unwrap();
+    assert!(
+        harness.patch("a").error.contains("Update the inference engine"),
+        "expected engine-update guidance when external FFmpeg is configured on an old engine, got: {}",
+        harness.patch("a").error
+    );
+
+    // 2. 0.8.5+ engine advertising `patch_external_ffmpeg`: granted FFmpeg path is sent, and ungranted paths are rejected.
+    lock(&harness.state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push("patch_external_ffmpeg".into());
+    request_checked(&harness.state, video_ask.clone()).unwrap();
+    let sent_new = harness.messages();
+    let req_new = sent_new
+        .iter()
+        .find(|m| m["type"] == "patch_request")
+        .unwrap();
+    assert_eq!(req_new["data"]["external_ffmpeg"], json!(ffmpeg_str));
+
+    let mut ungranted_ask = video_ask;
+    ungranted_ask.input.external_ffmpeg_path = "/tmp/ungranted-ffmpeg-binary".into();
+    assert!(request_checked(&harness.state, ungranted_ask).is_err());
+}

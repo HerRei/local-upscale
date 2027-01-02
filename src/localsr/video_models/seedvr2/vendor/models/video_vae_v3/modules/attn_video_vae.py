@@ -1100,14 +1100,22 @@ def _vae_tile_spans(length: int, size: int, overlap: int):
     ]
 
 
-def _vae_tile_weight(size: int, leading: int, trailing: int, like: torch.Tensor):
-    weight = torch.ones(size, dtype=like.dtype, device=like.device)
+def _vae_tile_weight(
+    size: int,
+    leading: int,
+    trailing: int,
+    like: torch.Tensor,
+    *,
+    dtype: torch.dtype | None = None,
+):
+    acc_dtype = dtype or like.dtype
+    weight = torch.ones(size, dtype=acc_dtype, device=like.device)
     for overlap, reverse in ((leading, False), (trailing, True)):
         if overlap:
             # Sample between pixels. Even a one-cell overlap has two
             # nonzero contributors and their weights sum to one.
             t = (torch.arange(overlap, device=like.device, dtype=torch.float32) + 0.5) / overlap
-            ramp = (0.5 - 0.5 * torch.cos(torch.pi * t)).to(like.dtype)
+            ramp = (0.5 - 0.5 * torch.cos(torch.pi * t)).to(acc_dtype)
             if reverse:
                 weight[-overlap:].mul_(ramp.flip(0))
             else:
@@ -1145,59 +1153,99 @@ def _tiled_vae_forward(vae, tensor, tile_size, tile_overlap, *, encode):
         debug.log(f"VAE {stage} {total} tiles (Tile: {tile_size}, Overlap: {tile_overlap})",
                   category="vae", force=True, indent_level=1)
 
+    boundaries_base = len(boundaries) if boundaries is not None else 0
     result = count = None
-    tile_id = 0
-    for y, bottom, top_overlap, bottom_overlap in ys:
-        for x, right, left_overlap, right_overlap in xs:
-            tile_id += 1
-            display_scale = factor
-            dy, dx = y * display_scale, x * display_scale
-            dh = min(bottom * display_scale, image_h) - dy
-            dw = min(right * display_scale, image_w) - dx
-            if boundaries is not None and total > 1:
-                boundaries.append({"id": tile_id, "y": dy, "x": dx, "h": dh, "w": dw})
-            if observer:
-                observer(stage, "started", tile_id - 1, total, dx, dy, dw, dh, image_w, image_h)
-            source = tensor[..., y * input_scale:bottom * input_scale,
-                            x * input_scale:right * input_scale]
-            if total == 1:
-                tile = transform(source)
+    out_dtype = tensor.dtype
+    for attempt in range(2):
+        result = count = None
+        out_dtype = tensor.dtype
+        if hasattr(vae, "_localsr_mlx_vae_aborted"):
+            vae._localsr_mlx_vae_aborted = False
+        tile_id = 0
+        restart_pass = False
+        for y, bottom, top_overlap, bottom_overlap in ys:
+            for x, right, left_overlap, right_overlap in xs:
+                tile_id += 1
+                display_scale = factor
+                dy, dx = y * display_scale, x * display_scale
+                dh = min(bottom * display_scale, image_h) - dy
+                dw = min(right * display_scale, image_w) - dx
+                if boundaries is not None and total > 1:
+                    boundaries.append({"id": tile_id, "y": dy, "x": dx, "h": dh, "w": dw})
+                if observer:
+                    observer(stage, "started", tile_id - 1, total, dx, dy, dw, dh, image_w, image_h)
+                source = tensor[..., y * input_scale:bottom * input_scale,
+                                x * input_scale:right * input_scale]
+                if total == 1:
+                    tile = transform(source)
+                    if hasattr(vae, "_localsr_mlx_vae_aborted"):
+                        vae._localsr_mlx_vae_aborted = False
+                    if observer:
+                        observer(stage, "completed", tile_id, total, dx, dy, dw, dh, image_w, image_h)
+                    return tile
+
+                y_out, x_out = y * output_scale, x * output_scale
+                slices = vae.iter_decode_slices(source) if stream_decode else (transform(source),)
+                if not stream_decode and getattr(vae, "_localsr_mlx_vae_aborted", False):
+                    vae._localsr_mlx_vae_aborted = False
+                    if tile_id > 1 and attempt == 0:
+                        if observer:
+                            observer(stage, "completed", tile_id, total, dx, dy, dw, dh, image_w, image_h)
+                        if boundaries is not None:
+                            del boundaries[boundaries_base:]
+                        slices = ()
+                        source = None
+                        result = None
+                        count = None
+                        restart_pass = True
+                        break
+                frame = 0
+                for tile in slices:
+                    h = min((bottom - y) * output_scale, tile.shape[-2])
+                    w = min((right - x) * output_scale, tile.shape[-1])
+                    acc_dtype = (
+                        torch.float32
+                        if not stream_decode and tile.dtype in (torch.float16, torch.bfloat16)
+                        else tile.dtype
+                    )
+                    if result is None:
+                        out_dtype = tile.dtype
+                        device = getattr(vae, "tensor_offload_device", None) or tile.device
+                        shape = (lat_h * output_scale, lat_w * output_scale)
+                        frames = ((tensor.shape[2] - 1) * vae.temporal_downsample_factor + 1
+                                  if stream_decode else tile.shape[2])
+                        result = torch.zeros((*tile.shape[:2], frames, *shape), dtype=acc_dtype, device=device)
+                        count = torch.zeros(shape, dtype=acc_dtype, device=device)
+                    if frame == 0:
+                        weight_h = _vae_tile_weight(
+                            h, top_overlap * output_scale, bottom_overlap * output_scale, tile, dtype=acc_dtype
+                        )
+                        weight_w = _vae_tile_weight(
+                            w, left_overlap * output_scale, right_overlap * output_scale, tile, dtype=acc_dtype
+                        )
+                        y_range = slice(y_out, y_out + h)
+                        x_range = slice(x_out, x_out + w)
+                        count[y_range, x_range].addcmul_(weight_h.to(count.device)[:, None], weight_w.to(count.device))
+                    cropped = tile[..., :h, :w]
+                    weighted = (
+                        cropped.clone() if cropped.dtype == acc_dtype else cropped.to(dtype=acc_dtype)
+                    )
+                    weighted.mul_(weight_h[:, None]).mul_(weight_w)
+                    end_frame = frame + tile.shape[2]
+                    result[:, :, frame:end_frame, y_range, x_range].add_(weighted.to(result.device))
+                    frame = end_frame
+                    del cropped, weighted, tile
+                if frame != result.shape[2]:
+                    raise RuntimeError("Unexpected SeedVR2 VAE temporal tile length")
                 if observer:
                     observer(stage, "completed", tile_id, total, dx, dy, dw, dh, image_w, image_h)
-                return tile
-
-            y_out, x_out = y * output_scale, x * output_scale
-            slices = vae.iter_decode_slices(source) if stream_decode else (transform(source),)
-            frame = 0
-            for tile in slices:
-                h = min((bottom - y) * output_scale, tile.shape[-2])
-                w = min((right - x) * output_scale, tile.shape[-1])
-                if result is None:
-                    device = getattr(vae, "tensor_offload_device", None) or tile.device
-                    shape = (lat_h * output_scale, lat_w * output_scale)
-                    frames = ((tensor.shape[2] - 1) * vae.temporal_downsample_factor + 1
-                              if stream_decode else tile.shape[2])
-                    result = torch.zeros((*tile.shape[:2], frames, *shape), dtype=tile.dtype, device=device)
-                    count = torch.zeros(shape, dtype=tile.dtype, device=device)
-                if frame == 0:
-                    weight_h = _vae_tile_weight(h, top_overlap * output_scale, bottom_overlap * output_scale, tile)
-                    weight_w = _vae_tile_weight(w, left_overlap * output_scale, right_overlap * output_scale, tile)
-                    y_range = slice(y_out, y_out + h)
-                    x_range = slice(x_out, x_out + w)
-                    count[y_range, x_range].addcmul_(weight_h.to(count.device)[:, None], weight_w.to(count.device))
-                tile = tile[..., :h, :w]
-                tile.mul_(weight_h[:, None]).mul_(weight_w)
-                end_frame = frame + tile.shape[2]
-                result[:, :, frame:end_frame, y_range, x_range].add_(tile.to(result.device))
-                frame = end_frame
-                del tile
-            if frame != result.shape[2]:
-                raise RuntimeError("Unexpected SeedVR2 VAE temporal tile length")
-            if observer:
-                observer(stage, "completed", tile_id, total, dx, dy, dw, dh, image_w, image_h)
+            if restart_pass:
+                break
+        if not restart_pass:
+            break
 
     result.div_(count.clamp_min_(1e-6))
-    return result.to(tensor.device)
+    return result.to(device=tensor.device, dtype=out_dtype)
 
 
 class VideoAutoencoderKL(diffusers.AutoencoderKL):

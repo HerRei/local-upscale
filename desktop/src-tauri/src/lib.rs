@@ -110,6 +110,7 @@ mod updates;
 mod verified_dir;
 mod video_preview;
 mod webview_recovery;
+mod windows_file_assoc;
 mod worker;
 
 use std::{
@@ -281,6 +282,9 @@ pub fn run() {
         std::process::exit(exit_code);
     }
     if let Some(exit_code) = paths::run_uninstall_cleanup_arguments(&raw_args) {
+        std::process::exit(exit_code);
+    }
+    if let Some(exit_code) = windows_file_assoc::run_arguments(&raw_args) {
         std::process::exit(exit_code);
     }
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));

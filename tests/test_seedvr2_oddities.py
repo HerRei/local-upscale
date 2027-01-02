@@ -516,3 +516,24 @@ def test_seedvr2_admission_counts_its_own_cached_gpu_blocks_as_free(monkeypatch,
         engine.SeedVR2Engine(
             str(tmp_path), "cuda:0", "fp16", total_frames=33, output_size=(1920, 1080)
         )
+
+
+def test_tiled_vae_forward_accumulates_overlap_ramp_in_float32_near_black():
+    # Near dark scene values (-0.867 ~ 17/255), bfloat16 ULP is 1/128 (~1/255 RGB).
+    # Overlap blending must accumulate in float32 before casting back to bfloat16.
+    def decode_const(dtype):
+        vae = SimpleNamespace(
+            debug=None,
+            spatial_downsample_factor=8,
+            temporal_downsample_factor=4,
+            use_slicing=False,
+            slicing_latent_min_size=1,
+            slicing_decode=lambda z: z.repeat_interleave(8, -2).repeat_interleave(8, -1),
+        )
+        z = torch.full((1, 3, 2, 32, 48), -0.8671875, dtype=dtype)
+        return VideoAutoencoderKL.tiled_decode(vae, z, (256, 256), (64, 64))
+
+    bf16_out = decode_const(torch.bfloat16)
+    fp32_ref = decode_const(torch.float32).to(torch.bfloat16)
+    assert bf16_out.dtype == torch.bfloat16
+    assert torch.equal(bf16_out, fp32_ref)

@@ -468,6 +468,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     features.append("preview_regions")
     features.append("patch_preview")
     features.append("patch_remove")
+    features.append("patch_external_ffmpeg")
     features.append("model_speeds")
     features.append("photo_plan_preview")
     # `speed_probe_request`: times installed models, downloads nothing.

@@ -76,6 +76,9 @@ pub struct SlotBook {
     /// keys reaching the square; empty without Remove objects.
     remove_timing: String,
     remove_objects: Vec<String>,
+    /// Selected external FFmpeg for a video patch, and whether the engine advertised support.
+    external_ffmpeg: String,
+    supports_patch_external_ffmpeg: bool,
 }
 
 #[derive(Default)]
@@ -156,6 +159,7 @@ pub struct PatchReplace {
     pub model_id: String,
 }
 
+#[derive(Clone)]
 pub struct PatchAsk {
     pub media_id: String,
     pub slot: String,
@@ -621,13 +625,26 @@ fn remove_object_keys(
 
 pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> {
     let slot = slot_name(&ask.slot)?;
-    if !lock(&state.engine)?
-        .as_ref()
-        .is_some_and(|engine| engine.features.iter().any(|f| f == "patch_preview"))
-    {
+    let (supports_patch_preview, supports_patch_external_ffmpeg) = {
+        let engine = lock(&state.engine)?;
+        let features = engine
+            .as_ref()
+            .map(|engine| engine.features.as_slice())
+            .unwrap_or(&[]);
+        (
+            features.iter().any(|f| f == "patch_preview"),
+            features.iter().any(|f| f == "patch_external_ffmpeg"),
+        )
+    };
+    if !supports_patch_preview {
         return Err(AppError::Validation(
             "This engine cannot preview a part of a photo. Update LocalSR.".into(),
         ));
+    }
+    if !ask.input.external_ffmpeg_path.trim().is_empty() {
+        state
+            .programs
+            .check(ask.input.external_ffmpeg_path.trim())?;
     }
     let media = lock(&state.database)?
         .get_media(&ask.media_id)?
@@ -674,6 +691,22 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
     }
 
     let mut input = ask.input;
+    let external_ffmpeg = if media.kind == "video" {
+        let candidate = if !input.external_ffmpeg_path.trim().is_empty() {
+            input.external_ffmpeg_path.trim().to_owned()
+        } else {
+            lock(&state.settings)?
+                .external_ffmpeg_path
+                .trim()
+                .to_owned()
+        };
+        if !candidate.is_empty() {
+            state.programs.check(&candidate)?;
+        }
+        candidate
+    } else {
+        String::new()
+    };
     if let Some(plan_id) = ask.alternative.as_deref() {
         if ask.replace.is_some() {
             return Err(AppError::Validation(
@@ -734,7 +767,12 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         input.halo,
         input.neural_engine,
         input.safe_memory,
-    ) + &format!("|{output_scale}|{}", input.output_bit_depth);
+    ) + &format!("|{output_scale}|{}", input.output_bit_depth)
+        + &if media.kind == "video" {
+            format!("|{external_ffmpeg}")
+        } else {
+            String::new()
+        };
     let signatures: Vec<String> = stages.iter().map(step_signature).collect();
     let bases: Vec<String> = stages.iter().map(step_base).collect();
     let analysis = stages
@@ -981,6 +1019,11 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
             obj.insert("expected_source_file_identity".into(), identity);
         }
     }
+    if media.kind == "video" && supports_patch_external_ffmpeg && !external_ffmpeg.is_empty() {
+        if let Some(obj) = message_data.as_object_mut() {
+            obj.insert("external_ffmpeg".into(), json!(external_ffmpeg));
+        }
+    }
     let message = json!({
         "type": "patch_request",
         "data": message_data,
@@ -1081,6 +1124,8 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         slot_book.tiles_to_run = tiles_to_run;
         slot_book.remove_timing = remove_timing;
         slot_book.remove_objects = remove_objects;
+        slot_book.external_ffmpeg = external_ffmpeg;
+        slot_book.supports_patch_external_ffmpeg = supports_patch_external_ffmpeg;
         slot_book.patch_id = if run { patch_id } else { String::new() };
         stale
     };
@@ -1173,13 +1218,25 @@ pub(crate) fn apply_message(
             }
         }
         "patch_failed" => {
-            book.slot(slot).running = false;
+            let slot_book = book.slot(slot);
+            slot_book.running = false;
+            let needs_engine_hint =
+                !slot_book.supports_patch_external_ffmpeg && !slot_book.external_ffmpeg.is_empty();
             patch.state = "failed".into();
             patch.run_estimate_seconds = 0.0;
-            patch.error = data["error_message"]
+            let mut error = data["error_message"]
                 .as_str()
                 .unwrap_or_default()
                 .to_owned();
+            if needs_engine_hint && error.contains("patent-licensed format") {
+                if !error.ends_with('.') {
+                    error.push('.');
+                }
+                error.push_str(
+                    " Update the inference engine under Settings › Engine so the preview can use your selected FFmpeg.",
+                );
+            }
+            patch.error = error;
             for step in &mut patch.steps {
                 if step.state == "running" {
                     step.state = "waiting".into();
