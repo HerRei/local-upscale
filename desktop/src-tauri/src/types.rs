@@ -529,8 +529,8 @@ pub struct CapabilityInfo {
     /// Automatic default device choice and why it landed there (C24).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_choice: Option<DeviceChoice>,
-    /// A native GPU route (Windows Intel XPU or AMD ROCm) this computer cannot use, and the
-    /// DirectML device of the same GPU that takes the work instead (core/gpu_fallback.py).
+    /// A native GPU route (Windows Intel XPU / AMD ROCm, or legacy macOS Apple GPU) this
+    /// computer cannot use, and the device that takes the work instead (core/gpu_fallback.py).
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub gpu_fallback: serde_json::Value,
 }

@@ -253,6 +253,10 @@ def match_vulkan_device(
 
 def resolve_edit_gpu(runtime: Path, device: str, backend: str) -> str:
     if device == "mps":
+        from .edition import LEGACY_APPLE_SILICON_MACOS_REASON, is_legacy_apple_silicon_macos
+
+        if is_legacy_apple_silicon_macos():
+            raise ValueError(LEGACY_APPLE_SILICON_MACOS_REASON)
         return "MTL0"
     import torch
 
@@ -2125,6 +2129,14 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                     finally:
                         ref_img.close()
                 if kandinsky_i2i:
+                    if str(device).split(":", 1)[0] == "mps":
+                        from localsr.core.edition import (
+                            LEGACY_APPLE_SILICON_MACOS_REASON,
+                            is_legacy_apple_silicon_macos,
+                        )
+
+                        if is_legacy_apple_silicon_macos():
+                            raise ValueError(LEGACY_APPLE_SILICON_MACOS_REASON)
                     spec_path = work / "kandinsky_spec.json"
                     spec_path.write_text(
                         json.dumps(

@@ -3274,6 +3274,7 @@
   "settings.performance.hardware.cpuFasterNote": "速度チェックで {{device}} より高速だったため、LocalSR は CPU を使用しています。",
   "settings.performance.hardware.desc": "モデルを実行するプロセッサを選択します。選択したプロセッサを使用できないモデルは、次に適したプロセッサで実行します。",
   "settings.performance.hardware.directmlNote": "DirectML はまだ実機で検証されていません。モデルをこの GPU で初めて実行する際、CPU と同じ結果になるかを LocalSR が一度確認します。共有メモリに余裕がない場合は、タイルサイズを小さくしてください。",
+  "settings.performance.hardware.gpuFallbackLegacyMacosNote": "Apple GPU および Neural Engine による高速化には macOS 15 以降が必要です。この Mac では {{fallback}} を使用しています。GPU 高速化を有効にするには macOS をアップデートしてください。",
   "settings.performance.hardware.gpuFallbackNote": "{{route}} はこの GPU（{{device}}）に対応していません。代わりに {{fallback}} を使用できます。",
   "settings.performance.hardware.gpuFallbackStartNote": "{{device}} で {{route}} を起動できませんでした。代わりに {{fallback}} を使用できます。",
   "settings.performance.hardware.label": "ハードウェア",

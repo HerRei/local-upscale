@@ -89,15 +89,25 @@ def output_size(in_width: int, in_height: int, resolution: int) -> tuple[int, in
 
 def resolve_device(device: str) -> torch.device:
     """The torch device for the job's device id, or a refusal fit for the status bar."""
+    from localsr.core.edition import (
+        LEGACY_APPLE_SILICON_MACOS_REASON,
+        is_legacy_apple_silicon_macos,
+    )
+    from localsr.core.hardware import mps_usable
+
     kind = str(device).split(":", 1)[0]
     if kind == "auto":
-        if torch.backends.mps.is_available():
+        if mps_usable():
             return torch.device("mps")
         if torch.cuda.is_available():
             return torch.device("cuda")
+        if is_legacy_apple_silicon_macos():
+            raise TemporalEngineUnavailable(LEGACY_APPLE_SILICON_MACOS_REASON)
         kind = "cpu"
     if kind == "mps":
-        if not torch.backends.mps.is_available():
+        if is_legacy_apple_silicon_macos():
+            raise TemporalEngineUnavailable(LEGACY_APPLE_SILICON_MACOS_REASON)
+        if not mps_usable():
             raise TemporalEngineUnavailable("This Mac's GPU is not available to PyTorch.")
         return torch.device("mps")
     if kind == "cuda":

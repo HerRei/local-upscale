@@ -25,6 +25,7 @@ def _fresh_probe():
 def _apple_silicon(monkeypatch):
     monkeypatch.setattr(video_engines.sys, "platform", "darwin")
     monkeypatch.setattr(video_engines.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(video_engines.platform, "mac_ver", lambda: ("15.4", ("", "", ""), ""))
     monkeypatch.delitem(sys.modules, "mlx.core", raising=False)
     monkeypatch.setattr(video_engines, "find_spec", lambda name: object())
 

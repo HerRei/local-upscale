@@ -21,15 +21,22 @@ def openvino_expected(backend: str) -> bool:
 def probe(backend: str) -> dict[str, object]:
     import torch
 
+    from localsr.core.edition import is_legacy_apple_silicon_macos
+
+    legacy_mac = is_legacy_apple_silicon_macos()
     result: dict[str, object] = {
         "backend": backend,
         "hardware_tested": False,
         "torch_version": torch.__version__,
         "cuda_version": torch.version.cuda,
         "hip_version": torch.version.hip,
-        "mps_is_built": bool(getattr(torch.backends.mps, "is_built", lambda: False)()),
-        "mps_is_available_on_builder": bool(
-            getattr(torch.backends.mps, "is_available", lambda: False)()
+        "mps_is_built": (
+            False if legacy_mac else bool(getattr(torch.backends.mps, "is_built", lambda: False)())
+        ),
+        "mps_is_available_on_builder": (
+            False
+            if legacy_mac
+            else bool(getattr(torch.backends.mps, "is_available", lambda: False)())
         ),
         "xpu_module_present": hasattr(torch, "xpu"),
         "xpu_runtime_version": getattr(torch.version, "xpu", None),

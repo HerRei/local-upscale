@@ -115,10 +115,12 @@ def prepare_analysis_frame(rgb: np.ndarray) -> AnalysisFrame:
 
 def resolve_deflicker_device(device_str: str) -> torch.device:
     """Run output-size maths on cuda/mps/xpu when available; fall back to CPU."""
+    from .hardware import mps_usable
+
     kind = device_str.split(":", 1)[0].lower()
     if kind == "cuda" and torch.cuda.is_available():
         return torch.device(device_str)
-    if kind == "mps" and torch.backends.mps.is_available():
+    if kind == "mps" and mps_usable():
         return torch.device("mps")
     if kind == "xpu" and hasattr(torch, "xpu") and torch.xpu.is_available():
         return torch.device(device_str)

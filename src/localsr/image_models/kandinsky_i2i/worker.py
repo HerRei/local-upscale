@@ -9,8 +9,10 @@ import threading
 from pathlib import Path
 
 from localsr.core.disk_space import DiskFullError
-
-from .engine import run_two_phase_edit
+from localsr.core.edition import (
+    LEGACY_APPLE_SILICON_MACOS_REASON,
+    is_legacy_apple_silicon_macos,
+)
 
 
 def main(args: list[str] | None = None) -> int:
@@ -20,6 +22,10 @@ def main(args: list[str] | None = None) -> int:
         return 2
     spec_path = Path(argv[0])
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    if str(spec.get("device") or "").split(":", 1)[0] == "mps" and is_legacy_apple_silicon_macos():
+        print(LEGACY_APPLE_SILICON_MACOS_REASON, file=sys.stderr, flush=True)
+        return 1
+    from .engine import run_two_phase_edit
 
     cancel = threading.Event()
     previous_handlers = {}

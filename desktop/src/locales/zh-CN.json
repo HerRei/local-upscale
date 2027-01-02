@@ -3274,6 +3274,7 @@
   "settings.performance.hardware.cpuFasterNote": "LocalSR 当前使用 CPU：在速度测试中，CPU 比 {{device}} 更快。",
   "settings.performance.hardware.desc": "用于运行模型的处理器。无法使用所选硬件的模型会自动在次优硬件上运行。",
   "settings.performance.hardware.directmlNote": "DirectML 尚未在真实硬件上完成测试。模型首次在此 GPU 上运行时，LocalSR 会校验一次其结果是否与 CPU 一致。若共享内存紧张，请选择较小的分块。",
+  "settings.performance.hardware.gpuFallbackLegacyMacosNote": "Apple GPU 和神经网络引擎加速需要 macOS 15 或更新版本。此 Mac 上 LocalSR 正在使用 {{fallback}}。更新 macOS 以启用 GPU 加速。",
   "settings.performance.hardware.gpuFallbackNote": "{{route}} 不支持这款显卡（{{device}}）。可改用 {{fallback}}。",
   "settings.performance.hardware.gpuFallbackStartNote": "{{route}} 无法在 {{device}} 上启动。可改用 {{fallback}}。",
   "settings.performance.hardware.label": "硬件",

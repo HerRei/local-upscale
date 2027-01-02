@@ -297,6 +297,10 @@ def factor_for(kind: str, scale: int | None) -> int:
 def _mps_supports_bf16(device: Any) -> bool:
     import torch
 
+    from localsr.core.edition import is_legacy_apple_silicon_macos
+
+    if is_legacy_apple_silicon_macos():
+        return False
     try:
         torch.zeros(1, device=device, dtype=torch.bfloat16)
     except (RuntimeError, TypeError):
@@ -354,9 +358,15 @@ def load(
     import psutil
     import torch
 
+    from localsr.core.edition import (
+        LEGACY_APPLE_SILICON_MACOS_REASON,
+        is_legacy_apple_silicon_macos,
+    )
     from localsr.core.video_memory import cuda_effective_mem_get_info
     from localsr.image_models.steppe.engine import load_bundle
 
+    if str(device).split(":", 1)[0] == "mps" and is_legacy_apple_silicon_macos():
+        raise SteppeRefused(LEGACY_APPLE_SILICON_MACOS_REASON)
     target = torch.device(device)
     if target.type not in ("cuda", "mps"):
         choose_plan(device, None, 0, model_id=model.model_id, vae_tile=vae_tile)

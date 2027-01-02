@@ -111,6 +111,7 @@ target_height
 png_base64
 
 # Framework callbacks and third-party object attributes.
+__getattr__  # PEP 562 lazy module exports (image_models/kandinsky_i2i/__init__.py)
 _.__torch_dispatch__  # PyTorch calls the profiling mode from its dispatcher
 _.MAX_IMAGE_PIXELS  # Pillow reads this only in the isolated export-preview child
 _.do_GET  # http.server handler

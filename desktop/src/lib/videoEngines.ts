@@ -361,7 +361,7 @@ function liveMemoryIssue(
       ? { kind: 'busy_gpu' as const, neededBytes: gpuFloor * GIB, freeBytes: freeGpu }
       : cuda && freeRam > 0 && freeRam < hostFloor * GIB
         ? { kind: 'host_shortage' as const, neededBytes: hostFloor * GIB, freeBytes: freeRam }
-        : deviceId === 'mps' && freeRam > 0 && freeRam < macFloor * GIB
+        : deviceId === 'mps' && macFloor > 0 && freeRam > 0 && freeRam < macFloor * GIB
           ? { kind: 'busy_mac' as const, neededBytes: macFloor * GIB, freeBytes: freeRam }
           : undefined;
   return (
@@ -417,13 +417,26 @@ export function videoModelUnavailable(
         : 10;
     // The CUDA floors were measured at 1080p; the engine gives smaller outputs their share.
     const share = seedvr2ShareOf1080p(outputSize);
+    // On Apple Silicon, system_ram_available is a startup snapshot of raw reclaimable pages
+    // without macOS VM compression/swap headroom, whereas the worker checks live
+    // macos_obtainable_memory() at preview/job start (#356). Defer transient Mac headroom to
+    // the worker whenever installed RAM can physically fit the model, while still refusing
+    // models like full FP16 3B on 16/18 GB Macs whose working set cannot reach 13.1 GB.
+    const macFloor = model.model_id.includes('7b')
+      ? 11.3
+      : model.model_id.includes('q4')
+        ? 8.8
+        : 13.1;
+    const installedMacGb = Math.round(capabilities.system_ram_total / GIB);
+    const enforceableMacFloor =
+      deviceId === 'mps' && installedMacGb > 0 && installedMacGb * 0.72 >= macFloor ? 0 : macFloor;
     return liveMemoryIssue(
       'SeedVR2',
       capabilities,
       deviceId,
       Math.max(6.5, model.min_vram_gb * 0.75) * share,
       hostFloor * share,
-      model.model_id.includes('7b') ? 11.3 : model.model_id.includes('q4') ? 8.8 : 13.1,
+      enforceableMacFloor,
       tr,
     );
   }

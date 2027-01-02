@@ -3496,6 +3496,7 @@
   "settings.performance.hardware.cpuFasterNote": "LocalSR использует CPU: в проверке скорости он оказался быстрее, чем {{device}}.",
   "settings.performance.hardware.desc": "Какой процессор выполняет модели. Модель, которая не может использовать ваш выбор, работает на следующем лучшем.",
   "settings.performance.hardware.directmlNote": "DirectML ещё не проверялся на реальном оборудовании. Когда модель впервые запустится на этой видеокарте, LocalSR один раз проверит, что она даёт тот же результат, что и CPU. Если общей памяти мало, выберите меньший тайл.",
+  "settings.performance.hardware.gpuFallbackLegacyMacosNote": "Ускорение на Apple GPU и Neural Engine требует macOS 15 или новее. На этом Mac LocalSR использует {{fallback}}. Обновите macOS, чтобы включить ускорение GPU.",
   "settings.performance.hardware.gpuFallbackNote": "{{route}} не поддерживает эту видеокарту ({{device}}). Доступна альтернатива: {{fallback}}.",
   "settings.performance.hardware.gpuFallbackStartNote": "Не удалось запустить {{route}} на {{device}}. Доступна альтернатива: {{fallback}}.",
   "settings.performance.hardware.label": "Оборудование",

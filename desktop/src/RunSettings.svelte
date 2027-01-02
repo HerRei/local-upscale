@@ -137,7 +137,10 @@
           $t,
           selectedModel?.architecture,
         );
-  $: gpuFallback = devicePickedManually ? '' : gpuFallbackNote(capabilities, $t);
+  $: gpuFallback =
+    devicePickedManually && capabilities.gpu_fallback?.reason !== 'legacy_macos'
+      ? ''
+      : gpuFallbackNote(capabilities, $t);
   $: pressureLabel = (() => {
     const level = capabilities.system_memory_pressure_level;
     if (level === 'unknown') return $t('runSettings.memory.hardwareReady');

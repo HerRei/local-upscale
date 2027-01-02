@@ -578,6 +578,13 @@ def admit(
     ram = int(psutil.virtual_memory().total) if total_ram is None else int(total_ram)
     resolved_dtypes: tuple[str, str] | None = None
     if kind == "mps":
+        from localsr.core.edition import (
+            LEGACY_APPLE_SILICON_MACOS_REASON,
+            is_legacy_apple_silicon_macos,
+        )
+
+        if is_legacy_apple_silicon_macos():
+            raise KandinskyRefused(LEGACY_APPLE_SILICON_MACOS_REASON)
         # A Mac sold as 16 GB reports 16 GiB.
         if ram < model.min_unified_memory_gb * GIB:
             raise KandinskyRefused(

@@ -108,6 +108,11 @@ def torch_device_for(device_str: str) -> torch.device:
     kind = device_str.split(":", 1)[0]
     if kind in {"directml", "openvino", "qnn"}:
         return torch.device("cpu")
+    if kind == "mps":
+        from localsr.core.edition import is_legacy_apple_silicon_macos
+
+        if is_legacy_apple_silicon_macos():
+            return torch.device("cpu")
     return torch.device(device_str)
 
 
@@ -130,7 +135,10 @@ def _load_state(path: Path) -> dict[str, torch.Tensor]:
 def _empty_cache(device: torch.device) -> None:
     gc.collect()
     if device.type == "mps":
-        torch.mps.empty_cache()
+        from localsr.core.hardware import mps_usable
+
+        if mps_usable():
+            torch.mps.empty_cache()
     elif device.type == "cuda":
         torch.cuda.empty_cache()
     elif device.type == "xpu":
