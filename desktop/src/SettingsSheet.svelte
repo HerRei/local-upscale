@@ -445,9 +445,27 @@
     }
   }
 
+  let ffmpegBusy = false;
+  let ffmpegGeneration = 0;
+
+  onDestroy(() => {
+    ffmpegGeneration += 1;
+  });
+
+  function clearFFmpeg(): void {
+    ffmpegGeneration += 1;
+    ffmpegBusy = false;
+    ffmpegNote = '';
+    updateSettings({ external_ffmpeg_path: '' });
+  }
+
   async function findFFmpeg(): Promise<void> {
+    if (ffmpegBusy) return;
+    const current = ++ffmpegGeneration;
+    ffmpegBusy = true;
     try {
       const found = await api.detectExternalFFmpeg();
+      if (current !== ffmpegGeneration) return;
       if (found.length) {
         updateSettings({ external_ffmpeg_path: found[0] });
         ffmpegNote =
@@ -458,19 +476,39 @@
         ffmpegNote = $t('settings.storage.ffmpeg.noneFound');
       }
     } catch (error) {
+      if (current !== ffmpegGeneration) return;
       ffmpegNote = plainError(error).message;
+    } finally {
+      if (current === ffmpegGeneration) ffmpegBusy = false;
     }
   }
 
   async function pickFFmpeg(): Promise<void> {
+    if (ffmpegBusy) return;
+    const current = ++ffmpegGeneration;
+    ffmpegBusy = true;
     try {
       const path = await api.chooseExternalFFmpeg(settings.external_ffmpeg_path ?? '');
-      if (path) {
+      if (!path || current !== ffmpegGeneration) return;
+      try {
+        const check = await api.checkExternalFFmpeg(path);
+        if (current !== ffmpegGeneration) return;
+        if (!check.ok && !check.version) {
+          ffmpegNote = check.error;
+          return;
+        }
         updateSettings({ external_ffmpeg_path: path });
-        ffmpegNote = '';
+        ffmpegNote = check.ok ? '' : check.error;
+      } catch (error) {
+        if (current !== ffmpegGeneration) return;
+        updateSettings({ external_ffmpeg_path: path });
+        ffmpegNote = plainError(error).message;
       }
     } catch (error) {
+      if (current !== ffmpegGeneration) return;
       ffmpegNote = plainError(error).message;
+    } finally {
+      if (current === ffmpegGeneration) ffmpegBusy = false;
     }
   }
 </script>
@@ -1604,7 +1642,7 @@
               id="settings-ffmpeg"
               type="button"
               class="directory-hit"
-              disabled={settingsLocked}
+              disabled={settingsLocked || ffmpegBusy}
               data-autofocus={focusTarget === 'ffmpeg' ? '' : undefined}
               aria-label={$t('settings.storage.ffmpeg.chooseAria')}
               aria-describedby={lockDescribed('settings-ffmpeg-desc')}
@@ -1626,7 +1664,7 @@
             <button
               type="button"
               class="button"
-              disabled={settingsLocked}
+              disabled={settingsLocked || ffmpegBusy}
               on:click={() => void findFFmpeg()}
             >
               {$t('settings.storage.ffmpeg.findInstalled')}
@@ -1635,8 +1673,8 @@
               <button
                 type="button"
                 class="link-button"
-                disabled={settingsLocked}
-                on:click={() => updateSettings({ external_ffmpeg_path: '' })}
+                disabled={settingsLocked || ffmpegBusy}
+                on:click={clearFFmpeg}
               >
                 {$t('settings.storage.ffmpeg.dontUse')}
               </button>

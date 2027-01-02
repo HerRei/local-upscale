@@ -4484,6 +4484,16 @@ function hostScript(scenario: Scenario): void {
       case 'choose_edit_runtime':
       case 'choose_edit_model_file':
         return null;
+      case 'check_external_ffmpeg':
+        return {
+          ok: true,
+          path: String(args.path ?? ''),
+          version: '7.1',
+          h264: true,
+          hevc: true,
+          prores: true,
+          error: '',
+        };
       case 'preview_output_name':
         return previewOutputName(String(args.pattern ?? ''), args.mediaId ?? null);
       case 'save_custom_edit_model':

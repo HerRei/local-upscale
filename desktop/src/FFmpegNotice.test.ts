@@ -44,6 +44,167 @@ describe('FFmpeg notice', () => {
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('picker failed'));
   });
 
+  it('refuses a chosen non-FFmpeg file without saving it', async () => {
+    const onSelected = vi.fn();
+    api.chooseExternalFFmpeg.mockResolvedValueOnce('C:\\Videos\\clip.mp4');
+    api.checkExternalFFmpeg.mockResolvedValueOnce({
+      ok: false,
+      path: 'C:\\Videos\\clip.mp4',
+      version: '',
+      h264: false,
+      hevc: false,
+      prores: false,
+      error: 'The selected file is not a valid Windows FFmpeg program (C:\\Videos\\clip.mp4).',
+    });
+    const user = userEvent.setup();
+    render(FFmpegNotice, { onSelected, onClose: vi.fn() });
+    await user.click(screen.getByRole('button', { name: 'Choose FFmpeg…' }));
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toContain('not a valid Windows FFmpeg'),
+    );
+    expect(onSelected).not.toHaveBeenCalled();
+  });
+
+  it('accepts a valid chosen FFmpeg file after checking it', async () => {
+    const onSelected = vi.fn();
+    api.chooseExternalFFmpeg.mockResolvedValueOnce('C:\\ffmpeg\\bin\\ffmpeg.exe');
+    api.checkExternalFFmpeg.mockResolvedValueOnce({
+      ok: true,
+      path: 'C:\\ffmpeg\\bin\\ffmpeg.exe',
+      version: '7.1',
+      h264: true,
+      hevc: true,
+      prores: true,
+      error: '',
+    });
+    const user = userEvent.setup();
+    render(FFmpegNotice, { onSelected, onClose: vi.fn() });
+    await user.click(screen.getByRole('button', { name: 'Choose FFmpeg…' }));
+    await waitFor(() => expect(onSelected).toHaveBeenCalledWith('C:\\ffmpeg\\bin\\ffmpeg.exe'));
+    expect(api.checkExternalFFmpeg).toHaveBeenCalledWith('C:\\ffmpeg\\bin\\ffmpeg.exe');
+  });
+
+  it('formats structured host errors without showing [object Object]', async () => {
+    const onSelected = vi.fn();
+    api.chooseExternalFFmpeg.mockResolvedValueOnce('C:\\ffmpeg\\bin\\ffmpeg.exe');
+    api.checkExternalFFmpeg.mockRejectedValueOnce({
+      code: 'errors.host.engineNotStarted',
+      detail: 'The inference engine has not started yet. Try again shortly.',
+    });
+    const user = userEvent.setup();
+    render(FFmpegNotice, { onSelected, onClose: vi.fn() });
+    await user.click(screen.getByRole('button', { name: 'Choose FFmpeg…' }));
+    await waitFor(() => {
+      const text = screen.getByRole('status').textContent ?? '';
+      expect(text.length).toBeGreaterThan(0);
+      expect(text).not.toContain('[object Object]');
+    });
+    expect(onSelected).not.toHaveBeenCalled();
+  });
+
+  it('ignores a check result that resolves after the notice is dismissed', async () => {
+    const onSelected = vi.fn();
+    const onClose = vi.fn();
+    let finishCheck!: (value: unknown) => void;
+    api.chooseExternalFFmpeg.mockResolvedValueOnce('C:\\ffmpeg\\bin\\ffmpeg.exe');
+    api.checkExternalFFmpeg.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishCheck = resolve;
+      }),
+    );
+    const user = userEvent.setup();
+    render(FFmpegNotice, { onSelected, onClose });
+    await user.click(screen.getByRole('button', { name: 'Choose FFmpeg…' }));
+    await waitFor(() => expect(api.checkExternalFFmpeg).toHaveBeenCalledOnce());
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledOnce();
+    finishCheck({
+      ok: true,
+      path: 'C:\\ffmpeg\\bin\\ffmpeg.exe',
+      version: '7.1',
+      h264: true,
+      hevc: true,
+      prores: true,
+      error: '',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(onSelected).not.toHaveBeenCalled();
+  });
+
+  it('refuses an H.264-only FFmpeg when the export needs HEVC', async () => {
+    const onSelected = vi.fn();
+    api.chooseExternalFFmpeg.mockResolvedValueOnce('C:\\ffmpeg\\bin\\ffmpeg.exe');
+    api.checkExternalFFmpeg.mockResolvedValueOnce({
+      ok: true,
+      path: 'C:\\ffmpeg\\bin\\ffmpeg.exe',
+      version: '7.1',
+      h264: true,
+      hevc: false,
+      prores: false,
+      error: '',
+    });
+    const user = userEvent.setup();
+    render(FFmpegNotice, {
+      props: { context: 'export', codec: 'hevc', onSelected, onClose: vi.fn() },
+    });
+    await user.click(screen.getByRole('button', { name: 'Choose FFmpeg…' }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('HEVC encoder'));
+    expect(onSelected).not.toHaveBeenCalled();
+  });
+
+  it('shows the real executable error instead of a missing-codec message on invalid export pick', async () => {
+    const onSelected = vi.fn();
+    api.chooseExternalFFmpeg.mockResolvedValueOnce('C:\\Videos\\clip.mp4');
+    api.checkExternalFFmpeg.mockResolvedValueOnce({
+      ok: false,
+      path: 'C:\\Videos\\clip.mp4',
+      version: '',
+      h264: false,
+      hevc: false,
+      prores: false,
+      error: 'The selected file is not a valid Windows FFmpeg program (C:\\Videos\\clip.mp4).',
+    });
+    const user = userEvent.setup();
+    render(FFmpegNotice, {
+      props: { context: 'export', codec: 'hevc', onSelected, onClose: vi.fn() },
+    });
+    await user.click(screen.getByRole('button', { name: 'Choose FFmpeg…' }));
+    await waitFor(() => {
+      const text = screen.getByRole('status').textContent ?? '';
+      expect(text).toContain('not a valid Windows FFmpeg program');
+      expect(text).not.toContain('This FFmpeg ()');
+    });
+    expect(onSelected).not.toHaveBeenCalled();
+  });
+
+  it('checks detected FFmpeg on Windows before saving it for export', async () => {
+    const onSelected = vi.fn();
+    api.detectExternalFFmpeg.mockResolvedValueOnce(['C:\\ffmpeg\\bin\\ffmpeg.exe']);
+    api.checkExternalFFmpeg.mockResolvedValueOnce({
+      ok: true,
+      path: 'C:\\ffmpeg\\bin\\ffmpeg.exe',
+      version: '7.1',
+      h264: true,
+      hevc: false,
+      prores: false,
+      error: '',
+    });
+    const user = userEvent.setup();
+    render(FFmpegNotice, {
+      props: {
+        context: 'export',
+        platform: 'windows',
+        codec: 'hevc',
+        onSelected,
+        onClose: vi.fn(),
+      },
+    });
+    await user.click(screen.getByRole('button', { name: 'I installed it, find FFmpeg' }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('HEVC encoder'));
+    expect(api.checkExternalFFmpeg).toHaveBeenCalledWith('C:\\ffmpeg\\bin\\ffmpeg.exe');
+    expect(onSelected).not.toHaveBeenCalled();
+  });
+
   it('shows the host message when the download page cannot be opened', async () => {
     api.isTauri.mockReturnValue(false);
     api.openFfmpegDownloadPage.mockRejectedValueOnce('No browser.');

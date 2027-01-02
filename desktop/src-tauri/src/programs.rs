@@ -102,7 +102,16 @@ pub fn find_ffmpeg() -> Vec<String> {
             } else {
                 path
             };
-            let text = resolved.to_string_lossy().into_owned();
+            let text = {
+                #[cfg(windows)]
+                {
+                    display_windows_path(&resolved, |candidate| fs::canonicalize(candidate).ok())
+                }
+                #[cfg(not(windows))]
+                {
+                    resolved.to_string_lossy().into_owned()
+                }
+            };
             if !found.contains(&text) {
                 found.push(text);
             }
@@ -225,6 +234,50 @@ fn windows_ffmpeg_candidates(
             None
         })
         .collect()
+}
+
+#[cfg(any(windows, test))]
+const WINDOWS_MAX_PATH_UTF16: usize = 260;
+
+#[cfg(any(windows, test))]
+fn strip_windows_verbatim_prefix(path: &str) -> String {
+    if path
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\UNC\"))
+    {
+        return format!(r"\\{}", &path[8..]);
+    }
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/')
+        {
+            return rest.to_owned();
+        }
+    }
+    path.to_owned()
+}
+
+/// Drop Windows's `\\?\` verbatim prefix only when the ordinary path stays under MAX_PATH
+/// and resolves to the exact same canonical file, so long paths and trailing-dot paths keep
+/// their original identity.
+#[cfg(any(windows, test))]
+fn display_windows_path(
+    resolved: &Path,
+    canonicalize: impl Fn(&Path) -> Option<PathBuf>,
+) -> String {
+    let original = resolved.to_string_lossy().into_owned();
+    let stripped = strip_windows_verbatim_prefix(&original);
+    if stripped == original || stripped.encode_utf16().count() >= WINDOWS_MAX_PATH_UTF16 {
+        return original;
+    }
+    if canonicalize(Path::new(&stripped)).as_deref() == Some(resolved) {
+        stripped
+    } else {
+        original
+    }
 }
 
 /// A program is known by its real location, so a link to it and the link's target are
@@ -385,5 +438,47 @@ mod tests {
         assert!(granted.check("/usr/bin/ffmpeg").is_ok());
         assert!(granted.check("/opt/homebrew/bin/ffmpeg").is_err());
         assert!(granted.check("/usr/local/bin/ffmpeg").is_err());
+    }
+
+    #[test]
+    fn display_windows_path_strips_verbatim_prefix_only_when_short_and_identical() {
+        let normal = Path::new(r"\\?\C:\ffmpeg\bin\ffmpeg.exe");
+        assert_eq!(
+            display_windows_path(normal, |p| {
+                (p == Path::new(r"C:\ffmpeg\bin\ffmpeg.exe")).then(|| normal.to_path_buf())
+            }),
+            r"C:\ffmpeg\bin\ffmpeg.exe"
+        );
+
+        let unc = Path::new(r"\\?\UnC\nas\tools\ffmpeg.exe");
+        assert_eq!(
+            display_windows_path(unc, |p| {
+                (p == Path::new(r"\\nas\tools\ffmpeg.exe")).then(|| unc.to_path_buf())
+            }),
+            r"\\nas\tools\ffmpeg.exe"
+        );
+
+        let trailing_dot = Path::new(r"\\?\C:\tools.\ffmpeg.exe");
+        assert_eq!(
+            display_windows_path(trailing_dot, |_| {
+                Some(PathBuf::from(r"\\?\C:\tools\ffmpeg.exe"))
+            }),
+            r"\\?\C:\tools.\ffmpeg.exe"
+        );
+
+        let long_path = format!(r"\\?\C:\{}\ffmpeg.exe", "a".repeat(260));
+        assert_eq!(
+            display_windows_path(Path::new(&long_path), |_| Some(PathBuf::from(&long_path))),
+            long_path
+        );
+
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:relative\ffmpeg.exe"),
+            r"\\?\C:relative\ffmpeg.exe"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\Volume{abc}\ffmpeg.exe"),
+            r"\\?\Volume{abc}\ffmpeg.exe"
+        );
     }
 }
